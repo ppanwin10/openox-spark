@@ -1,8 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { zipDecode } from "../../../../../apps/linux/src/vm/skills-package";
-import { gates, combinePaths, send, read, until, startPhone, openComputer, closeComputer, setMemory, memoryText, cleanUp, deviceName, at, zone,
-  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, type Running, type Side } from "./fixtures/combine-sides";
+import { gates, combinePaths, send, read, until, startPhone, openComputer, closeComputer, setMemory, memoryText, cleanUp, deviceName, at, zone, handed,
+  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, type Phone, type Running, type Side } from "./fixtures/combine-sides";
 
 // Decision 0105, step 4, slice 4a-1 (OA-H1…OA-H9; decision 0117): with OPENOX_COMBINE_DIFFERENCE (and OPENOX_COMBINE) a computer takes a device's own agent
 // back by difference. Each merge leaves a mark of each memory line, goal and to-do it brought or found here (what the device had, and what this computer had,
@@ -11,10 +11,13 @@ import { gates, combinePaths, send, read, until, startPhone, openComputer, close
 // deleted, and is said once. A commit cut off picks up where it stopped and changes nothing twice; Cancel puts back what it set, and its marks don't count.
 // Undo puts back the fields a merge set unless they changed since, and what it took back stays out unless it changed on the device or the device asks for it
 // again. The manifests are made here by hand, as 4a-2's iPhone app will send them; This iPhone's core takes none.
+// Slice 4a-2 (OA-H1's phone half, OA-H19 to OA-H21): This iPhone's core with the gate (the app's OX_COMBINE_DIFFERENCE) dates its goals' and to-dos' fields
+// as they change, and gives its package by difference when the app asks (only of a computer that takes one); the app's part is `phoneMerge`.
 afterAll(cleanUp);
 
 type Goal = { id: string; title: string; outcome: string; notes: string; completed: boolean; revision: number; updatedAt: string };
-type Todo = { id: string; title: string; notes?: string; dueAt: string | null; completed: boolean; reminder: string | null; reminderQueuedAt: string | null; revision: number };
+type Todo = { id: string; title: string; notes?: string; dueAt: string | null; completed: boolean; reminder: string | null; reminderQueuedAt: string | null; revision: number;
+  updatedAt: string };
 type Ledger = { kind: string; source?: string; [field: string]: unknown };
 type Stored = { version: number; imports: Record<string, { state: string; undoUntil?: number; plan: Record<string, any>; ledger: Ledger[]; journal: Record<string, any> }> };
 
@@ -52,6 +55,23 @@ async function restart(computer: Running, change?: (file: Stored) => void, env: 
   }
   return await openComputer(computer.data, env);
 }
+/** Decision 0105 (step 4, 4a-2): This iPhone's own goals and to-dos, made and changed as its pages do. */
+const goalOn = async (phone: Side, value: { title: string; outcome: string }) =>
+  (await read<{ goal: Goal }>(phone, "/api/goals", "POST", value, 201, { "idempotency-key": crypto.randomUUID() })).goal;
+const todoOn = async (phone: Side, value: { title: string; dueAt?: string }) => (await read<{ todo: Todo }>(phone, "/api/todos", "POST",
+  { ...value, ...value.dueAt ? { timeZone: zone } : {} }, 201, { "idempotency-key": crypto.randomUUID() })).todo;
+const changeGoal = async (phone: Side, id: string, patch: Record<string, unknown>) =>
+  read<Goal>(phone, `/api/goals/${id}`, "PATCH", { expectedRevision: (await read<Goal>(phone, `/api/goals/${id}`)).revision, ...patch });
+const changeTodo = async (phone: Side, id: string, patch: Record<string, unknown>) =>
+  read<Todo>(phone, `/api/todos/${id}`, "PATCH", { expectedRevision: (await read<Todo>(phone, `/api/todos/${id}`)).revision, ...patch });
+/** This iPhone's package; by difference when asked, as the app asks a computer that takes one. */
+const packageOf = (phone: Side, difference: boolean) =>
+  read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone${difference ? "&difference=1" : ""}`);
+const itemOf = (manifest: any, id: string) => (manifest.items as any[]).find(item => item.id === id);
+const ms = (iso: string) => Date.parse(iso);
+const stop = async (phone: Phone) => { phone.child.kill(); await phone.child.exited; };
+/** Whether the phone's app is handed the to-do's reminder to send (not held, nor a computer's). */
+const sendsHere = async (phone: Phone, id: string) => (await handed(phone)).some(item => item.id === id);
 type Store = { applyUpdate(...args: unknown[]): Promise<unknown> };
 /** The goals' or the to-dos' store, its applyUpdate replaced while `work` runs (as a Host that stops, or a full disk, would answer). */
 async function replaced<T>(side: Running, kind: "goals" | "todos", replacement: (real: Store["applyUpdate"], self: unknown, args: unknown[]) => Promise<unknown>,
@@ -61,7 +81,7 @@ async function replaced<T>(side: Running, kind: "goals" | "todos", replacement: 
   try { return await work(); } finally { if (ownMethod) store.applyUpdate = real; else delete (store as { applyUpdate?: unknown }).applyUpdate; }
 }
 
-test("Merge by difference OA-H1 (decision 0105, step 4, 4a) without OPENOX_COMBINE_DIFFERENCE nothing changes: GET /api/combine has no difference, a manifest by difference (or with what only it carries) is refused, and a merge is today's; with it, a manifest from before still merges as today, a device's first merge by difference marks what it finds and says nothing, and This iPhone's core takes none", async () => {
+test("Merge by difference OA-H1 (decision 0105, step 4, 4a) without OPENOX_COMBINE_DIFFERENCE nothing changes: GET /api/combine has no difference, a manifest by difference (or with what only it carries) is refused, and a merge is today's; with it, a manifest from before still merges as today, a device's first merge by difference marks what it finds and says nothing, and This iPhone's core takes none; 4a-2: the core's own package is by difference only with its gate and when asked", async () => {
   const items = [own.memory("Likes tea"), own.goal("g1", { title: "Learn to sail", outcome: "Sail solo" }), own.todo("t1", { title: "Buy milk" })];
   gate(false);
   const off = await computerWith(gates);
@@ -114,13 +134,28 @@ test("Merge by difference OA-H1 (decision 0105, step 4, 4a) without OPENOX_COMBI
     expect((await goalsOf(on)).length + (await todosOf(on)).length).toBe(2);
   } finally { await closeComputer(on); }
 
-  // This iPhone's core takes nothing by difference, the gate on or not.
-  const core = await startPhone("own-core");
-  try {
-    expect(await read<any>(core, "/api/combine")).not.toHaveProperty("difference");
-    const refused = await send(core, "/api/combine/preview", "POST", { manifest: ownManifest(items) });
-    expect(refused.status).toBe(400);
-  } finally { core.child.kill(); await core.child.exited; }
+  // This iPhone's core takes nothing by difference, the gate on or not. 4a-2: its own package is by difference only with the gate, and only when asked
+  // (`?difference=1`, which the app asks only of a computer that takes one); otherwise it's today's: no done goal, no to-do whose reminder a computer
+  // took, no times.
+  const today = [false, [["Buy milk", false, false, false], ["Learn to sail", false, false, false]]];
+  const shape = (manifest: any) => [manifest.difference ?? false, (manifest.items as any[]).filter(item => item.kind === "goal" || item.kind === "todo")
+    .map(item => [item.title, item.completed === true, item.moved === true, "times" in item]).sort()];
+  for (const on of [true, false]) {
+    gate(on);
+    const core = await startPhone(`own-core-${on ? "on" : "off"}`);
+    try {
+      expect(await read<any>(core, "/api/combine")).not.toHaveProperty("difference");
+      const refused = await send(core, "/api/combine/preview", "POST", { manifest: ownManifest(items) });
+      expect(refused.status).toBe(400);
+      await goalOn(core, { title: "Learn to sail", outcome: "Sail solo" });
+      await changeGoal(core, (await goalOn(core, { title: "Run a 10k", outcome: "Under an hour" })).id, { completed: true });
+      await todoOn(core, { title: "Buy milk" });
+      await read(core, "/api/combine/package/reminders", "POST", { action: "moved", ids: [(await todoOn(core, { title: "Pay the rent", dueAt: at(24) })).id] });
+      expect(shape(await packageOf(core, false))).toEqual(today);
+      expect(shape(await packageOf(core, true))).toEqual(on ? [true, [["Buy milk", false, false, true], ["Learn to sail", false, false, true],
+        ["Pay the rent", false, true, true], ["Run a 10k", true, false, true]]] : today);
+    } finally { await stop(core); }
+  }
 }, 180_000);
 
 test("Merge by difference OA-H2 (decision 0105, step 4, 4a) each item's mark is kept for good: through the gate turned off and on, past Undo's 7 days and restarts, with only Undo's own data trimmed; Export holds the marks and Reset clears them", async () => {
@@ -508,4 +543,250 @@ test("Merge by difference OA-H9c (decision 0105, step 4, 4a) a merge that change
     expect(await read<any>(computer, `/api/combine/imports/${watered.started.import}`, "DELETE")).toMatchObject({ state: "cancelled", reminders: { return: ["t2"], keep: [] } });
     expect([(await plants()).title, (await plants()).reminder]).toEqual(["Water the plants", "queued"]);
   } finally { await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H19 (decision 0105, step 4, 4a-2) This iPhone's package by difference: each goal's and to-do's fields dated as they change on the phone (a to-do's time as `due`; notes not dated), what was made before the gate dated by its last change, done goals and to-dos whose reminder a computer took listed; a computer takes it, though a new done goal, and a to-do whose reminder another computer has, don't come; an away space's package isn't by difference (4d)", async () => {
+  gate(false);
+  const before = await startPhone("own-dated");
+  const sail = await goalOn(before, { title: "Learn to sail", outcome: "Sail solo" }), milk = await todoOn(before, { title: "Buy milk" });
+  await stop(before);
+  gate(true);
+  const phone = await startPhone("own-dated", undefined, before.data), computer = await computerWith();
+  try {
+    // Made before the gate: each field counts when the item last changed.
+    let manifest = await packageOf(phone, true);
+    expect(itemOf(manifest, `goal:${sail.id}`).times).toEqual({ title: ms(sail.updatedAt), outcome: ms(sail.updatedAt), completed: ms(sail.updatedAt) });
+    expect(itemOf(manifest, `todo:${milk.id}`).times).toEqual({ title: ms(milk.updatedAt), completed: ms(milk.updatedAt), due: ms(milk.updatedAt) });
+    // Changed with the gate: only a field that changed is dated anew, when it changed.
+    await Bun.sleep(20);
+    const renamed = await changeGoal(phone, sail.id, { title: "Learn to sail a dinghy", notes: "Tuesdays" });
+    const ticked = await changeTodo(phone, milk.id, { completed: true });
+    const rent = await todoOn(phone, { title: "Pay the rent", dueAt: at(24) });
+    await Bun.sleep(20);
+    const later = await changeTodo(phone, rent.id, { dueAt: at(48), timeZone: zone });
+    const run = await goalOn(phone, { title: "Run a 10k", outcome: "Under an hour" });
+    await Bun.sleep(20);
+    const done = await changeGoal(phone, run.id, { completed: true });
+    // The rent's reminder went to a computer: it's listed still, marked, so what changes on it can go there.
+    await read(phone, "/api/combine/package/reminders", "POST", { action: "moved", ids: [rent.id] });
+    manifest = await packageOf(phone, true);
+    expect(manifest).toMatchObject({ difference: true, device: { host: expect.stringMatching(/^own-dated:/) } });
+    expect(itemOf(manifest, `goal:${sail.id}`)).toMatchObject({ title: "Learn to sail a dinghy", notes: "Tuesdays",
+      times: { title: ms(renamed.updatedAt), outcome: ms(sail.updatedAt), completed: ms(sail.updatedAt) } });
+    expect(itemOf(manifest, `todo:${milk.id}`)).toMatchObject({ completed: true,
+      times: { title: ms(milk.updatedAt), completed: ms(ticked.updatedAt), due: ms(milk.updatedAt) } });
+    expect(itemOf(manifest, `todo:${rent.id}`)).toMatchObject({ moved: true, dueAt: later.dueAt,
+      times: { title: ms(rent.updatedAt), completed: ms(rent.updatedAt), due: ms(later.updatedAt) } });
+    expect(itemOf(manifest, `goal:${run.id}`)).toMatchObject({ completed: true, times: { title: ms(run.updatedAt), outcome: ms(run.updatedAt), completed: ms(done.updatedAt) } });
+    // Only the fields each kind dates: never notes, and a to-do's time as `due` (the only name a computer takes).
+    for (const item of (manifest.items as any[]).filter(entry => entry.kind === "goal" || entry.kind === "todo")) {
+      expect([item.id, Object.keys(item.times).sort()]).toEqual([item.id, item.kind === "goal" ? ["completed", "outcome", "title"] : ["completed", "due", "title"]]);
+    }
+    // A computer takes it as it is. This is the phone's first merge there: what's new and still to do comes (the goal); a goal or to-do done on the
+    // phone doesn't, nor the to-do whose reminder a computer took (another one, as far as this one knows), so that reminder never goes off twice.
+    const first = await phoneMerge(phone, computer);
+    expect(first.preview.difference).toMatchObject({ since: null, nothing: false });
+    expect([first.receipt.added.goals, first.receipt.added.todos, first.reminders]).toEqual([1, 0, []]);
+    expect([(await goalsOf(computer)).map(goal => goal.title), await todosOf(computer)]).toEqual([["Learn to sail a dinghy"], []]);
+    // An away space's package isn't by difference (until 4d), even asked so.
+    const away = await startPhone("away-dated", { computer: "Studio Mac", machine: "mac", cause: "asleep", since: new Date().toISOString() });
+    try {
+      const package_ = await packageOf(away, true);
+      expect(package_).toHaveProperty("away");
+      expect(package_).not.toHaveProperty("difference");
+    } finally { await stop(away); }
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H20 (decision 0105, step 4, 4a-2) This iPhone merged back from its own core, as the app does it: the first merge by difference brings it all and marks it; then only what changed on the phone comes, each once (a goal renamed and done, a to-do ticked, one given a time, whose reminder is held and then the computer's for good, a to-do whose reminder the computer has, given a new time there, a new memory line); at once again, nothing new and no import", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-merge");
+  try {
+    await setMemory(phone, "# Memory\n\n- Likes tea\n");
+    const sail = await goalOn(phone, { title: "Learn to sail", outcome: "Sail solo" });
+    await goalOn(phone, { title: "Run a 10k", outcome: "Under an hour" });
+    const milk = await todoOn(phone, { title: "Buy milk" }), mum = await todoOn(phone, { title: "Call mum" }), rent = await todoOn(phone, { title: "Pay the rent", dueAt: at(24) });
+    // The first merge by difference (none before): all of it new, as Combine brings it; the rent's reminder becomes the computer's.
+    const first = await phoneMerge(phone, computer);
+    expect(first.state).toMatchObject({ difference: ["memory", "goals", "todos"], last: null });
+    expect([first.manifest.difference, first.preview.difference.since, first.preview.difference.nothing]).toEqual([true, null, false]);
+    expect(first.receipt.added).toMatchObject({ goals: 2, todos: 3, reminders: 1 });
+    expect([first.receipt.review, first.receipt.reminders]).toEqual([1, { taken: [rent.id], left: [] }]);
+    await until(() => sendsHere(phone, rent.id), value => !value);
+    // On the phone since: the goal renamed and done; a to-do ticked; another given a time (its reminder the phone's); the rent a day later (its reminder
+    // the computer's); a new memory line.
+    await changeGoal(phone, sail.id, { title: "Learn to sail a dinghy" });
+    await changeGoal(phone, sail.id, { completed: true });
+    await changeTodo(phone, milk.id, { completed: true });
+    const mumDue = at(3), rentDue = at(48);
+    await changeTodo(phone, mum.id, { dueAt: mumDue, timeZone: zone });
+    await changeTodo(phone, rent.id, { dueAt: rentDue, timeZone: zone });
+    await setMemory(phone, "# Memory\n\n- Likes tea\n- Walks to work\n");
+    const second = await phoneMerge(phone, computer);
+    expect(second.state.last).toEqual({ import: first.started.import, at: first.receipt.committedAt });
+    expect(second.preview.add).toMatchObject({ chats: 0, goals: 0, todos: 0 });
+    expect(second.preview.review.items.map((item: { text: string }) => item.text)).toEqual(["Walks to work"]);
+    expect(second.preview.difference).toMatchObject({ since: first.receipt.committedAt, nothing: false, update: { goals: 1, todos: 3 } });
+    expect(second.preview.run.reminders).toBe(1);
+    // Held: only the to-dos whose reminder is still the phone's (the rent's is the computer's).
+    expect(second.reminders).toEqual([mum.id]);
+    expect(second.receipt.difference).toMatchObject({ updated: { goals: 1, todos: 3 }, since: first.receipt.committedAt });
+    expect(second.receipt.reminders).toEqual({ taken: [mum.id], left: [] });
+    // Each change once on the computer, and nothing twice.
+    expect((await goalsOf(computer)).map(goal => [goal.title, goal.completed]).sort()).toEqual([["Learn to sail a dinghy", true], ["Run a 10k", false]]);
+    expect((await todosOf(computer)).map(todo => [todo.title, todo.completed, todo.dueAt, todo.reminder]).sort())
+      .toEqual([["Buy milk", true, null, null], ["Call mum", false, mumDue, "pending"], ["Pay the rent", false, rentDue, "pending"]]);
+    expect((await lines(computer)).map(line => [line.data.text, line.status]).sort()).toEqual([["Likes tea", "pending"], ["Walks to work", "pending"]]);
+    // The computer sends both reminders now; the phone, neither.
+    await until(() => Promise.all([sendsHere(phone, mum.id), sendsHere(phone, rent.id)]), value => !value[0] && !value[1]);
+    // At once again: nothing new, so no import.
+    const third = await phoneMerge(phone, computer);
+    expect([third.nothing, third.preview.difference.since]).toEqual([true, second.receipt.committedAt]);
+    expect((await read<{ imports: unknown[] }>(computer, "/api/combine/imports")).imports.length).toBe(2);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H21 (decision 0105, step 4, 4a-2) from This iPhone's core: Undo on the computer of a merge that gave a to-do a time hands its reminder back, which the phone sends again; the next merge leaves out what the Undo took back, listed, and makes no import; Add them again brings it, the reminder held and taken once more", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-again");
+  try {
+    const sail = await goalOn(phone, { title: "Learn to sail", outcome: "Sail solo" }), mum = await todoOn(phone, { title: "Call mum" });
+    await phoneMerge(phone, computer);
+    await changeGoal(phone, sail.id, { title: "Learn to sail a dinghy" });
+    const due = at(3);
+    await changeTodo(phone, mum.id, { dueAt: due, timeZone: zone });
+    const second = await phoneMerge(phone, computer);
+    expect(second.receipt.reminders).toEqual({ taken: [mum.id], left: [] });
+    await until(() => sendsHere(phone, mum.id), value => !value);
+    // Undone on the computer: the title and the time go back, and the reminder is the phone's again (the app returns it, as Use it again does).
+    const undone = await read<any>(computer, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true });
+    expect(undone).toMatchObject({ state: "undone", reminders: { return: [mum.id], keep: [] } });
+    await read(phone, "/api/combine/package/reminders", "POST", { action: "return", ids: undone.reminders.return });
+    await until(() => sendsHere(phone, mum.id), value => value);
+    expect([(await goalsOf(computer))[0]!.title, (await todosOf(computer))[0]!.dueAt]).toEqual(["Learn to sail", null]);
+    // The next merge leaves out what the Undo took back and lists it ("Taken back at …" the same day, "on …" after); nothing else is new, so there's no import.
+    const next = await phoneMerge(phone, computer);
+    expect(next.nothing).toBe(true);
+    expect(next.preview.difference.takenBack).toMatchObject({ count: 2, items: [{ kind: "goal", id: `goal:${sail.id}`, title: "Learn to sail a dinghy" },
+      { kind: "todo", id: `todo:${mum.id}`, title: "Call mum" }] });
+    // Add them again: both come, and the reminder is held and taken once more.
+    const again = await phoneMerge(phone, computer, { again: true });
+    expect([again.reminders, again.receipt.difference.updated, again.receipt.reminders]).toEqual([[mum.id], { goals: 1, todos: 1 }, { taken: [mum.id], left: [] }]);
+    expect([(await goalsOf(computer))[0]!.title, (await todosOf(computer))[0]!.dueAt, (await todosOf(computer))[0]!.reminder]).toEqual(["Learn to sail a dinghy", due, "pending"]);
+    await until(() => sendsHere(phone, mum.id), value => !value);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H22 (decision 0105, step 4, 4a-2) a to-do whose reminder went off here before an Undo kept it: changed on the phone after the Undo it comes by itself, its new time going off here (the phone stopped that reminder for good); unchanged, Add them again brings it with its reminder as used; each merge's Undo gives back only a reminder it armed", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-kept");
+  try {
+    const soon = new Date(Date.now() + 4_000).toISOString();
+    const bank = await todoOn(phone, { title: "Call the bank", dueAt: soon }), plants = await todoOn(phone, { title: "Water the plants", dueAt: soon });
+    const first = await phoneMerge(phone, computer);
+    expect([...first.receipt.reminders.taken].sort()).toEqual([bank.id, plants.id].sort());
+    // Both go off here; then that merge is undone: the to-dos go, and their reminders stay this computer's (sent here), so the phone keeps them stopped.
+    await until(() => todosOf(computer), list => list.length === 2 && list.every(todo => todo.reminder === "queued"));
+    const undone = await read<any>(computer, `/api/combine/imports/${first.started.import}/undo`, "POST", { confirm: true });
+    expect([undone.reminders.return, [...undone.reminders.keep].sort()]).toEqual([[], [bank.id, plants.id].sort()]);
+    expect(await todosOf(computer)).toEqual([]);
+    // On the phone since: the plants for tomorrow. The next merge brings them by themselves (changed after the Undo), and their new time goes off here, not
+    // on the phone; the bank is listed as taken back.
+    const tomorrow = at(20);
+    await changeTodo(phone, plants.id, { dueAt: tomorrow, timeZone: zone });
+    const next = await phoneMerge(phone, computer);
+    expect(next.preview.difference.takenBack.items).toEqual([{ kind: "todo", id: `todo:${bank.id}`, title: "Call the bank" }]);
+    expect([next.preview.run.reminders, next.receipt.added.todos, next.receipt.reminders]).toEqual([1, 1, { taken: [], left: [] }]);
+    const plantsHere = await todoNamed(computer, "Water the plants");
+    expect([plantsHere.dueAt, plantsHere.reminder]).toEqual([tomorrow, "pending"]);
+    expect(await sendsHere(phone, plants.id)).toBe(false);
+    // Add them again: the bank comes back (not refused as nothing new), its reminder kept as used: it went off here already.
+    const again = await phoneMerge(phone, computer, { again: true });
+    expect([again.nothing, again.receipt.added.todos, again.receipt.reminders]).toEqual([false, 1, { taken: [], left: [] }]);
+    const bankHere = await todoNamed(computer, "Call the bank");
+    expect([bankHere.dueAt, bankHere.reminder]).toEqual([soon, "queued"]);
+    // Undone, each merge gives back only a reminder it armed here: not the bank's (kept as used, the phone stopped it for good), but the plants' (to come).
+    expect((await read<any>(computer, `/api/combine/imports/${again.started.import}/undo`, "POST", { confirm: true })).reminders).toEqual({ return: [], keep: [] });
+    expect((await read<any>(computer, `/api/combine/imports/${next.started.import}/undo`, "POST", { confirm: true })).reminders).toEqual({ return: [plants.id], keep: [] });
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H22b (decision 0105, step 4, 4a-2) a reminder a Cancel kept (its new time went off here before the commit stopped) is this computer's: the phone stops it for good, and a later time from the phone goes off here", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-cancel");
+  try {
+    // Brought without a time; then given one on the phone, which the next commit sets here just before it stops (the Host stopped).
+    const rent = await todoOn(phone, { title: "Pay the rent" });
+    await phoneMerge(phone, computer);
+    await changeTodo(phone, rent.id, { dueAt: new Date(Date.now() + 3_000).toISOString(), timeZone: zone });
+    const cut = await phoneMerge(phone, computer, { stopBeforeCommit: true });
+    const held = await read<{ upcoming: string[] }>(phone, "/api/combine/package/reminders", "POST", { action: "hold", ids: cut.reminders });
+    expect(held.upcoming).toEqual([rent.id]);
+    await replaced(computer, "todos", async (real, self, args) => { await real.apply(self, args); throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${cut.started.import}/commit`, "POST", { upcoming: held.upcoming })).ok).toBe(false));
+    // Meanwhile a to-do is added on the computer, which checks its reminders again (as any change there does): the rent's goes off here. Then the commit is
+    // cancelled: the time goes back, and the reminder stays this computer's (sent here), so the phone stops it for good.
+    await read(computer, "/api/todos", "POST", { title: "Buy stamps" }, 201, { "idempotency-key": crypto.randomUUID() });
+    await until(() => todoNamed(computer, "Pay the rent"), todo => todo.reminder === "queued");
+    const cancelled = await read<any>(computer, `/api/combine/imports/${cut.started.import}`, "DELETE");
+    expect(cancelled).toMatchObject({ state: "cancelled", reminders: { return: [], keep: [rent.id] } });
+    expect((await todoNamed(computer, "Pay the rent")).dueAt).toBeNull();
+    await read(phone, "/api/combine/package/reminders", "POST", { action: "moved", ids: cancelled.reminders.keep });
+    // A new time on the phone: it comes by itself, and goes off here (the reminder is this computer's, by the Cancel), not on the phone.
+    const friday = at(30);
+    await changeTodo(phone, rent.id, { dueAt: friday, timeZone: zone });
+    const next = await phoneMerge(phone, computer);
+    expect([next.preview.difference.update.todos, next.receipt.reminders]).toEqual([1, { taken: [], left: [] }]);
+    const rentHere = await todoNamed(computer, "Pay the rent");
+    expect([rentHere.dueAt, rentHere.reminder]).toEqual([friday, "pending"]);
+    expect(await sendsHere(phone, rent.id)).toBe(false);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H23 (decision 0105, step 4, 4a-2) one iPhone merging into two computers: a to-do's reminder the first took goes off only there; the second takes the phone's new times for it as used, and its Undo of one doesn't arm the old time; back in the first, the new time goes off there; once the reminder is the phone's again, a merge into the second, which has the to-do only as used, leaves the reminder with the phone, whether the to-do changed or not", async () => {
+  gate(true);
+  const studio = await computerWith(), office = await computerWith(), phone = await startPhone("own-two");
+  try {
+    const mum = await todoOn(phone, { title: "Call mum" });
+    await phoneMerge(phone, studio);
+    await phoneMerge(phone, office);
+    // Given a time on the phone, then merged into Studio: Studio takes its reminder, and the phone stops it.
+    await changeTodo(phone, mum.id, { dueAt: at(3), timeZone: zone });
+    const taking = await phoneMerge(phone, studio);
+    expect(taking.receipt.reminders).toEqual({ taken: [mum.id], left: [] });
+    // Twice a later time on the phone, each merged into the office: the time comes, as used there (its reminder is Studio's), and the office's Undo of the
+    // second puts back the first as used too.
+    const later = at(5), latest = at(6);
+    await changeTodo(phone, mum.id, { dueAt: later, timeZone: zone });
+    const first = await phoneMerge(phone, office);
+    await changeTodo(phone, mum.id, { dueAt: latest, timeZone: zone });
+    const second = await phoneMerge(phone, office);
+    expect([first.receipt.reminders, second.receipt.reminders]).toEqual([{ taken: [], left: [] }, { taken: [], left: [] }]);
+    const atOffice = async (title = "Call mum") => { const todo = await todoNamed(office, title); return [todo.dueAt, todo.reminder]; };
+    expect(await atOffice()).toEqual([latest, "queued"]);
+    expect((await read<any>(office, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true })).reminders).toEqual({ return: [], keep: [] });
+    expect(await atOffice()).toEqual([later, "queued"]);
+    // Merged into Studio again: the newest time goes off there.
+    const third = await phoneMerge(phone, studio);
+    const atStudio = await todoNamed(studio, "Call mum");
+    expect([atStudio.dueAt, atStudio.reminder]).toEqual([latest, "pending"]);
+    // Studio's two merges undone, newest first: the reminder is the phone's again. Renamed there, then merged into the office before its time: the office
+    // has the to-do only as used (and with an earlier time, which an Undo there put back), so the reminder stays with the phone, which goes on sending it.
+    expect((await read<any>(studio, `/api/combine/imports/${third.started.import}/undo`, "POST", { confirm: true })).reminders).toEqual({ return: [], keep: [] });
+    const back = await read<any>(studio, `/api/combine/imports/${taking.started.import}/undo`, "POST", { confirm: true });
+    expect(back.reminders).toEqual({ return: [mum.id], keep: [] });
+    await read(phone, "/api/combine/package/reminders", "POST", { action: "return", ids: back.reminders.return });
+    await changeTodo(phone, mum.id, { title: "Call mum on Friday" });
+    const friday = await phoneMerge(phone, office);
+    expect([friday.reminders, friday.receipt.reminders]).toEqual([[mum.id], { taken: [], left: [mum.id] }]);
+    expect(await atOffice("Call mum on Friday")).toEqual([later, "queued"]);
+    await until(() => sendsHere(phone, mum.id), value => value);
+    // Unchanged since (a memory line is all that's new): still left with the phone, though this merge neither adds nor updates the to-do.
+    await setMemory(phone, "# Memory\n\n- Calls mum on Fridays\n");
+    const unchanged = await phoneMerge(phone, office);
+    expect([unchanged.preview.difference.update.todos, unchanged.receipt.review, unchanged.reminders, unchanged.receipt.reminders])
+      .toEqual([0, 1, [mum.id], { taken: [], left: [mum.id] }]);
+    expect(await atOffice("Call mum on Friday")).toEqual([later, "queued"]);
+    await until(() => sendsHere(phone, mum.id), value => value);
+  } finally { await stop(phone); await closeComputer(studio); await closeComputer(office); }
 }, 180_000);

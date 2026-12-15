@@ -15,7 +15,7 @@ import { Notifications, noticeText, preview, reviewNotice, type Notice, type Not
 import { reviewName } from "./review-card";
 import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
-import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, phoneDifferenceEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -369,7 +369,8 @@ export class Host {
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
-      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
+      // Decision 0105: fields are dated for changes made away from the Host (step 3), and on This iPhone for merging back by difference (step 4, 4a-2).
+      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled() || phoneDifferenceEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),

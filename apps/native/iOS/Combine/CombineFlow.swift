@@ -1,6 +1,9 @@
 // Decision 0083 (part 2): This iPhone joining a computer when it has data. The app reads This iPhone's package from its own core and sends it to the
 // computer itself (the computer has no way to reach this iPhone): the choice, the preview, the copy with its pauses and Continue after a relaunch, Done,
 // and This iPhone put away afterwards (the backup for 7 days, or the archive), with Use it again after Undo on the computer.
+// Decision 0105 (step 4, 4a-2; builds with OX_COMBINE_DIFFERENCE): with a computer that takes it, This iPhone merges back by difference: only what changed
+// since it last combined there goes ("Since you last combined on …"), nothing new makes no import, and what an Undo there took back is listed, with Add
+// them again.
 import Foundation
 import Observation
 import OSLog
@@ -22,8 +25,13 @@ enum PhonePackage {
         return data
     }
 
-    static func manifest(core: PhoneCore? = nil) async throws -> [String: Any] {
-        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)", core: core)
+    /// Decision 0105 (step 4, 4a-2): this build merges by difference, where the computer takes it.
+    static var difference: Bool { PhoneCore.combineDifference }
+
+    /// `difference`: by difference (with the build setting, for a computer that takes it): read right before each preview, as its time is how the computer
+    /// tells this iPhone's clock from its own.
+    static func manifest(core: PhoneCore? = nil, difference: Bool = false) async throws -> [String: Any] {
+        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)\(difference ? "&difference=1" : "")", core: core)
         guard let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PhoneCoreError.failed("the package") }
         return manifest
     }
@@ -46,10 +54,12 @@ enum PhonePackage {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
-    /// The reminders in a manifest (its unfinished Todos with a time), by the phone's own Todo IDs.
+    /// The reminders in a manifest (its unfinished Todos with a time), by the phone's own Todo IDs. Decision 0105 (step 4, 4a-2): not those a computer has
+    /// already (`moved`, listed by difference), which this iPhone never holds or gets back.
     static func reminderIDs(in manifest: [String: Any]) -> [String] {
         (manifest["items"] as? [[String: Any]] ?? []).compactMap { item in
-            guard item["kind"] as? String == "todo", item["completed"] as? Bool != true, item["dueAt"] is String, let id = item["id"] as? String else { return nil }
+            guard item["kind"] as? String == "todo", item["completed"] as? Bool != true, item["moved"] as? Bool != true, item["dueAt"] is String,
+                  let id = item["id"] as? String else { return nil }
             return String(id.dropFirst("todo:".count))
         }
     }
@@ -61,17 +71,27 @@ struct CombineCounts: Equatable {
     var any: Bool { chats + memories + goals + todos + skills > 0 }
 
     init() {}
+    /// Decision 0105 (step 4, 4a-2): a manifest by difference lists done goals and to-dos whose reminder a computer has too; neither is counted.
     init(manifest: [String: Any]) {
         for item in manifest["items"] as? [[String: Any]] ?? [] {
             switch item["kind"] as? String {
             case "chat": chats += 1
             case "memory": memories += 1
-            case "goal": goals += 1
-            case "todo": if item["completed"] as? Bool != true { todos += 1 }
+            case "goal": if item["completed"] as? Bool != true { goals += 1 }
+            case "todo": if item["completed"] as? Bool != true, item["moved"] as? Bool != true { todos += 1 }
             case "skill": skills += 1
             default: break
             }
         }
+    }
+    /// Decision 0105 (step 4, 4a-2): what's new or changed since this iPhone last combined into the computer, as its preview counts it.
+    init(preview: [String: Any]) {
+        let add = preview["add"] as? [String: Any] ?? [:], update = (preview["difference"] as? [String: Any])?["update"] as? [String: Any] ?? [:]
+        chats = add["chats"] as? Int ?? 0
+        memories = (preview["review"] as? [String: Any])?["memories"] as? Int ?? 0
+        goals = (add["goals"] as? Int ?? 0) + (update["goals"] as? Int ?? 0)
+        todos = (add["todos"] as? Int ?? 0) + (update["todos"] as? Int ?? 0)
+        skills = add["skills"] as? Int ?? 0
     }
     init(computer: [String: Any]) {
         let counts = computer["counts"] as? [String: Any] ?? [:]
@@ -102,6 +122,13 @@ struct CombineJob: Codable, Equatable {
     /// The computer's address and name: removing it and pairing again makes a new record, and a computer gone from the app is still named.
     var origin: URL?
     var name: String?
+    /// Decision 0105 (step 4, 4a-2), by difference: This iPhone's install as the computer knows it; then, from the receipt, when the commit was made, when
+    /// this iPhone had last combined before it (Done says "changes since"), and whether it brought nothing to show (`quiet`: the computer only marked what
+    /// it had already, so This iPhone stays in use).
+    var install: String?
+    var committedAt: Date?
+    var since: Date?
+    var quiet: Bool?
 
     static var file: URL { HostStore.directory.appending(path: "combine-job.json") }
     static func load() -> CombineJob? {
@@ -121,7 +148,8 @@ struct CombineJob: Codable, Equatable {
 @Observable
 final class CombineFlow {
     enum Step: Equatable {
-        case loading, unavailable, choice, move, preview, copying, unfinished, done, useAgain
+        /// Decision 0105 (step 4, 4a-2): `nothing`, nothing new since this iPhone last combined into the computer (by difference).
+        case loading, unavailable, choice, move, preview, copying, unfinished, done, useAgain, nothing
         /// The import's computer isn't in this app any more after its commit may have gone through: pair again to finish, or let it go.
         case orphaned
         /// Waiting for the computer (it doesn't answer) or for another device combining with it; the reason is shown.
@@ -152,6 +180,14 @@ final class CombineFlow {
     var confirmArchive = false
     var working = false
     var cancelling = false
+    /// Decision 0105 (step 4, 4a-2): merging by difference (this build, and a computer that takes it); when this iPhone last combined into it, as the computer
+    /// says; Add them again (what an Undo there took back); and, after the commit, when the merge before it was (Done's "changes since").
+    var difference = false
+    var since: Date?
+    var addAgain = false
+    var doneSince: Date?
+    /// A quiet merge under way: nothing new to show, made only so the computer marks what it found (Done on the Nothing new screen).
+    @ObservationIgnored private var quietRun = false
     @ObservationIgnored private var manifest: [String: Any] = [:]
     @ObservationIgnored private var cancelled = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -167,28 +203,81 @@ final class CombineFlow {
     var keysOffered: [[String: Any]] { (preview["keys"] as? [[String: Any]] ?? []).filter { $0["here"] as? Bool != true } }
     var agent: [String: Any]? { preview["agent"] as? [String: Any] }
     var asksAgent: Bool { agent?["takes"] as? String == "ask" }
+    /// Decision 0105 (step 4, 4a-2): the preview by difference: what's updated, what was deleted on the computer, and what an Undo there took back.
+    var changes: [String: Any]? { preview["difference"] as? [String: Any] }
+    var updated: [[String: Any]] { (changes?["update"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
+    var deletedThere: [[String: Any]] { (changes?["gone"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
+    var takenBack: [[String: Any]] { (changes?["takenBack"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
+    var takenBackAt: Date? { Self.date((changes?["takenBack"] as? [String: Any])?["at"]) }
+    /// Nothing to show (`quiet`); and nothing to do at all (`nothing`): no import is made. Quiet but not nothing: Done makes one, so the computer marks what it
+    /// found here for the first time.
+    var nothingToShow: Bool { changes?["quiet"] as? Bool == true }
+    var nothingToDo: Bool { changes?["nothing"] as? Bool == true }
+    /// The preview's reminders that come with to-dos it adds: all of them, except by difference, where a to-do brought before that has a new time to come
+    /// hands its reminder over too (as the computer works it out: due after now).
+    var addedReminders: Int {
+        let all = (preview["run"] as? [String: Any])?["reminders"] as? Int ?? 0
+        guard difference else { return all }
+        let added = Set(((preview["add"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String == "todo" ? $0["id"] as? String : nil })
+        let read = ISO8601DateFormatter()
+        read.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return min(all, (manifest["items"] as? [[String: Any]] ?? []).filter { item in
+            guard let id = item["id"] as? String, added.contains(id), let due = item["dueAt"] as? String,
+                  let at = read.date(from: due) ?? ISO8601DateFormatter().date(from: due) else { return false }
+            return at > .now
+        }.count)
+    }
 
     private func api() async -> ComputerAPI { await ComputerAPI.of(host) }
 
     // MARK: Opening
 
-    /// Reads both sides. False when there's nothing to ask: This iPhone has no data (unless the person asked for this).
+    /// Reads both sides. False when there's nothing to ask: This iPhone has no data (unless the person asked for this). Decision 0105 (step 4, 4a-2): or,
+    /// combined into this computer before (by difference), nothing new since; asked from Settings, that's said instead.
     func open(explicit: Bool) async -> Bool {
         step = .loading
         do {
             manifest = try await PhonePackage.manifest()
             phone = CombineCounts(manifest: manifest)
             guard phone.any || explicit else { return false }
-            let available = try await (await api()).object("GET", "/api/combine")
+            // Asked for this iPhone's install, a computer that merges by difference says so, and when this iPhone last merged into it.
+            let install = PhonePackage.difference ? (manifest["device"] as? [String: Any])?["host"] as? String : nil
+            let available = try await (await api()).object("GET", "/api/combine" + (install.map { "?device=\(ComputerAPI.segment($0))" } ?? ""))
             computer = CombineCounts(computer: available)
             computerEmpty = available["empty"] as? Bool == true
+            difference = install != nil && !(available["difference"] as? [String] ?? []).isEmpty
+            since = difference ? Self.date((available["last"] as? [String: Any])?["at"]) : nil
+            if since != nil, !computerEmpty {
+                // Combined there before: the counts are what's new or changed since, as the computer works it out.
+                try await previewNow()
+                phone = CombineCounts(preview: preview)
+                if nothingToShow {
+                    // An offer that comes by itself (after pairing) asks nothing then.
+                    guard explicit else { return false }
+                    step = .nothing
+                    return true
+                }
+            }
             step = computerEmpty ? .move : .choice
         } catch let failure as ComputerAPI.Failure where failure.status == 404 {
             step = .unavailable
+        } catch let failure as ComputerAPI.Failure where failure.code == "combine_update" {
+            step = .failed(String(localized: "Update OpenOx on \(computerName) to combine with this iPhone."))
         } catch {
             step = .failed(error.localizedDescription)
         }
         return true
+    }
+
+    /// A time the computer gives (ms), as a date.
+    static func date(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } }
+
+    /// The computer's working-out of this iPhone's package. Decision 0105 (step 4, 4a-2): by difference, the package is read again right before each preview:
+    /// its time is how the computer tells this iPhone's clock from its own.
+    private func previewNow() async throws {
+        if difference { manifest = try await PhonePackage.manifest(difference: true) }
+        preview = try await (await api()).object("POST", "/api/combine/preview", json: ["manifest": manifest])
+        if difference { since = Self.date(changes?["since"]) }
     }
 
     // MARK: The choice
@@ -201,12 +290,24 @@ final class CombineFlow {
         }
     }
 
+    /// Decision 0105 (step 4, 4a-2): the Nothing new screen's button. With Add them again on, a merge like any other. With nothing at all to do, it closes;
+    /// otherwise (the computer has yet to mark what it found here for the first time, which shows nothing) the import is made quietly, and This iPhone
+    /// stays in use.
+    func nothingDone() {
+        if addAgain { combine(); return }
+        guard !nothingToDo else { model.sheet = nil; return }
+        quietRun = true
+        combine()
+    }
+
     func showPreview() async {
         do {
-            preview = try await (await api()).object("POST", "/api/combine/preview", json: ["manifest": manifest])
+            try await previewNow()
             chosenKeys = []
             phoneAgent = false
-            step = .preview
+            addAgain = false
+            // Decision 0105 (step 4, 4a-2): nothing new since this iPhone last combined there.
+            step = nothingToShow ? .nothing : .preview
         } catch let failure as ComputerAPI.Failure where failure.code == "combine_update" {
             step = .failed(String(localized: "Update OpenOx on \(computerName) to combine with this iPhone."))
         } catch {
@@ -254,7 +355,9 @@ final class CombineFlow {
                 var started: [String: Any] = [:]
                 var refreshes = 0, dropped = false
                 while true {
-                    let body: [String: Any] = ["preview": self.preview["preview"] as? String ?? "", "keys": Array(self.chosenKeys), "name": self.phoneAgent ? "phone" : "computer"]
+                    var body: [String: Any] = ["preview": self.preview["preview"] as? String ?? "", "keys": Array(self.chosenKeys), "name": self.phoneAgent ? "phone" : "computer"]
+                    // Decision 0105 (step 4, 4a-2): Add them again: what an Undo on the computer took back comes too.
+                    if self.addAgain { body["again"] = true }
                     do {
                         started = try await self.reach { try await $0.object("POST", "/api/combine/imports", json: body) }
                         break
@@ -275,11 +378,24 @@ final class CombineFlow {
                         dropped = true
                         refreshes += 1
                         guard await self.refreshPreview() else { return }
+                    } catch let failure as ComputerAPI.Failure where failure.code == "combine_nothing" {
+                        // Decision 0105 (step 4, 4a-2): nothing new after all (the computer has it all now, even what was to be added again): said so, with no
+                        // import, and its Done closes.
+                        var said = self.changes ?? [:]
+                        said["nothing"] = true
+                        said["quiet"] = true
+                        if self.addAgain { said["takenBack"] = ["count": 0, "items": [Any]()] }
+                        self.preview["difference"] = said
+                        self.quietRun = false
+                        self.addAgain = false
+                        self.step = .nothing
+                        return
                     }
                 }
                 guard let id = started["import"] as? String else { throw PhoneCoreError.failed("no import") }
                 let job = CombineJob(host: self.host.id, importID: id, mode: started["mode"] as? String ?? "combine", stage: .staging, startedAt: .now,
-                                     origin: self.host.origin, name: self.host.name)
+                                     origin: self.host.origin, name: self.host.name,
+                                     install: self.difference ? (self.manifest["device"] as? [String: Any])?["host"] as? String : nil)
                 job.save()
                 Log.workspace.info("combine import=\(id, privacy: .public) mode=\(job.mode, privacy: .public)")
                 try await self.copy(job)
@@ -304,11 +420,13 @@ final class CombineFlow {
     /// The preview worked out again, keeping the keys and the agent the person chose. False when it can't be, or when it now asks something it didn't
     /// (the agent's question): then it's shown, to answer first.
     private func refreshPreview() async -> Bool {
-        let keys = chosenKeys, agent = phoneAgent, asked = asksAgent
+        let keys = chosenKeys, agent = phoneAgent, asked = asksAgent, again = addAgain
         await showPreview()
-        guard case .preview = step else { return false }
+        // Decision 0105 (step 4, 4a-2): the preview of a quiet merge, or of one that only adds back what an Undo took, still has nothing to show.
+        guard step == .preview || (quietRun || again) && step == .nothing else { return false }
         chosenKeys = keys.intersection(Set(keysOffered.compactMap { $0["provider"] as? String }))
         phoneAgent = agent
+        addAgain = again && !takenBack.isEmpty
         if asksAgent && !asked { return false }
         step = .copying
         Log.workspace.info("combine preview worked out again")
@@ -428,6 +546,12 @@ final class CombineFlow {
             if !left.isEmpty { try await PhonePackage.reminders("release", left) }
             if let until = receipt["undoUntil"] as? Double { job.undoUntil = Date(timeIntervalSince1970: until / 1000) }
             job.taken = taken
+            // Decision 0105 (step 4, 4a-2): by difference, when it was made, when the merge before it was, and whether it brought nothing to show.
+            if let difference = receipt["difference"] as? [String: Any] {
+                job.committedAt = Self.date(receipt["committedAt"])
+                job.since = Self.date(difference["since"])
+                job.quiet = difference["nothing"] as? Bool == true
+            }
             job.stage = .committed
             job.save()
         }
@@ -436,12 +560,33 @@ final class CombineFlow {
 
     /// The commit is done: This iPhone is put away as the backup until Undo ends, and the computer opens at Main chat, where its card is.
     private func finish(_ job: CombineJob) {
+        // Decision 0105 (step 4, 4a-2): by difference, this iPhone's last merge into the computer, kept for good.
+        if let install = job.install { model.store.update(host.id) { $0.lastCombined = .init(at: job.committedAt ?? .now, importID: job.importID, install: install) } }
+        if job.quiet == true {
+            // Nothing new to show: the computer only marked what it had already. Nothing moved, so This iPhone stays in use, and there's no card to open.
+            model.store.update(host.id) { $0.joined = .combined }
+            CombineJob.clear()
+            if !quietRun { model.show(String(localized: "Nothing new: \(computerName) has all of it already.")) }
+            quietRun = false
+            model.sheet = nil
+            Log.workspace.info("combine committed with nothing new import=\(job.importID, privacy: .public)")
+            return
+        }
+        doneSince = job.since
         model.store.select(host.id)
         if let phone = model.store.thisIPhone {
             let until = job.undoUntil ?? .now.addingTimeInterval(7 * 86_400)
-            model.store.update(phone.id) {
-                $0.putAway = .init(kind: .backup, since: .now, until: until)
-                $0.combined = .init(computer: job.host, origin: host.origin, importID: job.importID, until: until, taken: job.taken)
+            model.store.update(phone.id) { record in
+                // Decision 0105 (step 4, 4a-2): the combine before this one is watched too, as each earlier one still is, until its computer settles it: one
+                // past its date included, as an Undo there just before it may not have been seen (its computer didn't answer); the watch lets it go once that
+                // computer says it's committed.
+                var earlier = (record.earlier ?? []).filter { $0.importID != job.importID }
+                if let before = record.combined, before.importID != job.importID, !earlier.contains(where: { $0.importID == before.importID }) {
+                    earlier.append(before)
+                }
+                record.earlier = earlier.isEmpty ? nil : earlier
+                record.putAway = .init(kind: .backup, since: .now, until: until)
+                record.combined = .init(computer: job.host, origin: host.origin, importID: job.importID, until: until, taken: job.taken)
             }
         }
         model.store.update(host.id) { $0.joined = .combined }
@@ -534,10 +679,12 @@ final class CombineFlow {
     }
 
     /// The reminders held for an import that ended without a commit, or was taken back: they're this iPhone's again, except those the computer kept
-    /// (changed there meanwhile), which stay off here.
+    /// (changed there meanwhile), which stay off here. Decision 0105 (step 4, 4a-2): and what the computer gives back that wasn't held here (a to-do whose
+    /// reminder it had already, which this merge armed again).
     static func settle(_ job: CombineJob, _ rollback: [String: Any]?) async throws {
         let held = job.held ?? [], keep = Set(rollback?["keep"] as? [String] ?? [])
-        let back = held.filter { !keep.contains($0) }, kept = held.filter { keep.contains($0) }
+        let returned = (rollback?["return"] as? [String] ?? []).filter { !held.contains($0) }
+        let back = held.filter { !keep.contains($0) } + returned, kept = held.filter { keep.contains($0) }
         if !back.isEmpty { try await PhonePackage.reminders("return", back) }
         if !kept.isEmpty { try await PhonePackage.reminders("moved", kept) }
     }
@@ -701,6 +848,16 @@ final class CombineCenter {
         await present()
     }
 
+    /// Decision 0105 (step 4, 4a-2): when This iPhone last combined into a computer, for Settings › Where OpenOx runs: as the computer says (an Undo there
+    /// changes it), asked briefly; while it can't be asked, as this app recorded it. None without the build setting, or before this iPhone combined into it
+    /// by difference.
+    func lastCombined(_ computer: HostRecord) async -> Date? {
+        guard PhonePackage.difference, let record = computer.lastCombined else { return nil }
+        guard let answer = try? await (await ComputerAPI.of(computer)).object("GET", "/api/combine?device=\(ComputerAPI.segment(record.install))", timeout: 1.5),
+              answer["difference"] != nil, let last = answer["last"] else { return record.at }
+        return CombineFlow.date((last as? [String: Any])?["at"])
+    }
+
     /// At launch and when the app comes back: a copy that didn't finish, a pairing still being watched, the backup's end, and Undo on the computer.
     func activated() async {
         guard PhoneCore.enabled, !activating else { return }
@@ -739,9 +896,12 @@ final class CombineCenter {
         }
         if watching == nil, let id = UserDefaults.standard.string(forKey: pendingKey).flatMap(UUID.init(uuidString:)) { watch(id) }
         guard flow == nil else { return }
+        if await watchEarlier() { return }
         if await watchCombined() { return }
-        // The backup goes at its date, once the computer has said combining wasn't undone (a backup undone there is the only copy, and is kept).
-        if let phone = model.store.thisIPhone, let away = phone.putAway, away.kind == .backup, let until = away.until, until < .now, phone.combined == nil {
+        // The backup goes at its date, once the computer has said combining wasn't undone (a backup undone there is the only copy, and is kept). Decision
+        // 0105 (step 4, 4a-2): each combine it's the copy from before, the earlier ones too.
+        if let phone = model.store.thisIPhone, let away = phone.putAway, away.kind == .backup, let until = away.until, until < .now, phone.combined == nil,
+           (phone.earlier ?? []).isEmpty {
             Log.workspace.info("combine backup ended; deleting this iPhone's copy")
             await PhoneCore.shared.deleteEverything(model: model)
         }
@@ -773,7 +933,8 @@ final class CombineCenter {
                 model.store.update(phone.id) {
                     $0.combined = nil
                     $0.putAway?.until = nil
-                    $0.putAway?.giveBack = taken
+                    let given = Self.joined($0.putAway?.giveBack, taken)
+                    $0.putAway?.giveBack = given
                 }
             } else {
                 if !taken.isEmpty { _ = try? await PhonePackage.reminders("return", taken) }
@@ -794,7 +955,8 @@ final class CombineCenter {
                 model.store.update(phone.id) {
                     $0.combined = nil
                     $0.putAway?.until = nil
-                    $0.putAway?.giveBack = giveBack
+                    let given = Self.joined($0.putAway?.giveBack, giveBack)
+                    $0.putAway?.giveBack = given
                 }
                 Log.workspace.info("combine undone on the computer; this iPhone's copy is kept import=\(combined.importID, privacy: .public)")
                 guard away.undoAsked != true else { return false }
@@ -814,6 +976,74 @@ final class CombineCenter {
         default: break
         }
         return false
+    }
+
+    /// Decision 0105 (step 4, 4a-2): the combines before the latest that can still be undone. One undone on the computer, or gone from it (a Reset there), is
+    /// treated as the latest's Undo is: its reminders come back (now when This iPhone is in use; with Use it again while it's put away), and This iPhone
+    /// put away as the backup is kept until the person deletes it (it now holds the only copy of what that Undo took back) and asked about once. Past its
+    /// Undo, one is let go; with its computer gone from this app, too, but the backup is kept, as an Undo there can't be seen. True when it asked.
+    private func watchEarlier() async -> Bool {
+        guard let phone = model.store.thisIPhone, let earlier = phone.earlier, !earlier.isEmpty else { return false }
+        var ask: HostRecord?
+        for combined in earlier {
+            let found = model.store.hosts.first(where: { $0.id == combined.computer })
+                ?? model.store.hosts.first(where: { $0.kind == .remote && HostAddress.sameOrigin($0.origin, combined.origin) })
+            var back: [String]?, undone = false
+            if let host = found {
+                do {
+                    // Briefly: the latest combine's watch comes after.
+                    let state = try await (await ComputerAPI.of(host)).object("GET", "/api/combine/imports/\(combined.importID)", timeout: 10)
+                    switch state["state"] as? String {
+                    case "undone":
+                        back = (state["reminders"] as? [String: Any])?["return"] as? [String] ?? []
+                        undone = true
+                    case "committed" where combined.until < .now: back = []
+                    default: break
+                    }
+                } catch let failure as ComputerAPI.Failure where failure.code == "combine_unknown" {
+                    back = combined.taken ?? []
+                    undone = true
+                } catch {
+                    // Can't tell now: asked again next time.
+                }
+            } else {
+                // That computer isn't in this app any more (removed, or left with Also remove), so an Undo there can't be seen: as for the latest, the backup
+                // is kept until the person deletes it.
+                back = []
+                if model.store.thisIPhone?.putAway?.kind == .backup { model.store.update(phone.id) { $0.putAway?.until = nil } }
+            }
+            guard let back else { continue }
+            if undone {
+                if let away = model.store.thisIPhone?.putAway {
+                    model.store.update(phone.id) {
+                        let given = Self.joined($0.putAway?.giveBack, back)
+                        $0.putAway?.giveBack = given
+                        if away.kind == .backup { $0.putAway?.until = nil }
+                    }
+                    if away.kind == .backup, away.undoAsked != true, let host = found { ask = host }
+                } else if !back.isEmpty {
+                    _ = try? await PhonePackage.reminders("return", back)
+                }
+            }
+            model.store.update(phone.id) { record in
+                let rest = (record.earlier ?? []).filter { $0.importID != combined.importID }
+                record.earlier = rest.isEmpty ? nil : rest
+            }
+            Log.workspace.info("combine earlier import settled import=\(combined.importID, privacy: .public) undone=\(undone) back=\(back.count)")
+        }
+        guard let host = ask else { return false }
+        let flow = CombineFlow(host: host, model: model)
+        flow.step = .useAgain
+        self.flow = flow
+        await present()
+        return true
+    }
+
+    /// Reminders to give back, each once.
+    static func joined(_ some: [String]?, _ more: [String]) -> [String] {
+        var all = some ?? []
+        for id in more where !all.contains(id) { all.append(id) }
+        return all
     }
 
     func dismissed() {
@@ -866,9 +1096,10 @@ final class CombineCenter {
                 if !ids.isEmpty { _ = try? await PhonePackage.reminders("release", ids) }
             }
             for host in model.store.hosts where host.joined == .archived { model.store.update(host.id) { $0.joined = .separate } }
-        case .backup:
-            if let giveBack = away.giveBack, !giveBack.isEmpty { _ = try? await PhonePackage.reminders("return", giveBack) }
+        case .backup: break
         }
+        // Undone on the computer while This iPhone was put away (decision 0105, step 4, 4a-2: an earlier combine's Undo too): those reminders come back now.
+        if let giveBack = away.giveBack, !giveBack.isEmpty { _ = try? await PhonePackage.reminders("return", giveBack) }
         let reading = model.store.readingID == phone.id
         model.store.update(phone.id) { $0.putAway = nil }
         Log.workspace.info("combine this iPhone in use again from=\(away.kind.rawValue, privacy: .public) returned=\(away.giveBack?.count ?? 0)")

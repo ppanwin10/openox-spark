@@ -70,6 +70,13 @@ export class TodoStore {
   private async editsIn(tx: Tx) { return this.dated ? validEdits(await tx.doc(TodoEdits)) : undefined; }
   /** Decision 0105 (step 3, 3a): the edits record as stored (undefined: never written). */
   async edits() { const stored = await this.harness.snapshot(TodoEdits, context); return stored && validEdits(stored as Edits); }
+  /** Decision 0105 (step 4, 4a-2): when each dated field of each to-do last changed (ms), by the to-do's id and the fields as dated here (`title`,
+   * `completed`, `dueAt`): its time at the to-do's revision, or (never dated there) when the to-do last changed. */
+  async fieldTimes() {
+    const edits = await this.edits();
+    return new Map((await this.list()).map(todo => [todo.id, Object.fromEntries(Object.keys(datedValues(todo)).map(field =>
+      [field, edits ? fieldTime(edits, todo, field) : Date.parse(todo.updatedAt)])) as Record<string, number>] as const));
+  }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Todos, context) ?? initial());
     return !Object.keys(state.records).length && !Object.keys(state.requests).length;

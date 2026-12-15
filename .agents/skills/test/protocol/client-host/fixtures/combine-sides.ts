@@ -52,9 +52,10 @@ export const read = async <T = any>(side: Side, path: string, method = "GET", bo
 export async function until<T>(get: () => Promise<T>, check: (value: T) => boolean, timeout = 15_000) {
   for (const end = Date.now() + timeout; ; await Bun.sleep(100)) { const value = await get(); if (check(value)) return value; if (Date.now() > end) throw new Error(`Timed out at ${JSON.stringify(value)?.slice(0, 400)}`); }
 }
-/** `away` (decision 0085): an away space's core, standing in for that computer. */
-export async function startPhone(hostID: string, away?: { computer: string; machine: "mac" | "computer"; cause: "asleep" | "away"; since: string }): Promise<Phone> {
-  const data = await folder("openox-combine-phone-");
+/** `away` (decision 0085): an away space's core, standing in for that computer. `data`: a core started again on the same folder (decision 0105, step 4,
+ * 4a-2: what it made before a gate was on). */
+export async function startPhone(hostID: string, away?: { computer: string; machine: "mac" | "computer"; cause: "asleep" | "away"; since: string }, data_?: string): Promise<Phone> {
+  const data = data_ ?? await folder("openox-combine-phone-");
   const child = Bun.spawn([process.execPath, join(ROOT, ".agents/skills/test/protocol/client-host/fixtures/combine-phone.ts")],
     { env: { ...process.env, OX_DATA: data, OX_HOST_ID: hostID, ...away ? { OX_AWAY: JSON.stringify(away) } : {} }, stdout: "pipe", stderr: "inherit" });
   const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
@@ -206,6 +207,37 @@ export async function mergeBack(computer: Side, manifest: any, options: { again?
     && Date.parse(item.dueAt) > Date.now()).map(item => (item.id as string).slice("todo:".length));
   const receipt = await read<any>(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming });
   return { preview, started, receipt };
+}
+/** Decision 0105 (step 4, 4a-2): This iPhone merging back from its own core, as the iPhone app does it with OX_COMBINE_DIFFERENCE. It asks the computer
+ * what it merges by difference and when this install last merged there (`state`); reads its package by difference right before the preview (its time sets
+ * how the computer corrects the phone's clock); with nothing new, makes no import (`nothing`) unless it adds back what an Undo took (`again`); otherwise
+ * the import, the chats and skills staged, the reminders held (its to-dos with a time still to come that are still its own: not `moved`), the commit, then
+ * each reminder moved or released as the receipt says. */
+export async function phoneMerge(phone: Phone, computer: Side, options: { again?: true; stopBeforeCommit?: true } = {}): Promise<{ state: any; manifest: any;
+  preview: any; nothing: boolean; started: any; reminders: string[]; held?: { upcoming: string[] }; receipt: any }> {
+  const host = (await manifestOf(phone)).device.host as string;
+  const state = await read<any>(computer, `/api/combine?device=${encodeURIComponent(host)}`), difference = Array.isArray(state.difference);
+  const manifest = await read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone${difference ? "&difference=1" : ""}`);
+  const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
+  if (preview.difference?.nothing && !options.again) return { state, manifest, preview, nothing: true, started: undefined, reminders: [], receipt: undefined };
+  const started = await read<{ import: string; chats: string[]; skills: string[] }>(computer, "/api/combine/imports", "POST",
+    { preview: preview.preview, keys: [], name: "computer", ...options.again ? { again: true } : {} }, 201);
+  for (const chat of started.chats) {
+    const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
+    await read(computer, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(chat)}`, "PUT", bytes);
+  }
+  for (const item of started.skills ?? []) {
+    const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/skills/${encodeURIComponent(item.slice("skill:".length))}`)).arrayBuffer());
+    await read(computer, `/api/combine/imports/${started.import}/skills/${encodeURIComponent(item)}`, "PUT", bytes);
+  }
+  const reminders = (manifest.items as any[]).filter(item => item.kind === "todo" && !item.completed && !item.moved && item.dueAt)
+    .map(item => (item.id as string).slice("todo:".length));
+  if (options.stopBeforeCommit) return { state, manifest, preview, started, reminders, nothing: false, receipt: undefined };
+  const held = reminders.length ? await read<{ upcoming: string[] }>(phone, "/api/combine/package/reminders", "POST", { action: "hold", ids: reminders }) : { upcoming: [] };
+  const receipt = await read<any>(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: held.upcoming });
+  if (receipt.reminders.taken.length) await read(phone, "/api/combine/package/reminders", "POST", { action: "moved", ids: receipt.reminders.taken });
+  if (receipt.reminders.left.length) await read(phone, "/api/combine/package/reminders", "POST", { action: "release", ids: receipt.reminders.left });
+  return { state, manifest, preview, started, reminders, held, nothing: false, receipt };
 }
 /** Nothing new since the device's last merge: the preview says so, and no import is made (409 `combine_nothing`). Its preview. */
 export async function nothingNew(computer: Side, manifest: any) {

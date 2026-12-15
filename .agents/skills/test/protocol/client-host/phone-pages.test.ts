@@ -14,8 +14,10 @@ const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT,
 const coreSource = await readFile(join(ROOT, "apps/native/iOS/Phone/PhoneCore.swift"), "utf8"), gatesAt = coreSource.indexOf("static let gates = ");
 const phoneGates = [...coreSource.slice(gatesAt, coreSource.indexOf("]", gatesAt)).matchAll(/"([A-Z_]+)"/g)].map(match => match[1]!);
 type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number; combine: string[]; away: string[] };
-/** `computers`: the app's paired computers (decision 0083, part 2); without it, the bridge is an app from before part 2. */
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean; computers?: { id: string; name: string }[];
+/** `computers`: the app's paired computers (decision 0083, part 2); without it, the bridge is an app from before part 2. Decision 0105 (step 4, 4a-2):
+ * `last`, when This iPhone last combined into it (ms), as an app with OX_COMBINE_DIFFERENCE says. */
+type Computer = { id: string; name: string; last?: number | null };
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onboarded?: boolean; computers?: Computer[];
   /** Decision 0085: an app with the away chat (on its away page, only Wait and Back are asked of it). */
   away?: boolean };
 type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
@@ -69,7 +71,7 @@ async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) 
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light" });
       // The iPhone app's bridge on This iPhone: records each call.
-      await context.addInitScript(({ computers, away }: { computers?: { id: string; name: string }[]; away: boolean }) => {
+      await context.addInitScript(({ computers, away }: { computers?: Computer[]; away: boolean }) => {
         const calls = { connect: 0, setUp: 0, model: 0, deleted: 0, hosts: 0, combine: [] as string[], away: [] as string[] };
         const state = { computer: "Percy's MacBook", on: true, model: true, active: false, waiting: false, offered: true, chat: true };
         const answer = (kind: string) => () => { calls.away.push(kind); return Promise.resolve({ ...state }); };
@@ -249,6 +251,34 @@ test("Phone pages WR-51/WR-63 (decision 0083, part 2): Where OpenOx runs offers 
     }
   });
 }, 90_000);
+
+test("Phone pages OA-04 (decision 0105, step 4, 4a-2): Where OpenOx runs says when This iPhone last combined into each computer: the time when it was today, the date otherwise; a computer it never combined into keeps the row's own line", async () => {
+  await fixture(true, async ({ open }) => {
+    const earlier = Date.now() - 5 * 86_400_000, now = Date.now() - 60_000;
+    const computers = [{ id: "3F2C7A9E-0000-4000-8000-000000000001", name: "Percy's MacBook Pro", last: earlier },
+      { id: "3F2C7A9E-0000-4000-8000-000000000002", name: "Studio", last: now }, { id: "3F2C7A9E-0000-4000-8000-000000000003", name: "Old Mac", last: null }];
+    for (const language of ["en", "zh"] as const) {
+      const zh = language === "zh", page = await open({ language, dark: zh, computers });
+      await openSettings(page);
+      await page.getByTestId("settings-tab-general").tap();
+      await page.getByTestId("muse-advanced-host").tap();
+      await page.getByTestId("where-this-iphone").waitFor();
+      // As the page's own Intl writes them, in its time zone.
+      const [day, time, today] = await page.evaluate(([earlierAt, nowAt, chinese]) => [
+        new Intl.DateTimeFormat(chinese ? "zh-CN" : "en-US", { month: "short", day: "numeric" }).format(new Date(earlierAt)),
+        new Intl.DateTimeFormat(chinese ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(nowAt)),
+        new Date(nowAt).toDateString() === new Date().toDateString()] as const, [earlier, now, zh] as [number, number, boolean]);
+      const todayDay = await page.evaluate(([at, chinese]) => new Intl.DateTimeFormat(chinese ? "zh-CN" : "en-US", { month: "short", day: "numeric" }).format(new Date(at)),
+        [now, zh] as [number, boolean]);
+      const plain = (text: string) => text.replace(/[\u00a0\u202f]/g, " ");
+      expect((await page.getByTestId("where-combine").locator(".setting-description").allTextContents()).map(plain)).toEqual(zh
+        ? [`上次合并：${day}`, today ? plain(`上次合并：今天 ${time}`) : `上次合并：${todayDay}`, "把这台 iPhone 上的对话、记忆和计划加到那台电脑上。开始前会先告诉你具体会怎样。"]
+        : [`Last combined ${day}`, today ? plain(`Last combined at ${time}`) : `Last combined ${todayDay}`, "Add this iPhone's chats, memory and plans to it. You'll see what happens first."]);
+      await shot(page, `oa04-${language}-where`);
+      await page.context().close();
+    }
+  });
+}, 60_000);
 
 test("Phone pages WR-67 (decision 0083, part 2b): This iPhone put away is read-only: each change is refused and nothing changes; reads, Export and the app's reminder actions work", async () => {
   await fixture(true, async ({ host, api }) => {

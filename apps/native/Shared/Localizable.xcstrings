@@ -477,6 +477,16 @@
         }
       }
     },
+    "Add them again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新加入"
+          }
+        }
+      }
+    },
     "Add this iPhone's chats, memory and plans to %@. Nothing is deleted, and you can undo it for 7 days.": {
       "localizations": {
         "zh-Hans": {
@@ -653,6 +663,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消"
+          }
+        }
+      }
+    },
+    "Changed on this iPhone since, but deleted on %@, so they stay deleted.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些在这台 iPhone 上改过，但已在%@上删除，所以不会再加回去。"
           }
         }
       }
@@ -1157,6 +1177,16 @@
         }
       }
     },
+    "Deleted on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在%@上删除"
+          }
+        }
+      }
+    },
     "Delete…": {
       "localizations": {
         "zh-Hans": {
@@ -1183,6 +1213,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "完成"
+          }
+        }
+      }
+    },
+    "Done. %@ has this iPhone's changes since %@ today.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成了。这台 iPhone 今天 %2$@ 以后的变化已经在%1$@上了。"
+          }
+        }
+      }
+    },
+    "Done. %@ has this iPhone's changes since %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成了。这台 iPhone %2$@以后的变化已经在%1$@上了。"
           }
         }
       }
@@ -1853,6 +1903,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "这个地址没有响应。请确认主机正在运行。"
+          }
+        }
+      }
+    },
+    "Nothing new since you last combined at %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天 %@ 上次合并后，没有新的变化。"
+          }
+        }
+      }
+    },
+    "Nothing new since you last combined on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上次合并后，没有新的变化。"
+          }
+        }
+      }
+    },
+    "Nothing new: %@ has all of it already.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有新的变化，%@上都已经有了。"
           }
         }
       }
@@ -2617,6 +2697,26 @@
         }
       }
     },
+    "Since you last combined at %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天 %@ 上次合并后的变化"
+          }
+        }
+      }
+    },
+    "Since you last combined on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上次合并后的变化"
+          }
+        }
+      }
+    },
     "Skills": {
       "localizations": {
         "zh-Hans": {
@@ -2853,6 +2953,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换主机"
+          }
+        }
+      }
+    },
+    "Taken back": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销的内容"
+          }
+        }
+      }
+    },
+    "Taken back at %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天 %@ 撤销的内容"
+          }
+        }
+      }
+    },
+    "Taken back on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@撤销的内容"
           }
         }
       }
@@ -3507,6 +3637,16 @@
         }
       }
     },
+    "Undo on %@ took these back. They stay off it unless you add them again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些内容已在%@上撤销。除非你重新加入，否则不会再加过去。"
+          }
+        }
+      }
+    },
     "Until %@": {
       "localizations": {
         "zh-Hans": {
@@ -3697,6 +3837,16 @@
         }
       }
     },
+    "What you add or change on this iPhone goes to %@ the next time you combine.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以后在这台 iPhone 上新增或修改的内容，会在下次合并时加到%@上。"
+          }
+        }
+      }
+    },
     "What you set for it on your iPhone comes with it; nothing on %@ is cleared.": {
       "localizations": {
         "zh-Hans": {
@@ -3753,6 +3903,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "将添加"
+          }
+        }
+      }
+    },
+    "Will be updated": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将更新"
           }
         }
       }

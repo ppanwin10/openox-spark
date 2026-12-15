@@ -7,10 +7,14 @@
 // Part 3b: a computer gives its package too, for Keep a copy (?copy=1 adds each chat's files' size and, for a chat a combine brought that hasn't changed here
 // since, the device and chat it came from). A computer never gives its keys, and has no reminders to hold: those two are This iPhone's only.
 // Decision 0085 (14b): an away space's package is marked `away` (asleep, since); it lists no keys, Tabs or model: its computer keeps its own.
+// Decision 0105 (step 4, 4a-2): with the gate (the app's OX_COMBINE_DIFFERENCE), This iPhone's package asked with ?difference=1 is by difference: its done
+// goals and the to-dos whose reminder a computer took are listed too (`completed`, `moved`), each goal and to-do with when each of its dated fields last
+// changed on this iPhone (`times`; a to-do's time as `due`). The app asks so only of a computer whose GET /api/combine says `difference`. Not for an away
+// space's package (until 4d), nor a computer's.
 import { defaultAgentName, defaultSoul } from "@openox/agent/linux";
 import { conversationPackageType, exportConversation } from "../conversation-package";
 import { join } from "node:path";
-import { phoneHostEnabled, readJSON } from "../config";
+import { phoneDifferenceEnabled, phoneHostEnabled, readJSON } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { combineVersion, fingerprintOf, memoryID, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
 import type { VMContext, VMFactory } from "./context";
@@ -44,8 +48,9 @@ const folderBytes = async (profile: ReturnType<VMContext["profile"]>, path: stri
   return total;
 };
 
-/** Builds the manifest from this Host's own data: This iPhone's for Combine, or (part 3b, `copy`) a computer's for Keep a copy. */
-export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false): Promise<Manifest> {
+/** Builds the manifest from this Host's own data: This iPhone's for Combine, or (part 3b, `copy`) a computer's for Keep a copy. `difference` (decision 0105,
+ * step 4, 4a-2): This iPhone's by difference. */
+export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false, difference = false): Promise<Manifest> {
   const profile = context.profile(), items: ManifestItem[] = [];
   // The chats a combine brought (from its import's ledger): the device and its own chat, and the chat as it came, so one that went on here isn't taken for it.
   type Brought = { device: string; source: string; title: string; lastActivity: number | null; adopted?: string };
@@ -80,15 +85,21 @@ export async function packageManifest(context: VMContext, device: { name: string
     // As written: a line too long for a suggestion is listed by the computer as not moved, never cut short.
     items.push({ kind: "memory", id: memoryID(text), fingerprint: fingerprintOf(text), text });
   }
-  for (const goal of (await profile.goals.list()).filter(goal => !goal.completed)) {
+  // By difference, when each field last changed here (notes aren't dated: a computer adds their new lines).
+  const goalTimes = difference ? await profile.goals.fieldTimes() : undefined, todoTimes = difference ? await profile.todos.fieldTimes() : undefined;
+  for (const goal of (await profile.goals.list()).filter(goal => difference || !goal.completed)) {
+    const times = goalTimes?.get(goal.id);
     items.push({ kind: "goal", id: `goal:${goal.id}`, fingerprint: fingerprintOf([goal.title, goal.outcome, goal.notes ?? ""]), title: goal.title, outcome: goal.outcome,
-      ...goal.notes ? { notes: goal.notes } : {}, ...goal.category ? { category: goal.category } : {} });
+      ...goal.notes ? { notes: goal.notes } : {}, ...goal.category ? { category: goal.category } : {}, ...goal.completed ? { completed: true as const } : {},
+      ...times ? { times: { title: times.title, outcome: times.outcome, completed: times.completed } } : {} });
   }
   const moved = new Set(context.settings().phoneMovedReminders ?? []);
   for (const todo of await profile.todos.list()) {
-    if (moved.has(todo.id)) continue;
+    if (moved.has(todo.id) && !difference) continue;
+    const times = todoTimes?.get(todo.id);
     items.push({ kind: "todo", id: `todo:${todo.id}`, fingerprint: fingerprintOf([todo.title, todo.notes ?? "", todo.dueAt, todo.completed]), title: todo.title,
-      ...todo.notes ? { notes: todo.notes } : {}, dueAt: todo.dueAt, timeZone: todo.timeZone, completed: todo.completed });
+      ...todo.notes ? { notes: todo.notes } : {}, dueAt: todo.dueAt, timeZone: todo.timeZone, completed: todo.completed, ...moved.has(todo.id) ? { moved: true as const } : {},
+      ...times ? { times: { title: times.title, completed: times.completed, due: times.dueAt } } : {} });
   }
   // The person's own skills, with whether each is on. The steps go separately, as packages.
   const disabled = context.disabledSkills?.() ?? new Set<string>();
@@ -107,7 +118,7 @@ export async function packageManifest(context: VMContext, device: { name: string
     defaultModel: !away && model && context.providers.builtIn(model.provider)
       ? { provider: model.provider, modelId: model.modelId, ...model.thinkingLevel ? { thinkingLevel: model.thinkingLevel } : {} } : null,
     tabs: !away && navigation ? [...navigation.tabs] : null, keys: phoneHostEnabled() && !away ? await context.providers.keyedProviders() : [], items,
-    ...away ? { away: { asleep: away.cause === "asleep", since: away.since } } : {},
+    ...away ? { away: { asleep: away.cause === "asleep", since: away.since } } : {}, ...difference ? { difference: true as const } : {},
   };
 }
 
@@ -158,7 +169,12 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
     routes: {
       combine: async (request, url, parts) => {
         if (parts[0] !== "package") throw new HTTPError(404, "Not found.");
-        if (request.method === "GET" && parts.length === 1) return json(await packageManifest(context, deviceOf(url), url.searchParams.get("copy") === "1"));
+        if (request.method === "GET" && parts.length === 1) {
+          const copy = url.searchParams.get("copy") === "1";
+          // By difference only This iPhone's own (an away space's waits for 4d), only with the gate, and only when asked: without it, as before.
+          const difference = !copy && url.searchParams.get("difference") === "1" && phoneDifferenceEnabled() && !context.away?.();
+          return json(await packageManifest(context, deviceOf(url), copy, difference));
+        }
         if (request.method === "GET" && parts.length === 3 && parts[1] === "chats") {
           const id = chatID(decodeURIComponent(parts[2]!));
           const profile = context.profile();

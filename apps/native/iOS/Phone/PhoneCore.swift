@@ -54,6 +54,9 @@ final class PhoneCore {
     private var away = ""
     /// The app's builds with This iPhone set `OXPhoneHost` (from `OX_PHONE_HOST`).
     static var enabled: Bool { (Bundle.main.object(forInfoDictionaryKey: "OXPhoneHost") as? String)?.uppercased() == "YES" }
+    /// Decision 0105 (step 4, 4a-2): builds with `OX_COMBINE_DIFFERENCE` (`OXCombineDifference`) merge This iPhone back into a computer by difference, when the
+    /// computer takes it: the core dates its goals' and to-dos' fields as they change, and gives its package by difference.
+    static var combineDifference: Bool { enabled && (Bundle.main.object(forInfoDictionaryKey: "OXCombineDifference") as? String)?.uppercased() == "YES" }
     /// What the core runs with: This iPhone's set of features, and the chat and app-shell gates a computer's Host has (nothing that needs a computer, a
     /// browser or work that runs by itself).
     static let gates = ["OPENOX_PHONE_HOST", "OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_RICH_ANSWERS", "OPENOX_MUSE_APP_SHELL", "OPENOX_NATIVE_APPS",
@@ -106,6 +109,8 @@ final class PhoneCore {
         if case .away = space, away.isEmpty { throw PhoneCoreError.failed("the computer it stands in for isn't known") }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var environment = Dictionary(uniqueKeysWithValues: Self.gates.map { ($0, "1") })
+        // Decision 0105 (step 4, 4a-2): only with the build setting (`gates` are every build's).
+        if Self.combineDifference { environment["OPENOX_COMBINE_DIFFERENCE"] = "1" }
         // File paths, not URL paths: `path()` would turn "Application Support" into "Application%20Support", a folder of its own.
         let path = self.folder.path(percentEncoded: false), hostID = self.hostID, tokenName = self.tokenName, space = self.space
         environment["HOME"] = path; environment["TMPDIR"] = NSTemporaryDirectory(); environment["OX_PHONE_DATA"] = path

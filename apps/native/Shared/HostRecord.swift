@@ -34,6 +34,15 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     /// Decision 0083 (part 2): what the person chose for a computer when This iPhone had data, so pairing doesn't ask again.
     enum Joined: String, Codable, Sendable { case separate, combined, archived }
 
+    /// Decision 0105 (step 4, 4a-2): This iPhone's last merge into this computer, kept for good (unlike `combined`): when it was committed, its import, and
+    /// This iPhone's install as the computer knows it, to ask the computer when it last merged (an Undo there changes that). The computer's word counts;
+    /// this is what Settings shows while it can't be asked.
+    struct LastCombined: Codable, Hashable, Sendable {
+        var at: Date
+        var importID: String
+        var install: String
+    }
+
     /// Decision 0085: keep chatting on this iPhone while this computer is away. The switch; the Connection card's offer answered; Wait pressed during this
     /// time away; the away space (its core's folder, its page's storage), made when it's first needed; this time away's chat and when it began; and what
     /// the computer's page last said of it (a Mac or not, asleep or out of reach, its agent's name).
@@ -66,7 +75,11 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     var addedAt: Date
     var putAway: PutAway?
     var combined: Combined?
+    /// Decision 0105 (step 4, 4a-2): the combines before `combined` that can still be undone (This iPhone combined into a computer again within 7 days),
+    /// each watched as `combined` is: an Undo of one gives its reminders back too.
+    var earlier: [Combined]?
     var joined: Joined?
+    var lastCombined: LastCombined?
     var away: Away?
 
     var address: String {

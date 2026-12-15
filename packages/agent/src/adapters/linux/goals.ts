@@ -56,6 +56,13 @@ export class GoalStore {
   private async editsIn(tx: Tx) { return this.dated ? validEdits(await tx.doc(GoalEdits)) : undefined; }
   /** Decision 0105 (step 3, 3a): the edits record as stored (undefined: never written). */
   async edits() { const stored = await this.harness.snapshot(GoalEdits, context); return stored && validEdits(stored as Edits); }
+  /** Decision 0105 (step 4, 4a-2): when each dated field of each goal last changed (ms), by the goal's id (`title`, `outcome`, `completed`): its time at the
+   * goal's revision, or (never dated there) when the goal last changed. */
+  async fieldTimes() {
+    const edits = await this.edits();
+    return new Map((await this.list()).map(goal => [goal.id, Object.fromEntries(Object.keys(datedValues(goal)).map(field =>
+      [field, edits ? fieldTime(edits, goal, field) : Date.parse(goal.updatedAt)])) as Record<string, number>] as const));
+  }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Goals, context) ?? initial());
     return !Object.keys(state.records).length && !Object.keys(state.requests).length;

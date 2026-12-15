@@ -18,6 +18,7 @@ import { removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, t
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls, type ArchivedChats } from "./data-controls";
+import { shortDate } from "./combine";
 import { mountConnectors } from "./connectors";
 import { mountPermissions } from "./permissions";
 
@@ -900,9 +901,15 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
     })));
 }
 
+/** Decision 0105 (step 4, 4a-2): when This iPhone last combined into a computer: its time if that was today, else its date. */
+const lastCombined = (at: number) => new Date(at).toDateString() === new Date().toDateString()
+  ? t("whereCombineLastToday", { time: new Intl.DateTimeFormat(locale === "zh-Hans" ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(at)) })
+  : t("whereCombineLast", { date: shortDate(at) });
+
 /** Settings design (owner request 2026-12-01): three plain groups; every action sits in its row; status is a value; details live in one info sheet. */
 /** Decision 0082: Settings › Where OpenOx runs on This iPhone: the line, This iPhone ticked, and a computer to set up or connect.
- * Decision 0083 (part 2): and, for each computer it's paired with, Combine This iPhone into it. */
+ * Decision 0083 (part 2): and, for each computer it's paired with, Combine This iPhone into it. Decision 0105 (step 4, 4a-2): its second line says when This
+ * iPhone last combined into it, when the app says. */
 async function phoneWhere(target: HTMLElement, live: () => boolean) {
   const native = nativeShell();
   // Decision 0083 (part 2b): This iPhone put away can't be combined (Use it again first).
@@ -919,7 +926,7 @@ async function phoneWhere(target: HTMLElement, live: () => boolean) {
       // Decision 0082 (12b): the Computer tab's "Set up a computer".
       link(t("whereSetUp"), t("whereSetUpBody"), () => { closeSettings(); location.hash = "#/computer"; }, "where-set-up"),
       native?.connectComputer ? link(t("whereConnect"), t("whereConnectBody"), () => native.connectComputer!(), "where-connect") : null,
-      ...computers.map(computer => link(t("whereCombine", { computer: computer.name }), t("whereCombineBody"), () => {
+      ...computers.map(computer => link(t("whereCombine", { computer: computer.name }), computer.last ? lastCombined(computer.last) : t("whereCombineBody"), () => {
         closeSettings();
         void native!.combine?.(computer.id);
       }, "where-combine")),

@@ -231,7 +231,12 @@ kept for good, gate on or off: past an import's 7 days only they remain of what 
 brought, and an undone merge by difference keeps its marks (outside the 100
 finished imports kept); a cancelled one's are dropped. A build from before this
 drops them when it trims an import, after which the device's next merge matches
-by content once more.
+by content once more. With the gate in This iPhone's core (the iPhone app's
+`OX_COMBINE_DIFFERENCE`, 4a-2), the core dates its goals' and to-dos' fields in
+`ox.goals.edits` / `ox.todos.edits` as above (without the rest of
+`OPENOX_OFFLINE_EDITS`), and the app keeps each computer's last merge
+(`lastCombined`: its time, import and This iPhone's install) in its Hosts record
+for good.
 
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification

@@ -35,6 +35,8 @@
 	<string>$(OX_PHONE_HOST)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
+	<key>OXCombineDifference</key>
+	<string>$(OX_COMBINE_DIFFERENCE)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

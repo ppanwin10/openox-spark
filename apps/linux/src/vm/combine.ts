@@ -71,9 +71,10 @@ type Ledger =
   // back. New kinds, as are the two below: a build without them skips them.
   | { kind: "mark"; source: string; of: "memory" | "goal" | "todo"; id?: string; revision?: number; device?: Values; now?: Values; long?: true; gone?: true }
   // Decision 0105 (step 4, 4a): the fields a merge changed on a goal or to-do brought before: the values it set (`fields`) and what they were (`before`), for
-  // Undo; for a to-do, whether it took the device's reminder (`reminder`). Written before any field changes (with all it means to set) and narrowed after.
+  // Undo; for a to-do, whether it took the device's reminder (`reminder`), or (4a-2) whether its reminder is another computer's (`elsewhere`: the time it
+  // set, and the one Undo puts back, never goes off here). Written before any field changes (with all it means to set) and narrowed after.
   | { kind: "goal.update"; source: string; goal: string; fields: Values; before: Values }
-  | { kind: "todo.update"; source: string; todo: string; fields: Values; before: Values; reminder?: true };
+  | { kind: "todo.update"; source: string; todo: string; fields: Values; before: Values; reminder?: true; elsewhere?: true };
 type Mark = Extract<Ledger, { kind: "mark" }>;
 type Plan = { mode: "combine" | "move"; chats: string[]; memory: string[]; goals: string[]; todos: string[]; name: "computer" | "phone"; tabs: boolean; keys: string[];
   already: number; notMoved: { reason: string; count?: number }[]; kept: string[];
@@ -213,6 +214,23 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const current = marks.current.get(source), back = marks.taken.get(source), newer = !again && back && (!current || back.at > current.at) ? back : undefined;
     return { mark: current?.mark, back: newer?.mark, undone: newer?.undone };
   };
+  /** Decision 0105 (step 4, 4a-2): the device's to-dos (by its own ids) whose reminder this computer holds, from its own records, in the order they
+   * happened: taken by a commit (its receipt's `taken`), kept here by an Undo or a Cancel (it went off here, or stayed here changed), or given back by one.
+   * While the device lists a to-do as `moved` it sends no reminder for it, and no other computer takes it, so at most one computer holds it. */
+  const remindersHere = (host: string) => {
+    const events: { at: number; add: string[]; remove: string[] }[] = [];
+    for (const record of Object.values(imports)) {
+      if (record.device.host !== host) continue;
+      if (record.receipt) events.push({ at: record.receipt.committedAt, add: record.receipt.reminders.taken, remove: [] });
+      const rollback = record.journal.rollback;
+      if (rollback && (record.state === "undone" || record.state === "cancelled")) {
+        events.push({ at: record.undoneAt ?? record.touchedAt, add: rollback.reminders.keep, remove: rollback.reminders.return });
+      }
+    }
+    const held = new Set<string>();
+    for (const event of events.sort((a, b) => a.at - b.at)) { for (const id of event.remove) held.delete(id); for (const id of event.add) held.add(id); }
+    return held;
+  };
   /** The fields of a goal or to-do brought before that the device changed since its mark; what an Undo took back stays out unless it changed again since. */
   const changedFields = (kind: "goal" | "todo", device: Values, mark: Mark, back: Mark | undefined) =>
     fieldsOf(kind).filter(field => !same(device[field], mark.device?.[field]) && (!back || !same(device[field], back.device?.[field])));
@@ -349,7 +367,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
           if (match) { already.push(item.id); also.goals.push({ here: match.id, source: item.id }); } else added.goals.push(item);
         } else if (!item.completed) {
           const match = here.todos.find(todo => todoKey(todo.title, todo.dueAt) === todoKey(item.title, item.dueAt));
-          if (match) { already.push(item.id); also.todos.push({ here: match.id, source: item.id }); } else added.todos.push(item);
+          if (match) { already.push(item.id); also.todos.push({ here: match.id, source: item.id }); }
+          // Decision 0105 (step 4, 4a-2): one whose reminder a computer took (`moved`) that this one has no mark of is another computer's (or came before the
+          // gate and has changed since): as when the device didn't list it, it doesn't come, so its reminder never goes off on two computers. One an Undo
+          // here took back comes again, as anything an Undo took back does (asked again, or changed on the device since).
+          else if (!item.moved || marks?.taken.has(item.id)) added.todos.push(item);
         }
       }
       else if (item.kind === "skill") {
@@ -361,7 +383,10 @@ export const combineModule: VMFactory = (context: VMContext) => {
     // A to-do brought before that gained a time on the device hands its reminder to this computer too (one the device kept: not `moved`).
     const handed = updates.flatMap(source => { const item = manifest.items.find(entry => entry.id === source); return item?.kind === "todo" ? [item] : []; })
       .filter(todo => !todo.moved && !todo.completed && todo.dueAt !== null && Date.parse(todo.dueAt) > Date.now());
-    const reminders = [...added.todos.filter(todo => todo.dueAt !== null && Date.parse(todo.dueAt) > Date.now()), ...handed];
+    // A moved to-do's reminder goes off here only if it's this computer's (see the commit).
+    const held = difference ? remindersHere(manifest.device.host) : undefined;
+    const reminders = [...added.todos.filter(todo => todo.dueAt !== null && Date.parse(todo.dueAt) > Date.now() && (!todo.moved || !!held?.has(todo.id.slice("todo:".length)))),
+      ...handed];
     // The device's agent: only what the person set there (a name of their own, a SOUL other than OpenOx's, a description) can come, and it never clears what's
     // here. It comes with Move, and with Combine when this computer's agent wasn't set up; when both were, the person chooses. A picture never comes from a
     // phone (its core can't make one), so the computer's stays.
@@ -482,7 +507,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
    * fields were is kept first, so a commit resumed after a restart changes nothing twice and Undo can still put them back. */
   const mergeDifference = async (found: ImportRecord, items: Map<string, Manifest["items"][number]>, mark: (entry: Omit<Mark, "kind">) => void,
     marked: (source: string) => boolean, persist: () => Promise<void>) => {
-    const plan = found.plan, difference = plan.difference!, marks = marksOf(found.device.host);
+    const plan = found.plan, difference = plan.difference!, marks = marksOf(found.device.host), held = remindersHere(found.device.host);
     const goalsHere = async () => new Map((await profile().goals.list()).map(goal => [goal.id, goal] as const));
     const todosHere = async () => new Map((await profile().todos.list()).map(todo => [todo.id, todo] as const));
     const valuesHere = (value: Goal | Todo) => "outcome" in value ? goalValues(value) : todoValues(value);
@@ -532,10 +557,14 @@ export const combineModule: VMFactory = (context: VMContext) => {
       // A to-do whose reminder the device still has (not `moved`): its reminder becomes this computer's with the time this merge sets (`reminder`, only on
       // an entry that sets the time). A time whose reminder already went off there doesn't go off here too.
       const todo = kind === "todo" ? item as TodoItem : undefined, handing = !!todo && !todo.moved && !todo.completed && todo.dueAt !== null;
+      // Decision 0105 (step 4, 4a-2): one whose reminder a computer took (`moved`): its new time goes off here only if that computer is this one. Another
+      // computer took it (the device merges into more than one), so here the time is taken as used: it never goes off on both.
+      const elsewhere = !!todo?.moved && !held.has(source.slice("todo:".length));
       const upcoming = !!todo && todo.dueAt !== null && (plan.upcoming ? plan.upcoming.includes(source.slice("todo:".length)) : Date.parse(todo.dueAt) > Date.now());
       if (!entry) {
         entry = kind === "goal" ? { kind: "goal.update", source, goal: id, fields: wanted, before }
-          : { kind: "todo.update", source, todo: id, fields: wanted, before, ...handing && wanted.due !== undefined ? { reminder: true as const } : {} };
+          : { kind: "todo.update", source, todo: id, fields: wanted, before, ...handing && wanted.due !== undefined ? { reminder: true as const } : {},
+            ...elsewhere && wanted.due !== undefined ? { elsewhere: true as const } : {} };
         found.ledger.push(entry);
         await persist();
       }
@@ -550,7 +579,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const revision: number = alone.has(field) ? there.revision : Math.max(1, Math.min(last.revision ?? 1, there.revision - 1));
         const at = deviceTime(field) ?? (alone.has(field) ? Date.now() : 0), change = `combine:${found.id}:${source}:${field}`;
         const result: { result: string; item?: Goal | Todo } = kind === "goal" ? await profile().goals.applyUpdate(change, id, revision, at, patch)
-          : await profile().todos.applyUpdate(change, id, revision, at, patch, field === "due" && handing ? { reminderUsed: !upcoming } : {});
+          : await profile().todos.applyUpdate(change, id, revision, at, patch, field !== "due" ? {} : handing ? { reminderUsed: !upcoming } : elsewhere ? { reminderUsed: true } : {});
         there = result.result === "gone" ? undefined : result.item ?? await read();
       }
       // What it set, and what the fields were: kept for Undo. Nothing set (each field lost to a later change here): no entry.
@@ -560,7 +589,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         entry.fields = pick(wanted);
         entry.before = pick(before);
         // The reminder goes with the time: an entry that didn't set it took none.
-        if (entry.kind === "todo.update" && !set.includes("due")) delete entry.reminder;
+        if (entry.kind === "todo.update" && !set.includes("due")) { delete entry.reminder; delete entry.elsewhere; }
         if (kind === "goal") goalsChanged = true;
       } else found.ledger.splice(found.ledger.indexOf(entry), 1);
       // Deleted here while this merge was at work: as one deleted before it.
@@ -645,16 +674,22 @@ export const combineModule: VMFactory = (context: VMContext) => {
       } catch (error) { await leftOut(source, error); }
     }
     if (plan.goals.length) context.emit({ type: "goals" });
+    const held = difference ? remindersHere(found.device.host) : undefined;
     for (const source of plan.todos) {
       if (done("todo", source) || found.journal.skipped.includes(source)) continue;
       const item = items.get(source) as TodoItem;
       // Its reminder is sent here only if it hadn't gone off on the device (held before it was due); one that had is kept as used, never sent twice.
-      const upcoming = item.dueAt !== null && (plan.upcoming ? plan.upcoming.includes(source.slice("todo:".length)) : Date.parse(item.dueAt) > Date.now());
+      // Decision 0105 (step 4, 4a-2): one whose reminder a computer took (`moved`: an Undo here took it back after its reminder went off here) wasn't held:
+      // it goes off here if that reminder is this computer's and its time is still to come, and is kept as used otherwise.
+      const upcoming = item.dueAt !== null && (item.moved ? !!held?.has(source.slice("todo:".length)) && Date.parse(item.dueAt) > Date.now()
+        : plan.upcoming ? plan.upcoming.includes(source.slice("todo:".length)) : Date.parse(item.dueAt) > Date.now());
       try {
         const { todo } = await profile().todos.create({ title: item.title, ...item.notes ? { notes: item.notes } : {}, ...item.dueAt ? { dueAt: item.dueAt } : {},
           ...item.timeZone && item.dueAt ? { timeZone: item.timeZone } : {} }, `combine:${found.id}:${source}`.slice(0, 160), undefined, { reminderUsed: !upcoming });
         // Armed here is what this import decided (a commit resumed after a restart may find it sent already).
-        found.ledger.push({ kind: "todo", source, todo: todo.id, revision: todo.revision, reminder: upcoming, state: todoState(todo), ...todo.dueAt ? { due: true as const } : {} });
+        // `due`: its Undo decides about the device's reminder; not for a moved one kept as used, which the device stopped for good already.
+        found.ledger.push({ kind: "todo", source, todo: todo.id, revision: todo.revision, reminder: upcoming, state: todoState(todo),
+          ...todo.dueAt && (upcoming || !item.moved) ? { due: true as const } : {} });
         mark({ source, of: "todo", id: todo.id, revision: todo.revision, device: valuesOf(item), now: todoValues(todo) });
         await persist();
       } catch (error) { await leftOut(source, error); }
@@ -819,7 +854,9 @@ export const combineModule: VMFactory = (context: VMContext) => {
   };
   /** Decision 0105 (step 4, 4a): which of the device's to-dos (by its items) have their reminder taken by a merge by difference, each while it's still here:
    * one this merge added, found here already, or gave its time; and one here only through a mark (this merge's or an earlier one's) only if it has a time
-   * here. After an Undo gave a reminder back, its to-do here has no time, so a later merge leaves the reminder with the device rather than lose it. */
+   * here. After an Undo gave a reminder back, its to-do here has no time, so a later merge leaves the reminder with the device rather than lose it. 4a-2:
+   * nor while its reminder here is used (taken as used while another computer had it, or sent here) and the device's is still to come (held before it
+   * was due): taken, it would go off nowhere; the device's goes off at the device's own time, which the copy here may not even have. */
   const remindersTaken = async (found: ImportRecord) => {
     const marked = new Map<string, string>(), certain = new Map<string, string>();
     for (const [source, { mark }] of marksOf(found.device.host).current) if (mark.of === "todo" && mark.id && !mark.gone) marked.set(source, mark.id);
@@ -829,9 +866,12 @@ export const combineModule: VMFactory = (context: VMContext) => {
       else if (entry.kind === "todo.update" && entry.fields.due?.[0]) certain.set(entry.source, entry.todo);
       else if (entry.kind === "mark" && entry.of === "todo") { if (entry.gone || !entry.id) marked.delete(entry.source); else marked.set(entry.source, entry.id); }
     }
-    const stored = new Map((await profile().todos.list()).map(todo => [todo.id, todo] as const));
+    const stored = new Map((await profile().todos.list()).map(todo => [todo.id, todo] as const)), upcoming = new Set(found.plan.upcoming ?? []);
     return new Set([...[...certain].filter(([, id]) => stored.has(id)).map(([source]) => source),
-      ...[...marked].filter(([source, id]) => !certain.has(source) && stored.get(id)?.dueAt).map(([source]) => source)]);
+      ...[...marked].filter(([source, id]) => {
+        const here = stored.get(id);
+        return !certain.has(source) && !!here?.dueAt && !(here?.reminder === "queued" && upcoming.has(source.slice("todo:".length)));
+      }).map(([source]) => source)]);
   };
 
   /** What never moves, for the summary: website sign-ins only where the device has a browser (a computer; This iPhone's core has none), and secrets always. */
@@ -972,7 +1012,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
             : [[field, entry.before[field]]]));
           const change = `combine:${found.id}:undo:${entry.source}`;
           if (isGoal) await profile().goals.applyUpdate(change, id, now.revision, Date.now(), patch);
-          else await profile().todos.applyUpdate(change, id, now.revision, Date.now(), patch, { reminderUsed: time !== null && Date.parse(time) <= Date.now() });
+          else await profile().todos.applyUpdate(change, id, now.revision, Date.now(), patch,
+            { reminderUsed: time !== null && (Date.parse(time) <= Date.now() || entry.kind === "todo.update" && entry.elsewhere === true) });
           await tookBack(entry.source);
         });
       } else if (entry.kind === "identity") {
@@ -1310,10 +1351,12 @@ export const combineModule: VMFactory = (context: VMContext) => {
           if (left.chats.length || left.keys.length || left.skills.length) {
             throw new HTTPError(409, `Not everything has arrived yet: ${left.chats.length} chats, ${left.skills.length} skills, ${left.keys.length} keys.`, "combine_missing");
           }
-          // Decision 0105 (step 4, 4a): by difference, the to-dos it updates can hand their reminders over too.
-          const planned = new Set([...found.plan.todos, ...(found.plan.difference?.updates ?? []).filter(source => source.startsWith("todo:"))]
-            .map(source => source.slice("todo:".length)));
-          if (Array.isArray(body.upcoming)) found.plan.upcoming = body.upcoming.filter((value): value is string => typeof value === "string" && planned.has(value));
+          // The device's reminders it held before they were due, among the to-dos whose reminder it still has (the staged manifest's: not done, with a time,
+          // not `moved`). Decision 0105 (step 4, 4a): by difference, the to-dos it updates can hand their reminders over too; and (4a-2) one brought before and
+          // unchanged since stays with the device when this computer has it only as used, so it counts too. Each reader asks only about its own items.
+          const reminding = new Set((await manifestOf(found)).items.filter((item): item is TodoItem => item.kind === "todo" && !item.completed && item.dueAt !== null
+            && !item.moved).map(item => item.id.slice("todo:".length)));
+          if (Array.isArray(body.upcoming)) found.plan.upcoming = body.upcoming.filter((value): value is string => typeof value === "string" && reminding.has(value));
           found.state = "committing";
           await save();
         }

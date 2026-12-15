@@ -1,5 +1,28 @@
 // Decision 0083 (part 2): the screens of This iPhone joining a computer (0068's 5.3–5.9), one sheet that follows the flow's step.
+// Decision 0105 (step 4, 4a-2): merging by difference, the choice and the preview say what's new or changed since this iPhone last combined into the
+// computer, Nothing new has a screen of its own, and Done says whose changes went.
 import SwiftUI
+
+/// Decision 0105 (step 4, 4a-2): when this iPhone last combined into the computer, as the sheet says it: its time if that was today, else its date.
+enum CombineWhen {
+    static func day(_ date: Date) -> String { date.formatted(.dateTime.month(.abbreviated).day()) }
+    static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
+    static func since(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date) ? String(localized: "Since you last combined at \(time(date))") : String(localized: "Since you last combined on \(day(date))")
+    }
+    static func nothing(since date: Date) -> String {
+        Calendar.current.isDateInToday(date) ? String(localized: "Nothing new since you last combined at \(time(date)).")
+            : String(localized: "Nothing new since you last combined on \(day(date)).")
+    }
+    /// What an Undo on the computer took back: when, as "since" says it.
+    static func takenBack(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date) ? String(localized: "Taken back at \(time(date))") : String(localized: "Taken back on \(day(date))")
+    }
+    static func done(_ computer: String, since date: Date) -> String {
+        Calendar.current.isDateInToday(date) ? String(localized: "Done. \(computer) has this iPhone's changes since \(time(date)) today.")
+            : String(localized: "Done. \(computer) has this iPhone's changes since \(day(date)).")
+    }
+}
 
 struct CombineSheet: View {
     @Bindable var flow: CombineFlow
@@ -26,7 +49,7 @@ struct CombineSheet: View {
         }
         .onDisappear {
             // Closed without a choice: Not now, which is Keep separate (5.3).
-            if [.choice, .move, .preview, .unavailable].contains(flow.step), flow.model.store.hosts.first(where: { $0.id == flow.host.id })?.joined == nil {
+            if [.choice, .move, .preview, .unavailable, .nothing].contains(flow.step), flow.model.store.hosts.first(where: { $0.id == flow.host.id })?.joined == nil {
                 flow.model.store.update(flow.host.id) { $0.joined = .separate }
             }
             CombineCenter.shared.dismissed()
@@ -70,6 +93,7 @@ struct CombineSheet: View {
         case .choice: CombineChoiceView(flow: flow)
         case .move: CombineMoveView(flow: flow)
         case .preview: CombinePreviewView(flow: flow)
+        case .nothing: CombineNothingView(flow: flow)
         case .copying, .paused, .waiting: CombineProgressView(flow: flow)
         case .unfinished:
             page(title: String(localized: "Combining didn't finish"),
@@ -78,7 +102,8 @@ struct CombineSheet: View {
                 Button(String(localized: "Cancel")) { flow.cancel() }.buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("combine.cancel")
             }
         case .done:
-            page(symbol: "checkmark.circle.fill", title: String(localized: "Done. \(flow.computerName) now has this iPhone's OpenOx."),
+            page(symbol: "checkmark.circle.fill", title: flow.doneSince.map { CombineWhen.done(flow.computerName, since: $0) }
+                    ?? String(localized: "Done. \(flow.computerName) now has this iPhone's OpenOx."),
                  body: String(localized: "This iPhone's own copy is kept for 7 days, in Hosts under On this iPhone. You can undo combining on \(flow.computerName) until then.")) {
                 Button(String(localized: "Open")) { flow.openComputer() }.buttonStyle(PillButtonStyle()).accessibilityIdentifier("combine.open")
             }
@@ -132,7 +157,14 @@ struct CombineChoiceView: View {
                     .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 Text(String(localized: "\(flow.computerName) has its own chats and memory too. What should happen?")).foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                CombineCountsView(phone: flow.phone, computer: flow.computer, computerName: flow.computerName)
+                if let since = flow.since {
+                    // Decision 0105 (step 4, 4a-2): combined there before, so only what's new or changed since counts.
+                    Text(CombineWhen.since(since)).font(.headline).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("combine.since")
+                    CombineCountsView(phone: flow.phone, computer: nil, computerName: flow.computerName)
+                } else {
+                    CombineCountsView(phone: flow.phone, computer: flow.computer, computerName: flow.computerName)
+                }
                 Text(String(localized: "Everything on \(flow.computerName) is shared by the devices paired with it.")).font(.footnote).foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 10) {
@@ -288,18 +320,51 @@ struct CombinePreviewView: View {
 
     var body: some View {
         Form {
-            Section {} header: { FormTitle(text: move ? String(localized: "Moving to \(flow.computerName)") : String(localized: "Combining with \(flow.computerName)")) }
-            Section(String(localized: "Will be added")) {
-                let items = add["items"] as? [[String: Any]] ?? []
-                Text(addedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.added")
-                if !items.isEmpty {
+            Section {} header: {
+                FormTitle(text: move ? String(localized: "Moving to \(flow.computerName)") : String(localized: "Combining with \(flow.computerName)")) {
+                    if let since = flow.since {
+                        Text(CombineWhen.since(since)).font(.subheadline).foregroundStyle(Theme.secondaryText).accessibilityIdentifier("combine.preview.since")
+                    }
+                }
+            }
+            // Decision 0105 (step 4, 4a-2): by difference, nothing to add isn't said when something's updated.
+            if !(flow.difference && addedParts.isEmpty && !flow.updated.isEmpty) {
+                Section(String(localized: "Will be added")) {
+                    let items = add["items"] as? [[String: Any]] ?? []
+                    Text(addedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.added")
+                    if !items.isEmpty {
+                        DisclosureGroup(String(localized: "Show them")) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                Text(verbatim: itemTitle(item)).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        .accessibilityIdentifier("combine.preview.items")
+                    }
+                }
+            }
+            if !flow.updated.isEmpty {
+                // Decision 0105 (step 4, 4a-2): what changed on this iPhone since on what it brought before.
+                Section(String(localized: "Will be updated")) {
+                    Text(updatedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.updated")
                     DisclosureGroup(String(localized: "Show them")) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(Array(flow.updated.enumerated()), id: \.offset) { _, item in
                             Text(verbatim: itemTitle(item)).font(.subheadline).foregroundStyle(Theme.secondaryText)
                         }
                     }
-                    .accessibilityIdentifier("combine.preview.items")
+                    .accessibilityIdentifier("combine.preview.updated-items")
                 }
+            }
+            if !flow.deletedThere.isEmpty {
+                Section {
+                    ForEach(Array(flow.deletedThere.enumerated()), id: \.offset) { _, item in
+                        Text(verbatim: itemTitle(item)).foregroundStyle(Theme.text)
+                    }
+                } header: {
+                    Text(String(localized: "Deleted on \(flow.computerName)"))
+                } footer: {
+                    Text(String(localized: "Changed on this iPhone since, but deleted on \(flow.computerName), so they stay deleted."))
+                }
+                .accessibilityIdentifier("combine.preview.deleted")
             }
             if count("review", "memories") > 0 {
                 let memories = String(localized: "\(count("review", "memories")) memories")
@@ -307,7 +372,8 @@ struct CombinePreviewView: View {
                     Text(String(localized: "\(memories). You'll choose which to keep in Memory › Suggested changes."))
                 }
             }
-            if count("already", "count") > 0 {
+            // By difference since the last combine, what's unchanged since isn't counted: it's not news (a first or whole combine still says it).
+            if count("already", "count") > 0, !(flow.difference && flow.since != nil) {
                 let items = String(localized: "\(count("already", "count")) items")
                 Section(String(localized: "Already there")) { Text(String(localized: "\(items) on \(flow.computerName) already.")) }
             }
@@ -329,6 +395,7 @@ struct CombinePreviewView: View {
                 } footer: { Text(String(localized: "Sent encrypted, and kept in the computer's secure store.")) }
             }
             if flow.asksAgent { agentSection }
+            if !flow.takenBack.isEmpty { CombineTakenBack(flow: flow) }
             settingsSection
             Section(String(localized: "Stays on this iPhone")) {
                 Text((preview["stays"] as? [String] ?? []).contains("model")
@@ -348,16 +415,25 @@ struct CombinePreviewView: View {
         }
     }
 
-    private var addedLine: String {
+    private var addedLine: String { addedParts.isEmpty ? String(localized: "Nothing new: it's all there already.") : Self.list(addedParts) }
+
+    private var addedParts: [String] {
         var parts: [String] = []
         if let chats = add["chats"] as? Int, chats > 0 { parts.append(String(localized: "\(chats) chats")) }
         if let goals = add["goals"] as? Int, goals > 0 { parts.append(String(localized: "\(goals) goals")) }
-        // As the computer's card counts them: a to-do with a reminder still to go off is a reminder.
-        let reminders = count("run", "reminders"), todos = (add["todos"] as? Int ?? 0) - reminders
+        // As the computer's card counts them: a to-do with a reminder still to go off is a reminder. Decision 0105 (step 4, 4a-2): by difference, only those of
+        // the to-dos it adds (a reminder handed over with a to-do's new time is one of the updated to-dos).
+        let reminders = flow.addedReminders, todos = (add["todos"] as? Int ?? 0) - reminders
         if todos > 0 { parts.append(String(localized: "\(todos) to-dos")) }
         if reminders > 0 { parts.append(String(localized: "\(reminders) reminders")) }
         if let skills = add["skills"] as? Int, skills > 0 { parts.append(String(localized: "\(skills) skills")) }
-        return parts.isEmpty ? String(localized: "Nothing new: it's all there already.") : Self.list(parts)
+        return parts
+    }
+
+    /// Decision 0105 (step 4, 4a-2): "1 goal and 2 to-dos", as the computer's card says what it updated.
+    private var updatedLine: String {
+        let update = flow.changes?["update"] as? [String: Any] ?? [:], goals = update["goals"] as? Int ?? 0, todos = update["todos"] as? Int ?? 0
+        return Self.list([goals > 0 ? String(localized: "\(goals) goals") : nil, todos > 0 ? String(localized: "\(todos) to-dos") : nil].compactMap { $0 })
     }
 
     /// As the computer's card writes its counts: "1 goal, 2 to-dos and 1 skill", with no serial comma; in Chinese "1 个目标、2 个待办和 1 个技能".
@@ -409,6 +485,48 @@ struct CombinePreviewView: View {
 
     private func providerName(_ id: String) -> String {
         (preview["keys"] as? [[String: Any]] ?? []).first { $0["provider"] as? String == id }?["label"] as? String ?? id
+    }
+}
+
+/// Decision 0105 (step 4, 4a-2): nothing new since this iPhone last combined into the computer. What an Undo there took back is listed, with Add them again.
+struct CombineNothingView: View {
+    @Bindable var flow: CombineFlow
+
+    var body: some View {
+        Form {
+            Section {} header: {
+                FormTitle(text: flow.since.map { CombineWhen.nothing(since: $0) } ?? String(localized: "Nothing new: \(flow.computerName) has all of it already.")) {
+                    Text(String(localized: "What you add or change on this iPhone goes to \(flow.computerName) the next time you combine."))
+                        .font(.subheadline).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !flow.takenBack.isEmpty { CombineTakenBack(flow: flow) }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            CombineActions {
+                Button(flow.addAgain ? String(localized: "Combine") : String(localized: "Done")) { flow.nothingDone() }
+                    .buttonStyle(PillButtonStyle()).disabled(flow.working).accessibilityIdentifier("combine.nothing-done")
+            }
+        }
+    }
+}
+
+/// Decision 0105 (step 4, 4a-2; decision 0117): what an Undo on the computer took back, which stays off it unless the person adds it again (off unless
+/// turned on; never by itself).
+struct CombineTakenBack: View {
+    @Bindable var flow: CombineFlow
+
+    var body: some View {
+        Section {
+            ForEach(Array(flow.takenBack.enumerated()), id: \.offset) { _, item in
+                Text(verbatim: (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Untitled")).foregroundStyle(Theme.text)
+            }
+            Toggle(String(localized: "Add them again"), isOn: $flow.addAgain).accessibilityIdentifier("combine.add-again")
+        } header: {
+            Text(flow.takenBackAt.map(CombineWhen.takenBack) ?? String(localized: "Taken back"))
+        } footer: {
+            Text(String(localized: "Undo on \(flow.computerName) took these back. They stay off it unless you add them again."))
+        }
     }
 }
 

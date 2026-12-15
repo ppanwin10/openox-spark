@@ -256,6 +256,9 @@ export const combineEnabled = () => personalAgentEnabled() && process.env.OPENOX
 /** Decision 0105 (step 4; decision 0117): a device's own agent merges back by difference. A computer keeps the marks of each device's last merge and takes
  * only what changed since: memory lines, goals and to-dos (4a). */
 export const combineDifferenceEnabled = () => combineEnabled() && process.env.OPENOX_COMBINE_DIFFERENCE === "1";
+/** Decision 0105 (step 4, 4a-2): This iPhone's core with the gate (the iPhone app's OX_COMBINE_DIFFERENCE): it dates its goals' and to-dos' fields as they
+ * change, and gives its package by difference when the app asks. */
+export const phoneDifferenceEnabled = () => phoneHostEnabled() && combineDifferenceEnabled();
 
 export function defaultDataDirectory() {
   return process.env.OPENOX_HOST_DATA ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "openox-host");

@@ -778,8 +778,9 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   keep?(id: string): Promise<true | string>; kept?(): Promise<(NativeFile & { at?: number })[]>;
   /** Decision 0082: on This iPhone, Add a Host (scan), the "Set up a computer" guide, the model sheet, and Delete everything (after the page's confirm). */
   connectComputer?(): void; setUpComputer?(): void; chooseModel?(): void; deleteEverything?(): void;
-  /** Decision 0083 (part 2): on This iPhone, the computers it's paired with, and joining one of them (the app shows the choice). */
-  combineTargets?(): Promise<{ id: string; name: string }[]>; combine?(id: string): Promise<boolean>;
+  /** Decision 0083 (part 2): on This iPhone, the computers it's paired with, and joining one of them (the app shows the choice). Decision 0105 (step 4,
+   * 4a-2; iPhone build 24 with OX_COMBINE_DIFFERENCE): `last`, when This iPhone last combined into it (ms), if it has. */
+  combineTargets?(): Promise<{ id: string; name: string; last?: number | null }[]>; combine?(id: string): Promise<boolean>;
   /** Decision 0083 (part 3a): in the iPhone app with This iPhone, on a computer's page, Leave it (the app asks first, with Also remove). */
   leave?(): void;
   /** Decision 0085 (iPhone build 21, OX_PHONE_FALLBACK): the away chat. A computer's page reports its connection and gets what the app does with it; the

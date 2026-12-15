@@ -3,6 +3,9 @@ OX_NATIVE_BUNDLE_ID = com.openox.agent
 OX_PHONE_HOST = NO
 // Decision 0085: keep chatting on this iPhone while a computer is away (needs OX_PHONE_HOST). Off unless a build sets it.
 OX_PHONE_FALLBACK = NO
+// Decision 0105 (step 4, 4a-2): merge This iPhone back into a computer by difference, only what changed since it last combined (needs OX_PHONE_HOST).
+// Off unless a build sets it.
+OX_COMBINE_DIFFERENCE = NO
 OX_NATIVE_TEAM =
 OX_NATIVE_MAC_IDENTITY = -
 #include? "Local.xcconfig"

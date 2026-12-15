@@ -329,6 +329,9 @@ const en = {
   // Decision 0083 (part 2): one row per computer this iPhone is paired with.
   whereCombine: "Combine This iPhone into {computer}",
   whereCombineBody: "Add this iPhone's chats, memory and plans to it. You'll see what happens first.",
+  // Decision 0105 (step 4, 4a-2): the row's second line once This iPhone has combined into that computer.
+  whereCombineLast: "Last combined {date}",
+  whereCombineLastToday: "Last combined at {time}",
   appleShortChats: "Best for short chats",
   // Decision 0082 (12b): This iPhone's cards after a reply, and the Computer tab's Set up a computer.
   phoneNeedTitle: "This needs a computer that stays on",
@@ -3635,6 +3638,8 @@ const zh: Strings = {
   whereConnectBody: "扫描电脑上显示的二维码。",
   whereCombine: "把这台 iPhone 合并到{computer}",
   whereCombineBody: "把这台 iPhone 上的对话、记忆和计划加到那台电脑上。开始前会先告诉你具体会怎样。",
+  whereCombineLast: "上次合并：{date}",
+  whereCombineLastToday: "上次合并：今天 {time}",
   appleShortChats: "适合简短对话",
   phoneNeedTitle: "这件事需要一台一直开着的电脑",
   phoneNeedScheduled: "在这台 iPhone 上，OpenOx 只在打开 App 时工作，没法到点自己去做。",
