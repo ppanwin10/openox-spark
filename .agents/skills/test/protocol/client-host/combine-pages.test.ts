@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
-  makeSkill, builtInModel, setSoul, manifestOf, combinePaths, differenceGates, own, ownManifest, mergeBack, nothingNew, phoneMerge, type Phone, type Running } from "./fixtures/combine-sides";
+  makeSkill, builtInModel, setSoul, manifestOf, combinePaths, differenceGates, own, ownManifest, mergeBack, nothingNew, phoneMerge, answer, until, type Phone, type Running } from "./fixtures/combine-sides";
 
 // Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
 // brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
@@ -741,6 +741,80 @@ test("Merge by difference OA-05 (decision 0105, step 4, 4b): a device's chats me
         return text.includes("About the trip plan") && !text.includes("One more thing"); });
     } finally { await page.context().close(); }
   } finally {
+    device.child.kill();
+    await device.child.exited;
+    await closeComputer(here);
+    delete process.env.OPENOX_COMBINE_DIFFERENCE;
+  }
+}, 240_000);
+
+test("Merge by difference OA-06 (decision 0105, step 4, 4c): a skill merged back by difference: the card says “Updated 1 skill.” and nothing about what was here already; the Undo dialog lists what comes back as it was, “the earlier steps of …”, and nothing to remove; Data controls says “1 skill updated”; while a run uses the skill, the dialog keeps it under Stays, “in use right now”, and says nothing goes; at 390 English light and 1280 Chinese dark", async () => {
+  const here = await openComputer(undefined, differenceGates), device = await startPhone("phone-pages-skills");
+  try {
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    await makeSkill(device, "packing", "Use when packing for a trip.", "Lay out clothes.");
+    const first = await phoneMerge(device, here);
+    // On the phone since: the skill's steps. Here: unchanged, so it's updated.
+    const skill = await read<{ description: string; revision: string }>(device, "/api/skills/packing");
+    await read(device, "/api/skills/packing", "PUT", { description: skill.description, instructions: "Lay out clothes. Roll them.", revision: skill.revision });
+    const second = await phoneMerge(device, here);
+    expect([second.manifest.merges, second.receipt.difference.updated]).toEqual([["memory", "goals", "todos", "chats", "skills", "identity"],
+      { goals: 0, todos: 0, skills: 1 }]);
+    let using: number | undefined;
+    for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", page = await open(here, look, "#/main");
+      try {
+        const card = page.locator(`[data-testid="combine-card"][data-import="${second.started.import}"]`);
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(card.getByTestId("combine-card-since"))).toBe(await sinceLine(page, first.receipt.committedAt, second.receipt.committedAt, zh));
+        expect(await text(card.getByTestId("combine-card-updated"))).toBe(zh ? "已更新 1 个技能。" : "Updated 1 skill.");
+        expect(await card.locator('[data-testid="combine-card-added"], [data-testid="combine-card-not-moved"]').count()).toBe(0);
+        expect(await fits(page, `[data-testid="combine-card"][data-import="${second.started.import}"]`)).toBe(true);
+        await shot(page, `oa06-card-${tag}`);
+        // Undo from the card: what comes back as it was, and nothing to remove. Cancelled here.
+        const undo = card.getByTestId("combine-card-undo");
+        if (look.width < 600) await undo.tap(); else await undo.click();
+        const dialog = page.getByTestId("combine-undo-dialog");
+        await dialog.waitFor();
+        expect(await text(page.getByTestId("combine-undo-restores"))).toBe(zh ? "“packing”之前的步骤" : "The earlier steps of “packing”");
+        expect(await page.getByTestId("combine-undo-removes").count()).toBe(0);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `oa06-undo-${tag}`);
+        await press(page, "dialog-cancel", look);
+        await dialog.waitFor({ state: "detached" });
+        // Data controls: what came by difference.
+        await go(page, "#/settings/data");
+        await press(page, "muse-data-combined", look);
+        const row = page.getByTestId(`combined-${second.started.import}`);
+        await row.waitFor();
+        expect(await text(row.locator(".setting-description").first())).toBe(`${await dayAndTime(page, second.receipt.committedAt, zh)} · ${zh
+          ? "已更新 1 个技能" : "1 skill updated"}`);
+        await shot(page, `oa06-data-controls-${tag}`);
+        // While a run uses the skill (the person asked for /packing and it's still working), the Undo leaves it: listed under Stays, in use right now.
+        using ??= (await read<{ id: number }>(here, "/api/conversations", "POST", {})).id;
+        await read(here, `/api/conversations/${using}/messages`, "POST", { text: "Take your time", skill: "packing", attachments: [] }, 202);
+        await go(page, "#/main");
+        const again = page.locator(`[data-testid="combine-card"][data-import="${second.started.import}"]`);
+        await again.waitFor();
+        await again.scrollIntoViewIfNeeded();
+        const undoAgain = again.getByTestId("combine-card-undo");
+        if (look.width < 600) await undoAgain.tap(); else await undoAgain.click();
+        await page.getByTestId("combine-undo-dialog").waitFor();
+        expect([await text(page.getByTestId("combine-undo-removes")), await texts(page, ".combine-undo-heading"),
+          await texts(page, '[data-testid="combine-undo-stays"] li')]).toEqual(zh ? ["没有。", ["将移除", "会保留"], ["packing\n正在使用"]]
+          : ["Nothing.", ["Will be removed", "Stays"], ["packing\nin use right now"]]);
+        expect(await page.getByTestId("combine-undo-restores").count()).toBe(0);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `oa06-undo-in-use-${tag}`);
+        await press(page, "dialog-cancel", look);
+        await page.getByTestId("combine-undo-dialog").waitFor({ state: "detached" });
+        answer();
+        await until(() => read<{ busy: boolean }>(here, `/api/conversations/${using}`), view => !view.busy);
+      } finally { await page.context().close(); }
+    }
+  } finally {
+    answer();
     device.child.kill();
     await device.child.exited;
     await closeComputer(here);

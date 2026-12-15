@@ -234,6 +234,8 @@ export interface HistoryHost {
   read(path: string): Promise<string | undefined>;
   write(path: string, text: string): Promise<void>;
   remove(path: string): Promise<void>;
+  /** Decision 0105 (step 4, 4c): the skills' lock, which Combine's update of a skill takes too. */
+  locked?<T>(work: () => Promise<T>): Promise<T>;
   skillNames(): Promise<string[]>;
   /** Every skill name the agent sees (built in, the Profile's own, repositories'), on or off. */
   catalog(): Promise<string[]>;
@@ -300,7 +302,7 @@ export class HistorySkills {
       const listed = learned.map(skill => `- ${skill.name}: ${skill.description}`).join("\n") || "(none)";
       const usedText = used.length ? `\n\nThis request used these learned skills${repair ? ", and a step failed" : ""}:\n${used.map(skill => `<learned_skill name="${skill.name}">\n${skill.body}\n</learned_skill>`).join("\n")}` : "";
       const decision = await this.ask(id, learnPrompt, `${recordText(record)}\n\nTheir learned skills:\n${listed}${usedText}`);
-      if (decision) await this.apply(id, decision, record.typed, learned);
+      if (decision) await this.locked(() => this.apply(id, decision, record.typed, learned));
     } finally { this.running.delete(id); }
   }
 
@@ -318,12 +320,13 @@ export class HistorySkills {
     const decision = await this.ask(newest, reviewPrompt, `${records.map(item => `Chat ${item.chat}:\n${item.text}`).join("\n\n")}\n\nTheir learned skills:\n${listed}`);
     if (!decision || decision.action !== "save") return;
     const chat = records.some(item => item.chat === decision.chat) ? decision.chat! : newest;
-    await this.apply(chat, decision, records.flatMap(item => item.typed), learned);
+    await this.locked(() => this.apply(chat, decision, records.flatMap(item => item.typed), learned));
   }
 
   /** Undo from the chat's note: a learned skill goes; an updated one gets its earlier version back. Only while the skill is exactly the version the note
    * made (not edited by the person, updated again or learned anew since). */
-  async undo(id: number, note: SkillNote, entry: number) {
+  async undo(id: number, note: SkillNote, entry: number) { return await this.locked(() => this.undoLocked(id, note, entry)); }
+  private async undoLocked(id: number, note: SkillNote, entry: number) {
     const meta = await this.meta(note.name), text = await this.host.read(`skills/${note.name}/SKILL.md`);
     if (!meta || !text || meta.revision !== note.revision || meta.savedAt !== note.savedAt || contentHash(text) !== note.hash || meta.hash !== note.hash) return false;
     if (note.change === "learned") await this.host.remove(`skills/${note.name}`);
@@ -401,12 +404,15 @@ export class HistorySkills {
   }
 
   private async counted(names: readonly string[]) {
-    for (const name of names) {
+    for (const name of names) await this.locked(async () => {
       const meta = await this.meta(name);
-      if (!meta) continue;
+      if (!meta) return;
       await this.host.write(`skills/${name}/references/learned.json`, JSON.stringify({ ...meta, uses: meta.uses + 1, lastUsedAt: new Date().toISOString() }, null, 2));
-    }
+    });
   }
+
+  /** Decision 0105 (step 4, 4c): a write to the person's skills, one at a time with the other writers (Combine's update of a skill among them). */
+  private locked<T>(work: () => Promise<T>) { return this.host.locked ? this.host.locked(work) : work(); }
 
   /** A skill's learned.json when it was learned from this Profile's chats under this name. */
   private async meta(name: string) {

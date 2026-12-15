@@ -16,6 +16,8 @@
 // chat's package is given by entry: GET /api/combine/package/chats/:id?after=E&upTo=F answers only its turns from the entries after E up to F (without
 // `after`, the whole chat up to F), each turn naming its last entry, read whole; F cuts it even if the chat went on since; an entry not in the chat is 409
 // `mark_missing`. Without the gate, or for an away space, `after` and `upTo` are refused.
+// 4c: asked with &merges= (the kinds both the app and a computer whose `difference` lists `skills` or `identity` merge by difference), the manifest says so
+// (`merges`), so that computer merges by difference only those.
 // Decision 0117 (4d): POST /api/combine/package/memory {sources, revision}, on an away space's core with the gate: after a return, the app removes from the
 // space's memory every line that maps to one of these sources (the package's own key for a line, which folds lines differing only in case, spacing or
 // Unicode form into one), as whole lines, while the memory is the revision it sent; once none of them is left, it's answered as done whatever the revision.
@@ -24,7 +26,8 @@ import { conversationPackageType, exportConversation } from "../conversation-pac
 import { join } from "node:path";
 import { phoneDifferenceEnabled, phoneHostEnabled, readJSON } from "../config";
 import { HTTPError, json, payload } from "../http";
-import { combineVersion, fingerprintOf, memoryID, memoryLine, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem, type Manifest } from "./combine-format";
+import { combineVersion, differenceKinds, fingerprintOf, memoryID, memoryLine, memoryLines, normalize, skillFingerprint, type DeviceKind, type ManifestItem,
+  type Manifest } from "./combine-format";
 import type { VMContext, VMFactory } from "./context";
 import { isLocalSkillName, profileSkillNames, resolveSkill } from "./skills-files";
 import { encodeSkillPackage } from "./skills-package";
@@ -57,8 +60,9 @@ const folderBytes = async (profile: ReturnType<VMContext["profile"]>, path: stri
 };
 
 /** Builds the manifest from this Host's own data: This iPhone's for Combine, or (part 3b, `copy`) a computer's for Keep a copy. `difference` (decision 0105,
- * step 4, 4a-2): This iPhone's by difference; `chats` (4b): with where each chat is. */
-export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false, difference = false, chats = false): Promise<Manifest> {
+ * step 4, 4a-2): This iPhone's by difference; `chats` (4b): with where each chat is; `merges` (4c): the kinds both sides merge by difference. */
+export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false, difference = false, chats = false,
+  merges?: string[]): Promise<Manifest> {
   const profile = context.profile(), items: ManifestItem[] = [];
   // The chats a combine brought (from its import's ledger): the device and its own chat, and the chat as it came, so one that went on here isn't taken for it.
   type Brought = { device: string; source: string; title: string; lastActivity: number | null; adopted?: string };
@@ -129,6 +133,7 @@ export async function packageManifest(context: VMContext, device: { name: string
       ? { provider: model.provider, modelId: model.modelId, ...model.thinkingLevel ? { thinkingLevel: model.thinkingLevel } : {} } : null,
     tabs: !away && navigation ? [...navigation.tabs] : null, keys: phoneHostEnabled() && !away ? await context.providers.keyedProviders() : [], items,
     ...away ? { away: { asleep: away.cause === "asleep", since: away.since } } : {}, ...difference ? { difference: true as const } : {},
+    ...difference && merges ? { merges } : {},
   };
 }
 
@@ -210,7 +215,8 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
           const copy = url.searchParams.get("copy") === "1";
           // By difference only This iPhone's own (an away space's stays whole, decision 0117), only with the gate, and only when asked: without it, as before.
           const difference = !copy && url.searchParams.get("difference") === "1" && phoneDifferenceEnabled() && !context.away?.();
-          return json(await packageManifest(context, deviceOf(url), copy, difference, difference && url.searchParams.get("chats") === "1"));
+          const asked = url.searchParams.get("merges"), merges = asked === null ? undefined : differenceKinds.filter(kind => asked.split(",").includes(kind));
+          return json(await packageManifest(context, deviceOf(url), copy, difference, difference && url.searchParams.get("chats") === "1", merges));
         }
         if (request.method === "GET" && parts.length === 3 && parts[1] === "chats") {
           const id = chatID(decodeURIComponent(parts[2]!));

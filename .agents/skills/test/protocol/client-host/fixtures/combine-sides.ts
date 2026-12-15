@@ -27,6 +27,17 @@ export const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req
   }
   const asked = body.messages?.filter(message => message.role === "user").at(-1);
   if (JSON.stringify(asked?.content ?? "").includes("Take your time")) await new Promise<void>(resolve => waiting.push(resolve));
+  // Decision 0105 (step 4, 4c): "run:" and a script (base64): the model runs it with the code tool, then says what it gave back (the routing step's own
+  // result isn't the script's).
+  const script = /run:([A-Za-z0-9+/=]+)/.exec(JSON.stringify(asked?.content ?? ""))?.[1], last = body.messages?.at(-1);
+  const since = (body.messages ?? []).slice((body.messages ?? []).findLastIndex(message => message.role === "user"));
+  const ran = since.some(message => message.role === "assistant"
+    && ((message as { tool_calls?: { function?: { name?: string } }[] }).tool_calls ?? []).some(call => call.function?.name === "execute"));
+  if (script && ran && last?.role === "tool") return stream(chunk({ role: "assistant", content: `OUTPUT ${typeof last.content === "string" ? last.content : JSON.stringify(last.content)}` }), chunk({}, "stop"));
+  if (script && !ran && body.tools?.some(tool => tool.function.name === "execute")) {
+    return stream(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function",
+      function: { name: "execute", arguments: JSON.stringify({ purpose: "Run the step", source: Buffer.from(script, "base64").toString("utf8") }) } }] }), chunk({}, "tool_calls"));
+  }
   return stream(chunk({ role: "assistant", content: "Done." }), chunk({}, "stop"));
 } });
 
@@ -198,10 +209,13 @@ export const own = {
       dueAt: value.dueAt ?? null, timeZone: value.dueAt ? zone : null, completed: value.completed ?? false, ...value.moved ? { moved: true } : {},
       ...times ? { times } : {} }),
 };
-/** The device's manifest, made now on its clock (`skew`: how far it runs ahead), by difference unless `difference: false` (as today's). */
-export const ownManifest = (items: unknown[], options: { difference?: boolean; skew?: number } = {}) => ({ version: 1, device: ownDevice,
+/** The device's manifest, made now on its clock (`skew`: how far it runs ahead), by difference unless `difference: false` (as today's); `merges` (4c): the
+ * kinds the device and the computer both merge by difference, as a 4c app names them. */
+export const ownManifest = (items: unknown[], options: { difference?: boolean; skew?: number; merges?: string[] } = {}) => ({ version: 1, device: ownDevice,
   createdAt: new Date(Date.now() + (options.skew ?? 0)).toISOString(), identity: { name: "OpenOx", custom: false }, tabs: null, keys: [], items,
-  ...options.difference === false ? {} : { difference: true } });
+  ...options.difference === false ? {} : { difference: true }, ...options.merges ? { merges: options.merges } : {} });
+/** Decision 0105 (step 4, 4c): the kinds a 4c app merges by difference (`PhonePackage.kinds` in CombineFlow.swift). */
+const appKinds = ["memory", "goals", "todos", "chats", "skills", "identity"];
 /** A merge back, as 4a-2's app will make it: the preview, the import (`again`: Add them again), the reminders it holds (its to-dos with a time still to come
  * that are still its own), then the commit. */
 export async function mergeBack(computer: Side, manifest: any, options: { again?: true; upcoming?: string[]; stopBeforeCommit?: true } = {}) {
@@ -220,17 +234,23 @@ export async function mergeBack(computer: Side, manifest: any, options: { again?
  * the import, the chats and skills staged, the reminders held (its to-dos with a time still to come that are still its own: not `moved`), the commit, then
  * each reminder moved or released as the receipt says. 4b (as 4b-2's app will): asked by a computer that lists `chats` (unless `chats: false`, an app
  * from before), with where each chat is; each chat fetched as the import's `parts` say (the turns after `after` up to `upTo`), and one whose place the
- * core lost (409 `mark_missing`), or that `lost` names, left out and named in the skip's `lost`. */
-export async function phoneMerge(phone: Phone, computer: Side, options: { again?: true; stopBeforeCommit?: true; chats?: false; lost?: string[] } = {}): Promise<{
+ * core lost (409 `mark_missing`), or that `lost` names, left out and named in the skip's `lost`. 4c (as 4c's app does): asked by a computer that lists the
+ * person's skills or the agent, with `merges`, the kinds both merge by difference (unless `merges: false`, an app from before 4c, or `chats: false`, one
+ * from before 4b); `lists` stands in for an older computer's list of kinds; `name` answers the agent's question. */
+export async function phoneMerge(phone: Phone, computer: Side, options: { again?: true; stopBeforeCommit?: true; chats?: false; lost?: string[]; merges?: false;
+  lists?: string[]; name?: "computer" | "phone" } = {}): Promise<{
   state: any; manifest: any; preview: any; nothing: boolean; started: any; reminders: string[]; held?: { upcoming: string[] }; receipt: any; lost: string[] }> {
   const host = (await manifestOf(phone)).device.host as string;
-  const state = await read<any>(computer, `/api/combine?device=${encodeURIComponent(host)}`), difference = Array.isArray(state.difference);
-  const chats = difference && options.chats !== false && state.difference.includes("chats");
-  const manifest = await read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone${difference ? "&difference=1" : ""}${chats ? "&chats=1" : ""}`);
+  const state = await read<any>(computer, `/api/combine?device=${encodeURIComponent(host)}`), lists: string[] = options.lists ?? state.difference ?? [];
+  const difference = Array.isArray(state.difference) && lists.length > 0, chats = difference && options.chats !== false && lists.includes("chats");
+  const merges = difference && options.chats !== false && options.merges !== false && (lists.includes("skills") || lists.includes("identity"))
+    ? appKinds.filter(kind => lists.includes(kind)) : undefined;
+  const manifest = await read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone${difference ? "&difference=1" : ""}${chats ? "&chats=1" : ""}`
+    + `${merges ? `&merges=${merges.join(",")}` : ""}`);
   const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
   if (preview.difference?.nothing && !options.again) return { state, manifest, preview, nothing: true, started: undefined, reminders: [], receipt: undefined, lost: [] };
   const started = await read<{ import: string; chats: string[]; skills: string[]; parts?: Record<string, { after?: number; upTo: number }> }>(computer, "/api/combine/imports",
-    "POST", { preview: preview.preview, keys: [], name: "computer", ...options.again ? { again: true } : {} }, 201);
+    "POST", { preview: preview.preview, keys: [], name: options.name ?? "computer", ...options.again ? { again: true } : {} }, 201);
   const lost: string[] = [];
   for (const chat of started.chats) {
     if (options.lost?.includes(chat)) { lost.push(chat); continue; }

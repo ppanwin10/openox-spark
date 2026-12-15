@@ -2065,6 +2065,16 @@
         }
       }
     },
+    "Only what you changed on this iPhone comes; the rest of your agent on %@ stays as it is.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只会带过去你在这台 iPhone 上改过的部分，%@ 上助理的其他设置保持不变。"
+          }
+        }
+      }
+    },
     "Open": {
       "localizations": {
         "zh-Hans": {
@@ -2781,6 +2791,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@上次合并后的变化"
+          }
+        }
+      }
+    },
+    "Since you last combined, you changed your agent's %@ on this iPhone. Which should %@ keep?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次合并后，你在这台 iPhone 上改了助理的%1$@。%2$@ 要保留哪一边的？"
+          }
+        }
+      }
+    },
+    "Since you last combined, you named your agent %@ on this iPhone; on %@ it's %@. Which name should it keep?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次合并后，你在这台 iPhone 上把助理改名为 %1$@；%2$@ 上它叫 %3$@。要保留哪个名字？"
           }
         }
       }
@@ -4201,6 +4231,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS 需要你确认：打开“系统设置 › 通用 › 登录项”，然后打开 OpenOx。"
+          }
+        }
+      }
+    },
+    "name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称"
+          }
+        }
+      }
+    },
+    "“%@” changed on %@ too, so this iPhone's version will be added as “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%1$@”在 %2$@ 上也改过了，所以这台 iPhone 上的版本会另存为“%3$@”。"
           }
         }
       }

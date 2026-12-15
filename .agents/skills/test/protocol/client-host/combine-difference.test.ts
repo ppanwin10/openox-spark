@@ -2,10 +2,12 @@ import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { readConversationPackage } from "../../../../../apps/linux/src/conversation-package";
-import { memoryID } from "../../../../../apps/linux/src/vm/combine-format";
-import { zipDecode, zipEncode } from "../../../../../apps/linux/src/vm/skills-package";
+import { memoryID, skillFingerprint } from "../../../../../apps/linux/src/vm/combine-format";
+import { encodeSkillPackage, zipDecode, zipEncode } from "../../../../../apps/linux/src/vm/skills-package";
+import { bundledSkills } from "../../../../../packages/agent/src/core/bundled-skills";
 import { gates, combinePaths, send, read, until, startPhone, openComputer, closeComputer, setMemory, memoryText, cleanUp, deviceName, at, zone, handed,
-  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, partOf, say, chats, answer, combine, type Phone, type Running, type Side } from "./fixtures/combine-sides";
+  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, partOf, say, chats, answer, combine, makeSkill, skillsOf, agentOf, rename, setSoul,
+  type Phone, type Running, type Side } from "./fixtures/combine-sides";
 
 // Decision 0105, step 4, slice 4a-1 (OA-H1…OA-H9; decision 0117): with OPENOX_COMBINE_DIFFERENCE (and OPENOX_COMBINE) a computer takes a device's own agent
 // back by difference. Each merge leaves a mark of each memory line, goal and to-do it brought or found here (what the device had, and what this computer had,
@@ -19,6 +21,9 @@ import { gates, combinePaths, send, read, until, startPhone, openComputer, close
 // Slice 4b-1 (OA-H10 to OA-H16, OA-H24 to OA-H28): chats. The core says where each chat is (`chats=1`) and gives a chat's turns after a place; the computer
 // appends them to the chat here, or a branch of it when it went on here too, brings back one deleted here, merges a chat's title, pin, archive and recall,
 // matches a chat brought before 4b once, and takes appended messages back by a fork. The device's chats are the core's own, merged by `phoneMerge`.
+// Slice 4c (OA-H17, OA-H29): the person's own skills and the agent, by difference when the manifest's `merges` names them. A skill changed only on the
+// device updates the one here (its files from before kept for Undo, a run using it waited for); changed here too, it comes as a copy. The agent's question
+// asks only about a part the device changed since, and the commit writes only the parts taken.
 afterAll(cleanUp);
 
 type Goal = { id: string; title: string; outcome: string; notes: string; completed: boolean; revision: number; updatedAt: string };
@@ -120,7 +125,7 @@ test("Merge by difference OA-H1 (decision 0105, step 4, 4a) without OPENOX_COMBI
   gate(true);
   const on = await computerWith();
   try {
-    expect(await combineState(on)).toMatchObject({ difference: ["memory", "goals", "todos", "chats"], last: null });
+    expect(await combineState(on)).toMatchObject({ difference: ["memory", "goals", "todos", "chats", "skills", "identity"], last: null });
     expect(await read<any>(on, "/api/combine")).not.toHaveProperty("last");
     // A manifest from before merges as today, and leaves no marks.
     const today = await mergeBack(on, ownManifest(items, { difference: false }));
@@ -614,7 +619,7 @@ test("Merge by difference OA-H20 (decision 0105, step 4, 4a-2) This iPhone merge
     const milk = await todoOn(phone, { title: "Buy milk" }), mum = await todoOn(phone, { title: "Call mum" }), rent = await todoOn(phone, { title: "Pay the rent", dueAt: at(24) });
     // The first merge by difference (none before): all of it new, as Combine brings it; the rent's reminder becomes the computer's.
     const first = await phoneMerge(phone, computer);
-    expect(first.state).toMatchObject({ difference: ["memory", "goals", "todos", "chats"], last: null });
+    expect(first.state).toMatchObject({ difference: ["memory", "goals", "todos", "chats", "skills", "identity"], last: null });
     expect([first.manifest.difference, first.preview.difference.since, first.preview.difference.nothing]).toEqual([true, null, false]);
     expect(first.receipt.added).toMatchObject({ goals: 2, todos: 3, reminders: 1 });
     expect([first.receipt.review, first.receipt.reminders]).toEqual([1, { taken: [rent.id], left: [] }]);
@@ -1711,3 +1716,574 @@ test("Merge by difference OA-H30 (decision 0117, step 4, 4d) a to-do kept in an 
     await closeComputer(computer);
   }
 }, 60_000);
+
+/** Decision 0105 (step 4, 4c): one of the device's own skills as it has it (no services), its item in a manifest, and the kinds a 4c app names when the
+ * computer lists them all. */
+type DeviceSkill = { description: string; instructions: string; resources?: Record<string, string> };
+const deviceSkill = (name: string, skill: DeviceSkill) => ({ name, description: skill.description, instructions: skill.instructions, services: [] as string[],
+  resources: skill.resources ?? {} });
+const skillItem = (name: string, skill: DeviceSkill) => ({ kind: "skill", id: `skill:${name}`, fingerprint: skillFingerprint(deviceSkill(name, skill)), name,
+  description: skill.description, enabled: true });
+const allKinds = ["memory", "goals", "todos", "chats", "skills", "identity"];
+/** A merge back with the device's skills, as the app makes it: the preview, the import, each skill it asks for sent as the device sends it (its package),
+ * then the commit. */
+/** A manifest as the app sends it: `merges` only to a computer that lists the person's skills or the agent (one from before 4c would refuse it). */
+async function asSent(computer: Side, manifest: any) {
+  const lists = (await read<{ difference?: string[] }>(computer, "/api/combine")).difference ?? [];
+  return manifest.merges && !lists.includes("skills") && !lists.includes("identity") ? { ...manifest, merges: undefined } : manifest;
+}
+async function skillMerge(computer: Side, manifest: any, skills: Record<string, DeviceSkill>, options: { again?: true; stopBeforeCommit?: true } = {}) {
+  const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest: await asSent(computer, manifest) });
+  const started = await read<{ import: string; skills: string[] }>(computer, "/api/combine/imports", "POST",
+    { preview: preview.preview, keys: [], name: "computer", ...options.again ? { again: true } : {} }, 201);
+  for (const item of started.skills) {
+    const name = item.slice("skill:".length);
+    await read(computer, `/api/combine/imports/${started.import}/skills/${encodeURIComponent(item)}`, "PUT", encodeSkillPackage(deviceSkill(name, skills[name]!)));
+  }
+  if (options.stopBeforeCommit) return { preview, started, receipt: undefined as any };
+  return { preview, started, receipt: await read<any>(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: [] }) };
+}
+/** A folder of a computer's Profile as its files are (a skill's, or its files kept from before an update), each file's text; undefined when it's gone. */
+async function filesOf(side: Running, folder: string): Promise<Record<string, string> | undefined> {
+  const profile = side.host.profile, files: Record<string, string> = {};
+  const walk = async (relative: string): Promise<void> => {
+    for (const entry of await profile.listFiles(relative ? `${folder}/${relative}` : folder)) {
+      const path = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.kind === "directory") await walk(path);
+      else files[path] = await (await profile.openFile(entry.path)).file.text();
+    }
+  };
+  try { await walk(""); return files; } catch { return undefined; }
+}
+const skillHere = (side: Side, name: string) => read<{ instructions: string; enabled: boolean; revision: string; description: string }>(side, `/api/skills/${name}`);
+/** The Skills editor's save, as the page makes it. */
+async function editSkill(side: Side, name: string, instructions: string) {
+  const skill = await skillHere(side, name);
+  await read(side, `/api/skills/${name}`, "PUT", { description: skill.description, instructions, revision: skill.revision });
+}
+const packing = (instructions: string, resources?: Record<string, string>): DeviceSkill => ({ description: "Use when packing for a trip.", instructions,
+  ...resources ? { resources } : {} });
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) a skill brought before 4c and changed only on the device updates the skill here: its steps and resources as the device's (one changed, one removed, one added), its learned.json and its on/off state this computer's, its files from before kept as Profile content with the import; Undo brings the earlier steps back (the same learned.json and state) and drops them; what it took back stays out, listed, until asked for again", async () => {
+  gate(true);
+  const computer = await computerWith();
+  try {
+    const v1 = packing("1. Lay out clothes.\n2. Run scripts/pack.js.", { "scripts/pack.js": "return 'v1';", "references/list.md": "- socks",
+      "references/learned.json": "{\"device\":1}" });
+    // Brought before 4c: a merge by difference from an app that names no `merges` adds it, as today.
+    const first = await skillMerge(computer, ownManifest([skillItem("packing", v1)]), { packing: v1 });
+    expect(first.receipt.added.skills).toBe(1);
+    expect(marksOf((await stored(computer)).imports[first.started.import]!.ledger).some(entry => entry.source === "skill:packing")).toBe(false);
+    // Here since: the skill turned off, and its learned.json this computer's own.
+    await read(computer, "/api/skills/packing/enabled", "PUT", { enabled: false });
+    await computer.host.profile.writeFile("skills/packing/references/learned.json", "{\"computer\":1}");
+    const before = await filesOf(computer, "skills/packing");
+    // On the device since: new steps, the script changed, a reference removed and another added, its own learned.json changed.
+    const v2 = packing("1. Lay out clothes.\n2. Run scripts/pack.js twice.", { "scripts/pack.js": "return 'v2';", "references/extra.md": "- charger",
+      "references/learned.json": "{\"device\":2}" });
+    const manifest = ownManifest([skillItem("packing", v2)], { merges: allKinds });
+    const merged = await skillMerge(computer, manifest, { packing: v2 });
+    expect(merged.preview.difference.update).toMatchObject({ skills: 1, items: [{ kind: "skill", id: "skill:packing", title: "packing" }] });
+    expect([merged.preview.add.skills, merged.started.skills, merged.receipt.added.skills]).toEqual([0, ["skill:packing"], 0]);
+    expect(merged.receipt.difference.updated).toEqual({ goals: 0, todos: 0, skills: 1 });
+    const after = await filesOf(computer, "skills/packing");
+    expect(Object.keys(after!).sort()).toEqual(["SKILL.md", "references/extra.md", "references/learned.json", "scripts/pack.js"]);
+    expect([after!["scripts/pack.js"], after!["references/learned.json"], (await skillHere(computer, "packing")).instructions])
+      .toEqual(["return 'v2';", "{\"computer\":1}", v2.instructions]);
+    expect((await skillsOf(computer)).find(skill => skill.name === "packing")!.enabled).toBe(false);
+    // Its files from before: all but its learned.json, as Profile content with the import.
+    const image = `combine/before/${merged.started.import}/packing`;
+    expect(await filesOf(computer, image)).toEqual(Object.fromEntries(Object.entries(before!).filter(([path]) => path !== "references/learned.json")));
+    const ledger = (await stored(computer)).imports[merged.started.import]!.ledger, fingerprint = skillItem("packing", v2).fingerprint;
+    expect(ledger.find(entry => entry.kind === "skill.update")).toEqual({ kind: "skill.update", source: "skill:packing", name: "packing", image,
+      before: skillItem("packing", v1).fingerprint, after: fingerprint });
+    expect(marksOf(ledger).find(entry => entry.source === "skill:packing")).toMatchObject({ of: "skill", id: "packing", digest: { device: fingerprint, here: fingerprint } });
+    // At once again: nothing new.
+    await nothingNew(computer, manifest);
+    // Undo: its list says what comes back; then the earlier steps and resources, the learned.json and state as they are now, and the files from before gone.
+    const plan = await read<any>(computer, `/api/combine/imports/${merged.started.import}/undo`, "POST", {});
+    expect([plan.removes, plan.stays]).toEqual([[{ kind: "skillSteps", title: "packing" }], []]);
+    expect(await read<any>(computer, `/api/combine/imports/${merged.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    expect(await filesOf(computer, "skills/packing")).toEqual(before);
+    expect((await skillsOf(computer)).find(skill => skill.name === "packing")!.enabled).toBe(false);
+    expect(await filesOf(computer, image)).toBeUndefined();
+    expect((await stored(computer)).imports[merged.started.import]!.journal.rollback.took).toEqual(["skill:packing"]);
+    // Taken back: it stays out, listed, until asked for again.
+    const out = await nothingNew(computer, manifest);
+    expect(out.difference.takenBack.items).toEqual([{ kind: "skill", id: "skill:packing", title: "packing" }]);
+    const again = await skillMerge(computer, manifest, { packing: v2 }, { again: true });
+    expect([again.receipt.difference.updated.skills, (await skillHere(computer, "packing")).instructions]).toEqual([1, v2.instructions]);
+  } finally { await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) a skill changed on both sides comes as a copy, `{name}-from-{device}` (the next free name when that's taken), and the next merge updates the copy; one with a bundled skill's steps (kept once, as the bundled one) is added beside it when changed, the bundled one never replaced; one edited here between the preview and the commit, in its steps or a resource only, keeps the edit and the device's comes as a copy; one deleted here stays deleted, listed once; one brought before 4c and edited here, then changed on the device, comes as a copy too (counted from what that merge saved)", async () => {
+  gate(true);
+  const computer = await computerWith();
+  try {
+    const v1 = packing("Lay out clothes.");
+    await skillMerge(computer, ownManifest([skillItem("packing", v1)], { merges: allKinds }), { packing: v1 });
+    // The name a copy would take is in use here already.
+    await makeSkill(computer, "packing-from-iphone", "Use when packing light.", "One bag only.");
+    // Changed here, and on the device.
+    await editSkill(computer, "packing", "Lay out clothes. Weigh the bag.");
+    const v2 = packing("Lay out clothes. Roll them.");
+    const both = await skillMerge(computer, ownManifest([skillItem("packing", v2)], { merges: allKinds }), { packing: v2 });
+    expect(both.preview.add.items).toEqual([{ kind: "skill", id: "skill:packing", title: "packing", as: "packing-from-iphone-2", changed: true }]);
+    expect([both.preview.difference.update.skills, both.receipt.added.skills]).toEqual([undefined, 1]);
+    expect([(await skillHere(computer, "packing")).instructions, (await skillHere(computer, "packing-from-iphone-2")).instructions,
+      (await skillHere(computer, "packing-from-iphone")).instructions]).toEqual(["Lay out clothes. Weigh the bag.", v2.instructions, "One bag only."]);
+    // The mark went to the copy: the device's next change updates it, and the skill here stays as it was edited.
+    const v3 = packing("Lay out clothes. Roll them. Shoes last.");
+    const next = await skillMerge(computer, ownManifest([skillItem("packing", v3)], { merges: allKinds }), { packing: v3 });
+    expect([next.receipt.difference.updated.skills, (await skillHere(computer, "packing-from-iphone-2")).instructions,
+      (await skillHere(computer, "packing")).instructions]).toEqual([1, v3.instructions, "Lay out clothes. Weigh the bag."]);
+
+    // A copy of a bundled skill (its steps exactly): kept once, as the bundled one. Changed on the device, it's added beside it; the bundled one stays.
+    const bundled = bundledSkills.find(skill => skill.name === "visualize")!;
+    const charts: DeviceSkill = { description: bundled.description, instructions: bundled.instructions, resources: { ...bundled.resources } };
+    const found = await skillMerge(computer, ownManifest([skillItem("packing", v3), skillItem("my-charts", charts)], { merges: allKinds }), { "my-charts": charts });
+    expect([found.preview.add.skills, found.receipt.added.skills]).toEqual([0, 0]);
+    expect(marksOf((await stored(computer)).imports[found.started.import]!.ledger).find(entry => entry.source === "skill:my-charts")).toMatchObject({ id: "visualize" });
+    const charts2: DeviceSkill = { ...charts, instructions: `${bundled.instructions}\n\nAlways add a legend.` };
+    const beside = await skillMerge(computer, ownManifest([skillItem("packing", v3), skillItem("my-charts", charts2)], { merges: allKinds }), { "my-charts": charts2 });
+    expect(beside.preview.add.items).toEqual([{ kind: "skill", id: "skill:my-charts", title: "my-charts" }]);
+    expect([(await skillHere(computer, "my-charts")).instructions, (await skillHere(computer, "visualize")).instructions]).toEqual([charts2.instructions, bundled.instructions]);
+
+    // Edited here between the preview and the commit, in its steps: the edit stays, and the device's version comes as a copy, where its mark goes.
+    const v4 = packing("Lay out clothes. Roll them. Shoes last. Snacks.");
+    const steps = await skillMerge(computer, ownManifest([skillItem("packing", v4), skillItem("my-charts", charts2)], { merges: allKinds }), { packing: v4 },
+      { stopBeforeCommit: true });
+    expect(steps.preview.difference.update.skills).toBe(1);
+    await editSkill(computer, "packing-from-iphone-2", `${v3.instructions} Edited here.`);
+    const kept = await read<any>(computer, `/api/combine/imports/${steps.started.import}/commit`, "POST", { upcoming: [] });
+    expect([kept.added.skills, kept.difference.updated.skills]).toEqual([1, undefined]);
+    expect([(await skillHere(computer, "packing-from-iphone-2")).instructions, (await skillHere(computer, "packing-from-iphone-3")).instructions])
+      .toEqual([`${v3.instructions} Edited here.`, v4.instructions]);
+    expect((await stored(computer)).imports[steps.started.import]!.ledger.some(entry => entry.kind === "skill.update")).toBe(false);
+    // Then in a resource only, which the editor's revision doesn't see but the skill's full fingerprint does.
+    const v5 = packing("Lay out clothes. Roll them. Shoes last. Snacks. Water.");
+    const resource = await skillMerge(computer, ownManifest([skillItem("packing", v5), skillItem("my-charts", charts2)], { merges: allKinds }), { packing: v5 },
+      { stopBeforeCommit: true });
+    expect(resource.preview.difference.update.skills).toBe(1);
+    await computer.host.profile.writeFile("skills/packing-from-iphone-3/references/notes.md", "Edited here.");
+    const edited = await filesOf(computer, "skills/packing-from-iphone-3");
+    const copied = await read<any>(computer, `/api/combine/imports/${resource.started.import}/commit`, "POST", { upcoming: [] });
+    expect([copied.added.skills, await filesOf(computer, "skills/packing-from-iphone-3"), (await skillHere(computer, "packing-from-iphone-4")).instructions])
+      .toEqual([1, edited, v5.instructions]);
+    // Deleted here, then changed on the device: it stays deleted, and is said once (until the device changes it again).
+    await read(computer, "/api/skills/packing-from-iphone-4", "DELETE");
+    const v6 = packing("Lay out clothes. Roll them. Shoes last. Snacks. Water. Passport.");
+    const gone = ownManifest([skillItem("packing", v6), skillItem("my-charts", charts2)], { merges: allKinds });
+    const deleted = await skillMerge(computer, gone, { packing: v6 });
+    expect([deleted.preview.difference.gone.items, deleted.started.skills, deleted.receipt.added.skills])
+      .toEqual([[{ kind: "skill", id: "skill:packing", title: "packing" }], [], 0]);
+    expect((await cardsOf(computer, deleted.started.import))[0].notMoved).toContainEqual({ reason: "goneHere", count: 1 });
+    expect((await skillsOf(computer)).some(skill => skill.name === "packing-from-iphone-4")).toBe(false);
+    await nothingNew(computer, gone);
+    // Brought before 4c, edited here since, then changed on the device: counted from the fingerprint that merge saved, not the skill as it is now, so it
+    // changed on both sides: the edit stays, and the device's version comes as a copy.
+    const laundry = (instructions: string): DeviceSkill => ({ description: "Use when doing the laundry.", instructions });
+    const l1 = laundry("Separate colors."), l2 = laundry("Separate colors. Cold water.");
+    await skillMerge(computer, ownManifest([skillItem("laundry", l1)]), { laundry: l1 });
+    await editSkill(computer, "laundry", "Separate colors. Hang to dry.");
+    const earlier = await skillMerge(computer, ownManifest([skillItem("packing", v6), skillItem("my-charts", charts2), skillItem("laundry", l2)], { merges: allKinds }),
+      { laundry: l2 });
+    expect([earlier.preview.add.items, earlier.preview.difference.update.skills, earlier.receipt.added.skills])
+      .toEqual([[{ kind: "skill", id: "skill:laundry", title: "laundry", as: "laundry-from-iphone", changed: true }], undefined, 1]);
+    expect([(await skillHere(computer, "laundry")).instructions, (await skillHere(computer, "laundry-from-iphone")).instructions])
+      .toEqual(["Separate colors. Hang to dry.", l2.instructions]);
+  } finally { await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) a skill a run is using (its steps read for the run, or taken up by a run just as the update would write) isn't updated: the commit doesn't wait, leaves it as the run has it (its steps and its script), keeps no files from before and lists it under Not moved, so the merge isn't nothing new; the next merge updates it. An Undo that finds it in use leaves it, says so, and keeps its files from before until the import's 7 days end. One brought before 4c gets a mark where that merge left it, so it's still updated once that merge's record is trimmed", async () => {
+  gate(true);
+  let computer = await computerWith();
+  try {
+    const v1 = packing("Lay out clothes, then run scripts/pack.js.", { "scripts/pack.js": "return 'v1';" });
+    await skillMerge(computer, ownManifest([skillItem("packing", v1)], { merges: allKinds }), { packing: v1 });
+    const chat = (await read<{ id: number }>(computer, "/api/conversations", "POST", {})).id;
+    const useSkill = async (name: string) => {
+      // The /skill path names no request (a request id is for plain messages only).
+      await read(computer, `/api/conversations/${chat}/messages`, "POST", { text: "Take your time", skill: name, attachments: [] }, 202);
+      await until(() => read<{ busy: boolean }>(computer, `/api/conversations/${chat}`), view => view.busy);
+    };
+    const ended = () => until(() => read<{ busy: boolean }>(computer, `/api/conversations/${chat}`), view => !view.busy);
+    const listed = async (id: string) => (await cardsOf(computer, id))[0]?.notMoved.find((item: { reason: string }) => item.reason === "skillsInUse");
+    // The person asks for /packing: the run has read its steps and is still working. The commit doesn't wait: the skill stays as the run has it.
+    await useSkill("packing");
+    const v2 = packing("Lay out clothes, then run scripts/pack.js twice.", { "scripts/pack.js": "return 'v2';" });
+    const manifest = ownManifest([skillItem("packing", v2)], { merges: allKinds });
+    const started = Date.now();
+    const busy = await skillMerge(computer, manifest, { packing: v2 });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect([busy.receipt.difference.updated.skills, busy.receipt.difference.nothing, busy.receipt.added.skills]).toEqual([undefined, undefined, 0]);
+    expect([(await filesOf(computer, "skills/packing"))!["scripts/pack.js"], (await skillHere(computer, "packing")).instructions]).toEqual(["return 'v1';", v1.instructions]);
+    expect(await listed(busy.started.import)).toEqual({ reason: "skillsInUse", count: 1 });
+    const record = (await stored(computer)).imports[busy.started.import]!;
+    expect([record.ledger.some(entry => entry.kind === "skill.update"), marksOf(record.ledger).some(entry => entry.source === "skill:packing"), record.journal.skillUpdate])
+      .toEqual([false, false, undefined]);
+    expect(await filesOf(computer, `combine/before/${busy.started.import}/packing`)).toBeUndefined();
+    answer();
+    await ended();
+    // Planned again by the next merge, and updated.
+    const next = await skillMerge(computer, manifest, { packing: v2 });
+    expect([next.preview.difference.update.skills, next.receipt.difference.updated.skills, (await filesOf(computer, "skills/packing"))!["scripts/pack.js"]])
+      .toEqual([1, 1, "return 'v2';"]);
+    // A run takes it up just as the update would write (after the check, its files from before kept): nothing is written, and those files go.
+    const v3 = packing("Lay out clothes, then run scripts/pack.js three times.", { "scripts/pack.js": "return 'v3';" });
+    const late = await skillMerge(computer, ownManifest([skillItem("packing", v3)], { merges: allKinds }), { packing: v3 }, { stopBeforeCommit: true });
+    const raced = await patched(computer.host.profile, "replaceDocuments", async (real, self, args) => {
+      computer.host.profile.useSkill("packing", chat);
+      return await real.apply(self, args);
+    }, () => read<any>(computer, `/api/combine/imports/${late.started.import}/commit`, "POST", { upcoming: [] }));
+    expect([raced.difference.updated.skills, (await filesOf(computer, "skills/packing"))!["scripts/pack.js"], await listed(late.started.import)])
+      .toEqual([undefined, "return 'v2';", { reason: "skillsInUse", count: 1 }]);
+    expect(await filesOf(computer, `combine/before/${late.started.import}/packing`)).toBeUndefined();
+    // That run ends.
+    await say(computer, chat, "Thanks");
+    // Undo of the update while a run is using the skill (taken up after the dialog listed its earlier steps): it stays, and says why; its files from before,
+    // the only copy of those steps, are kept until the import's 7 days end.
+    const image = `combine/before/${next.started.import}/packing`;
+    expect((await read<any>(computer, `/api/combine/imports/${next.started.import}/undo`, "POST", {})).removes).toEqual([{ kind: "skillSteps", title: "packing" }]);
+    await useSkill("packing");
+    const undone = await read<any>(computer, `/api/combine/imports/${next.started.import}/undo`, "POST", { confirm: true });
+    expect([undone.state, undone.kept, (await filesOf(computer, "skills/packing"))!["scripts/pack.js"]])
+      .toEqual(["undone", [{ kind: "skill", title: "packing", reason: "inUse" }], "return 'v2';"]);
+    const rollback = (await stored(computer)).imports[next.started.import]!.journal.rollback;
+    expect([rollback.images, rollback.took ?? [], await filesOf(computer, image) !== undefined]).toEqual([[image], [], true]);
+    answer();
+    await ended();
+
+    // Brought before 4c (no mark yet) and in use: a mark where that merge left it. Once that merge's record is trimmed (past its 7 days), the next merge
+    // still updates the skill, rather than adding the device's version as a copy.
+    const laundry = (instructions: string): DeviceSkill => ({ description: "Use when doing the laundry.", instructions });
+    const l1 = laundry("Separate colors."), l2 = laundry("Separate colors. Cold water.");
+    const before4c = await skillMerge(computer, ownManifest([skillItem("laundry", l1)]), { laundry: l1 });
+    await useSkill("laundry");
+    const held = await skillMerge(computer, ownManifest([skillItem("laundry", l2)], { merges: allKinds }), { laundry: l2 });
+    expect([held.receipt.difference.updated.skills, (await skillHere(computer, "laundry")).instructions, await listed(held.started.import)])
+      .toEqual([undefined, l1.instructions, { reason: "skillsInUse", count: 1 }]);
+    const ancestor = skillItem("laundry", l1).fingerprint;
+    expect(marksOf((await stored(computer)).imports[held.started.import]!.ledger).find(entry => entry.source === "skill:laundry"))
+      .toMatchObject({ of: "skill", id: "laundry", digest: { device: ancestor, here: ancestor } });
+    answer();
+    await ended();
+    computer = await restart(computer, file => { for (const id of [before4c.started.import, held.started.import]) file.imports[id]!.undoUntil = Date.now() - 1_000; });
+    // The undone update's 7 days aren't over: its kept files from before are still there.
+    expect([(await stored(computer)).imports[before4c.started.import]!.ledger.some(entry => entry.kind === "skill"), await filesOf(computer, image) !== undefined])
+      .toEqual([false, true]);
+    const after = await skillMerge(computer, ownManifest([skillItem("laundry", l2)], { merges: allKinds }), { laundry: l2 });
+    expect([after.receipt.difference.updated.skills, after.receipt.added.skills, (await skillHere(computer, "laundry")).instructions]).toEqual([1, 0, l2.instructions]);
+    expect((await skillsOf(computer)).some(skill => skill.name === "laundry-from-iphone")).toBe(false);
+    // Once they're over, those go too.
+    computer = await restart(computer, file => { file.imports[next.started.import]!.undoUntil = Date.now() - 1_000; });
+    expect(await filesOf(computer, image)).toBeUndefined();
+  } finally {
+    answer();
+    await closeComputer(computer);
+  }
+}, 180_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) learning's own write to a skill (its use count, as a run that had the learned skill attached ends) while an update writes the skill waits for the skills' lock, and neither write is lost", async () => {
+  gate(true);
+  const learning = { OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1" };
+  const computer = await computerWith({ ...differenceGates, ...learning });
+  try {
+    // Its steps long enough to be attached to a request (more than 40 characters).
+    const v1 = packing("Lay out the clothes for each day, then run scripts/pack.js for the list.", { "scripts/pack.js": "return 'v1';" });
+    await skillMerge(computer, ownManifest([skillItem("packing", v1)], { merges: allKinds }), { packing: v1 });
+    // Learned from this computer's chats (its learned.json is this Profile's): attached to a request it fits, and its use counted when that run ends.
+    const learned = { version: 1, from: "chats", name: "packing", profile: computer.host.settings.profile.id, hash: "fixture", title: "Packing", chat: 1, revision: 1,
+      savedAt: new Date().toISOString(), uses: 0 };
+    await computer.host.profile.writeFile("skills/packing/references/learned.json", JSON.stringify(learned, null, 2));
+    const uses = async () => (JSON.parse((await filesOf(computer, "skills/packing"))!["references/learned.json"]!) as { uses: number }).uses;
+    const v2 = packing("Lay out the clothes for each day, then run scripts/pack.js twice for the list.", { "scripts/pack.js": "return 'v2';" });
+    const staged = await skillMerge(computer, ownManifest([skillItem("packing", v2)], { merges: allKinds }), { packing: v2 }, { stopBeforeCommit: true });
+    expect(staged.preview.difference.update.skills).toBe(1);
+    const writing = waitHere();
+    let locks = 0;
+    const receipt = await patched(computer.host.profile, "replaceDocuments", async (real, self, args) => { await writing.wait(); return await real.apply(self, args); }, async () => {
+      const commit = read<any>(computer, `/api/combine/imports/${staged.started.import}/commit`, "POST", { upcoming: [] });
+      // The update holds the skills' lock: its files from before are kept, the device's about to be written.
+      await writing.reached;
+      return await patched(computer.host.profile, "skillsLock", async (real, self, args) => { locks++; return await real.apply(self, args); }, async () => {
+        // A request the learned skill fits: a run with it attached, which ends; learning then counts the use, and waits for the lock.
+        await say(computer, (await read<{ id: number }>(computer, "/api/conversations", "POST", {})).id, "Pack for the trip");
+        await until(async () => locks, count => count > 0);
+        await Bun.sleep(300);
+        expect(await uses()).toBe(0);
+        writing.open();
+        return await commit;
+      });
+    });
+    expect(receipt.difference.updated.skills).toBe(1);
+    await until(uses, count => count === 1);
+    const files = await filesOf(computer, "skills/packing");
+    expect([files!["scripts/pack.js"], JSON.parse(files!["references/learned.json"]!), (await skillHere(computer, "packing")).instructions])
+      .toEqual(["return 'v2';", { ...learned, uses: 1, lastUsedAt: expect.any(String) }, v2.instructions]);
+  } finally {
+    for (const key of Object.keys(learning)) delete process.env[key];
+    await closeComputer(computer);
+  }
+}, 180_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) the skills' lock: the agent's own changes in a skill's folder (a file moved out of it, the folder removed) and a learned site skill's save (ox_evidence_skill's three files) wait for the lock while another writer (an update, its Undo, the editor, learning) holds it", async () => {
+  gate(true);
+  const computer = await computerWith();
+  try {
+    await makeSkill(computer, "packing", "Use when packing for a trip.", "Lay out clothes.");
+    await computer.host.profile.writeFile("skills/packing/references/list.md", "- socks");
+    const chat = (await read<{ id: number }>(computer, "/api/conversations", "POST", {})).id;
+    const view = () => read<{ busy: boolean; messages: { role: string; text?: string }[] }>(computer, `/api/conversations/${chat}`);
+    /** A step the agent takes (its code, run by the code tool) while the lock is held: not done until the lock is let go. */
+    const held = async (source: string, untouched: () => Promise<boolean>) => {
+      let release!: () => void;
+      const holding = computer.host.profile.skillsLock(() => new Promise<void>(resolve => { release = resolve; }));
+      const before = (await view()).messages.length;
+      await read(computer, `/api/conversations/${chat}/messages`, "POST", { text: `run:${Buffer.from(source).toString("base64")}`, attachments: [] }, 202);
+      await until(view, value => value.busy);
+      await Bun.sleep(600);
+      expect([(await view()).busy, await untouched()]).toEqual([true, true]);
+      release();
+      await holding;
+      await until(view, value => !value.busy && value.messages.length > before + 1);
+    };
+    await held(`return await ox.fs.move({ purpose: "Keep the list", from: "skills/packing/references/list.md", to: "conversations/${chat}/list.md" });`,
+      async () => (await filesOf(computer, "skills/packing"))?.["references/list.md"] === "- socks");
+    expect((await filesOf(computer, "skills/packing"))?.["references/list.md"]).toBeUndefined();
+    await held(`return await ox.fs.rm({ purpose: "Tidy up", path: "skills/packing", recursive: true });`, async () => (await filesOf(computer, "skills/packing")) !== undefined);
+    expect(await filesOf(computer, "skills/packing")).toBeUndefined();
+    // A learned site skill saved as ox_evidence_skill saves it (its steps, its script and its learned.json), the page read standing in for the browser's.
+    const profile = computer.host.profile as any;
+    profile.evidence.route = async () => ({ kind: "public", language: "en" });
+    Object.assign(profile.options, { learnedSkills: true,
+      renderPage: async (url: string) => ({ url, title: "Fares", text: "# Fares\n\nSEA to LAS: $525 round trip", result: { rows: [{ price: "$525" }] } }) });
+    const save = (profile.learnedSkillTools() as { name: string; execute(args: unknown, api: unknown, context: unknown): Promise<unknown> }[])
+      .find(tool => tool.name === "ox_evidence_skill")!;
+    let release!: () => void;
+    const holding = computer.host.profile.skillsLock(() => new Promise<void>(resolve => { release = resolve; }));
+    const saving = save.execute({ purpose: "Read the fares", url: "https://fares.example/sea-las", code: "return { rows: [] };",
+      save: { name: "fare-reader", description: "Read round-trip fares." } }, { conversationId: chat }, {});
+    await Bun.sleep(600);
+    expect(await filesOf(computer, "skills/fare-reader")).toBeUndefined();
+    release();
+    await holding;
+    await saving;
+    expect(Object.keys((await filesOf(computer, "skills/fare-reader"))!).sort()).toEqual(["SKILL.md", "references/learned.json", "scripts/extract.js"]);
+  } finally { await closeComputer(computer); }
+}, 120_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) an update cut off: the Host stopped after `saved` (its files from before kept, the device's not yet written) and after `written` (before the ledger) each resumes at its phase once, the files from before never written again (but kept again first when they've gone meanwhile); an Undo stopped after the earlier steps came back finishes at start", async () => {
+  gate(true);
+  let computer = await computerWith();
+  try {
+    const v1 = packing("Lay out clothes.", { "references/list.md": "- socks" });
+    await skillMerge(computer, ownManifest([skillItem("packing", v1)], { merges: allKinds }), { packing: v1 });
+    const keptAt = async (image: string) => (await computer.host.profile.statFile(`${image}/SKILL.md`)).modified;
+    // Stopped after `saved`.
+    const v2 = packing("Lay out clothes. Roll them.", { "references/list.md": "- socks\n- hats" });
+    const saved = await skillMerge(computer, ownManifest([skillItem("packing", v2)], { merges: allKinds }), { packing: v2 }, { stopBeforeCommit: true });
+    await patched(computer.host.profile, "replaceDocuments", async () => { throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${saved.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    const first = `combine/before/${saved.started.import}/packing`, firstAt = await keptAt(first);
+    expect([(await stored(computer)).imports[saved.started.import]!.journal.skillUpdate?.phase, (await skillHere(computer, "packing")).instructions])
+      .toEqual(["saved", v1.instructions]);
+    await Bun.sleep(20);
+    computer = await restart(computer);
+    await until(() => read<any>(computer, `/api/combine/imports/${saved.started.import}`), value => value.state === "committed");
+    expect([(await skillHere(computer, "packing")).instructions, await keptAt(first)]).toEqual([v2.instructions, firstAt]);
+    expect((await stored(computer)).imports[saved.started.import]!.ledger.filter(entry => entry.kind === "skill.update").length).toBe(1);
+    // Stopped after `written`, before the ledger.
+    const v3 = packing("Lay out clothes. Roll them. Shoes last.", { "references/list.md": "- socks\n- hats\n- shoes" });
+    const written = await skillMerge(computer, ownManifest([skillItem("packing", v3)], { merges: allKinds }), { packing: v3 }, { stopBeforeCommit: true });
+    let writes = 0;
+    await patched(computer.host.profile, "replaceDocuments", async (real, self, args) => { writes++; await real.apply(self, args); throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${written.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    const second = `combine/before/${written.started.import}/packing`, secondAt = await keptAt(second);
+    expect([writes, (await stored(computer)).imports[written.started.import]!.journal.skillUpdate?.phase, (await skillHere(computer, "packing")).instructions])
+      .toEqual([1, "saved", v3.instructions]);
+    await Bun.sleep(20);
+    computer = await restart(computer);
+    await until(() => read<any>(computer, `/api/combine/imports/${written.started.import}`), value => value.state === "committed");
+    expect([(await skillHere(computer, "packing")).instructions, await keptAt(second), (await filesOf(computer, second))!["references/list.md"]])
+      .toEqual([v3.instructions, secondAt, "- socks\n- hats"]);
+    expect((await stored(computer)).imports[written.started.import]!.ledger.filter(entry => entry.kind === "skill.update").length).toBe(1);
+    // An Undo stopped just after the earlier steps came back: at start it finishes, records what it took back and drops the files from before.
+    await patched(computer.host.profile, "replaceDocuments", async (real, self, args) => { await real.apply(self, args); throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${written.started.import}/undo`, "POST", { confirm: true })).ok).toBe(false));
+    expect([(await read<any>(computer, `/api/combine/imports/${written.started.import}`)).state, (await skillHere(computer, "packing")).instructions])
+      .toEqual(["undoing", v2.instructions]);
+    computer = await restart(computer);
+    await until(() => read<any>(computer, `/api/combine/imports/${written.started.import}`), value => value.state === "undone");
+    expect([(await skillHere(computer, "packing")).instructions, await filesOf(computer, second)]).toEqual([v2.instructions, undefined]);
+    expect((await stored(computer)).imports[written.started.import]!.journal.rollback.took).toEqual(["skill:packing"]);
+    // Stopped after `saved`, and its files from before gone meanwhile: at start they're kept again (the skill still as it was), then the update is made.
+    const v4 = packing("Lay out clothes. Roll them. Pack boots.", { "references/list.md": "- socks\n- hats\n- boots" });
+    const lost = await skillMerge(computer, ownManifest([skillItem("packing", v4)], { merges: allKinds }), { packing: v4 }, { stopBeforeCommit: true });
+    const earlier = await filesOf(computer, "skills/packing");
+    await patched(computer.host.profile, "replaceDocuments", async () => { throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${lost.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    const third = `combine/before/${lost.started.import}/packing`;
+    expect((await stored(computer)).imports[lost.started.import]!.journal.skillUpdate?.phase).toBe("saved");
+    await computer.host.profile.removeFile(third);
+    computer = await restart(computer);
+    await until(() => read<any>(computer, `/api/combine/imports/${lost.started.import}`), value => value.state === "committed");
+    expect([(await skillHere(computer, "packing")).instructions, await filesOf(computer, third)])
+      .toEqual([v4.instructions, Object.fromEntries(Object.entries(earlier!).filter(([path]) => path !== "references/learned.json"))]);
+  } finally { await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) what an Undo can't put back keeps its files from before until the import's 7 days end: a skill changed as the Undo waits for the skills' lock (a resource written meanwhile) stays as it is, and says so; so does one edited here after a commit stopped with its files from before kept, when that commit is cancelled", async () => {
+  gate(true);
+  let computer = await computerWith();
+  try {
+    const v1 = packing("Lay out clothes."), v2 = packing("Lay out clothes. Roll them.");
+    await skillMerge(computer, ownManifest([skillItem("packing", v1)], { merges: allKinds }), { packing: v1 });
+    const update = await skillMerge(computer, ownManifest([skillItem("packing", v2)], { merges: allKinds }), { packing: v2 });
+    const image = `combine/before/${update.started.import}/packing`;
+    expect((await read<any>(computer, `/api/combine/imports/${update.started.import}/undo`, "POST", {})).removes).toEqual([{ kind: "skillSteps", title: "packing" }]);
+    // Another writer holds the lock as the Undo comes to the skill; meanwhile a resource is written into it, which only its full fingerprint sees.
+    let release!: () => void, waits = 0;
+    const holding = computer.host.profile.skillsLock(() => new Promise<void>(resolve => { release = resolve; }));
+    const undone = await patched(computer.host.profile, "skillsLock", async (real, self, args) => { waits++; return await real.apply(self, args); }, async () => {
+      const undoing = read<any>(computer, `/api/combine/imports/${update.started.import}/undo`, "POST", { confirm: true });
+      await until(async () => waits, count => count > 0);
+      await computer.host.profile.writeFile("skills/packing/references/notes.md", "Written meanwhile.");
+      release();
+      await holding;
+      return await undoing;
+    });
+    expect([undone.state, undone.kept, (await filesOf(computer, "skills/packing"))!["references/notes.md"], (await skillHere(computer, "packing")).instructions])
+      .toEqual(["undone", [{ kind: "skill", title: "packing", reason: "edited" }], "Written meanwhile.", v2.instructions]);
+    const rollback = (await stored(computer)).imports[update.started.import]!.journal.rollback;
+    expect([rollback.images, rollback.took ?? [], await filesOf(computer, image) !== undefined]).toEqual([[image], [], true]);
+    // A commit stopped after `saved`, the skill edited here, then the commit cancelled: the edit stays, and its files from before are kept as well.
+    const laundry = (instructions: string): DeviceSkill => ({ description: "Use when doing the laundry.", instructions });
+    const l1 = laundry("Separate colors."), l2 = laundry("Separate colors. Cold water.");
+    await skillMerge(computer, ownManifest([skillItem("packing", v2), skillItem("laundry", l1)], { merges: allKinds }), { laundry: l1 });
+    const stopped = await skillMerge(computer, ownManifest([skillItem("packing", v2), skillItem("laundry", l2)], { merges: allKinds }), { laundry: l2 },
+      { stopBeforeCommit: true });
+    await patched(computer.host.profile, "replaceDocuments", async () => { throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${stopped.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    const kept = `combine/before/${stopped.started.import}/laundry`;
+    expect([(await stored(computer)).imports[stopped.started.import]!.journal.skillUpdate?.phase, await filesOf(computer, kept) !== undefined]).toEqual(["saved", true]);
+    await editSkill(computer, "laundry", "Separate colors. Hang to dry.");
+    const cancelled = await read<any>(computer, `/api/combine/imports/${stopped.started.import}`, "DELETE");
+    expect([cancelled.state, cancelled.kept, (await skillHere(computer, "laundry")).instructions])
+      .toEqual(["cancelled", [{ kind: "skill", title: "laundry", reason: "edited" }], "Separate colors. Hang to dry."]);
+    expect([(await stored(computer)).imports[stopped.started.import]!.journal.rollback.images, await filesOf(computer, kept) !== undefined]).toEqual([[kept], true]);
+    // Once their imports' 7 days are over, both go.
+    computer = await restart(computer, file => { for (const id of [update.started.import, stopped.started.import]) file.imports[id]!.undoUntil = Date.now() - 1_000; });
+    expect([await filesOf(computer, image), await filesOf(computer, kept)]).toEqual([undefined, undefined]);
+  } finally { await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H17 (decision 0105, step 4, 4c) another device that found the updated version here keeps it through the update's Undo, and takes over its files from before, so its own Undo brings the earlier steps back; past Undo's 7 days the files from before go, and the marks stay", async () => {
+  gate(true);
+  let computer = await computerWith();
+  try {
+    const v1 = packing("Lay out clothes."), v2 = packing("Lay out clothes. Roll them.");
+    await skillMerge(computer, ownManifest([skillItem("packing", v1)], { merges: allKinds }), { packing: v1 });
+    const update = await skillMerge(computer, ownManifest([skillItem("packing", v2)], { merges: allKinds }), { packing: v2 });
+    const image = `combine/before/${update.started.import}/packing`;
+    // An iPad has the skill as the update made it: found here, kept once.
+    const ipad = { ...ownManifest([skillItem("packing", v2)], { merges: allKinds }), device: { host: "own-ipad:profile-ipad", name: "Percy's iPad", kind: "iPad" } };
+    // Found here, it isn't nothing new: the iPad's merge is made, quietly, to mark it.
+    const look = await read<any>(computer, "/api/combine/preview", "POST", { manifest: await asSent(computer, ipad) });
+    expect([look.difference.nothing, look.difference.quiet, look.already.count]).toEqual([false, true, 1]);
+    const found = await skillMerge(computer, ipad, {});
+    expect(found.receipt.added.skills).toBe(0);
+    // Undo of the update: the skill stays as the iPad brought it too, and the iPad's import takes over its files from before.
+    const plan = await read<any>(computer, `/api/combine/imports/${update.started.import}/undo`, "POST", {});
+    expect([plan.removes, plan.shared]).toEqual([[], [{ kind: "skill", title: "packing", device: "Percy's iPad" }]]);
+    await read(computer, `/api/combine/imports/${update.started.import}/undo`, "POST", { confirm: true });
+    expect([(await skillHere(computer, "packing")).instructions, (await filesOf(computer, image)) !== undefined]).toEqual([v2.instructions, true]);
+    expect((await stored(computer)).imports[found.started.import]!.ledger.find(entry => entry.kind === "skill.update")).toMatchObject({ source: "skill:packing", image });
+    // The iPad's Undo: the earlier steps come back, and the files from before go.
+    expect((await read<any>(computer, `/api/combine/imports/${found.started.import}/undo`, "POST", {})).removes).toEqual([{ kind: "skillSteps", title: "packing" }]);
+    await read(computer, `/api/combine/imports/${found.started.import}/undo`, "POST", { confirm: true });
+    expect([(await skillHere(computer, "packing")).instructions, await filesOf(computer, image)]).toEqual([v1.instructions, undefined]);
+    // Past Undo's 7 days, an update's files from before go at start; its marks stay.
+    const laundry = (instructions: string): DeviceSkill => ({ description: "Use when doing the laundry.", instructions });
+    await skillMerge(computer, ownManifest([skillItem("packing", v2), skillItem("laundry", laundry("Separate colors."))], { merges: allKinds }),
+      { laundry: laundry("Separate colors.") });
+    const later = await skillMerge(computer, ownManifest([skillItem("packing", v2), skillItem("laundry", laundry("Separate colors. Cold water."))], { merges: allKinds }),
+      { laundry: laundry("Separate colors. Cold water.") });
+    expect(later.receipt.difference.updated.skills).toBe(1);
+    const kept = `combine/before/${later.started.import}/laundry`;
+    expect(await filesOf(computer, kept)).toBeDefined();
+    computer = await restart(computer, file => { file.imports[later.started.import]!.undoUntil = Date.now() - 1_000; });
+    expect(await filesOf(computer, kept)).toBeUndefined();
+    const ledger = (await stored(computer)).imports[later.started.import]!.ledger;
+    expect([ledger.some(entry => entry.kind === "skill.update"), marksOf(ledger).some(entry => entry.source === "skill:laundry")]).toEqual([false, true]);
+    expect(await read<any>(computer, `/api/combine/imports/${later.started.import}`)).toMatchObject({ state: "committed" });
+  } finally { await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H29 (decision 0105, step 4, 4c) the agent's question asks only about a part the device changed since its last merge: the name changed on the phone and SOUL only here, the name taken alone and this computer's SOUL kept; a name kept as this computer's isn't asked again; with nothing changed, no question and no import; Undo of the name change puts it back and records it; a name changed alike on both sides marked again by a merge that says nothing, so it isn't asked about once changed here; mixed builds (build 24's app with a 4c computer; a 4c app with a 4b or a 4a computer) ask as today and send nothing an older reader refuses", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-agent");
+  try {
+    for (const side of [phone, computer]) { await rename(side, "Ava"); await setSoul(side, "Calm and brief."); }
+    await setMemory(phone, "# Memory\n\n- Likes tea\n");
+    await makeSkill(phone, "trip-planner", "Use when planning a trip.", "Book trains first.");
+    await chatOn(phone, "Trip", "Plan a trip");
+    // The first merge by difference names `merges`; the agents are the same, so nothing's asked, and each part is marked.
+    const first = await phoneMerge(phone, computer);
+    expect([first.manifest.merges, first.preview.name, first.preview.agent.takes]).toEqual([allKinds, null, "computer"]);
+    expect(marksOf((await stored(computer)).imports[first.started.import]!.ledger).filter(entry => entry.of === "agent").map(entry => entry.source).sort())
+      .toEqual(["agent:description", "agent:name", "agent:soul"]);
+    // Since: the phone renamed its agent; here, its SOUL changed. Asked about the name alone, taken: the name comes, and this computer's SOUL stays.
+    await rename(phone, "Aria");
+    await setSoul(computer, "Warm and detailed.");
+    const renamed = await phoneMerge(phone, computer, { name: "phone" });
+    expect([renamed.preview.name, renamed.preview.agent]).toEqual([{ device: "Aria", computer: "Ava" },
+      { takes: "ask", differs: ["name"], device: { name: "Aria" }, computer: { name: "Ava" }, changed: true }]);
+    expect(await agentOf(computer)).toMatchObject({ name: "Aria", soul: "Warm and detailed." });
+    expect((await stored(computer)).imports[renamed.started.import]!.ledger.find(entry => entry.kind === "identity"))
+      .toEqual({ kind: "identity", before: "Ava", after: "Aria", parts: ["name"] });
+    // Renamed again on the phone and kept as this computer's: not asked again while the phone keeps that name.
+    await rename(phone, "Iris");
+    const kept = await phoneMerge(phone, computer);
+    expect(kept.preview.agent).toMatchObject({ takes: "ask", differs: ["name"] });
+    expect((await agentOf(computer)).name).toBe("Aria");
+    await setMemory(phone, "# Memory\n\n- Likes tea\n- Walks to work\n");
+    const after = await phoneMerge(phone, computer);
+    expect([after.preview.name, after.preview.agent.takes, after.preview.agent.differs]).toEqual([null, "computer", []]);
+    // Nothing changed: no question and no import.
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+    // Undo of the name change: the name goes back, recorded as taken back.
+    expect(await read<any>(computer, `/api/combine/imports/${renamed.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    expect((await agentOf(computer)).name).toBe("Ava");
+    expect((await stored(computer)).imports[renamed.started.import]!.journal.rollback.took).toContain("agent:name");
+    // Renamed alike on both since: nothing to ask or bring, but the name's mark is renewed by a merge that says nothing; renamed here afterwards, it isn't
+    // asked about, as the phone hasn't changed it since.
+    await rename(phone, "Nova");
+    await rename(computer, "Nova");
+    const alike = await phoneMerge(phone, computer);
+    expect([alike.nothing, alike.preview.difference.quiet, alike.preview.agent.takes]).toEqual([false, true, "computer"]);
+    await rename(computer, "Bea");
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+    expect((await agentOf(computer)).name).toBe("Bea");
+
+    // Mixed builds, with real requests. Build 24's app (no `chats=1`, no `merges`) to this 4c computer: asked about every part that differs, as today, and
+    // a skill changed on the phone only added.
+    await setSoul(phone, "Playful.");
+    const trip = await read<any>(phone, "/api/skills/trip-planner");
+    await read(phone, "/api/skills/trip-planner", "PUT", { description: trip.description, instructions: "Book trains first. Then hotels.", revision: trip.revision });
+    const old = await phoneMerge(phone, computer, { chats: false, stopBeforeCommit: true });
+    expect([old.manifest.merges, old.preview.agent.changed, old.preview.agent.differs]).toEqual([undefined, undefined, ["name", "soul"]]);
+    expect(old.preview.add.items).toContainEqual({ kind: "skill", id: "skill:trip-planner", title: "trip-planner", as: "trip-planner-from-iphone" });
+    expect(old.preview.difference.update.skills).toBeUndefined();
+    await read(computer, `/api/combine/imports/${old.started.import}`, "DELETE");
+    // A 4c app with a 4b computer (it lists memory, goals, to-dos and chats) and a 4a one (memory, goals and to-dos): no `merges`, which their readers would
+    // refuse, and chats' places only for the 4b one; asked as today. (This computer stands in for them, with what they would have answered.)
+    const fields = ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel", "away", "difference"];
+    for (const [lists, places] of [[["memory", "goals", "todos", "chats"], true], [["memory", "goals", "todos"], false]] as const) {
+      const run = await phoneMerge(phone, computer, { lists: [...lists], stopBeforeCommit: true });
+      expect(Object.keys(run.manifest).filter(key => !fields.includes(key))).toEqual([]);
+      expect([(run.manifest.items as any[]).some(item => item.kind === "chat" && item.upTo !== undefined), run.preview.agent.differs]).toEqual([places, ["name", "soul"]]);
+      await read(computer, `/api/combine/imports/${run.started.import}`, "DELETE");
+    }
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);

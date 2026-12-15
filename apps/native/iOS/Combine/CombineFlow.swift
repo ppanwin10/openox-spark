@@ -5,7 +5,8 @@
 // since it last combined there goes ("Since you last combined on …"), nothing new makes no import, and what an Undo there took back is listed, with Add
 // them again. 4b-2: with a computer that merges chats by difference too, a chat sends only the part its import asks for (its new messages), one whose
 // place the core lost is named so the computer brings it whole next time, and the preview says how many new messages go, which chats go as a branch there
-// and which come back.
+// and which come back. 4c: with a computer that lists the person's skills or the agent, the package names the kinds both merge by difference (`merges`);
+// the preview says which skills are updated there, which changed there too (and come as a copy), and asks about the agent only for what changed here.
 import Foundation
 import Observation
 import OSLog
@@ -29,11 +30,15 @@ enum PhonePackage {
 
     /// Decision 0105 (step 4, 4a-2): this build merges by difference, where the computer takes it.
     static var difference: Bool { PhoneCore.combineDifference }
+    /// Decision 0105 (step 4, 4c): the kinds this build merges by difference, where the computer does too.
+    static let kinds = ["memory", "goals", "todos", "chats", "skills", "identity"]
 
     /// `difference`: by difference (with the build setting, for a computer that takes it): read right before each preview, as its time is how the computer
-    /// tells this iPhone's clock from its own. Decision 0105 (step 4, 4b-2): `chats`, with where each chat is, only for a computer that lists `chats`.
-    static func manifest(core: PhoneCore? = nil, difference: Bool = false, chats: Bool = false) async throws -> [String: Any] {
-        let asked = "\(difference ? "&difference=1" : "")\(difference && chats ? "&chats=1" : "")"
+    /// tells this iPhone's clock from its own. Decision 0105 (step 4, 4b-2): `chats`, with where each chat is, only for a computer that lists `chats`. 4c:
+    /// `merges`, the kinds both merge by difference, only for a computer that lists the person's skills or the agent (one from before 4c refuses it).
+    static func manifest(core: PhoneCore? = nil, difference: Bool = false, chats: Bool = false, merges: [String]? = nil) async throws -> [String: Any] {
+        let named = difference ? merges.map { "&merges=\($0.joined(separator: ","))" } ?? "" : ""
+        let asked = "\(difference ? "&difference=1" : "")\(difference && chats ? "&chats=1" : "")\(named)"
         let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)\(asked)", core: core)
         guard let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PhoneCoreError.failed("the package") }
         return manifest
@@ -92,7 +97,7 @@ struct CombineCounts: Equatable {
         }
     }
     /// Decision 0105 (step 4, 4a-2): what's new or changed since this iPhone last combined into the computer, as its preview counts it. 4b-2: the chats it
-    /// adds, updates, branches there and brings back.
+    /// adds, updates, branches there and brings back. 4c: and the skills it updates there.
     init(preview: [String: Any]) {
         let add = preview["add"] as? [String: Any] ?? [:], update = (preview["difference"] as? [String: Any])?["update"] as? [String: Any] ?? [:]
         let changed = (preview["difference"] as? [String: Any])?["chats"] as? [String: Any] ?? [:]
@@ -102,7 +107,7 @@ struct CombineCounts: Equatable {
         memories = (preview["review"] as? [String: Any])?["memories"] as? Int ?? 0
         goals = (add["goals"] as? Int ?? 0) + (update["goals"] as? Int ?? 0)
         todos = (add["todos"] as? Int ?? 0) + (update["todos"] as? Int ?? 0)
-        skills = add["skills"] as? Int ?? 0
+        skills = (add["skills"] as? Int ?? 0) + (update["skills"] as? Int ?? 0)
     }
     init(computer: [String: Any]) {
         let counts = computer["counts"] as? [String: Any] ?? [:]
@@ -201,6 +206,8 @@ final class CombineFlow {
     @ObservationIgnored private var quietRun = false
     /// Decision 0105 (step 4, 4b-2): the computer merges chats by difference too (it lists `chats`), so the package says where each chat is.
     @ObservationIgnored private var chatsByDifference = false
+    /// Decision 0105 (step 4, 4c): the kinds this build and the computer both merge by difference, when it lists the person's skills or the agent.
+    @ObservationIgnored private var merges: [String]?
     @ObservationIgnored private var manifest: [String: Any] = [:]
     @ObservationIgnored private var cancelled = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -233,6 +240,13 @@ final class CombineFlow {
     var branches: [[String: Any]] { chatChanges["branches"] as? [[String: Any]] ?? [] }
     var comesBack: [[String: Any]] { (chatChanges["back"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
     var updating: Bool { !updated.isEmpty || !updatedChats.isEmpty || !branches.isEmpty }
+    /// Decision 0105 (step 4, 4c): this iPhone's skills that changed on the computer too since it last combined there, each added there as a copy; and, by
+    /// difference, the parts of the agent the question is about (only those this iPhone changed since).
+    var skillCopies: [[String: Any]] {
+        ((preview["add"] as? [String: Any])?["items"] as? [[String: Any]] ?? []).filter { $0["kind"] as? String == "skill" && $0["changed"] as? Bool == true }
+    }
+    var agentChanged: Bool { agent?["changed"] as? Bool == true }
+    var agentParts: [String] { agent?["differs"] as? [String] ?? [] }
     /// An item as the sheet names it. With Move, the phone's Main chat becomes the computer's; otherwise it's labelled as the computer will show it.
     func title(_ item: [String: Any]) -> String {
         let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Untitled")
@@ -283,8 +297,11 @@ final class CombineFlow {
             let available = try await (await api()).object("GET", "/api/combine" + (install.map { "?device=\(ComputerAPI.segment($0))" } ?? ""))
             computer = CombineCounts(computer: available)
             computerEmpty = available["empty"] as? Bool == true
-            difference = install != nil && !(available["difference"] as? [String] ?? []).isEmpty
-            chatsByDifference = difference && (available["difference"] as? [String] ?? []).contains("chats")
+            let kinds = available["difference"] as? [String] ?? []
+            difference = install != nil && !kinds.isEmpty
+            chatsByDifference = difference && kinds.contains("chats")
+            // Decision 0105 (step 4, 4c): one that lists the person's skills or the agent takes the kinds both merge by difference (`merges`).
+            merges = difference && (kinds.contains("skills") || kinds.contains("identity")) ? PhonePackage.kinds.filter(kinds.contains) : nil
             since = difference ? Self.date((available["last"] as? [String: Any])?["at"]) : nil
             if since != nil, !computerEmpty {
                 // Combined there before: the counts are what's new or changed since, as the computer works it out.
@@ -314,7 +331,7 @@ final class CombineFlow {
     /// The computer's working-out of this iPhone's package. Decision 0105 (step 4, 4a-2): by difference, the package is read again right before each preview:
     /// its time is how the computer tells this iPhone's clock from its own.
     private func previewNow() async throws {
-        if difference { manifest = try await PhonePackage.manifest(difference: true, chats: chatsByDifference) }
+        if difference { manifest = try await PhonePackage.manifest(difference: true, chats: chatsByDifference, merges: merges) }
         preview = try await (await api()).object("POST", "/api/combine/preview", json: ["manifest": manifest])
         if difference { since = Self.date(changes?["since"]) }
     }

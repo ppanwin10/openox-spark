@@ -140,10 +140,14 @@ export async function loadSkillDirectory(directory: string, name: string): Promi
 }
 
 async function loadProfileSkill(profile: LinuxProfile, name: string): Promise<SkillContent> {
+  return finish(await profileFiles(profile, `skills/${name}`), name);
+}
+
+export async function profileFiles(profile: LinuxProfile, folder: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   let total = 0, count = 0;
   const walk = async (relative: string) => {
-    for (const entry of await profile.listFiles(`skills/${name}${relative ? `/${relative}` : ""}`)) {
+    for (const entry of await profile.listFiles(`${folder}${relative ? `/${relative}` : ""}`)) {
       const path = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.kind === "directory") { await walk(path); continue; }
       total += entry.size;
@@ -154,8 +158,9 @@ async function loadProfileSkill(profile: LinuxProfile, name: string): Promise<Sk
     }
   };
   await walk("");
-  return finish(files, name);
+  return files;
 }
+export const skillOfFiles = (files: Record<string, string>, name: string) => finish(files, name);
 
 export async function profileSkillNames(profile: LinuxProfile) {
   const entries = await profile.listFiles("skills").catch(() => []);

@@ -94,6 +94,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     setSkillEnabled: async (name: string, enabled: boolean) => { for (const module of modules) await module.setSkillEnabled?.(name, enabled); },
     forgetSkill: async (name: string) => { for (const module of modules) await module.forgetSkill?.(name); },
     invokeSkill: async (name: string, conversationId: number) => {
+      context.profile().useSkill(name, conversationId);
       let skill: { name: string; instructions: string; services: string[] } | undefined;
       for (const module of modules) if (!skill) skill = await module.invokeSkill?.(name);
       if (!skill) return undefined;

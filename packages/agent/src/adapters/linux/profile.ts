@@ -327,6 +327,8 @@ const textLengths = (message: AssistantMessage) => message.content.map(part => p
 const skillDescription = (text: string, name: string) => { try { return parseSkill(text, name).description; } catch { return undefined; } };
 const skillPath = /^skills\/([^/]+)\/(.+)$/;
 const skillFile = /^(?:repositories\/[^/]+\/)?skills\/([^/]+)\/SKILL\.md$/;
+/** Decision 0105 (step 4, 4c): the person's skills (their folder, a skill's, or anything in one). */
+const skillTree = /^skills(?:\/|$)/;
 const checkSkill = (text: unknown, name: string) => {
   try { parseSkill(typeof text === "string" ? text : "", name); }
   catch (error) {
@@ -387,6 +389,9 @@ export class LinuxProfile {
   private sweeper?: ReturnType<typeof setInterval>;
   private exclusive: Promise<void> = Promise.resolve();
   private fileTail: Promise<unknown> = Promise.resolve();
+  /** Decision 0105 (step 4, 4c): the skills' lock, and the runs using each skill (by chat, with when that began). */
+  private skillsTail: Promise<unknown> = Promise.resolve();
+  private readonly skillRuns = new Map<string, Map<number, number>>();
   private held = new Set<number>();
   private readonly names: string[];
   private readonly supported: ReadonlySet<string>;
@@ -508,12 +513,15 @@ export class LinuxProfile {
             text: [`# ${page.title || site}`, "Values extracted by a learned skill and checked against this page's text.", ...verified.lines].join("\n\n") }, signal);
           let savedAs: string | undefined;
           if (args.save && args.code) {
-            const name = slug(args.save.name), description = args.save.description.replace(/\s+/g, " ").trim();
-            savedAs = `skills/${name}/SKILL.md`;
-            await this.writeFile(`skills/${name}/scripts/extract.js`, args.code);
-            await this.writeFile(`skills/${name}/references/learned.json`, JSON.stringify({ version: 1, site, exampleUrl: target.href, updatedAt: new Date().toISOString() }, null, 2));
-            await this.writeFile(savedAs, `---\nname: ${name}\ndescription: ${description}\n---\nLearned site skill for ${site}, saved by OpenOx while answering a request.\n\n`
-              + `OpenOx reads public pages on ${site} in its anonymous browser with scripts/extract.js and keeps only values it verifies on the page. Example page: ${target.href}\n`);
+            const code = args.code, name = slug(args.save.name), description = args.save.description.replace(/\s+/g, " ").trim(), skill = `skills/${name}/SKILL.md`;
+            savedAs = skill;
+            // Decision 0105 (step 4, 4c): one writer of the person's skills at a time (Combine's update of a skill among them).
+            await this.skillsLock(async () => {
+              await this.writeFile(`skills/${name}/scripts/extract.js`, code);
+              await this.writeFile(`skills/${name}/references/learned.json`, JSON.stringify({ version: 1, site, exampleUrl: target.href, updatedAt: new Date().toISOString() }, null, 2));
+              await this.writeFile(skill, `---\nname: ${name}\ndescription: ${description}\n---\nLearned site skill for ${site}, saved by OpenOx while answering a request.\n\n`
+                + `OpenOx reads public pages on ${site} in its anonymous browser with scripts/extract.js and keeps only values it verifies on the page. Example page: ${target.href}\n`);
+            });
           }
           return { output: [{ type: "text", text: JSON.stringify({ verifiedRows: verified.kept, droppedRows: verified.dropped, droppedPageValues: verified.droppedPage, savedAs: savedAs ?? null,
             next: "Call ox_evidence_sources to get passage IDs for the verified rows." }) }] };
@@ -608,6 +616,33 @@ export class LinuxProfile {
   }
   private fileSerial<T>(work: () => Promise<T>): Promise<T> {
     const next = this.fileTail.then(work); this.fileTail = next.catch(() => {}); return next;
+  }
+  /** Decision 0105 (step 4, 4c): one writer of the person's skills at a time: Combine's update of a skill and its Undo, the Skills editor, the agent's own
+   * writes to a skill, and learning's. */
+  skillsLock<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.skillsTail.then(work, work); this.skillsTail = next.catch(() => {}); return next;
+  }
+  /** Decision 0105 (step 4, 4c): a chat's run reads a skill's steps or runs its scripts: the skill is in use until that run ends (one asked for that hasn't
+   * started yet counts for a few seconds). */
+  useSkill(name: string, id: number) {
+    const runs = this.skillRuns.get(name) ?? new Map<number, number>();
+    runs.set(id, Date.now());
+    this.skillRuns.set(name, runs);
+  }
+  skillInUse(name: string) {
+    const runs = this.skillRuns.get(name);
+    for (const [id, since] of runs ?? []) if (!this.busy(id) && Date.now() - since > 10_000) runs!.delete(id);
+    if (runs && !runs.size) this.skillRuns.delete(name);
+    return !!runs?.size;
+  }
+  /** Decision 0105 (step 4, 4c): the Profile's documents (a skill's files) written and removed in one operation, only if `still` holds as it's queued (no
+   * run started using the skill meanwhile): a read queued after it sees all of it, one before it none. */
+  replaceDocuments(writes: { path: string; text: string }[], removes: string[], still: () => boolean = () => true) {
+    return this.fileSerial(async () => {
+      if (!still()) return false;
+      await this.runtime.files.documentBatch(writes, removes);
+      return true;
+    });
   }
   private async spaceEntry(id: string) {
     await this.syncLibrary();
@@ -1573,7 +1608,6 @@ export class LinuxProfile {
     try {
       validateFileRequest(operation, args);
       const request = validateFileRequest(operation, resolveFileRequest(args, `conversations/${id}`));
-      const skill = await this.skillChange(operation, request);
       if (this.options.directTools && operation === "write" && request.path === "MEMORY.md" && typeof request.content === "string") {
         const content = request.content, stored = await this.runtime.files.read("MEMORY.md").catch(() => "");
         const current = typeof stored === "string" ? stored : new TextDecoder().decode(stored);
@@ -1583,14 +1617,24 @@ export class LinuxProfile {
             "Use ox.fs.edit to add or change only the targeted entry. Remove an existing entry only when the user explicitly asks to forget it.");
         }
       }
-      const value = await this.invokeFilesystem(operation, request, signal, call);
       const used = operation === "read" ? skillFile.exec(canonical(request.path ?? "")) : null;
+      if (used) this.useSkill(used[1]!, id);
+      // Decision 0105 (step 4, 4c): a change whose path, or where it moves or copies from or to, is in the person's skills (written, edited, removed,
+      // made, moved or copied) holds the skills' lock, from the look at a SKILL.md before to the check after, so it never mixes with another writer's
+      // (Combine's update of a skill among them).
+      const locked = mutations.has(operation) && [request.path, request.from, request.to].some(path => typeof path === "string" && skillTree.test(canonical(path)));
+      const change = async () => {
+        const skill = await this.skillChange(operation, request);
+        const value = await this.invokeFilesystem(operation, request, signal, call);
+        if (skill?.before !== undefined) {
+          const after = await this.runtime.files.read(skill.path).catch(() => undefined);
+          try { checkSkill(after, skill.name); }
+          catch (error) { await this.invokeFilesystem("write", { purpose: "Restore SKILL.md", path: skill.path, content: skill.before }, signal); throw error; }
+        }
+        return { skill, value };
+      };
+      const { skill, value } = locked ? await this.skillsLock(change) : await change();
       if (used) { this.options.functions?.skillUsed?.(used[1]!); step.skill = used[1]!; }
-      if (skill?.before !== undefined) {
-        const after = await this.runtime.files.read(skill.path).catch(() => undefined);
-        try { checkSkill(after, skill.name); }
-        catch (error) { await this.invokeFilesystem("write", { purpose: "Restore SKILL.md", path: skill.path, content: skill.before }, signal); throw error; }
-      }
       if (mutations.has(operation)) {
         step.path = request.to ?? request.path;
         if (operation === "move" && request.from) step.from = request.from;
@@ -1689,6 +1733,7 @@ export class LinuxProfile {
     const history = this.history();
     const learnedSkills = !history || goal || !learned ? [] : "request" in learned
       ? await history.attach(id, learned.request, name => !this.disabledSkills().has(name)).catch(error => { this.options.onReport?.(error); return []; }) : learned.kept ?? [];
+    for (const skill of learnedSkills) this.useSkill(skill.name, id);
     return { ...this.defaultTurnState(goal ? [] : filePaths, goal ? [] : await this.skills(), goal ? [] : await this.options.functions?.attachedServices?.(id) ?? []),
       ...(this.options.planning && planning ? { planning } : {}), ...(memoryReview ? { memoryReview } : {}), ...(learnedSkills.length ? { learnedSkills } : {}) };
   }
@@ -2458,6 +2503,7 @@ export class LinuxProfile {
       read: async path => { const text = await this.runtime.files.read(path).catch(() => undefined); return typeof text === "string" ? text : undefined; },
       write: async (path, text) => { await this.writeFile(path, text); },
       remove: path => this.removeFile(path),
+      locked: work => this.skillsLock(work),
       skillNames: async () => (await this.runtime.files.list("skills").catch(() => [])).filter(entry => entry.kind === "directory").map(entry => entry.name),
       catalog: async () => [...bundledSkills.map(skill => skill.name),
         ...(await this.runtime.files.list("skills").catch(() => [])).filter(entry => entry.kind === "directory").map(entry => entry.name),
@@ -2804,6 +2850,7 @@ export class LinuxProfile {
     const settle = () => {
       if (timer) clearInterval(timer);
       if (this.sending.get(id) === run) { this.sending.delete(id); this.sendingSince.delete(id); this.origins.delete(id); }
+      for (const runs of this.skillRuns.values()) runs.delete(id);
       const live = this.live(id);
       if (live.guard === guard) live.guard = undefined;
       if (guard?.paused) live.error = undefined;

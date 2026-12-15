@@ -333,6 +333,12 @@ struct CombinePreviewView: View {
                 Section(String(localized: "Will be added")) {
                     let items = add["items"] as? [[String: Any]] ?? []
                     Text(addedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.added")
+                    // Decision 0105 (step 4, 4c): a skill changed on both sides since the last combine comes as a copy there.
+                    ForEach(Array(flow.skillCopies.enumerated()), id: \.offset) { _, item in
+                        let name = item["title"] as? String ?? ""
+                        Text(String(localized: "“\(name)” changed on \(flow.computerName) too, so this iPhone's version will be added as “\(item["as"] as? String ?? name)”."))
+                            .foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.skill-copy")
+                    }
                     if !items.isEmpty {
                         DisclosureGroup(String(localized: "Show them")) {
                             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -454,14 +460,15 @@ struct CombinePreviewView: View {
     }
 
     /// Decision 0105 (step 4, 4a-2): "1 goal and 2 to-dos", as the computer's card says what it updated. 4b-2: and the chats with no new messages to add
-    /// (only their title, pin, archive or recall changed).
+    /// (only their title, pin, archive or recall changed). 4c: and the skills.
     private var updatedParts: [String] {
         let update = flow.changes?["update"] as? [String: Any] ?? [:], goals = update["goals"] as? Int ?? 0, todos = update["todos"] as? Int ?? 0
-        let chats = flow.updatedChats.filter { ($0["messages"] as? Int ?? 0) == 0 }.count
+        let chats = flow.updatedChats.filter { ($0["messages"] as? Int ?? 0) == 0 }.count, skills = update["skills"] as? Int ?? 0
         var parts: [String] = []
         if goals > 0 { parts.append(String(localized: "\(goals) goals")) }
         if todos > 0 { parts.append(String(localized: "\(todos) to-dos")) }
         if chats > 0 { parts.append(String(localized: "\(chats) chats")) }
+        if skills > 0 { parts.append(String(localized: "\(skills) skills")) }
         return parts
     }
 
@@ -483,9 +490,7 @@ struct CombinePreviewView: View {
     @ViewBuilder private var agentSection: some View {
         let device = (agent["device"] as? [String: Any])?["name"] as? String ?? "", computer = (agent["computer"] as? [String: Any])?["name"] as? String ?? ""
         Section {
-            Text(preview["name"] is [String: Any]
-                 ? String(localized: "Your iPhone's agent is \(device); \(flow.computerName)'s is \(computer). Which should it keep?")
-                 : String(localized: "Your agent \(device) is set up differently on your iPhone and on \(flow.computerName) (its SOUL or Identity.md). Which should it keep?"))
+            Text(agentQuestion(device: device, computer: computer)).accessibilityIdentifier("combine.agent.question")
             Picker(String(localized: "Your agent"), selection: $flow.phoneAgent) {
                 Text(String(localized: "Keep \(flow.computerName)'s")).tag(false)
                 Text(String(localized: "Use the iPhone's")).tag(true)
@@ -494,8 +499,24 @@ struct CombinePreviewView: View {
             .labelsHidden()
             .accessibilityIdentifier("combine.agent")
         } footer: {
-            Text(String(localized: "What you set for it on your iPhone comes with it; nothing on \(flow.computerName) is cleared."))
+            Text(flow.agentChanged ? String(localized: "Only what you changed on this iPhone comes; the rest of your agent on \(flow.computerName) stays as it is.")
+                 : String(localized: "What you set for it on your iPhone comes with it; nothing on \(flow.computerName) is cleared."))
         }
+    }
+
+    /// The agent's question. Decision 0105 (step 4, 4c): by difference, only about what this iPhone changed since it last combined there: its name alone,
+    /// or the parts it changed (its name, SOUL, Identity.md).
+    private func agentQuestion(device: String, computer: String) -> String {
+        guard flow.agentChanged else {
+            return preview["name"] is [String: Any]
+                ? String(localized: "Your iPhone's agent is \(device); \(flow.computerName)'s is \(computer). Which should it keep?")
+                : String(localized: "Your agent \(device) is set up differently on your iPhone and on \(flow.computerName) (its SOUL or Identity.md). Which should it keep?")
+        }
+        if flow.agentParts == ["name"] {
+            return String(localized: "Since you last combined, you named your agent \(device) on this iPhone; on \(flow.computerName) it's \(computer). Which name should it keep?")
+        }
+        let parts = flow.agentParts.map { $0 == "name" ? String(localized: "name", comment: "A part of the agent, as in: you changed your agent's name and SOUL") : $0 == "soul" ? "SOUL" : "Identity.md" }
+        return String(localized: "Since you last combined, you changed your agent's \(Self.list(parts)) on this iPhone. Which should \(flow.computerName) keep?")
     }
 
     private var agent: [String: Any] { flow.agent ?? [:] }

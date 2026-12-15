@@ -13,6 +13,9 @@
 // - 4b: the new messages it brought into chats here ("Brought 9 new messages into 2 chats."), each branch it made for a chat that went on here too (with
 //   Open), and each chat that came back; Undo lists the new messages it takes back from each chat ("9 new messages in “Main chat (from iPhone)”") and a chat
 //   continued here since as staying; a page showing a chat an Undo replaced by a fork is taken to the fork (`combineForkOf`).
+// - 4c: the skills it updated ("Updated 1 skill.", and "1 skill updated" in Data controls), and one left as it was because a run was using it (under Not
+//   moved: it comes with the next combine); Undo lists what it brings back ("the earlier steps of “packing”"), and a skill in use as staying, also when it
+//   was put to use after the list (the toast says so).
 import { api, ask, failed, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, spacedLatin, t, type StringKey } from "./i18n";
@@ -21,8 +24,8 @@ export { combineOn, fromLabel, goalLabels, importedTitle, reasonText, type Impor
 
 type Added = { chats: number; goals: number; todos: number; reminders: number; keys: number; skills?: number };
 /** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, and the device's last merge here before it. 4b: the chats whose
- * title, pin, archive or recall it changed, and what it did with the device's chats' new messages. */
-type Difference = { updated: { goals: number; todos: number; chats?: number }; since: number | null;
+ * title, pin, archive or recall it changed, and what it did with the device's chats' new messages. 4c: the skills it updated. */
+type Difference = { updated: { goals: number; todos: number; chats?: number; skills?: number }; since: number | null;
   chats?: { messages: number; chats: number; branches: { title: string; branch: string; conversation: number }[]; back: { title: string; conversation: number }[] } };
 export type CombineCardItem = { import: string; device: string; deviceKind: string; at: number; undoUntil: number; added: Added; review: number; already: number;
   notMoved: { reason: string; count?: number }[]; kept: string[]; agent?: string; agentFrom?: string; agentParts?: string[]; entry: number; undone: boolean;
@@ -81,9 +84,10 @@ const addedParts = (added: Added) => {
     ["skills", added.skills ?? 0], ["keys", added.keys]];
   return counts.filter(([, count]) => count > 0).map(([kind, count]) => countOf(kind, count));
 };
-/** Decision 0105 (step 4, 4a): what a merge by difference updated ("1 goal and 2 to-dos"), for the card and Data controls. 4b: and chats. */
+/** Decision 0105 (step 4, 4a): what a merge by difference updated ("1 goal and 2 to-dos"), for the card and Data controls. 4b: and chats. 4c: and skills. */
 const updatedParts = (difference: Difference | undefined) => difference ? [...difference.updated.goals ? [countOf("goals", difference.updated.goals)] : [],
-  ...difference.updated.todos ? [countOf("todos", difference.updated.todos)] : [], ...difference.updated.chats ? [countOf("chats", difference.updated.chats)] : []] : [];
+  ...difference.updated.todos ? [countOf("todos", difference.updated.todos)] : [], ...difference.updated.chats ? [countOf("chats", difference.updated.chats)] : [],
+  ...difference.updated.skills ? [countOf("skills", difference.updated.skills)] : []] : [];
 /** Decision 0105 (step 4, 4b): the new messages a merge by difference brought into chats here ("9 new messages" and "2 chats"), if any. */
 const broughtParts = (difference: Difference | undefined) => difference?.chats?.messages
   ? { messages: counted(difference.chats.messages, "combineNewMessagesOne", "combineNewMessages"), chats: countOf("chats", difference.chats.chats) } : undefined;
@@ -105,6 +109,8 @@ function notMovedText(item: { reason: string; count?: number }, device: string) 
   // Decision 0105 (step 4, 4a): what a device changed on things deleted here since, and new lines that would make a goal's or to-do's notes too long.
   if (item.reason === "goneHere") return spacedLatin(t(item.count === 1 ? "combineNotMovedGoneOne" : "combineNotMovedGone", { count: item.count ?? 1, device }));
   if (item.reason === "notesLong") return counted(item.count ?? 1, "combineNotMovedNotesOne", "combineNotMovedNotes");
+  // Decision 0105 (step 4, 4c): a skill a run was using: its changes come with the next combine.
+  if (item.reason === "skillsInUse") return counted(item.count ?? 1, "combineNotMovedInUseOne", "combineNotMovedInUse");
   return null;
 }
 
@@ -188,7 +194,7 @@ function awayCard(card: CombineCardItem, away: NonNullable<CombineCardItem["away
 }
 
 const stayReasons: Record<string, StringKey> = { continued: "combineStayContinued", continuedHere: "combineStayContinuedHere", renamed: "combineStayRenamed",
-  edited: "combineStayEdited" };
+  edited: "combineStayEdited", inUse: "combineStayInUse" };
 // What a line names when it has no title of its own: a chat without one is Main chat.
 const stayKinds: Record<string, StringKey> = { name: "combineKeptName", tabs: "combineKeptTabs", model: "defaultModel", chat: "museMainChat" };
 
@@ -204,6 +210,10 @@ function undoList(plan: UndoPlan, host: CombineHost) {
   const appended = plan.removes.filter(item => item.kind === "messages"), mark = (index: number) => String.fromCharCode(0xe000 + index);
   const messages = appended.map((item, index) => t(item.count === 1 ? "combineUndoMessagesOne" : "combineUndoMessages", { count: item.count ?? 1, title: mark(index) }));
   const titledList = (text: string) => appended.reduce((list, item, index) => list.replace(mark(index), () => item.title || t("museMainChat")), text);
+  // Decision 0105 (step 4, 4c): what it brings back as it was: a skill's earlier steps ("the earlier steps of “packing”"), each name put in once spaced.
+  const restored = plan.removes.filter(item => item.kind === "skillSteps"), restoredMark = (index: number) => String.fromCharCode(0xe100 + index);
+  const restores = restored.map((_, index) => t("combineUndoSkillSteps", { title: restoredMark(index) }));
+  const restoredList = (text: string) => restored.reduce((list, item, index) => list.replace(restoredMark(index), () => item.title), text);
   const removes = [...(["chat", "memory", "suggestion", "goal", "todo", "reminder", "skill"] as const).flatMap(kind =>
     count(kind) ? [countOf(kind === "memory" ? "memories" : `${kind}s`, count(kind))] : []), ...messages,
   ...changes.length ? [t("combineUndoChanges", { list: joined(changes) })] : [],
@@ -222,11 +232,16 @@ function undoList(plan: UndoPlan, host: CombineHost) {
     return h("li", { className: "combine-undo-key", "data-testid": `combine-undo-key-${provider}` }, h("span", {}, host.providerName(provider)), remove);
   });
   return h("div", { className: "combine-undo", "data-testid": "combine-undo-list" },
-    heading("combineUndoRemoves"),
-    // Nothing goes: because it all changed since, or (then the lists below say why) because another device brought it too.
-    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? titledList(sentence(joined(removes)))
-      : t(shared.length ? "combineUndoNone" : "combineUndoNothing")),
-    ...shown.length ? [heading("combineUndoStays"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-stays" }, ...shown.map(item =>
+    // Nothing goes: because it all changed since, or (then the lists below say why) because another device brought it too, or (4c) a skill is in use. Only
+    // what comes back: no line.
+    ...removes.length || !restores.length ? [heading("combineUndoRemoves"), h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" },
+      removes.length ? titledList(sentence(joined(removes)))
+        : t(shared.length || plan.stays.some(item => item.reason === "inUse") ? "combineUndoNone" : "combineUndoNothing"))] : [],
+    ...restores.length ? [heading("combineUndoRestores"), h("p", { className: "combine-undo-text", "data-testid": "combine-undo-restores" },
+      restoredList(sentence(joined(restores))))] : [],
+    // 4c: a skill in use stays for that reason, not because it changed since, so the heading leaves the reason to each line.
+    ...shown.length ? [heading(plan.stays.some(item => item.reason === "inUse") ? "combineUndoStaysPlain" : "combineUndoStays"),
+      h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-stays" }, ...shown.map(item =>
       h("li", {}, h("span", { className: "combine-undo-item" }, item.title || (stayKinds[item.kind] ? t(stayKinds[item.kind]!) : "")),
         h("span", { className: "combine-undo-why" }, stayReasons[item.reason] ? t(stayReasons[item.reason]!) : ""))),
     ...plan.stays.length > shown.length ? [h("li", { className: "combine-undo-more" }, t("combineUndoMore", { count: plan.stays.length - shown.length }))] : [])] : [],
@@ -248,9 +263,11 @@ export async function undoCombine(id: string, device: string, host: CombineHost,
     const answer = await ask({ title: t("combineUndoTitle"), message, body: undoList(plan, host), confirm: t("combineUndo"),
       destructive: true, testID: "combine-undo-dialog", opener });
     if (answer !== "confirm") return;
-    const done = await api<{ state: string; kept?: unknown[] }>(`/api/combine/imports/${encodeURIComponent(id)}/undo`, { method: "POST", json: { confirm: true } });
-    const kept = Array.isArray(done.kept) ? done.kept.length : 0;
-    toast(kept ? counted(kept, "combineUndoneKeptOne", "combineUndoneKept") : t("combineUndone"));
+    const done = await api<{ state: string; kept?: { reason?: unknown }[] }>(`/api/combine/imports/${encodeURIComponent(id)}/undo`, { method: "POST", json: { confirm: true } });
+    // Decision 0105 (step 4, 4c): what stayed, as the Undo found it (a skill can be put to use after the list): changed since, or a skill in use.
+    const kept = Array.isArray(done.kept) ? done.kept : [], inUse = kept.filter(item => item?.reason === "inUse").length, changed = kept.length - inUse;
+    toast([changed ? counted(changed, "combineUndoneKeptOne", "combineUndoneKept") : t("combineUndone"),
+      ...inUse ? [counted(inUse, "combineUndoneInUseOne", "combineUndoneInUse")] : []].join(zh() ? "" : " "));
     host.changed();
   } catch (error) { failed(error); }
   finally { if (opener?.isConnected) opener.disabled = false; }

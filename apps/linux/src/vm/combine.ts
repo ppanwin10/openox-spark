@@ -35,16 +35,21 @@
 // Decision 0117 (4d), an away import with OPENOX_COMBINE_DIFFERENCE: its receipt says what became of each of the away space's items (`items`: brought,
 // already here, or left, with why), so the iPhone app keeps in the space only what didn't reach this computer. What the preview found here is checked again
 // at the commit (what isn't here any more comes as a new item would), and a goal or to-do found here whose notes differ gets the device's new lines added.
+// 4c, the person's own skills and the agent, only for the kinds the device's `merges` names: a skill changed only on the device updates the skill here, its
+// files from before kept as Profile content for Undo (combine-skills.ts); changed here too, it comes as a copy; in use, it's left for the next merge. Each
+// part of the agent (its name, SOUL and description) is marked as the device and this computer had it, so the agent's question asks only about a part the
+// device changed since, and the commit writes only the parts the person took.
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chatFields, contentRevision, OxError, type ChatField, type Goal, type ImportedFrom, type ModelChoice, type Todo } from "@openox/agent/linux";
 import { appNavigationOf, combineDifferenceEnabled, phoneHostEnabled, readJSON, writeJSON, type AppNavigation } from "../config";
 import { conversationPackageLimits, groupKey, packageMessages, packageTitle, readConversationPackage, type ConversationPackage } from "../conversation-package";
 import { HTTPError, bodyBytes, json, payload } from "../http";
-import { NewerVersion, ManifestError, combineVersion, copyCapBytes, fingerprintOf, goalFields, goalKey, memoryLines, memorySuggestionLimit, normalize, previewMinutes,
-  readManifest, skillFingerprint, stagingHours, todoFields, todoKey, undoDays, type ChatItem, type GoalItem, type Manifest, type MemoryItem, type SkillItem,
-  type TodoItem } from "./combine-format";
+import { NewerVersion, ManifestError, combineVersion, copyCapBytes, differenceKinds, fingerprintOf, goalFields, goalKey, memoryLines, memorySuggestionLimit, normalize,
+  previewMinutes, readManifest, skillFingerprint, stagingHours, todoFields, todoKey, undoDays, type ChatItem, type GoalItem, type Manifest, type MemoryItem,
+  type SkillItem, type TodoItem } from "./combine-format";
 import { agentDocuments, descriptionSetUp, nameSetUp, soulSetUp } from "./combine-package";
+import { beforeImage, beforeImages, deviceFiles, planSkills, restoreSkill, skillState, updateSkill, type SkillStep, type SkillUpdate } from "./combine-skills";
 import type { VMContext, VMFactory } from "./context";
 import { contentState, resetSource, syncContentState } from "./content-state";
 import { hasProfileSkill, profileSkillNames, resolveSkill, skillCatalog, writeProfileSkill } from "./skills-files";
@@ -56,6 +61,12 @@ const day = 86_400_000;
 /** The largest manifest a preview reads: 20,000 items within the stores' own limits. */
 const manifestBytes = 32 * 1_048_576;
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
+/** Decision 0105 (step 4, 4c): the agent's parts, each merged by difference on its own; and one as a digest: its name (ignoring case and spacing), its SOUL
+ * and its description as set up (none otherwise). */
+const agentParts = ["name", "soul", "description"] as const;
+type AgentPart = typeof agentParts[number];
+const agentDigest = (part: AgentPart, agent: { name: string; soul?: string | null; description?: string | null }) => fingerprintOf(part === "name"
+  ? normalize(agent.name) : part === "soul" ? soulSetUp(agent.soul) ? agent.soul.trim() : null : descriptionSetUp(agent.description) ? agent.description.trim() : null);
 // Undoing and cancelling are recorded before anything is removed, so a restart in between finishes the removal rather than the commit.
 type State = "staging" | "committing" | "committed" | "cancelled" | "undone" | "expired" | "undoing" | "cancelling";
 /** Decision 0105 (step 4, 4a): what a merge by difference compares of a goal or to-do, field by field: a goal's title, outcome, notes and done; a to-do's
@@ -70,10 +81,15 @@ type Ledger =
   | { kind: "memory"; source: string; candidate: string; text: string }
   | { kind: "goal"; source: string; goal: string; revision: number; state: string; notes: { lines: number; hash: string } }
   | { kind: "todo"; source: string; todo: string; revision: number; reminder: boolean; state: string; due?: true }
-  // The agent's name, and with part 1b its SOUL and description when they changed (before: null when there was none).
-  | { kind: "identity"; before: string; after: string; soul?: { before: string | null; after: string }; description?: { before: string | null; after: string } }
+  // The agent's name, and with part 1b its SOUL and description when they changed (before: null when there was none). Decision 0105 (step 4, 4c): `parts`,
+  // the parts the person took when the merge asked only about those the device changed since.
+  | { kind: "identity"; before: string; after: string; soul?: { before: string | null; after: string }; description?: { before: string | null; after: string };
+    parts?: AgentPart[] }
   // A skill the import added under `name`; `already` when one with the same steps was here by the commit (nothing to remove).
   | { kind: "skill"; source: string; name: string; fingerprint: string; already?: true }
+  // Decision 0105 (step 4, 4c): a skill here a merge updated with the device's version: the skill (`name`), its files from before (`image`, Profile content
+  // until Undo ends) and its fingerprint before and after. New, as the kinds below: a build without it skips it.
+  | { kind: "skill.update"; source: string; name: string; image: string; before: string; after: string }
   | { kind: "model"; before: ModelChoice | null; after: ModelChoice }
   | { kind: "tabs"; before: AppNavigation | null; after: AppNavigation }
   | { kind: "key"; provider: string }
@@ -86,9 +102,12 @@ type Ledger =
   // archive and recall as `device` and `now`. `reset`: the device lost its place in the chat; it outranks every earlier mark of the chat (and the match
   // once) until a later merge marks the chat again, and doesn't count once its import is undone. `taken`: a later merge's mark (only the chat's fields
   // changed) whose place an Undo of the merge before it took back: the mark now has the place before that merge, and the part up to `upTo` stays out of
-  // later merges (listed, as taken back `at`) unless the device goes on or asks for it again.
-  | { kind: "mark"; source: string; of: "memory" | "goal" | "todo" | "chat"; id?: string; revision?: number; device?: Values; now?: Values; long?: true; gone?: true;
-    conversation?: number; upTo?: number; turns?: number; here?: number | null; reset?: true; taken?: { upTo: number; at: number } }
+  // later merges (listed, as taken back `at`) unless the device goes on or asks for it again. 4c: a skill's: the skill here (`id`), and the device's
+  // fingerprint then and the skill here's after the merge (`digest`); and each part of the agent's (`agent:name`, `agent:soul`, `agent:description`): a
+  // digest of the device's part and of this computer's when it was last looked at.
+  | { kind: "mark"; source: string; of: "memory" | "goal" | "todo" | "chat" | "skill" | "agent"; id?: string; revision?: number; device?: Values; now?: Values; long?: true;
+    gone?: true; conversation?: number; upTo?: number; turns?: number; here?: number | null; reset?: true; taken?: { upTo: number; at: number };
+    digest?: { device: string; here: string | null } }
   // Decision 0105 (step 4, 4a): the fields a merge changed on a goal or to-do brought before: the values it set (`fields`) and what they were (`before`), for
   // Undo; for a to-do, whether it took the device's reminder (`reminder`), or (4a-2) whether its reminder is another computer's (`elsewhere`: the time it
   // set, and the one Undo puts back, never goes off here). Written before any field changes (with all it means to set) and narrowed after.
@@ -125,8 +144,13 @@ type Plan = { mode: "combine" | "move"; chats: string[]; memory: string[]; goals
   /** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos brought before that the device changed since (`updates`, its items); those
    * deleted here since that it changed (`gone`); memory lines too long to suggest, seen for the first time (`long`); what an Undo took back that comes again
    * (`again`); how far the device's clock was behind this computer's when it sent the manifest (`offset`, ms added to its times); and when it last merged
-   * here (`since`). 4b: what it does with each of the device's chats (`chats`, by its item). */
-  difference?: { updates: string[]; gone: string[]; long: string[]; again: string[]; offset: number; since: number | null; chats?: Record<string, ChatStep> };
+   * here (`since`). 4b: what it does with each of the device's chats (`chats`, by its item). 4c: with each of its skills it doesn't add (`skills`; those it
+   * updates are in `updates` too, those deleted here in `gone`), and the parts of the agent the device changed since their marks (`agent`), each marked
+   * again. */
+  difference?: { updates: string[]; gone: string[]; long: string[]; again: string[]; offset: number; since: number | null; chats?: Record<string, ChatStep>;
+    skills?: Record<string, SkillStep>; agent?: AgentPart[] };
+  /** Decision 0105 (step 4, 4c): by difference, the parts of the agent that come with `name` "phone" (those the question asked about); the rest stay. */
+  agentParts?: AgentPart[];
   /** Decision 0105 (step 4, 4b): what the device sends of each chat merged by difference, by its item: its turns from its entries after `after` (its mark's)
    * up to `upTo` (the manifest's), or without `after` the whole chat up to there. Each upload is checked against it. */
   parts?: Record<string, { after?: number; upTo: number }> };
@@ -140,8 +164,8 @@ type Receipt = { import: string; committedAt: number; undoUntil: number; added: 
   away?: { conversation: number | null; left: number };
   /** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, the device's last merge here before it, and whether it changed
    * nothing at all (then it has no card, and Data controls doesn't list it). 4b: the device's new messages it added to chats here (`messages`, into
-   * `chats`), the branches it made, and the chats that came back. */
-  difference?: { updated: { goals: number; todos: number; chats?: number }; since: number | null; nothing?: true; chats?: ChatsBrought };
+   * `chats`), the branches it made, and the chats that came back. 4c: and the skills it updated. */
+  difference?: { updated: { goals: number; todos: number; chats?: number; skills?: number }; since: number | null; nothing?: true; chats?: ChatsBrought };
   /** Decision 0117 (4d): an away import's word on each of the away space's items (their sources), kept with the import whatever happens to it after. */
   items?: AwayItems };
 /** Decision 0117 (4d): `brought`, added here (or found here and given the device's new lines of notes); `already`, everything it carries was here at the
@@ -161,13 +185,17 @@ type ImportRecord = {
    * appended after `at`, on a branch made at `at`, or whole; `skip`, how many of its turns a chat brought before 4b has here already. */
   journal: { adopting?: string; skipped: string[]; tabsBefore?: AppNavigation | null; error?: string;
     merging?: { source: string; how: "append" | "branch" | "whole" | "none"; at: number | null; skip: number };
-    /** The skill being written, and under which name; the computer's agent and default model before they change. */
+    /** The skill being written, and under which name; the computer's agent and default model before they change. Decision 0105 (step 4, 4c): the skill
+     * being updated, and the phase its update reached. */
     adoptingSkill?: { source: string; name: string }; agentBefore?: { name: string; soul?: string | null; description?: string | null }; modelBefore?: ModelChoice | null;
+    skillUpdate?: SkillUpdate;
     /** Undo or Cancel at work: where it ends, its counts as first planned, and the chats it removed. Decision 0105 (step 4, 4a): `took`, the device's
      * items (their sources) whose memory line, goal, to-do or changes a merge by difference's Undo took back, recorded as each goes. 4b: `forks`, by the
-     * device's chat, each chat whose appended messages it takes back by a fork (`from`), the fork (`to`), the entries copied there, and how far it got. */
+     * device's chat, each chat whose appended messages it takes back by a fork (`from`), the fork (`to`), the entries copied there, and how far it got. 4c:
+     * `images`, the files from before of each skill it couldn't put back (changed or deleted here since, or in use), kept as Profile content until the
+     * import's 7 days end. */
     rollback?: { state: "undone" | "cancelled"; removed: number; kept: number; reminders: { return: string[]; keep: string[] }; took?: string[];
-      forks?: Record<string, { from: number; to?: number; entries?: [number, number][]; phase: "forking" | "forked" | "pointed" | "retired" }> };
+      forks?: Record<string, { from: number; to?: number; entries?: [number, number][]; phase: "forking" | "forked" | "pointed" | "retired" }>; images?: string[] };
     removedChats?: number[] };
 };
 type Preview = { id: string; caller: string; expiresAt: number; manifest: Manifest; plan: Plan; body: Record<string, unknown> };
@@ -298,6 +326,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
   /** The device's last merge here: its newest committed import, by difference or not. */
   const lastMerge = (host: string) => Object.values(imports).filter(record => record.state === "committed" && record.device.host === host)
     .sort((a, b) => (b.committedAt ?? 0) - (a.committedAt ?? 0))[0];
+  /** Decision 0105 (step 4, 4c): where the device's skills went here with its merges from before 4c, as their imports keep it (the newest's), and the
+   * fingerprint each brought. */
+  const skillsBrought = (host: string) => new Map(Object.values(imports).filter(record => record.state === "committed" && record.device.host === host)
+    .sort((a, b) => (a.committedAt ?? 0) - (b.committedAt ?? 0)).flatMap(record => record.ledger.flatMap((entry): [string, { name: string; fingerprint: string }][] =>
+      entry.kind === "skill" ? [[entry.source, { name: entry.name, fingerprint: entry.fingerprint }]] : [])));
   /** Notes changed on both sides (the plan's question 5): this computer's stay, and the device's new lines are added at the end. */
   const mergedNotes = (here: string, device: string, mark: string) => {
     const known = new Set([...noteLines(here), ...noteLines(mark)].map(line => line.trim()));
@@ -442,8 +475,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
       .flatMap(record => record.ledger.flatMap((entry): [string, number][] => entry.kind === "chat" ? [[`${entry.source}\u0000${entry.fingerprint}`, entry.conversation]] : [])));
     const memory = new Set([...here.memory, ...here.reviewing].map(normalize));
     const chats = manifest.items.filter((item): item is ChatItem => item.kind === "chat");
-    const added = { chats: [] as ChatItem[], goals: [] as GoalItem[], todos: [] as TodoItem[], skills: [] as (SkillItem & { as?: string })[] }, review: MemoryItem[] = [],
-      already: string[] = [], tooLong: string[] = [];
+    const added = { chats: [] as ChatItem[], goals: [] as GoalItem[], todos: [] as TodoItem[], skills: [] as (SkillItem & { as?: string; changed?: true })[] },
+      review: MemoryItem[] = [], already: string[] = [], tooLong: string[] = [];
     // A skill with the same steps as one here (whatever its name) is kept once; one whose name is in use here comes under another.
     const catalog = await skillCatalog(context), names = await takenNames(catalog);
     const also: Also = { chats: [], goals: [], todos: [], memory: [], skills: [] };
@@ -465,12 +498,14 @@ export const combineModule: VMFactory = (context: VMContext) => {
     // deleted, and the device's changes to it are listed (`gone`). What an Undo took back after its mark stays out, unless it changed on the device since or
     // the device asks for it again; it's listed (`takenBack`). The rest is new, and comes as Combine brings it. A merge from before the gate left no marks:
     // its items are matched by content once more, as then, and marked from then on. 4b: so are chats that say where they are (`planChats`); one that
-    // doesn't (an app from before 4b) comes as before.
+    // doesn't (an app from before 4b) comes as before. 4c: chats, skills and the agent only as the device's `merges` says (without it, chats by their
+    // marks, as 4b, and skills and the agent as before); memory, goals and to-dos whenever the manifest is by difference, as every computer that takes one.
     const difference = manifest.difference === true && differenceHere();
+    const by = (kind: "chats" | "skills" | "identity") => difference && (manifest.merges ? manifest.merges.includes(kind) : kind === "chats");
     const marks = difference ? marksOf(manifest.device.host) : undefined, again = options.again === true;
     const updates: string[] = [], gone: string[] = [], long: string[] = [], brought: string[] = [];
     const takenBack: { kind: string; id: string; title: string; at: number }[] = [];
-    const byEntry = (chat: ChatItem) => !!marks && chat.upTo !== undefined && chat.turns !== undefined;
+    const byEntry = (chat: ChatItem) => !!marks && by("chats") && chat.upTo !== undefined && chat.turns !== undefined;
     for (const chat of chats) {
       if (back(chat)) { already.push(chat.id); continue; }
       if (over.has(chat.id)) { tooBig.push(chat.id); continue; }
@@ -489,6 +524,19 @@ export const combineModule: VMFactory = (context: VMContext) => {
     }
     const stored = difference ? { goal: new Map((await profile().goals.list()).map(goal => [goal.id, goal] as const)),
       todo: new Map((await profile().todos.list()).map(todo => [todo.id, todo] as const)) } : undefined;
+    // Decision 0105 (step 4, 4c): the device's skills by their marks (`planSkills`): changed only on the device, an update of the skill here; here too, a copy.
+    const skillPlan = marks && by("skills") ? planSkills(manifest.items.filter((item): item is SkillItem => item.kind === "skill"), { markOf: source => markOf(marks, source, again),
+      taken: source => marks.taken.has(source), again, earlier: skillsBrought(manifest.device.host), catalog, names, free: name => freeName(name, manifest.device.kind, names) })
+      : undefined;
+    if (skillPlan) {
+      added.skills.push(...skillPlan.added);
+      already.push(...skillPlan.already);
+      also.skills.push(...skillPlan.also);
+      updates.push(...skillPlan.updates);
+      gone.push(...skillPlan.gone);
+      brought.push(...skillPlan.brought);
+      takenBack.push(...skillPlan.takenBack);
+    }
     for (const item of manifest.items) {
       if (item.kind === "memory") {
         if (marks) {
@@ -532,7 +580,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
           else if (!item.moved || marks?.taken.has(item.id)) added.todos.push(item);
         }
       }
-      else if (item.kind === "skill") {
+      else if (item.kind === "skill" && !skillPlan) {
         const match = catalog.find(skill => skillFingerprint(skill) === item.fingerprint);
         if (match) { already.push(item.id); also.skills.push({ here: match.name, source: item.id }); }
         else { const as = freeName(item.name, manifest.device.kind, names); added.skills.push({ ...item, ...as !== item.name ? { as } : {} }); names.add(as); }
@@ -547,11 +595,21 @@ export const combineModule: VMFactory = (context: VMContext) => {
       ...handed];
     // The device's agent: only what the person set there (a name of their own, a SOUL other than OpenOx's, a description) can come, and it never clears what's
     // here. It comes with Move, and with Combine when this computer's agent wasn't set up; when both were, the person chooses. A picture never comes from a
-    // phone (its core can't make one), so the computer's stays.
+    // phone (its core can't make one), so the computer's stays. Decision 0105 (step 4, 4c): by difference, each part by its mark: only a part the device
+    // changed since is asked about (or comes), and each such part is marked again, whatever the answer; one an Undo took back stays out (listed) unless it
+    // changed on the device since, or the device asks for it again.
     const identity = here.agent, device = manifest.identity;
+    const agentMarks = marks && by("identity") ? agentParts.map(part => ({ part, digest: agentDigest(part, device), ...markOf(marks, `agent:${part}`, again) })) : undefined;
+    const changedParts = agentMarks?.filter(({ digest, mark, back }) => (!mark || mark.digest?.device !== digest) && (!back || back.digest?.device !== digest))
+      .map(({ part }) => part);
+    for (const { part, digest, back, undone } of agentMarks ?? []) {
+      if (again && marks!.taken.has(`agent:${part}`)) brought.push(`agent:${part}`);
+      if (back?.digest?.device === digest) takenBack.push({ kind: "agent", id: `agent:${part}`, title: part === "name" ? device.name : part === "soul" ? "SOUL" : "Identity.md", at: undone! });
+    }
     const differs = [...nameSetUp(device.name) && normalize(device.name) !== normalize(identity.name) ? ["name"] : [],
       ...soulSetUp(device.soul) && device.soul.trim() !== (identity.soul ?? "").trim() ? ["soul"] : [],
-      ...descriptionSetUp(device.description) && device.description.trim() !== (identity.description ?? "").trim() ? ["description"] : []];
+      ...descriptionSetUp(device.description) && device.description.trim() !== (identity.description ?? "").trim() ? ["description"] : []]
+      .filter(part => !changedParts || changedParts.includes(part as AgentPart)) as AgentPart[];
     // An away space's agent stood in for this one: this computer's stays, and no keys or Tabs come from it.
     const agentTakes: "phone" | "computer" | "ask" = away || !differs.length ? "computer" : mode === "move" || !identity.setUp ? "phone" : "ask";
     const keyed = away ? [] : manifest.keys.map(key => ({ ...key, here: context.providers.hasKey(key.provider) }));
@@ -566,12 +624,19 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const nothing = difference && !added.chats.length && !added.goals.length && !added.todos.length && !added.skills.length && !review.length && !updates.length
       && !gone.length && !tooLong.length && !tooBig.length && agentTakes === "computer" && !model && !(mode === "move" && manifest.tabs)
       && !chatPlan?.updated.length && !chatPlan?.branches.length && !chatPlan?.back.length;
-    const unmarked = difference && (also.memory.length + also.goals.length + also.todos.length > 0 || Object.values(chatPlan?.steps ?? {}).some(step => step.step === "mark"));
+    const unmarked = difference && (also.memory.length + also.goals.length + also.todos.length > 0 || Object.values(chatPlan?.steps ?? {}).some(step => step.step === "mark")
+      || !!skillPlan && (skillPlan.also.length > 0 || Object.values(skillPlan.steps).some(step => step.step === "mark"))
+      || !!changedParts?.some(part => !differs.includes(part)));
     return { mode, added, review, already, also, tooLong, tooBig, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here,
-      ...difference ? { difference: { updates, gone, long, again: brought, since, takenBack, nothing: nothing && !unmarked, quiet: nothing, chats: chatPlan! } } : {} };
+      ...changedParts ? { agentParts: differs } : {},
+      ...difference ? { difference: { updates, gone, long, again: brought, since, takenBack, nothing: nothing && !unmarked, quiet: nothing, chats: chatPlan!,
+        ...skillPlan ? { skills: skillPlan.steps } : {}, ...changedParts ? { agent: changedParts } : {} } } : {} };
   };
   /** The chats the device sends: those it adds whole, and (4b) each chat by difference that has a part to send. */
   const chatsOf = (plan: Awaited<ReturnType<typeof planOf>>) => [...new Set([...plan.added.chats.map(chat => chat.id), ...Object.keys(plan.difference?.chats.parts ?? {})])];
+  /** The skills the device sends: those it adds, and (4c) each it updates here. */
+  const skillsOf = (plan: Awaited<ReturnType<typeof planOf>>) => [...plan.added.skills.map(skill => skill.id),
+    ...Object.entries(plan.difference?.skills ?? {}).flatMap(([source, step]) => step.step === "update" ? [source] : [])];
   /** The parts the device sends (4b), when there are any. */
   const partsOf = (plan: Awaited<ReturnType<typeof planOf>>): Pick<Plan, "parts"> => {
     const parts = plan.difference?.chats.parts ?? {};
@@ -605,15 +670,17 @@ export const combineModule: VMFactory = (context: VMContext) => {
     add: { chats: preview.added.chats.length, goals: preview.added.goals.length, todos: preview.added.todos.length, skills: preview.added.skills.length,
       items: [...preview.added.chats.map(chat => ({ kind: "chat", id: chat.id, title: chat.title, ...chat.mainChat ? { mainChat: true } : {} })),
         ...preview.added.goals.map(goal => ({ kind: "goal", id: goal.id, title: goal.title })), ...preview.added.todos.map(todo => ({ kind: "todo", id: todo.id, title: todo.title })),
-        ...preview.added.skills.map(skill => ({ kind: "skill", id: skill.id, title: skill.name, ...skill.as ? { as: skill.as } : {} }))] },
+        ...preview.added.skills.map(skill => ({ kind: "skill", id: skill.id, title: skill.name, ...skill.as ? { as: skill.as } : {}, ...skill.changed ? { changed: true } : {} }))] },
     review: { memories: preview.review.length, items: preview.review.map(item => ({ id: item.id, text: item.text })), tooLong: preview.tooLong.length },
     ...preview.tooBig.length ? { tooBig: { chats: preview.tooBig.length } } : {},
     already: { count: preview.already.length },
     run: { reminders: preview.reminders.length },
     stays: [...preview.model ? [] : ["model"], "deviceSettings"], never: ["passwords", "codes", "cards", "passkeys", ...manifest.device.kind === "Mac" ? ["signins"] : []],
-    // The name question only when the names differ; the agent's `differs` says what else would change (part 2's screen words the question from it).
+    // The name question only when the names differ; the agent's `differs` says what else would change (part 2's screen words the question from it). Decision
+    // 0105 (step 4, 4c): `changed`, by difference: `differs` names only what the device changed since its last merge, and only those parts would come.
     keys: preview.keyed, name: preview.agentTakes === "ask" && preview.differs.includes("name") ? { device: manifest.identity.name, computer: preview.identity.name } : null,
-    agent: { takes: preview.agentTakes, differs: preview.differs, device: { name: manifest.identity.name }, computer: { name: preview.identity.name } },
+    agent: { takes: preview.agentTakes, differs: preview.differs, device: { name: manifest.identity.name }, computer: { name: preview.identity.name },
+      ...preview.agentParts ? { changed: true } : {} },
     model: preview.model ? { provider: preview.model.provider, modelId: preview.model.modelId, key: context.providers.hasKey(preview.model.provider) ? "here" : "choose" } : null,
     tabs: preview.mode === "move" ? { moves: !!manifest.tabs } : { differ: preview.tabsDiffer },
     ...manifest.away ? { away: true } : {},
@@ -624,13 +691,15 @@ export const combineModule: VMFactory = (context: VMContext) => {
    * whether there's nothing new at all: `nothing`, no import to make (asked for anyway: 409 `combine_nothing`); `quiet`, nothing to show, though the import
    * is still made (what it finds here for the first time gets its marks; it adds no card). 4b: `chats`, the new messages it adds to chats here and into how
    * many (`items` names each, with its messages, and those with only their title, pin, archive or recall changed), the chats whose part will be a branch
-   * because they went on here too, and those that come back. */
+   * because they went on here too, and those that come back. 4c: the skills it updates (`update.skills`, in `update.items` too; one changed here as well
+   * comes as a copy, in `add.items` with `changed`). */
   const differenceBody = (difference: NonNullable<Awaited<ReturnType<typeof planOf>>["difference"]>, manifest: Manifest) => {
-    const titled = (source: string) => { const item = manifest.items.find(entry => entry.id === source) as GoalItem | TodoItem | undefined;
-      return item ? [{ kind: item.kind, id: item.id, title: item.title }] : []; };
+    const titled = (source: string) => { const item = manifest.items.find(entry => entry.id === source);
+      return item && item.kind !== "memory" ? [{ kind: item.kind, id: item.id, title: item.kind === "skill" ? item.name : item.title }] : []; };
     const update = difference.updates.flatMap(titled), back = difference.takenBack, chats = difference.chats, appended = chats.updated.filter(item => item.messages > 0);
+    const skills = update.filter(item => item.kind === "skill").length;
     return { since: difference.since, nothing: difference.nothing, quiet: difference.quiet,
-      update: { goals: update.filter(item => item.kind === "goal").length, todos: update.filter(item => item.kind === "todo").length, items: update },
+      update: { goals: update.filter(item => item.kind === "goal").length, todos: update.filter(item => item.kind === "todo").length, ...skills ? { skills } : {}, items: update },
       gone: { count: difference.gone.length, items: difference.gone.flatMap(titled) },
       takenBack: { count: back.length, at: back.length ? Math.max(...back.map(item => item.at)) : null, items: back.map(({ kind, id, title }) => ({ kind, id, title })) },
       chats: { messages: appended.reduce((total, item) => total + item.messages, 0), chats: appended.length, items: chats.updated, branches: chats.branches,
@@ -1017,6 +1086,57 @@ export const combineModule: VMFactory = (context: VMContext) => {
     for (const source of plan.skip?.lost ?? []) mark({ source, of: "chat", reset: true });
     await persist();
   };
+  /** Decision 0105 (step 4, 4c): the device's skills by difference that it doesn't add. Each found here for the first time (kept once), brought before 4c
+   * and unchanged on the device since, or deleted here is marked. Each update is made as a Profile operation in phases (`updateSkill`: the skill's files
+   * from before kept, then the device's written, under the skills' lock), then recorded with its mark in one write; one deleted here since is marked so.
+   * One that can't be made because it changed here since the preview (a resource only too) is left as it is: the device's version is then added as a
+   * copy, and marked there. One a run is using is left as it is, now, and listed (`inUse:` in what was left out): the next merge plans it again, as its
+   * mark (one brought before 4c gets one where that merge left it, which outlives that import's record) still has the device's version before. */
+  const mergeSkills = async (found: ImportRecord, steps: Record<string, SkillStep>, tools: { items: Map<string, Manifest["items"][number]>;
+    mark: (entry: Omit<Mark, "kind">) => void; marked: (source: string) => boolean; persist: () => Promise<void>; skipped: ReadonlySet<string> }) => {
+    const { items, mark, marked, persist, skipped } = tools, copies: string[] = [];
+    for (const entry of found.plan.also?.skills ?? []) {
+      const item = items.get(entry.source);
+      if (item?.kind === "skill") mark({ source: entry.source, of: "skill", id: entry.here, digest: { device: item.fingerprint, here: item.fingerprint } });
+    }
+    for (const [source, step] of Object.entries(steps)) {
+      const item = items.get(source);
+      if (item?.kind !== "skill" || marked(source) || skipped.has(source) || found.journal.skipped.includes(`inUse:${source}`)) continue;
+      if (step.step === "mark") mark({ source, of: "skill", id: step.name, digest: { device: item.fingerprint, here: step.ancestor ?? null } });
+      else if (step.step === "gone") mark({ source, of: "skill", gone: true, digest: { device: item.fingerprint, here: null } });
+      // A copy half written before a restart is finished as one.
+      else if (found.journal.adoptingSkill?.source === source) copies.push(source);
+      else {
+        await persist();
+        const name = step.name!, update = { source, name, image: beforeImage(found.id, name), before: step.ancestor!, after: item.fingerprint };
+        const files = deviceFiles(decodeSkillPackage(new Uint8Array(await readFile(skillFile(found.id, source)))), name);
+        const outcome = await updateSkill(profile(), update, files, { get: () => found.journal.skillUpdate?.source === source ? found.journal.skillUpdate : undefined,
+          set: async value => { found.journal.skillUpdate = value; await persist(); } });
+        if (outcome === "written") {
+          found.ledger.push({ kind: "skill.update", ...update });
+          mark({ source, of: "skill", id: name, digest: { device: item.fingerprint, here: item.fingerprint } });
+          delete found.journal.skillUpdate;
+          await persist();
+        } else {
+          // No update: the journal first, then its files from before (a restart in between leaves them over, and expire deletes them).
+          const kept = found.journal.skillUpdate?.source === source;
+          delete found.journal.skillUpdate;
+          if (outcome === "gone") mark({ source, of: "skill", gone: true, digest: { device: item.fingerprint, here: null } });
+          else if (outcome === "copy") copies.push(source);
+          else {
+            found.journal.skipped.push(`inUse:${source}`);
+            if (step.earlier) mark({ source, of: "skill", id: name, digest: { device: step.ancestor!, here: step.ancestor! } });
+          }
+          await persist();
+          if (kept) await profile().removeFile(update.image).catch(() => {});
+        }
+        context.logs.info("combine", `skill update import=${found.id} outcome=${outcome}`);
+      }
+      await persist();
+    }
+    await persist();
+    return copies;
+  };
   const commitSteps = async (found: ImportRecord) => {
     const done = (kind: Ledger["kind"], source?: string) => found.ledger.some(entry => entry.kind === kind && (source === undefined || "source" in entry && entry.source === source));
     const until = (found.committedAt ??= Date.now()) + undoDays * day;
@@ -1134,8 +1254,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
       // The reminders it brought are armed here now, not at the next unrelated change.
       await context.todosChanged?.().catch(error => context.logs.warning("combine", `reminders: ${describe(error)}`));
     }
+    // Decision 0105 (step 4, 4c): by difference, the device's skills it doesn't add go first: each update made (or, when it can't be, left for a copy, or
+    // in use, for the next merge), and what's marked only, marked. Each skill added (a copy among them) is marked where it went.
+    const skillSteps = difference?.skills, copies = skillSteps ? await mergeSkills(found, skillSteps, { items, mark, marked, persist, skipped: skip.skills }) : [];
     for (const source of plan.skills ?? []) {
-      if (done("skill", source) || skip.skills.has(source)) continue;
+      if (done("skill", source) || skip.skills.has(source) || skillSteps?.[source]?.step === "update" && !copies.includes(source)) continue;
       const item = items.get(source) as SkillItem;
       // Written before a restart but not yet recorded: that one, under the name it was given. Half written (its other files come before its SKILL.md), it can
       // only be this import's (the name was free when it was chosen), so it's written again.
@@ -1149,6 +1272,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         if (same) {
           // Here by now (made since the preview): kept once, and Undo leaves it.
           found.ledger.push({ kind: "skill", source, name: same.name, fingerprint: item.fingerprint, already: true });
+          if (skillSteps) mark({ source, of: "skill", id: same.name, digest: { device: item.fingerprint, here: item.fingerprint } });
           await persist();
           continue;
         }
@@ -1160,16 +1284,18 @@ export const combineModule: VMFactory = (context: VMContext) => {
       // Its state as on the device, either way: a setting left here for that name (a skill removed some other way) doesn't apply to it.
       await context.setSkillEnabled?.(name, item.enabled);
       found.ledger.push({ kind: "skill", source, name, fingerprint: item.fingerprint });
+      if (skillSteps) mark({ source, of: "skill", id: name, digest: { device: item.fingerprint, here: item.fingerprint } });
       delete found.journal.adoptingSkill;
       await persist();
     }
     if (plan.skills?.length) context.emit({ type: "skills" });
     if (plan.name === "phone" && !done("identity")) {
       // The device's agent: what the person set there (its name, SOUL and description); what it doesn't have leaves the computer's as it is. What the
-      // computer's were is recorded before they change, so a restart in between still leaves Undo something to put back.
-      const device = manifest.identity, now = await agentHere();
-      const named = nameSetUp(device.name) ? device.name : undefined, soul = soulSetUp(device.soul) ? device.soul : undefined;
-      const description = descriptionSetUp(device.description) ? device.description : undefined;
+      // computer's were is recorded before they change, so a restart in between still leaves Undo something to put back. Decision 0105 (step 4, 4c): by
+      // difference, only the parts the question asked about (`agentParts`); the others stay this computer's.
+      const device = manifest.identity, now = await agentHere(), comes = (part: AgentPart) => !plan.agentParts || plan.agentParts.includes(part);
+      const named = comes("name") && nameSetUp(device.name) ? device.name : undefined, soul = comes("soul") && soulSetUp(device.soul) ? device.soul : undefined;
+      const description = comes("description") && descriptionSetUp(device.description) ? device.description : undefined;
       if (found.journal.agentBefore === undefined) {
         found.journal.agentBefore = { name: now.name, ...soul !== undefined && soul !== (now.soul ?? "") ? { soul: now.soul } : {},
           ...description !== undefined && description !== (now.description ?? "") ? { description: now.description } : {} };
@@ -1183,11 +1309,19 @@ export const combineModule: VMFactory = (context: VMContext) => {
       }
       const entry: Extract<Ledger, { kind: "identity" }> = { kind: "identity", before: before.name, after,
         ...("soul" in before && soul !== undefined ? { soul: { before: before.soul ?? null, after: soul } } : {}),
-        ...("description" in before && description !== undefined ? { description: { before: before.description ?? null, after: description } } : {}) };
+        ...("description" in before && description !== undefined ? { description: { before: before.description ?? null, after: description } } : {}),
+        ...plan.agentParts ? { parts: plan.agentParts } : {} };
       if (normalize(before.name) !== normalize(after) || entry.soul || entry.description) found.ledger.push(entry);
       delete found.journal.agentBefore;
       await persist();
       context.emit({ type: "identity" });
+    }
+    // Decision 0105 (step 4, 4c): each part of the agent the device changed since its mark is marked, as the device has it and as this computer has it now
+    // (taken, kept, or not asked about), so it isn't asked about again until the device changes it.
+    if (difference?.agent?.length) {
+      const now = await agentHere();
+      for (const part of difference.agent) mark({ source: `agent:${part}`, of: "agent", digest: { device: agentDigest(part, manifest.identity), here: agentDigest(part, now) } });
+      await persist();
     }
     if (plan.tabs && manifest.tabs && !done("tabs")) {
       // The device's Tabs, but not its Spaces (they don't move in part 1); this computer's other pages go under them, so none goes missing.
@@ -1231,10 +1365,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
       keys: found.ledger.filter(entry => entry.kind === "key").length, skills: found.ledger.filter(entry => entry.kind === "skill" && !entry.already).length };
     const review = found.ledger.filter(entry => entry.kind === "memory").length;
     // Decision 0105 (step 4, 4a): by difference, the goals and to-dos it updated, and those deleted here since that the device changed (not brought back).
-    // 4b: the chats whose title, pin, archive or recall it changed, and what it did with the device's chats' new messages.
+    // 4b: the chats whose title, pin, archive or recall it changed, and what it did with the device's chats' new messages. 4c: the skills it updated.
     const chatsUpdated = new Set(found.ledger.flatMap(entry => entry.kind === "chat.update" ? [entry.source] : [])).size;
+    const skillsUpdated = found.ledger.filter(entry => entry.kind === "skill.update").length;
     const updated = { goals: found.ledger.filter(entry => entry.kind === "goal.update").length, todos: found.ledger.filter(entry => entry.kind === "todo.update").length,
-      ...chatsUpdated ? { chats: chatsUpdated } : {} };
+      ...chatsUpdated ? { chats: chatsUpdated } : {}, ...skillsUpdated ? { skills: skillsUpdated } : {} };
     const goneHere = found.ledger.filter(entry => entry.kind === "mark" && entry.gone).length;
     const appended = found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat.append" }> => entry.kind === "chat.append");
     const branched = found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat.branch" }> => entry.kind === "chat.branch");
@@ -1243,10 +1378,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
       messages: appended.reduce((total, entry) => total + entry.messages, 0), chats: new Set(appended.map(entry => entry.conversation)).size,
       branches: branched.map(entry => ({ title: entry.of, branch: entry.title, conversation: entry.conversation })),
       back: cameBack.map(entry => ({ title: entry.title, conversation: entry.conversation })) } : undefined;
-    // Nothing at all (what was planned turned out to be here already, or lost to a later change here): no card, and Data controls doesn't list it.
+    // Nothing at all (what was planned turned out to be here already, or lost to a later change here): no card, and Data controls doesn't list it. What was
+    // left out is listed (4c: a skill left as it was, in use), so the device doesn't say "Nothing new" after a preview that said what would change.
     const nothing = !!difference && !added.chats && !added.goals && !added.todos && !added.skills && !added.keys && !review && !updated.goals && !updated.todos && !goneHere
-      && !chatsUpdated && !chats && !found.ledger.some(entry => entry.kind === "identity" || entry.kind === "tabs" || entry.kind === "model") && !found.journal.skipped.length
-      && !skip.chats.size && !skip.skills.size && !plan.tooLong && !plan.tooBig;
+      && !chatsUpdated && !skillsUpdated && !chats && !found.ledger.some(entry => entry.kind === "identity" || entry.kind === "tabs" || entry.kind === "model")
+      && !found.journal.skipped.length && !skip.chats.size && !skip.skills.size && !plan.tooLong && !plan.tooBig;
     // Decision 0085: an away import's chat, which its card and the app open (the newest, should a space have had two).
     const awayChats = manifest.away ? found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat" }> => entry.kind === "chat") : [];
     const awayChat = [...awayChats].sort((a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0))[0]?.conversation ?? null;
@@ -1258,7 +1394,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const counted = (reason: string, count: number) => count ? [{ reason, count }] : [];
         const notMoved = [...counted("chats", skip.chats.size), ...counted("skills", skip.skills.size), ...plan.notMoved, ...counted("keysFailed", skipped("key:")),
           ...counted("reviewFull", skipped("memory:")), ...counted("memoryLong", plan.tooLong ?? 0), ...counted("goalsFull", skipped("goal:")), ...counted("todosFull", skipped("todo:")),
-          ...counted("files", plan.tooBig ?? 0), ...counted("goneHere", goneHere), ...counted("notesLong", skipped("notes:"))];
+          ...counted("files", plan.tooBig ?? 0), ...counted("goneHere", goneHere), ...counted("notesLong", skipped("notes:")), ...counted("skillsInUse", skipped("inUse:"))];
         // What stayed as the computer had it (its agent, by name), and what of the device's agent came: by its name, or the parts without it.
         const kept = [...plan.kept, ...found.journal.skipped.includes("model") ? ["model"] : []];
         const came = found.ledger.find((entry): entry is Extract<Ledger, { kind: "identity" }> => entry.kind === "identity");
@@ -1295,7 +1431,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     await rm(staging(found.id), { recursive: true, force: true });
     context.logs.info("combine", `committed import=${found.id} chats=${added.chats} review=${review} goals=${added.goals} todos=${added.todos} keys=${added.keys}`
       + ` skills=${added.skills} left=${found.journal.skipped.length + skip.chats.size + skip.skills.size}${manifest.away ? " away=1" : ""}`
-      + `${difference ? ` updated=${updated.goals + updated.todos} gone=${goneHere}${chats ? ` messages=${chats.messages} branches=${chats.branches.length} back=${chats.back.length}` : ""}`
+      + `${difference ? ` updated=${updated.goals + updated.todos + skillsUpdated} gone=${goneHere}${chats ? ` messages=${chats.messages} branches=${chats.branches.length} back=${chats.back.length}` : ""}`
         + `${nothing ? " nothing=1" : ""}` : ""}`
       + `${awayItems ? ` brought=${awayItems.brought.length} already=${awayItems.already.length} leftThere=${awayItems.left.length}` : ""}`);
     context.emit({ type: "settings" });
@@ -1476,6 +1612,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
         pending.push({ kind: "chat.append", source: merging.source, conversation: target, first: part.first, last: part.last, before: part.before, messages: part.count });
       }
     }
+    // Decision 0105 (step 4, 4c): a skill's update a stopped commit was at (its files from before kept, the device's maybe written), as if recorded.
+    const updating = found.journal.skillUpdate;
+    if (updating && !found.ledger.some(entry => entry.kind === "skill.update" && entry.source === updating.source)) {
+      pending.push({ kind: "skill.update", source: updating.source, name: updating.name, image: updating.image, before: updating.before, after: updating.after });
+    }
     for (const entry of [...found.ledger, ...pending]) {
       if (entry.kind === "chat") {
         if (!visible.has(entry.conversation)) continue;
@@ -1618,23 +1759,25 @@ export const combineModule: VMFactory = (context: VMContext) => {
         });
       } else if (entry.kind === "identity") {
         // Each part the import changed goes back unless it was changed since (then it stays, listed). The agent it brought is one line when its name came;
-        // otherwise each part that goes is.
-        const now = await agentHere(), parts: { kind: string; title: string; run: () => Promise<void> }[] = [];
-        if (normalize(entry.before) !== normalize(entry.after)) {
-          if (now.name === entry.after) parts.push({ kind: "agent", title: entry.after, run: async () => {
+        // otherwise each part that goes is. Decision 0105 (step 4, 4c): only the parts it took (`parts`), each recorded as taken back as it goes.
+        const now = await agentHere(), parts: { kind: string; part: AgentPart; title: string; run: () => Promise<void> }[] = [];
+        const came = (part: AgentPart) => !entry.parts || entry.parts.includes(part);
+        if (came("name") && normalize(entry.before) !== normalize(entry.after)) {
+          if (now.name === entry.after) parts.push({ kind: "agent", part: "name", title: entry.after, run: async () => {
             const identity = await profile().identity.get();
             await profile().identity.update({ expectedRevision: identity.revision, name: entry.before });
           } });
           else stays.push({ kind: "name", title: now.name, reason: "edited" });
         }
-        if (entry.soul) {
+        if (came("soul") && entry.soul) {
           const soul = entry.soul;
-          if ((now.soul ?? "") === soul.after) parts.push({ kind: "soul", title: "SOUL", run: async () => { await profile().setSoul(soul.before ?? "", (await agentDocuments(context)).soulRevision); } });
+          if ((now.soul ?? "") === soul.after) parts.push({ kind: "soul", part: "soul", title: "SOUL", run: async () => {
+            await profile().setSoul(soul.before ?? "", (await agentDocuments(context)).soulRevision); } });
           else stays.push({ kind: "soul", title: "SOUL", reason: "edited" });
         }
-        if (entry.description) {
+        if (came("description") && entry.description) {
           const description = entry.description;
-          if ((now.description ?? "") === description.after) parts.push({ kind: "description", title: "Identity.md", run: async () => {
+          if ((now.description ?? "") === description.after) parts.push({ kind: "description", part: "description", title: "Identity.md", run: async () => {
             await profile().identity.saveDocument(description.before ?? "", (await agentDocuments(context)).descriptionRevision);
           } });
           else stays.push({ kind: "description", title: "Identity.md", reason: "edited" });
@@ -1642,7 +1785,10 @@ export const combineModule: VMFactory = (context: VMContext) => {
         if (parts.length) {
           const shown = parts.some(part => part.kind === "agent") ? parts.filter(part => part.kind === "agent") : parts;
           removes.push(...shown.map(({ kind, title }) => ({ kind, title })));
-          work.push(async () => { for (const part of parts) await part.run(); context.emit({ type: "identity" }); });
+          work.push(async () => {
+            for (const part of parts) { await part.run(); await tookBack(`agent:${part.part}`); }
+            context.emit({ type: "identity" });
+          });
         }
       } else if (entry.kind === "skill") {
         if (entry.already) continue;
@@ -1654,11 +1800,32 @@ export const combineModule: VMFactory = (context: VMContext) => {
         else {
           removes.push({ kind: "skill", title: entry.name });
           work.push(async () => {
-            await profile().removeFile(`skills/${entry.name}`);
+            await profile().skillsLock(() => profile().removeFile(`skills/${entry.name}`));
             await context.forgetSkill?.(entry.name);
+            await tookBack(entry.source);
             context.emit({ type: "skills" });
           });
         }
+      } else if (entry.kind === "skill.update") {
+        // Decision 0105 (step 4, 4c): the skill's earlier steps come back (`restoreSkill`), unless it changed or was deleted here since, or a run is using it
+        // (now, or when the Undo goes on); a later import that found the updated version keeps it and takes over its files from before. Those go once the
+        // earlier steps are back; ones the Undo couldn't put back are the only copy of those steps, so they're kept until the import's 7 days end (`images`).
+        const state = await skillState(profile(), entry), drop = () => profile().removeFile(entry.image).then(() => {}, () => {});
+        const keep = async () => { const rollback = found.journal.rollback!; rollback.images = [...new Set([...rollback.images ?? [], entry.image])]; await save(); };
+        // Put back before a restart (or never written by a stopped commit): only its record and its files from before remain.
+        if (state === "before") { work.push(async () => { await tookBack(entry.source); await drop(); }); continue; }
+        if (state === "gone") { work.push(keep); continue; }
+        if (state === "changed") { stays.push({ kind: "skill", title: entry.name, reason: "edited" }); work.push(keep); continue; }
+        if (share("skills", entry.name, entry, other => other.kind === "skill.update" && other.image === entry.image, { kind: "skill", title: entry.name })) continue;
+        if (profile().skillInUse(entry.name)) { stays.push({ kind: "skill", title: entry.name, reason: "inUse" }); work.push(keep); continue; }
+        removes.push({ kind: "skillSteps", title: entry.name });
+        work.push(async () => {
+          const outcome = await restoreSkill(profile(), entry);
+          if (outcome === "restored") { await tookBack(entry.source); context.emit({ type: "skills" }); await drop(); return; }
+          // Changed, or put to use, between the list and the Undo: it stays, and says why.
+          if (outcome !== "gone") stays.push({ kind: "skill", title: entry.name, reason: outcome === "inUse" ? "inUse" : "edited" });
+          await keep();
+        });
       } else if (entry.kind === "model") {
         if (sameModel(context.settings().defaultModel, entry.after)) {
           removes.push({ kind: "model", title: `${entry.after.provider}/${entry.after.modelId}` });
@@ -1751,13 +1918,23 @@ export const combineModule: VMFactory = (context: VMContext) => {
         : marked && entry.kind === "mark" ? [entry] : []) : [];
       if (JSON.stringify(ledger) !== JSON.stringify(found.ledger)
         || found.plan.chats.length + found.plan.memory.length + found.plan.goals.length + found.plan.todos.length + (found.plan.skills?.length ?? 0)
-        || marked && (found.plan.also || found.plan.parts || found.plan.difference!.chats || found.plan.difference!.updates.length + found.plan.difference!.gone.length
-          + found.plan.difference!.long.length + found.plan.difference!.again.length)) {
+        || marked && (found.plan.also || found.plan.parts || found.plan.difference!.chats || found.plan.difference!.skills || found.plan.difference!.agent
+          || found.plan.difference!.updates.length + found.plan.difference!.gone.length + found.plan.difference!.long.length + found.plan.difference!.again.length)) {
         found.ledger = ledger;
         found.plan = { ...found.plan, chats: [], memory: [], goals: [], todos: [], skills: [], upcoming: undefined,
-          ...marked ? { also: undefined, parts: undefined, difference: { ...found.plan.difference!, updates: [], gone: [], long: [], again: [], chats: undefined } } : {} };
+          ...marked ? { also: undefined, parts: undefined, difference: { ...found.plan.difference!, updates: [], gone: [], long: [], again: [], chats: undefined, skills: undefined,
+            agent: undefined } } : {} };
         changed = true;
       }
+    }
+    // Decision 0105 (step 4, 4c): a skill's files from before an update go once its import's Undo can't put them back any more (undone, cancelled, or past
+    // its 7 days), unless a later import took them over; so do any kept for an import that isn't at work or undoable (a restart between the two). Those an
+    // Undo couldn't put back stay until the import's 7 days end.
+    const live = new Set(Object.values(imports).flatMap(found => [...finished(found) ? [] : [...found.ledger.flatMap(entry => entry.kind === "skill.update" ? [entry.image] : []),
+      ...found.journal.skillUpdate ? [found.journal.skillUpdate.image] : []], ...(found.undoUntil ?? 0) > Date.now() ? found.journal.rollback?.images ?? [] : []]));
+    for (const folder of await profile().listFiles(beforeImages).catch(() => [])) {
+      for (const image of await profile().listFiles(folder.path).catch(() => [])) if (!live.has(image.path)) await profile().removeFile(image.path).catch(() => {});
+      if (!(await profile().listFiles(folder.path).catch(() => [])).length) await profile().removeFile(folder.path).catch(() => {});
     }
     // The newest 100 that came to nothing or were undone are kept. Committed ones always are: later imports from the same device check their chats against them.
     // So is each undone merge by difference that holds marks: what its Undo took back stays out of later merges.
@@ -1779,7 +1956,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
           // Decision 0085: a computer takes the iPhone app's chat from while it was away (This iPhone's own core isn't one).
           ...phoneHostEnabled() ? {} : { away: true },
           // Decision 0105 (step 4, 4a): what a computer merges by difference, and, asked for a device (its install), that device's last merge here. 4b: chats.
-          ...differenceHere() ? { difference: ["memory", "goals", "todos", "chats"], ...device !== null ? { last: last ? { import: last.id, at: last.committedAt ?? null } : null } : {} } : {} };
+          // 4c: the person's own skills, and the agent (`identity`).
+          ...differenceHere() ? { difference: [...differenceKinds], ...device !== null ? { last: last ? { import: last.id, at: last.committedAt ?? null } : null } : {} } : {} };
       }));
       if (parts.length === 1 && parts[0] === "preview" && request.method === "POST") return json(await serial(async () => {
         const body = await payload<{ manifest?: unknown }>(request, manifestBytes);
@@ -1797,10 +1975,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
         previews.set(id, { id, caller: owner ?? "", expiresAt, manifest, body: body_, plan: {
           mode: plan.mode, chats: chatsOf(plan), memory: plan.review.map(item => item.id), goals: plan.added.goals.map(goal => goal.id),
           todos: plan.added.todos.map(todo => todo.id), name: plan.agentTakes === "phone" ? "phone" : "computer", tabs: plan.mode === "move" && !!manifest.tabs,
-          keys: [], already: plan.already.length, skills: plan.added.skills.map(skill => skill.id), model: !!plan.model,
-          notMoved: neverMoved(manifest), kept: [...plan.mode === "combine" && plan.tabsDiffer ? ["tabs"] : []],
+          keys: [], already: plan.already.length, skills: skillsOf(plan), model: !!plan.model,
+          notMoved: neverMoved(manifest), kept: [...plan.mode === "combine" && plan.tabsDiffer ? ["tabs"] : []], ...plan.agentParts ? { agentParts: plan.agentParts } : {},
           ...plan.difference ? { difference: { updates: plan.difference.updates, gone: plan.difference.gone, long: plan.difference.long, again: plan.difference.again,
-            offset, since: plan.difference.since, chats: plan.difference.chats.steps }, ...partsOf(plan) } : {} } });
+            offset, since: plan.difference.since, chats: plan.difference.chats.steps, ...plan.difference.skills ? { skills: plan.difference.skills } : {},
+            ...plan.difference.agent ? { agent: plan.difference.agent } : {} }, ...partsOf(plan) } : {} } });
         return body_;
       }));
       if (parts.length === 2 && parts[0] === "forks" && request.method === "GET") return json(await serial(async () => {
@@ -1851,12 +2030,14 @@ export const combineModule: VMFactory = (context: VMContext) => {
         const plan: Plan = { ...preview.plan, mode: fresh.mode, chats: chatsOf(fresh), memory: fresh.review.map(item => item.id),
           goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, also: fresh.also, tooLong: fresh.tooLong.length,
           ...fresh.tooBig.length ? { tooBig: fresh.tooBig.length } : {}, name, keys: chosen,
-          tabs: fresh.mode === "move" && !!preview.manifest.tabs, skills: fresh.added.skills.map(skill => skill.id), model: !!fresh.model,
+          tabs: fresh.mode === "move" && !!preview.manifest.tabs, skills: skillsOf(fresh), model: !!fresh.model, agentParts: fresh.agentParts,
           // An away space never held a password or a sign-in: nothing to say about what never moves.
           notMoved: [...notChosen && !repeat ? [{ reason: "keys", count: notChosen }] : [], ...preview.manifest.away || repeat ? [] : neverMoved(preview.manifest)],
           kept: [...fresh.mode === "combine" && fresh.tabsDiffer && !repeat ? ["tabs"] : [], ...fresh.agentTakes === "ask" && name === "computer" ? ["agent"] : []],
           ...fresh.difference ? { difference: { updates: fresh.difference.updates, gone: fresh.difference.gone, long: fresh.difference.long, again: fresh.difference.again,
-            offset: preview.plan.difference?.offset ?? 0, since: fresh.difference.since, chats: fresh.difference.chats.steps }, parts: partsOf(fresh).parts } : {} };
+            offset: preview.plan.difference?.offset ?? 0, since: fresh.difference.since, chats: fresh.difference.chats.steps,
+            ...fresh.difference.skills ? { skills: fresh.difference.skills } : {}, ...fresh.difference.agent ? { agent: fresh.difference.agent } : {} },
+            parts: partsOf(fresh).parts } : {} };
         const id = crypto.randomUUID(), now = Date.now();
         imports[id] = { id, caller: owner ?? "", device: preview.manifest.device, state: "staging", createdAt: now, touchedAt: now, plan, journal: { skipped: [] }, ledger: [] };
         previews.delete(preview.id);

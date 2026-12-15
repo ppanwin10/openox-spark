@@ -11,6 +11,8 @@
 //   computer took, each with its fields' times. Only a computer whose GET /api/combine says `difference` takes one; any other refuses it, as with `away`.
 // - Decision 0105 (step 4, 4b): in a manifest by difference, a chat can carry its mark: the entry ending its last whole turn (`upTo`), its turns, and when
 //   its title, pin, archive and recall last changed. The device sends it only to a computer whose `difference` lists `chats`.
+// - Decision 0105 (step 4, 4c): a manifest by difference can say which kinds the device and the computer both merge by difference (`merges`); the device
+//   sends it only to a computer whose `difference` lists `skills` or `identity`, and the computer merges by difference only the kinds it names.
 import { createHash } from "node:crypto";
 import { chatFields } from "@openox/agent/linux";
 
@@ -22,6 +24,8 @@ export const previewMinutes = 10;
 /** Part 3b: what a computer's copy may bring onto This iPhone, in its chats' files (1 GB; the rest stay on the computer). */
 export const copyCapBytes = () => { const set = Number(process.env.OPENOX_COMBINE_COPY_CAP); return Number.isFinite(set) && set > 0 ? set : 1_073_741_824; };
 export const stagingHours = 24;
+/** Decision 0105 (step 4): the kinds this build merges by difference (4c adds the person's own skills and the agent's name, SOUL and description). */
+export const differenceKinds = ["memory", "goals", "todos", "chats", "skills", "identity"] as const;
 
 export type DeviceKind = "iPhone" | "iPad" | "Mac";
 export type ChatItem = { kind: "chat"; id: string; fingerprint: string; title: string; lastActivity: number | null; mainChat?: true; favorite?: true; archived?: true;
@@ -68,6 +72,9 @@ export type Manifest = {
   /** Decision 0105 (step 4, 4a): the device merges by difference: its goals and to-dos carry their fields' times, done goals and moved to-dos are listed, and
    * the computer takes only what changed since its last merge. Sent only to a computer whose GET /api/combine says `difference`. */
   difference?: true;
+  /** Decision 0105 (step 4, 4c): the kinds both the device and the computer merge by difference; without it, those from before 4c (memory, goals, to-dos,
+   * and chats that say where they are). */
+  merges?: string[];
 };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -105,15 +112,18 @@ const fieldTimes = <F extends string>(value: unknown, fields: readonly F[]): Par
 };
 
 /** Reads a manifest strictly: unknown fields, and anything secret-looking, are refused (W18). A newer version asks for an update. `difference` (decision
- * 0105, step 4, 4a; a computer with OPENOX_COMBINE_DIFFERENCE): a manifest by difference is taken too, with its done goals, moved to-dos and times. */
+ * 0105, step 4, 4a; a computer with OPENOX_COMBINE_DIFFERENCE): a manifest by difference is taken too, with its done goals, moved to-dos and times; 4c:
+ * and the kinds it merges by difference (`merges`, only in one by difference). */
 export function readManifest(value: unknown, options: { difference?: boolean } = {}): Manifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail("The manifest is invalid");
   const raw = value as Record<string, unknown>;
   if (typeof raw.version !== "number" || !Number.isInteger(raw.version)) fail("The manifest has no version");
   if ((raw.version as number) > combineVersion) throw new NewerVersion();
   if (raw.version !== combineVersion) fail("This manifest's version isn't supported");
-  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel", "away", ...options.difference ? ["difference"] : []]);
+  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel", "away", ...options.difference ? ["difference", "merges"] : []]);
   const difference = flag(raw.difference, "The manifest's difference") === true;
+  const merges = raw.merges === undefined ? undefined : difference && Array.isArray(raw.merges) && raw.merges.length <= 16
+    && raw.merges.every(kind => typeof kind === "string" && /^[a-z]{1,20}$/.test(kind)) ? [...new Set(raw.merges as string[])] : fail("The manifest's merges are invalid");
   const awayRaw = raw.away as Record<string, unknown> | undefined;
   if (awayRaw !== undefined && (!awayRaw || typeof awayRaw !== "object" || Array.isArray(awayRaw))) fail("The manifest's away is invalid");
   if (awayRaw) only(awayRaw, ["asleep", "since"]);
@@ -198,7 +208,7 @@ export function readManifest(value: unknown, options: { difference?: boolean } =
     createdAt: time(raw.createdAt, "The manifest's time") ?? fail("The manifest has no time"),
     identity: { name: text(identity!.name, 100, "The agent's name"), custom: identity!.custom === true, ...soul !== undefined ? { soul } : {},
       ...description !== undefined ? { description } : {} }, ...defaultModel !== undefined ? { defaultModel } : {}, tabs, keys, items, ...away ? { away } : {},
-    ...difference ? { difference: true as const } : {} };
+    ...difference ? { difference: true as const } : {}, ...merges ? { merges } : {} };
 }
 
 export class NewerVersion extends Error {}

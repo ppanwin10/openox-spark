@@ -118,7 +118,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
         }
         await approvals.require(call, { action: "ox.skill.delete", title: "Delete a skill" });
         if (skill.owner.kind === "repository") await deleteLocalSkill(context, skill.name);
-        else await call.profile.removeFile(`skills/${skill.name}`);
+        else await call.profile.skillsLock(() => call.profile.removeFile(`skills/${skill.name}`));
         await preferences.forget(skill.name);
         context.logs.info("skills", `delete name=${skill.name} source=${skill.owner.kind}`);
         await changed(call);
@@ -141,6 +141,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
         if (!script.endsWith(".js") || script.split("/").some(part => !scriptPart.test(part))) {
           throw new OxError("invalid_argument", "Invalid skill script path", "Pass a path relative to the skill's scripts/ folder that ends in .js.");
         }
+        call.profile.useSkill(name, call.conversationId);
         const skill = await resolveSkill(context, name);
         if (!preferences.enabled(skill.name)) throw new OxError("permission_denied", `/${skill.name} is turned off in Settings.`, "Continue without this skill, or ask the user to turn it on in Settings, Skills.");
         const source = skill.resources[`scripts/${script}`];
@@ -199,23 +200,28 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
           if (request.method === "GET") return detail(skill);
           if (!editable) throw new HTTPError(403, "This skill can't be edited on this Host");
           const body = await payload<{ description?: unknown; instructions?: unknown; revision?: unknown }>(request);
-          if (typeof body.description !== "string" || typeof body.instructions !== "string" || (body.revision !== undefined && typeof body.revision !== "string")) {
+          const { description, instructions, revision } = body;
+          if (typeof description !== "string" || typeof instructions !== "string" || (revision !== undefined && typeof revision !== "string")) {
             throw new HTTPError(400, "Description and instructions are required");
           }
-          if (body.revision !== undefined && body.revision !== revisionOf(skill)) throw new HTTPError(409, "This skill changed after you opened it. Open it again to see the latest version.");
-          let updated: SkillContent;
-          try { updated = draftSkill(skill.name, body.description, body.instructions, skill.services, skill.resources); }
-          catch (error) { throw new HTTPError(400, error instanceof Error ? error.message : String(error)); }
-          if (skill.owner.kind === "profile") await context.profile().writeFile(`skills/${skill.name}/SKILL.md`, serializeSkill(updated));
-          else await replaceLocalSkillFile(context.paths.local, skill.name, serializeSkill(updated));
-          context.logs.info("skills", `edit name=${skill.name} source=${skill.owner.kind === "profile" ? "profile" : "local"} by=web`);
-          await changed();
-          return detail({ ...updated, owner: skill.owner });
+          return await context.profile().skillsLock(async () => {
+            const current = await resolveSkill(context, name).catch(() => { throw new HTTPError(404, "Skill not found"); });
+            if (current.owner.kind !== skill.owner.kind) throw new HTTPError(409, "This skill changed after you opened it. Open it again to see the latest version.");
+            if (revision !== undefined && revision !== revisionOf(current)) throw new HTTPError(409, "This skill changed after you opened it. Open it again to see the latest version.");
+            let updated: SkillContent;
+            try { updated = draftSkill(current.name, description, instructions, current.services, current.resources); }
+            catch (error) { throw new HTTPError(400, error instanceof Error ? error.message : String(error)); }
+            if (current.owner.kind === "profile") await context.profile().writeFile(`skills/${current.name}/SKILL.md`, serializeSkill(updated));
+            else await replaceLocalSkillFile(context.paths.local, current.name, serializeSkill(updated));
+            context.logs.info("skills", `edit name=${current.name} source=${current.owner.kind === "profile" ? "profile" : "local"} by=web`);
+            await changed();
+            return detail({ ...updated, owner: current.owner });
+          });
         }
         if (parts.length === 1 && request.method === "DELETE") {
           const name = parts[0]!, profile = context.profile();
           if (!isLocalSkillName(name) || !await hasProfileSkill(profile, name)) throw new HTTPError(404, "Profile skill not found");
-          await profile.removeFile(`skills/${name}`);
+          await profile.skillsLock(() => profile.removeFile(`skills/${name}`));
           await preferences.forget(name);
           context.logs.info("skills", `delete name=${name} source=profile by=web`);
           await changed();
