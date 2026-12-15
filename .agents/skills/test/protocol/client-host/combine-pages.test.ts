@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
-  makeSkill, builtInModel, setSoul, manifestOf, type Phone, type Running } from "./fixtures/combine-sides";
+  makeSkill, builtInModel, setSoul, manifestOf, combinePaths, differenceGates, own, ownManifest, mergeBack, nothingNew, type Phone, type Running } from "./fixtures/combine-sides";
 
 // Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
 // brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
@@ -14,6 +14,19 @@ const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT,
 let phone: Phone, computer: Running, browser: Browser, receipt: { import: string; committedAt: number; undoUntil: number };
 const titles = { kyoto: "Trip to Kyoto", menu: "Dinner menu" };
 const day = (milliseconds: number, zh: boolean) => new Intl.DateTimeFormat(zh ? "zh-CN" : "en-US", { month: "short", day: "numeric" }).format(new Date(milliseconds));
+/** Decision 0105 (step 4, 4a): a time, and a date with its time, as the page's own Intl writes them, in its time zone (Bun's joins a date and a time
+ * differently: "Dec 15 at 12:51 AM", where the page writes "Dec 15, 12:51 AM"). */
+const clock = async (page: Page, milliseconds: number, zh: boolean) => plain(await page.evaluate(([at, chinese]) =>
+  new Intl.DateTimeFormat(chinese ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(at)), [milliseconds, zh] as [number, boolean]));
+const dayAndTime = async (page: Page, milliseconds: number, zh: boolean) => plain(await page.evaluate(([at, chinese]) =>
+  new Intl.DateTimeFormat(chinese ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(at)),
+  [milliseconds, zh] as [number, boolean]));
+const dayHere = async (page: Page, milliseconds: number, zh: boolean) => plain(await page.evaluate(([at, chinese]) =>
+  new Intl.DateTimeFormat(chinese ? "zh-CN" : "en-US", { month: "short", day: "numeric" }).format(new Date(at)), [milliseconds, zh] as [number, boolean]));
+/** A merge by difference's card: since the device's last merge here, at its time when that was the same day, else on its date. */
+const sinceLine = async (page: Page, since: number, at: number, zh: boolean) => new Date(since).toDateString() === new Date(at).toDateString()
+  ? zh ? `${await clock(page, since, true)} 以来的变化。` : `Changes since ${await clock(page, since, false)}.`
+  : zh ? `${await dayHere(page, since, true)}以来的变化。` : `Changes since ${await dayHere(page, since, false)}.`;
 
 beforeAll(async () => {
   computer = await openComputer();
@@ -51,7 +64,8 @@ beforeAll(async () => {
   receipt = (await combine(phone, computer, { keys: ["openai"] })).receipt;
   await say(computer, (await chats(computer)).find(chat => chat.title === titles.kyoto)!.id, "Add a day in Nara");
   const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  browser = await engines.chromium.launch({ headless: true });
+  // OX_ENGINE=webkit runs the same cases in WebKit, the iPhone's engine, as app-shell.test.ts does.
+  browser = await (process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium).launch({ headless: true });
 }, 180_000);
 
 afterAll(async () => {
@@ -94,7 +108,7 @@ const shot = async (page: Page, name: string) => {
 const go = async (page: Page, hash: string) => { await page.evaluate(value => { location.hash = value; }, hash); };
 const press = async (page: Page, testID: string, look: Look) => { const target = page.getByTestId(testID); if (look.width < 600) await target.tap(); else await target.click(); };
 // What's shown, with the no-break space and hyphen the copy uses read as plain ones.
-const plain = (value: string) => value.replace(/\u00a0/g, " ").replace(/\u2011/g, "-");
+const plain = (value: string) => value.replace(/[\u00a0\u202f]/g, " ").replace(/\u2011/g, "-");
 const text = async (locator: { innerText(): Promise<string> }) => plain(await locator.innerText());
 const texts = async (page: Page, selector: string) => (await page.locator(selector).evaluateAll(list => list.map(element => (element as HTMLElement).innerText.trim()))).map(plain);
 const fits = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => element.scrollWidth <= element.clientWidth + 1);
@@ -178,8 +192,8 @@ async function pages(look: Look, tag: string) {
     await row.waitFor();
     expect(await text(row.locator(".setting-title"))).toBe(deviceName);
     expect(await text(row.locator(".setting-description").first())).toBe(zh
-      ? `${day(receipt.committedAt, true)} · 3 个对话、1 个目标、1 个待办、1 个提醒、1 个技能、1 个模型密钥和 2 条记忆需要确认`
-      : `${day(receipt.committedAt, false)} · 3 chats, 1 goal, 1 to-do, 1 reminder, 1 skill, 1 model key and 2 memories to review`);
+      ? `${await dayAndTime(page, receipt.committedAt, true)} · 3 个对话、1 个目标、1 个待办、1 个提醒、1 个技能、1 个模型密钥和 2 条记忆需要确认`
+      : `${await dayAndTime(page, receipt.committedAt, false)} · 3 chats, 1 goal, 1 to-do, 1 reminder, 1 skill, 1 model key and 2 memories to review`);
     expect(await text(page.getByTestId(`combined-undo-${receipt.import}`))).toBe(zh ? `撤销（${day(receipt.undoUntil, true)}前有效）` : `Undo (until ${day(receipt.undoUntil, false)})`);
     await shot(page, `wr55-data-controls-${tag}`);
   } finally { await page.context().close(); }
@@ -506,4 +520,131 @@ test("Combine WR-75 (decision 0085): the chat from while the Mac was asleep: its
       } finally { await page.context().close(); }
     } finally { other.child.kill(); await other.child.exited; }
   } finally { device.child.kill(); await device.child.exited; await closeComputer(here); }
+}, 180_000);
+
+test("Merge by difference OA-01/OA-02/OA-03 (decision 0105, step 4, 4a): a device's own agent merged back by difference: the card says only what changed since its last merge, and a merge with nothing new makes none; Undo, from the card and Data controls, lists the change it takes back and what stays; Data controls says what it updated; a line declined before isn't suggested again; at 390 English light and 1280 Chinese dark", async () => {
+  let here = await openComputer(undefined, differenceGates);
+  try {
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    const sail = { title: "Learn to sail", outcome: "Sail solo" };
+    const first = await mergeBack(here, ownManifest([own.memory("Likes tea"), own.memory("Walks to work"), own.goal("g1", sail), own.todo("t1", { title: "Buy milk" }),
+      own.todo("t2", { title: "Call mum" })]));
+    // That merge two days earlier (as the computer keeps it), so the next card says its date.
+    const firstAt = first.receipt.committedAt - 2 * 86_400_000;
+    await closeComputer(here);
+    const path = (await combinePaths(here.data)).imports, stored = JSON.parse(await readFile(path, "utf8"));
+    stored.imports[first.started.import].committedAt = firstAt;
+    await writeFile(path, JSON.stringify(stored));
+    here = await openComputer(here.data, differenceGates);
+    const todoHere = async (title: string) => (await read<{ todos: { id: string; title: string; revision: number }[] }>(here, "/api/todos")).todos.find(todo => todo.title === title)!;
+    // Here since: "Likes tea" declined, "Call mum" deleted.
+    const tea = (await read<{ candidates: { id: string; revision: number; data: { text?: string } }[] }>(here, "/api/review")).candidates.find(candidate => candidate.data.text === "Likes tea")!;
+    await read(here, `/api/review/${tea.id}/reject`, "POST", { expectedRevision: tea.revision });
+    const mum = await todoHere("Call mum");
+    await read(here, `/api/todos/${mum.id}`, "DELETE", { expectedRevision: mum.revision });
+    // On the device since: a goal and a memory line added, the goal renamed, a note on a to-do, "Call mum" changed.
+    const manifest = ownManifest([own.memory("Likes tea"), own.memory("Walks to work"), own.memory("Is learning Italian"), own.goal("g1", { ...sail, title: "Learn to sail a dinghy" }),
+      own.todo("t1", { title: "Buy milk", notes: "Oat, not dairy" }), own.todo("t2", { title: "Call mum on Sunday" }), own.goal("g2", { title: "Read more", outcome: "A book a month" })]);
+    const second = await mergeBack(here, manifest);
+    // A third, the same day, with one more memory line: its card says the second's time. Then nothing new: no import, so no fourth card.
+    const latest = ownManifest([...manifest.items, own.memory("Is learning Spanish")]);
+    const third = await mergeBack(here, latest);
+    await nothingNew(here, latest);
+    // The to-do's note changed here since, so Undo leaves it.
+    const milk = await todoHere("Buy milk");
+    await read(here, `/api/todos/${milk.id}`, "PATCH", { expectedRevision: milk.revision, notes: "Oat or soy" });
+    for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", page = await open(here, look, "#/main");
+      try {
+        // OA-01: the card says only what changed since the device's last merge here.
+        const card = page.locator(`[data-testid="combine-card"][data-import="${second.started.import}"]`);
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await page.locator('[data-testid="combine-card"]').count()).toBe(3);
+        expect(await text(card.getByTestId("combine-card-since"))).toBe(zh ? `${await dayHere(page, firstAt, true)}以来的变化。`
+          : `Changes since ${await dayHere(page, firstAt, false)}.`);
+        const thirdCard = page.locator(`[data-testid="combine-card"][data-import="${third.started.import}"]`);
+        expect(await text(thirdCard.getByTestId("combine-card-since"))).toBe(await sinceLine(page, second.receipt.committedAt, third.receipt.committedAt, zh));
+        expect(await text(thirdCard.getByTestId("combine-card-review").locator("span"))).toBe(zh ? "1 条记忆需要确认" : "1 memory to review");
+        expect(await thirdCard.getByTestId("combine-card-added").count()).toBe(0);
+        expect(await text(card.getByTestId("combine-card-added"))).toBe(zh ? "已添加 1 个目标。" : "Added 1 goal.");
+        expect(await text(card.getByTestId("combine-card-updated"))).toBe(zh ? "已更新 1 个目标和 1 个待办。" : "Updated 1 goal and 1 to-do.");
+        expect(await text(card.getByTestId("combine-card-review").locator("span"))).toBe(zh ? "1 条记忆需要确认" : "1 memory to review");
+        expect((await card.getByTestId("combine-card-not-moved").locator("li").allInnerTexts()).map(plain)).toEqual(zh
+          ? [`在这里删除了、但在 ${deviceName} 上改过的 1 项`] : [`1 thing deleted here but changed on ${deviceName}`]);
+        // The device's first merge: no "since", nothing about what was here already, and the lines every first combine has.
+        const firstCard = page.locator(`[data-testid="combine-card"][data-import="${first.started.import}"]`);
+        expect(await firstCard.getByTestId("combine-card-since").count()).toBe(0);
+        expect(await text(firstCard.getByTestId("combine-card-added"))).toBe(zh ? "已添加 1 个目标和 2 个待办。" : "Added 1 goal and 2 to-dos.");
+        expect((await firstCard.getByTestId("combine-card-not-moved").locator("li").allInnerTexts()).map(plain)).toEqual(zh
+          ? ["密码、验证码、银行卡信息和通行密钥始终不会移动"] : ["Passwords, codes, card details and passkeys never move"]);
+        expect(await fits(page, `[data-testid="combine-card"][data-import="${second.started.import}"]`)).toBe(true);
+        await shot(page, `oa01-card-${tag}`);
+
+        // OA-02: Undo from the card lists the suggestion and the goal it added and the change it made; the to-do changed here since stays. Cancelled here.
+        const removes = zh ? "1 条还在等你确认的建议、1 个目标和对 1 个目标的修改" : "1 suggestion still waiting, 1 goal and the changes to 1 goal";
+        const undo = card.getByTestId("combine-card-undo");
+        if (look.width < 600) await undo.tap(); else await undo.click();
+        const dialog = page.getByTestId("combine-undo-dialog");
+        await dialog.waitFor();
+        expect(await text(page.getByTestId("combine-undo-removes"))).toBe(removes);
+        expect(await texts(page, '[data-testid="combine-undo-stays"] li')).toEqual([zh ? "Buy milk\n改过" : "Buy milk\nedited"]);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `oa02-undo-${tag}`);
+        await press(page, "dialog-cancel", look);
+        await dialog.waitFor({ state: "detached" });
+        // Data controls: what came by difference, its updates after what it added; Undo from the row lists the same.
+        await go(page, "#/settings/data");
+        await press(page, "muse-data-combined", look);
+        const row = page.getByTestId(`combined-${second.started.import}`);
+        await row.waitFor();
+        expect(await text(row.locator(".setting-description").first())).toBe(zh
+          ? `${await dayAndTime(page, second.receipt.committedAt, true)} · 1 个目标和 1 条记忆需要确认 · 已更新 1 个目标和 1 个待办`
+          : `${await dayAndTime(page, second.receipt.committedAt, false)} · 1 goal and 1 memory to review · 1 goal and 1 to-do updated`);
+        expect(await text(page.getByTestId(`combined-${third.started.import}`).locator(".setting-description").first()))
+          .toBe(`${await dayAndTime(page, third.receipt.committedAt, zh)} · ${zh ? "1 条记忆需要确认" : "1 memory to review"}`);
+        expect(await text(page.getByTestId(`combined-${first.started.import}`).locator(".setting-description").first()))
+          .toBe(`${await dayAndTime(page, firstAt, zh)} · ${zh ? "1 个目标、2 个待办和 2 条记忆需要确认" : "1 goal, 2 to-dos and 2 memories to review"}`);
+        expect(await page.locator('[data-testid^="combined-"][data-state]').count()).toBe(3);
+        await shot(page, `oa02-data-controls-${tag}`);
+        await press(page, `combined-undo-${second.started.import}`, look);
+        await dialog.waitFor();
+        expect(await text(page.getByTestId("combine-undo-removes"))).toBe(removes);
+        await press(page, "dialog-cancel", look);
+        await dialog.waitFor({ state: "detached" });
+
+        // OA-03: Suggested changes has the line it brought and the one still waiting from the first merge, From the device; the line declined isn't back.
+        await go(page, "#/memory/suggestions");
+        await page.getByTestId("review-accept-all").waitFor();
+        expect((await page.locator("[data-review] .row-name").allInnerTexts()).sort()).toEqual(["Is learning Italian", "Is learning Spanish", "Walks to work"]);
+        for (const candidate of await waiting(here)) expect(await text(page.getByTestId(`review-reason-${candidate.id}`))).toBe(zh ? `来自 ${deviceName}` : `From ${deviceName}`);
+        await shot(page, `oa03-suggestions-${tag}`);
+        // The goal it added says where it came from, as any combine's does.
+        await go(page, "#/goals");
+        const reading = await goalID("Read more", here);
+        await page.getByTestId(`goal-from-${reading}`).waitFor();
+        expect(await text(page.getByTestId(`goal-from-${reading}`))).toBe(zh ? "来自 iPhone" : "From iPhone");
+        await shot(page, `oa03-goals-${tag}`);
+      } finally { await page.context().close(); }
+    }
+    // The card the other way round: 1280 in English light, 390 in Chinese dark.
+    for (const look of [{ width: 1280 }, { width: 390, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, page = await open(here, look, "#/main");
+      try {
+        const card = page.locator(`[data-testid="combine-card"][data-import="${second.started.import}"]`);
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(card.getByTestId("combine-card-since"))).toBe(zh ? `${await dayHere(page, firstAt, true)}以来的变化。`
+          : `Changes since ${await dayHere(page, firstAt, false)}.`);
+        expect(await text(card.getByTestId("combine-card-updated"))).toBe(zh ? "已更新 1 个目标和 1 个待办。" : "Updated 1 goal and 1 to-do.");
+        expect(await text(page.locator(`[data-testid="combine-card"][data-import="${third.started.import}"]`).getByTestId("combine-card-since")))
+          .toBe(await sinceLine(page, second.receipt.committedAt, third.receipt.committedAt, zh));
+        expect(await fits(page, `[data-testid="combine-card"][data-import="${second.started.import}"]`)).toBe(true);
+        await shot(page, `oa01-card-${zh ? "zh-390-dark" : "en-1280"}`);
+      } finally { await page.context().close(); }
+    }
+  } finally {
+    await closeComputer(here);
+    delete process.env.OPENOX_COMBINE_DIFFERENCE;
+  }
 }, 180_000);

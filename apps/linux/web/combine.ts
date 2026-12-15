@@ -7,6 +7,9 @@
 // - Part 1b: the person's own skills it brought, the agent (the computer's, kept, or the device's, which came), and the default model when it couldn't come.
 // - Decision 0085 (14b): the iPhone app's chat from while this computer was away: "{n} messages from while your Mac was asleep were added", what else came,
 //   Open and Undo, whose dialog says the messages go for good (the iPhone kept none).
+// - Decision 0105 (step 4, 4a): a merge by difference from a device's own agent: "Changes since {date}" (its time, the same day), what it added and
+//   updated, what was deleted here but changed on the device; Undo lists the changes it takes back, and Data controls what it updated, each row with its
+//   time. A merge with nothing new has no card or row.
 import { api, ask, failed, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, spacedLatin, t, type StringKey } from "./i18n";
@@ -14,12 +17,16 @@ import { memoryHash } from "./review";
 export { combineOn, fromLabel, goalLabels, importedTitle, reasonText, type ImportedFrom } from "./combine-labels";
 
 type Added = { chats: number; goals: number; todos: number; reminders: number; keys: number; skills?: number };
+/** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, and the device's last merge here before it. */
+type Difference = { updated: { goals: number; todos: number }; since: number | null };
 export type CombineCardItem = { import: string; device: string; deviceKind: string; at: number; undoUntil: number; added: Added; review: number; already: number;
   notMoved: { reason: string; count?: number }[]; kept: string[]; agent?: string; agentFrom?: string; agentParts?: string[]; entry: number; undone: boolean;
   undoneAt?: number;
   /** Decision 0085: an away import: whether the computer was asleep (else out of reach), its messages, and the chat they're in. */
-  away?: { asleep: boolean; messages: number; conversation: number | null } };
-type Receipt = { import: string; committedAt: number; undoUntil: number; added: Added; review: number; already: number; away?: { conversation: number | null } };
+  away?: { asleep: boolean; messages: number; conversation: number | null };
+  difference?: Difference };
+type Receipt = { import: string; committedAt: number; undoUntil: number; added: Added; review: number; already: number; away?: { conversation: number | null };
+  difference?: Difference };
 export type CombinedImport = { import: string; device: { name: string; kind: string }; state: "committed" | "undone" | "committing" | "undoing" | "cancelling";
   committedAt?: number; undoUntil?: number; undoneAt?: number; receipt?: Receipt; canUndo: boolean; stopped?: true };
 type UndoPlan = { import: string; removes: { kind: string; title: string }[]; stays: { kind: string; title: string; reason: string }[]; keys: string[];
@@ -37,6 +44,12 @@ export interface CombineHost {
 
 const zh = () => locale === "zh-Hans";
 export const shortDate = (milliseconds: number) => new Intl.DateTimeFormat(zh() ? "zh-CN" : "en-US", { month: "short", day: "numeric" }).format(new Date(milliseconds));
+/** Decision 0105 (step 4, 4a): a time ("2:41 PM"; 「14:41」), and a date with its time ("Dec 14, 2:41 PM"; 「12月14日 14:41」), where a date alone can't tell
+ * two merges apart. */
+const shortTime = (milliseconds: number) => new Intl.DateTimeFormat(zh() ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(milliseconds));
+const dateAndTime = (milliseconds: number) => new Intl.DateTimeFormat(zh() ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+  .format(new Date(milliseconds));
+const sameDay = (one: number, other: number) => new Date(one).toDateString() === new Date(other).toDateString();
 // "12 chats, 2 goals and 1 reminder" (the app's English lists have no comma before "and"); 「12 个对话、2 个目标和 1 个提醒」.
 const joined = (parts: string[]) => spacedLatin(new Intl.ListFormat(zh() ? "zh-CN" : "en-GB", { type: "conjunction" }).format(parts));
 // Chinese keeps a space around Latin names and numbers, but not inside a date (12月7日), so the date goes in after the spacing.
@@ -57,8 +70,11 @@ const addedParts = (added: Added) => {
     ["skills", added.skills ?? 0], ["keys", added.keys]];
   return counts.filter(([, count]) => count > 0).map(([kind, count]) => countOf(kind, count));
 };
+/** Decision 0105 (step 4, 4a): what a merge by difference updated ("1 goal and 2 to-dos"), for the card and Data controls. */
+const updatedParts = (difference: Difference | undefined) => difference ? [...difference.updated.goals ? [countOf("goals", difference.updated.goals)] : [],
+  ...difference.updated.todos ? [countOf("todos", difference.updated.todos)] : []] : [];
 
-function notMovedText(item: { reason: string; count?: number }) {
+function notMovedText(item: { reason: string; count?: number }, device: string) {
   if (item.reason === "keys") return counted(item.count ?? 1, "combineNotMovedKeysOne", "combineNotMovedKeys");
   if (item.reason === "signins") return t("combineNotMovedSignins");
   // Part 3b, a copy kept on This iPhone: what needs a computer stays on it, and chats whose files went over the cap.
@@ -72,6 +88,9 @@ function notMovedText(item: { reason: string; count?: number }) {
   if (item.reason === "memoryLong") return counted(item.count ?? 1, "combineNotMovedLongOne", "combineNotMovedLong");
   if (item.reason === "goalsFull") return counted(item.count ?? 1, "combineNotMovedGoalsOne", "combineNotMovedGoals");
   if (item.reason === "todosFull") return counted(item.count ?? 1, "combineNotMovedTodosOne", "combineNotMovedTodos");
+  // Decision 0105 (step 4, 4a): what a device changed on things deleted here since, and new lines that would make a goal's or to-do's notes too long.
+  if (item.reason === "goneHere") return spacedLatin(t(item.count === 1 ? "combineNotMovedGoneOne" : "combineNotMovedGone", { count: item.count ?? 1, device }));
+  if (item.reason === "notesLong") return counted(item.count ?? 1, "combineNotMovedNotesOne", "combineNotMovedNotes");
   return null;
 }
 
@@ -87,18 +106,23 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
   if (card.undone) return root(h("p", { className: "combine-card-text", "data-testid": "combine-card-undone" },
     t("combineUndoneOn", { date: shortDate(card.undoneAt ?? card.at) })));
   if (card.away) return awayCard(card, card.away, host, root);
-  const parts = addedParts(card.added);
-  // "Nothing new" only when nothing came at all: an agent's part (its name, SOUL or description) that came is said on its own line.
+  const parts = addedParts(card.added), updated = updatedParts(card.difference), since = card.difference?.since;
+  // "Nothing new" only when nothing came at all: an agent's part (its name, SOUL or description) that came is said on its own line. Decision 0105 (step 4,
+  // 4a): a merge by difference says only what changed since the device's last merge here (one with nothing new has no card), never what was here already.
   const agentCame = !!card.agentFrom || !!card.agentParts?.length;
-  const addedText = [parts.length ? spacedLatin(t("combineAdded", { list: joined(parts) })) : agentCame ? null : t("combineNothingAdded"),
+  const addedText = [parts.length ? spacedLatin(t("combineAdded", { list: joined(parts) })) : agentCame || card.difference ? null : t("combineNothingAdded"),
     card.already ? counted(card.already, "combineAlreadyOne", "combineAlready") : null].filter(Boolean).join(zh() ? "" : " ");
-  const notMoved = card.notMoved.flatMap(item => { const text = notMovedText(item); return text ? [h("li", { "data-reason": item.reason }, text)] : []; });
+  const notMoved = card.notMoved.flatMap(item => { const text = notMovedText(item, card.device); return text ? [h("li", { "data-reason": item.reason }, text)] : []; });
   // What stayed as the computer had it, one a line, the agent first: "Your agent, Max", "Tabs", "Default model" (part 1's cards say "Your agent's name").
   const keptText: Record<string, () => string> = { agent: () => spacedLatin(t("combineKeptAgent", { name: card.agent ?? "" })), name: () => t("combineKeptName"),
     tabs: () => t("combineKeptTabs"), model: () => t("defaultModel") };
   const kept = ["agent", "name", "tabs", "model"].filter(item => card.kept.includes(item) && (item !== "agent" || card.agent)).map(item => h("li", { "data-kept": item }, keptText[item]!()));
   return root(
+    // The device's last merge here: its time when that was the same day as this one ("Changes since 2:41 PM"), else its date.
+    since ? h("p", { className: "combine-card-text", "data-testid": "combine-card-since" }, sameDay(since, card.at)
+      ? spacedLatin(t("combineSince", { when: shortTime(since) })) : t("combineSince", { when: shortDate(since) })) : null,
     addedText ? h("p", { className: "combine-card-text", "data-testid": "combine-card-added" }, addedText) : null,
+    updated.length ? h("p", { className: "combine-card-text", "data-testid": "combine-card-updated" }, spacedLatin(t("combineUpdated", { list: joined(updated) }))) : null,
     card.agentFrom ? h("p", { className: "combine-card-text", "data-testid": "combine-card-agent" },
       spacedLatin(t("combineAgentFrom", { name: card.agentFrom, device: card.device })))
     : card.agentParts?.length ? h("p", { className: "combine-card-text", "data-testid": "combine-card-agent" },
@@ -121,7 +145,7 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
 function awayCard(card: CombineCardItem, away: NonNullable<CombineCardItem["away"]>, host: CombineHost, root: (...body: (Node | null)[]) => HTMLElement) {
   const when = t(away.asleep ? "combineAwayAsleep" : "combineAwayUnreachable", { machine: machineWord(host) });
   const others = addedParts({ ...card.added, chats: 0 });
-  const notMoved = card.notMoved.flatMap(item => { const text = notMovedText(item); return text ? [h("li", { "data-reason": item.reason }, text)] : []; });
+  const notMoved = card.notMoved.flatMap(item => { const text = notMovedText(item, card.device); return text ? [h("li", { "data-reason": item.reason }, text)] : []; });
   return root(
     h("p", { className: "combine-card-text", "data-testid": "combine-card-away" },
       spacedLatin(t(away.messages === 1 ? "combineAwayMessagesOne" : "combineAwayMessages", { count: away.messages, when }))),
@@ -145,8 +169,11 @@ const stayKinds: Record<string, StringKey> = { name: "combineKeptName", tabs: "c
 function undoList(plan: UndoPlan, host: CombineHost) {
   const count = (kind: string) => plan.removes.filter(item => item.kind === kind).length;
   const agent = plan.removes.find(item => item.kind === "agent");
+  // Decision 0105 (step 4, 4a): the changes a merge by difference made to goals and to-dos it had brought before ("the changes to 1 goal and 1 to-do").
+  const changes = [...count("goalChange") ? [countOf("goals", count("goalChange"))] : [], ...count("todoChange") ? [countOf("todos", count("todoChange"))] : []];
   const removes = [...(["chat", "memory", "suggestion", "goal", "todo", "reminder", "skill"] as const).flatMap(kind =>
     count(kind) ? [countOf(kind === "memory" ? "memories" : `${kind}s`, count(kind))] : []),
+  ...changes.length ? [t("combineUndoChanges", { list: joined(changes) })] : [],
   ...agent ? [t("combineUndoAgent", { name: agent.title })] : [], ...count("name") ? [t("combineUndoName")] : [],
   ...count("soul") ? [t("combineUndoSoul")] : [], ...count("description") ? [t("combineUndoDescription")] : [],
   ...count("tabs") ? [t("combineUndoTabs")] : [], ...count("model") ? [t("combineUndoModel")] : []];
@@ -216,12 +243,16 @@ export async function combinedList(host: CombineHost, signal?: AbortSignal): Pro
     t(host.phone ? "combineListEmptyPhone" : "combineListEmpty")));
   return h("div", {}, intro, h("div", { className: "settings-card combined-list", "data-testid": "combined-list" }, ...result.imports.map(item => {
     const receipt = item.receipt, parts = receipt ? [...addedParts(receipt.added), ...receipt.review ? [counted(receipt.review, "combineReviewOne", "combineReview")] : []] : [];
+    // Decision 0105 (step 4, 4a): what a merge by difference updated, after what it added ("Dec 13, 2:41 PM · 1 chat · 1 goal updated"). Each row has its
+    // time too: a device that merges by difference can merge twice in a day.
+    const updated = updatedParts(receipt?.difference);
     const state = item.state === "undone" ? t("combineUndoneOn", { date: shortDate(item.undoneAt ?? Date.now()) }) : item.state === "committing"
       ? t(item.stopped ? "combineStopped" : "combineWorking") : item.state === "undoing" || item.state === "cancelling" ? t("combineUndoing") : item.canUndo ? null : t("combineUndoEnded");
     const stopped = item.state === "committing" && item.stopped;
     return h("div", { className: "setting-row combined-row", "data-testid": `combined-${item.import}`, "data-state": item.state },
       h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, item.device.name),
-        h("span", { className: "setting-description" }, [item.committedAt ? shortDate(item.committedAt) : "", parts.length ? joined(parts) : ""].filter(Boolean).join(" · ")),
+        h("span", { className: "setting-description" }, [item.committedAt ? dateAndTime(item.committedAt) : "", parts.length ? joined(parts) : "",
+          updated.length ? spacedLatin(t("combineUpdatedRow", { list: joined(updated) })) : ""].filter(Boolean).join(" · ")),
         state ? h("span", { className: "setting-description combined-state", "data-testid": `combined-state-${item.import}` }, state) : null),
       item.canUndo && item.undoUntil ? h("button", { type: "button", className: "button secondary small", "data-testid": `combined-undo-${item.import}`,
         onclick: (event: Event) => void undoCombine(item.import, item.device.name, host, event.currentTarget as HTMLButtonElement, !!item.receipt?.away) },

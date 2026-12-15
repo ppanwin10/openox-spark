@@ -7,6 +7,8 @@
 //   model, if it's a built-in provider's. No device had sent a manifest before them, so the version stays 1.
 // - Decision 0085 (14b): the iPhone app's chat from while the computer was away comes back as a manifest marked `away`. A computer that doesn't know the
 //   field refuses it (unknown fields are), so the app sends one only to a computer whose GET /api/combine says `away`.
+// - Decision 0105 (step 4, 4a): a device's own agent merges back by difference: a manifest marked `difference` lists done goals and to-dos whose reminder a
+//   computer took, each with its fields' times. Only a computer whose GET /api/combine says `difference` takes one; any other refuses it, as with `away`.
 import { createHash } from "node:crypto";
 
 export const combineVersion = 1;
@@ -24,8 +26,16 @@ export type ChatItem = { kind: "chat"; id: string; fingerprint: string; title: s
   /** Part 3b, in a computer's package for Keep a copy only: its files' size, and the device and chat it came from when a combine brought it. */
   bytes?: number; from?: { device: string; source: string } };
 export type MemoryItem = { kind: "memory"; id: string; fingerprint: string; text: string };
-export type GoalItem = { kind: "goal"; id: string; fingerprint: string; title: string; outcome: string; notes?: string; category?: string };
-export type TodoItem = { kind: "todo"; id: string; fingerprint: string; title: string; notes?: string; dueAt: string | null; timeZone: string | null; completed: boolean };
+/** Decision 0105 (step 4, 4a): in a manifest by difference, when the device last changed each of an item's fields (ms, on its own clock): a goal's title,
+ * outcome, notes and done; a to-do's title, notes, done and due time (its instant and zone, as one). */
+export type FieldTimes = Partial<Record<"title" | "outcome" | "notes" | "completed" | "due", number>>;
+export const goalFields = ["title", "outcome", "notes", "completed"] as const;
+export const todoFields = ["title", "notes", "completed", "due"] as const;
+/** By difference (4a), a goal done on the device is listed too (`completed`), so its being done can come. */
+export type GoalItem = { kind: "goal"; id: string; fingerprint: string; title: string; outcome: string; notes?: string; category?: string; completed?: true; times?: FieldTimes };
+/** By difference (4a), a to-do whose reminder a computer took is listed too (`moved`), so what's changed on it can come. */
+export type TodoItem = { kind: "todo"; id: string; fingerprint: string; title: string; notes?: string; dueAt: string | null; timeZone: string | null; completed: boolean;
+  moved?: true; times?: FieldTimes };
 /** One of the person's own skills (made, imported or learned): `id` is `skill:{name}`; `enabled` is whether it's on. */
 export type SkillItem = { kind: "skill"; id: string; fingerprint: string; name: string; description: string; enabled: boolean };
 export type ManifestItem = ChatItem | MemoryItem | GoalItem | TodoItem | SkillItem;
@@ -47,6 +57,9 @@ export type Manifest = {
   items: ManifestItem[];
   /** Decision 0085: an away space's (the chat on the iPhone while this computer was away): whether it was asleep (else it couldn't be reached), and since when. */
   away?: { asleep: boolean; since: string };
+  /** Decision 0105 (step 4, 4a): the device merges by difference: its goals and to-dos carry their fields' times, done goals and moved to-dos are listed, and
+   * the computer takes only what changed since its last merge. Sent only to a computer whose GET /api/combine says `difference`. */
+  difference?: true;
 };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -74,15 +87,25 @@ const id = (value: unknown, prefix: string) => typeof value === "string" && valu
 const hex = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : fail("An item's fingerprint is invalid");
 const time = (value: unknown, field: string) => value === null ? null : typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : fail(`${field} is invalid`);
 const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key)) || fail(`Unknown field in ${String(value.kind ?? "the manifest")}`);
+/** Decision 0105 (step 4, 4a): an item's fields' times: only its kind's fields, each a time in ms. */
+const fieldTimes = (value: unknown, fields: readonly string[]): FieldTimes | undefined => {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fail("An item's times are invalid");
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.some(([field, at]) => !fields.includes(field) || typeof at !== "number" || !Number.isFinite(at) || at < 0)) fail("An item's times are invalid");
+  return Object.fromEntries(entries) as FieldTimes;
+};
 
-/** Reads a manifest strictly: unknown fields, and anything secret-looking, are refused (W18). A newer version asks for an update. */
-export function readManifest(value: unknown): Manifest {
+/** Reads a manifest strictly: unknown fields, and anything secret-looking, are refused (W18). A newer version asks for an update. `difference` (decision
+ * 0105, step 4, 4a; a computer with OPENOX_COMBINE_DIFFERENCE): a manifest by difference is taken too, with its done goals, moved to-dos and times. */
+export function readManifest(value: unknown, options: { difference?: boolean } = {}): Manifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail("The manifest is invalid");
   const raw = value as Record<string, unknown>;
   if (typeof raw.version !== "number" || !Number.isInteger(raw.version)) fail("The manifest has no version");
   if ((raw.version as number) > combineVersion) throw new NewerVersion();
   if (raw.version !== combineVersion) fail("This manifest's version isn't supported");
-  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel", "away"]);
+  only(raw, ["version", "device", "createdAt", "identity", "tabs", "keys", "items", "defaultModel", "away", ...options.difference ? ["difference"] : []]);
+  const difference = flag(raw.difference, "The manifest's difference") === true;
   const awayRaw = raw.away as Record<string, unknown> | undefined;
   if (awayRaw !== undefined && (!awayRaw || typeof awayRaw !== "object" || Array.isArray(awayRaw))) fail("The manifest's away is invalid");
   if (awayRaw) only(awayRaw, ["asleep", "since"]);
@@ -134,11 +157,13 @@ export function readManifest(value: unknown): Manifest {
       if (/[\r\n]/.test(line)) fail("A memory must be one line");
       parsed = { kind: "memory", id: id(item.id, "memory"), fingerprint: hex(item.fingerprint), text: line.trim() };
     } else if (item.kind === "goal") {
-      only(item, ["kind", "id", "fingerprint", "title", "outcome", "notes", "category"]);
+      only(item, ["kind", "id", "fingerprint", "title", "outcome", "notes", "category", ...difference ? ["completed", "times"] : []]);
       const notes = optionalText(item.notes, 8_000, "A goal's notes");
       const category = item.category === undefined ? undefined : item.category === "health" ? "health" : fail("A goal's category is invalid");
+      const completed = flag(item.completed, "A goal's state"), times = fieldTimes(item.times, goalFields);
       parsed = { kind: "goal", id: id(item.id, "goal"), fingerprint: hex(item.fingerprint), title: text(item.title, 200, "A goal's title"),
-        outcome: text(item.outcome, 2_000, "A goal's outcome"), ...notes !== undefined ? { notes } : {}, ...category !== undefined ? { category } : {} };
+        outcome: text(item.outcome, 2_000, "A goal's outcome"), ...notes !== undefined ? { notes } : {}, ...category !== undefined ? { category } : {},
+        ...completed ? { completed } : {}, ...times ? { times } : {} };
     } else if (item.kind === "skill") {
       only(item, ["kind", "id", "fingerprint", "name", "description", "enabled"]);
       const name = typeof item.name === "string" && item.name.length <= 100 && skillName.test(item.name) ? item.name : fail("A skill's name is invalid");
@@ -146,11 +171,12 @@ export function readManifest(value: unknown): Manifest {
       parsed = { kind: "skill", id: id(item.id, "skill"), fingerprint: hex(item.fingerprint), name, description: text(item.description, 8_000, "A skill's description"),
         enabled: typeof item.enabled === "boolean" ? item.enabled : fail("A skill's state is invalid") };
     } else if (item.kind === "todo") {
-      only(item, ["kind", "id", "fingerprint", "title", "notes", "dueAt", "timeZone", "completed"]);
+      only(item, ["kind", "id", "fingerprint", "title", "notes", "dueAt", "timeZone", "completed", ...difference ? ["moved", "times"] : []]);
       const notes = optionalText(item.notes, 10_000, "A Todo's notes");
+      const moved = flag(item.moved, "A Todo's reminder"), times = fieldTimes(item.times, todoFields);
       parsed = { kind: "todo", id: id(item.id, "todo"), fingerprint: hex(item.fingerprint), title: text(item.title, 240, "A Todo's title"), ...notes !== undefined ? { notes } : {},
         dueAt: time(item.dueAt, "A Todo's due time"), timeZone: item.timeZone === null ? null : text(item.timeZone, 64, "A Todo's time zone"),
-        completed: typeof item.completed === "boolean" ? item.completed : fail("A Todo's state is invalid") };
+        completed: typeof item.completed === "boolean" ? item.completed : fail("A Todo's state is invalid"), ...moved ? { moved } : {}, ...times ? { times } : {} };
     } else return fail("An item's kind is invalid");
     if (seen.has(parsed.id)) fail("An item is listed twice");
     seen.add(parsed.id);
@@ -159,7 +185,8 @@ export function readManifest(value: unknown): Manifest {
   return { version: combineVersion, device: { host: text(device!.host, 120, "The device's host"), name: text(device!.name, 100, "The device's name"), kind },
     createdAt: time(raw.createdAt, "The manifest's time") ?? fail("The manifest has no time"),
     identity: { name: text(identity!.name, 100, "The agent's name"), custom: identity!.custom === true, ...soul !== undefined ? { soul } : {},
-      ...description !== undefined ? { description } : {} }, ...defaultModel !== undefined ? { defaultModel } : {}, tabs, keys, items, ...away ? { away } : {} };
+      ...description !== undefined ? { description } : {} }, ...defaultModel !== undefined ? { defaultModel } : {}, tabs, keys, items, ...away ? { away } : {},
+    ...difference ? { difference: true as const } : {} };
 }
 
 export class NewerVersion extends Error {}

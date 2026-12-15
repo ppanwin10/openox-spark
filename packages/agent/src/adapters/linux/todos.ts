@@ -143,8 +143,10 @@ export class TodoStore {
     }, context);
   }
 
-  /** A checked patch, in the transaction: the reminder follows the time and completion, and each field it changes is dated (decision 0105, 3a). */
-  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number }) {
+  /** A checked patch, in the transaction: the reminder follows the time and completion, and each field it changes is dated (decision 0105, 3a). `reminderUsed`
+   * (decision 0105, step 4, 4a): a new time's reminder already went off on the device that set it, so it doesn't go off here too. */
+  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number },
+    options: { reminderUsed?: boolean } = {}) {
     const todo = record.todo, before = { values: datedValues(todo), updatedAt: todo.updatedAt, revision: todo.revision };
     const title = (patch.title ?? todo.title).trim();
     if (!title) throw invalid("Enter a Todo title.");
@@ -159,6 +161,7 @@ export class TodoStore {
       record.reminderId = !next.completed && next.dueAt !== null ? crypto.randomUUID() : null;
       todo.reminder = record.reminderId === null ? null : "pending";
       todo.reminderQueuedAt = null;
+      if (rescheduled && options.reminderUsed && todo.reminder === "pending") { todo.reminder = "queued"; todo.reminderQueuedAt = now; }
     }
     Object.assign(todo, next, { ...(plannedFor === undefined ? {} : { plannedFor: next.dueAt === null ? plannedFor : null }),
       revision: todo.revision + 1, updatedAt: now });
@@ -180,8 +183,9 @@ export class TodoStore {
 
   /** Decision 0105 (step 3, 3a): a change made on a device without the Host to the to-do as it was at `revision`, at the device's time `at`: applied if the
    * to-do is still at that revision; once it has moved on, each field only if `at` is later than the field's own time (the latest wins, per field). The same
-   * change sent again is answered as the first time. */
-  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>): Promise<AppliedChange<Todo>> {
+   * change sent again is answered as the first time. Step 4 (4a): a merge from a device's own agent applies its changes the same way; `reminderUsed`, see
+   * `change`. */
+  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>, options: { reminderUsed?: boolean } = {}): Promise<AppliedChange<Todo>> {
     const { expectedRevision: _, ...patch } = todoInput(todoPatchSchema, { ...fields, expectedRevision: revision });
     return this.harness.commit(async tx => {
       const state = validate(await tx.doc(Todos)), edits = validEdits(await tx.doc(TodoEdits)), key = hash(change), receipt = receiptFor(edits, key);
@@ -192,7 +196,7 @@ export class TodoStore {
       const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, record.todo, datedAs[field] ?? field))) as typeof patch : patch;
       const changed = Object.keys(taken).length > 0;
       if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
-      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at });
+      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at }, options);
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
       return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed };
     }, context);

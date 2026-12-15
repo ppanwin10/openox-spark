@@ -251,6 +251,9 @@ export const changeFeedEnabled = () => process.env.OPENOX_CHANGE_FEED === "1";
 export const phoneHostEnabled = () => process.env.OPENOX_PHONE_HOST === "1";
 /** Decision 0083: joining a computer with data (0068's round 13): the phone's package and the computer's preview, staged copy, commit and Undo. */
 export const combineEnabled = () => personalAgentEnabled() && process.env.OPENOX_COMBINE === "1";
+/** Decision 0105 (step 4; decision 0117): a device's own agent merges back by difference. A computer keeps the marks of each device's last merge and takes
+ * only what changed since: memory lines, goals and to-dos (4a). */
+export const combineDifferenceEnabled = () => combineEnabled() && process.env.OPENOX_COMBINE_DIFFERENCE === "1";
 
 export function defaultDataDirectory() {
   return process.env.OPENOX_HOST_DATA ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "openox-host");

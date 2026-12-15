@@ -211,6 +211,28 @@ that add first goes, so deleting it then follows the add instead of taking it
 back. What the Host answered about a to-do or goal (the item, or that it's gone)
 is kept on the page only, as 3d's answers about chats are.
 
+With `OPENOX_COMBINE_DIFFERENCE` (decision 0105, step 4, 4a; decision 0117), a
+computer takes a device's own agent back by difference, and the imports' file
+(`vm/state/combine-imports.json`, version 1, content: in Export, cleared by Reset)
+keeps what that needs as new ledger kinds and optional fields, which a build
+without this skips: `mark` (one per item a merge by difference brought or found
+there: a memory line by its id; a goal or to-do with the item here, its revision,
+and its compared fields as the device and the computer had them, `device` and
+`now`; `gone` for one deleted here that the device changed, `long` for a line too
+long to suggest), and `goal.update` / `todo.update` (the fields a merge set on an
+item brought before and what they were, written before the first field changes,
+so a resumed commit, a Cancel and Undo can put them back; `reminder` when it took
+the device's reminder). An import's `plan.difference` and `receipt.difference`
+say what it updated and when the device last merged; an Undo's
+`journal.rollback.took` lists the items it took back, whose marks keep them out of
+later merges. Each field a merge changes goes through the stores' `applyUpdate`,
+so it's answered once by `ox.todos.edits` / `ox.goals.edits` (above). Marks are
+kept for good, gate on or off: past an import's 7 days only they remain of what it
+brought, and an undone merge by difference keeps its marks (outside the 100
+finished imports kept); a cancelled one's are dropped. A build from before this
+drops them when it trims an import, after which the device's next merge matches
+by content once more.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

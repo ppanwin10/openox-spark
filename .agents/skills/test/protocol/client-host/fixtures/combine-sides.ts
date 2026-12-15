@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Host } from "../../../../../../apps/linux/src/host";
+import { fingerprintOf, memoryID, normalize } from "../../../../../../apps/linux/src/vm/combine-format";
 import { ROOT } from "../../../../../../.agents/lib.ts";
 
 const saved = { ...process.env };
@@ -172,6 +173,47 @@ export async function keepCopy(computer: Side, phone: Side, options: { computerN
   if (options.stopBeforeCommit) return { manifest, preview, started, receipt: undefined };
   const receipt = await read<any>(phone, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: [] });
   return { manifest, preview, started, receipt };
+}
+
+/** Decision 0105 (step 4, 4a): a computer that merges a device's own agent back by difference. */
+export const differenceGates = { ...gates, OPENOX_COMBINE_DIFFERENCE: "1" };
+/** A device's own agent, as 4a-2's iPhone app will name it: its install, its name and its kind. */
+export const ownDevice = { host: "own-iphone:profile-own", name: deviceName, kind: "iPhone" };
+type FieldTimes = Partial<Record<"title" | "outcome" | "notes" | "completed" | "due", number>>;
+/** The items of a manifest by difference, made by hand: a memory line, a goal and a to-do, each keeping its id from one merge to the next as the device's own
+ * stores do; `times`, when the device last changed each field (on its own clock). */
+export const own = {
+  memory: (text: string) => ({ kind: "memory", id: memoryID(text), fingerprint: fingerprintOf(normalize(text)), text }),
+  goal: (id: string, value: { title: string; outcome: string; notes?: string; completed?: true }, times?: FieldTimes) =>
+    ({ kind: "goal", id: `goal:${id}`, fingerprint: fingerprintOf(value), ...value, ...times ? { times } : {} }),
+  todo: (id: string, value: { title: string; notes?: string; dueAt?: string; completed?: boolean; moved?: true }, times?: FieldTimes) =>
+    ({ kind: "todo", id: `todo:${id}`, fingerprint: fingerprintOf(value), title: value.title, ...value.notes !== undefined ? { notes: value.notes } : {},
+      dueAt: value.dueAt ?? null, timeZone: value.dueAt ? zone : null, completed: value.completed ?? false, ...value.moved ? { moved: true } : {},
+      ...times ? { times } : {} }),
+};
+/** The device's manifest, made now on its clock (`skew`: how far it runs ahead), by difference unless `difference: false` (as today's). */
+export const ownManifest = (items: unknown[], options: { difference?: boolean; skew?: number } = {}) => ({ version: 1, device: ownDevice,
+  createdAt: new Date(Date.now() + (options.skew ?? 0)).toISOString(), identity: { name: "OpenOx", custom: false }, tabs: null, keys: [], items,
+  ...options.difference === false ? {} : { difference: true } });
+/** A merge back, as 4a-2's app will make it: the preview, the import (`again`: Add them again), the reminders it holds (its to-dos with a time still to come
+ * that are still its own), then the commit. */
+export async function mergeBack(computer: Side, manifest: any, options: { again?: true; upcoming?: string[]; stopBeforeCommit?: true } = {}) {
+  const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
+  const started = await read<{ import: string; chats: string[] }>(computer, "/api/combine/imports", "POST",
+    { preview: preview.preview, keys: [], name: "computer", ...options.again ? { again: true } : {} }, 201);
+  if (options.stopBeforeCommit) return { preview, started, receipt: undefined as any };
+  const upcoming = options.upcoming ?? (manifest.items as any[]).filter(item => item.kind === "todo" && !item.completed && !item.moved && item.dueAt
+    && Date.parse(item.dueAt) > Date.now()).map(item => (item.id as string).slice("todo:".length));
+  const receipt = await read<any>(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming });
+  return { preview, started, receipt };
+}
+/** Nothing new since the device's last merge: the preview says so, and no import is made (409 `combine_nothing`). Its preview. */
+export async function nothingNew(computer: Side, manifest: any) {
+  const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
+  expect(preview.difference).toMatchObject({ nothing: true });
+  const response = await send(computer, "/api/combine/imports", "POST", { preview: preview.preview, keys: [], name: "computer" });
+  expect([response.status, ((await response.json()) as { code?: string }).code]).toEqual([409, "combine_nothing"]);
+  return preview;
 }
 
 /** After the last test: the model, the folders and the environment as they were. */
