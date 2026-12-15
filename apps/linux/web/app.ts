@@ -111,7 +111,8 @@ type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
-  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true }[];
+  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. Decision 0120: `steer` is meant for the run. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true; steer?: true }[];
+  /** Decision 0120: the chat works on the person's own request, so a message can go to the run. */ steerable?: true;
   /** Decision 0099: when the request now working began (epoch ms), if the Host started it. */ runStartedAt?: number };
 type Entry = { path: string; name: string; kind: "file" | "directory"; size: number; modified: number };
 type Invocation = { id: string; name: string; purpose: string; args: { source?: string; path?: string; from?: string }; outcome: Record<string, { _0?: unknown }> };
@@ -192,6 +193,8 @@ const clearStatus = () => appShell() && state.settings?.features?.clearStatus ==
 const handoffs = () => clearStatus() && state.settings?.features?.handoffs === true;
 /** Decision 0098: a message sent while the chat works waits in line (kept by the Host) and goes next. */
 const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWhileWorking === true;
+/** Decision 0120: a message sent while the chat works can go to the run, to be read at its next step. */
+const steerRun = () => sendWhileWorking() && state.settings?.features?.steerRun === true;
 /** Decision 0099: the status line names a command and says for how long the request has worked. */
 const runSignals = () => clearStatus() && state.settings?.features?.runSignals === true;
 /** Decision 0103: a bar below the header for the commands the agent runs, and a sheet with what each printed. */
@@ -229,7 +232,7 @@ let events: EventSource | undefined;
 let main: HTMLElement | undefined;
 let sidebar: HTMLElement | undefined;
 let transcriptRoot: HTMLElement | undefined;
-let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement;
+let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement; after: HTMLButtonElement; afterRow: HTMLElement;
   addMic(): void } | undefined;
 let workbench: { element: HTMLElement; route: WorkbenchRoute } | undefined;
 let searchAnchor: { id: number; source: string; query: string; reference: string; hash: string; release: () => void; failed: boolean;
@@ -1574,7 +1577,7 @@ function liveQueue() {
 const sentQueued = new Map<string, { item: Queued; after: number }>();
 /** Whether each chat was working when last drawn. */
 const chatsBusy = new Map<number, boolean>();
-const queuedElements = new Map<string, { signature: string; element: HTMLElement }>();
+const queuedElements = new Map<string, { signature: string; element: HTMLElement; steer?: true }>();
 function queuedBubble(item: Queued, resolve: Resolve) {
   const sending = sendingQueued === item.id;
   const signature = `${item.state}:${item.reason ?? ""}:${sentQueued.has(item.id)}:${hostAway()}:${sending}`, cached = queuedElements.get(item.id);
@@ -1844,7 +1847,7 @@ function queueMessage(text: string, attachments: { path: string; name: string }[
 
 /** Decision 0098: a message sent while the chat works. Its id is made here and kept until the Host has taken it, so asking again after a lost answer is not a second message. */
 const waitingIds = new Map<string, { signature: string; id: string }>();
-async function sendWaiting(text: string, attachments: { path: string; name: string }[]) {
+async function sendWaiting(text: string, attachments: { path: string; name: string }[], steer = false) {
   const route = state.route;
   if (route.name !== "chat" || route.id === null || !composerRefs) return;
   const chat = route.id, key = draftKey(), files = attachments.map(file => file.path), signature = JSON.stringify([chat, text, files]);
@@ -1859,11 +1862,11 @@ async function sendWaiting(text: string, attachments: { path: string; name: stri
   resizeComposer();
   updateComposer();
   try {
-    const answer = await api<{ accepted: boolean; queued?: { id: string } }>(`/api/conversations/${chat}/messages`, { method: "POST", json: { text, attachments: files, queue: id } });
+    const answer = await api<{ accepted: boolean; queued?: { id: string }; steer?: true }>(`/api/conversations/${chat}/messages`, { method: "POST", json: { text, attachments: files, queue: id, ...steer ? { steer: true } : {} } });
     waitingIds.delete(key);
     haptic("light");
     // The bubble shows at once (a chat that had just become free took it as an ordinary message, which the next read shows).
-    if (answer.queued && state.view?.summary.id === chat) { state.view = { ...state.view, queued: [...(state.view.queued ?? []).filter(item => item.id !== id), { id, text, files, at: Date.now() }] }; renderConversation(); }
+    if (answer.queued && state.view?.summary.id === chat) { state.view = { ...state.view, queued: [...(state.view.queued ?? []).filter(item => item.id !== id), { id, text, files, at: Date.now(), ...answer.steer ? { steer: true as const } : {} }] }; renderConversation(); }
     scheduleView(120);
     scheduleList();
   } catch (error) {
@@ -1910,18 +1913,20 @@ async function takeHeld(chat: number) {
   } catch {} finally { takingHeld.delete(chat); }
 }
 /** Decision 0098: the person's message waiting for the chat to be free: the offline queue's bubble and words, kept by the Host. */
-function waitingBubble(item: { id: string; text: string; files: string[] }, chat: number, resolve: Resolve) {
+function waitingBubble(item: { id: string; text: string; files: string[]; steer?: true }, chat: number, resolve: Resolve) {
   const cached = queuedElements.get(item.id);
-  if (cached) return cached.element;
+  // Decision 0120: the label follows what the Host says now: a steer whose run ended unread waits like any message.
+  if (cached && cached.steer === item.steer) return cached.element;
   const element = userBubble(item.text, item.files, resolve, true);
   element.dataset.testid = "queued-message";
   element.dataset.queued = "busy";
+  if (item.steer) element.dataset.steer = "";
   element.dataset.waiting = "";
   element.classList.add("queued");
   element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
-    h("span", {}, t("connQueueBusy")),
+    h("span", {}, t(item.steer ? "steerSent" : "connQueueBusy")),
     h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => void cancelWaiting(chat, item.id) }, t("connQueuedCancel"))));
-  queuedElements.set(item.id, { signature: "waiting", element });
+  queuedElements.set(item.id, { signature: "waiting", element, ...item.steer ? { steer: true as const } : {} });
   return element;
 }
 
@@ -3597,7 +3602,10 @@ function renderComposer(id: number | null) {
   const follow = h("div", { className: "follow-chips" });
   const services = h("div", { className: "service-chips", "data-testid": "service-chips" });
   const servicePicker = h("div", { className: "service-picker", role: "listbox", "aria-label": t("services"), hidden: true, "data-testid": "service-picker" });
-  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply,
+  // Decision 0120: while the chat works on the person's own request, Send goes to the run and this is the other way: after it finishes.
+  const afterButton: HTMLButtonElement = h("button", { type: "button", "data-testid": "send-after", onclick: () => void send(undefined, true) }, t("steerAfter"));
+  const afterRow = h("div", { className: "composer-after", hidden: true }, afterButton);
+  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply, after: afterButton, afterRow,
     // Decision 0105: the media read after the box was drawn (opening from the copy) adds the microphone where it would have been, keeping what's typed.
     addMic: () => { if (!row.isConnected || row.querySelector('[data-testid="dictate"]')) return; const added = makeMic(); if (added) sendButton.before(added); } };
   if (!cachedSkills() && !skillsRequested) { skillsRequested = true; void loadSkills().then(() => updateComposer(), () => { skillsRequested = false; }); }
@@ -3605,7 +3613,7 @@ function renderComposer(id: number | null) {
   queueMicrotask(resizeComposer);
   const suggestions = h("div", { className: "suggestions", "data-testid": "suggestions" }, ...[t("suggestion1"), t("suggestion2"), t("suggestion3")].map(text =>
     h("button", { type: "button", className: "suggestion", onclick: () => { if (composerRefs) { composerRefs.textarea.value = text; void send(); } } }, text)));
-  box = h("div", { className: "composer", "data-testid": "composer" }, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row);
+  box = h("div", { className: "composer", "data-testid": "composer" }, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row, afterRow);
   // Decision 0085: the away chat takes no files (they wait for the computer; its "+" is hidden by its page's style); its banner, or the computer page's,
   // goes above the box.
   awaySlot = h("div", { className: "away-slot", "data-testid": "away-slot", hidden: true });
@@ -3729,6 +3737,9 @@ function queueable() {
   return !slashInvocation(text) && !state.attachments.some(file => keptPath.test(file.path));
 }
 
+/** Decision 0120: what Send does while the chat works: it goes to the run when the Host offers that for this run, and waits for the chat to be free when it does not. */
+function canSteer() { return steerRun() && queueable() && state.view?.steerable === true; }
+
 function updateComposer() {
   if (!composerRefs) return;
   // Decision 0081: the apps may open the live workspace on their own check, so in an offline start what's being written is kept for it as it changes.
@@ -3750,7 +3761,10 @@ function updateComposer() {
   composerRefs.attach.disabled = unavailable;
   const mode = busy && !waiting ? "stop" : "send";
   if (composerRefs.send.dataset.state !== mode) composerRefs.send.replaceChildren(icon(mode, mode === "stop" ? 14 : 20));
-  composerRefs.send.setAttribute("aria-label", mode === "stop" ? t("stop") : t("send"));
+  const steering = waiting && canSteer();
+  composerRefs.send.setAttribute("aria-label", mode === "stop" ? t("stop") : steering ? t("steerSend") : t("send"));
+  composerRefs.afterRow.hidden = !(steering && ready);
+  composerRefs.after.textContent = t("steerAfter");
   composerRefs.send.dataset.state = mode;
   composerRefs.send.disabled = disabled;
   composerRefs.send.hidden = hidden;
@@ -4221,7 +4235,7 @@ function moveComposerDown() {
   return true;
 }
 
-async function send(direct?: { skill: string; title: string }) {
+async function send(direct?: { skill: string; title: string }, after = false) {
   if (!composerRefs || state.sending) return;
   if (readOnly()) { sayReadOnly(); return; }
   if (museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
@@ -4239,7 +4253,7 @@ async function send(direct?: { skill: string; title: string }) {
   const reply = museMode() && !direct ? state.replyDrafts.get(draftKey()) : undefined;
   if (reply && !editingHere()) { await sendMessageReply(text, reply); return; }
   // Decision 0098: the chat is working, so the message waits in line, kept by the Host, and goes when the chat is free.
-  if (!direct && queueable()) { await sendWaiting(text, attachments); return; }
+  if (!direct && queueable()) { await sendWaiting(text, attachments, !after && canSteer()); return; }
   clearSearchAnchor();
   const retryKey = draftKey(), submission = JSON.stringify([text, files, direct?.skill ?? null]);
   if (state.unconfirmedSends.get(retryKey) === submission) {
@@ -4680,7 +4694,8 @@ function legacyMessageItems(target: MessageTarget): MenuItem[] {
   if (target.role === "user") {
     const text = (user?.skill as { argument?: string } | undefined)?.argument ?? String(user?.text ?? "");
     return [{ label: t("copyMessage"), icon: "copy" as const, testID: "copy-message", run: () => void copyMuseMessage(text) },
-      ...(!view.busy && !view.summary.temporary && entry !== undefined && !user?.skill ? [{
+      // Decision 0120: a steer is part of a request, not one to edit.
+      ...(!view.busy && !view.summary.temporary && entry !== undefined && !user?.skill && user?.steer !== true ? [{
         label: t("editMessage"), icon: "pencil" as const, testID: "edit-message", run: () => startEdit(entry, text),
       }] : [])];
   }

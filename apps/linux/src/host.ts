@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type ChatField, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
-import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
+import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { SignIns } from "./sign-in";
@@ -169,6 +169,8 @@ export class Host {
   private readonly draining = new Set<number>();
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
+  /** Decision 0120: the run a message the person typed has started in a chat, while it works: what a steer is sent to, and whether the run began as relay work (the chat was the relay's when it started). */
+  private readonly ownRuns = new Map<number, { request: string; relay: boolean }>();
   private queueSweep?: ReturnType<typeof setInterval>;
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
   refreshPublicOrigin: (() => Promise<void>) | null = null;
@@ -364,6 +366,7 @@ export class Host {
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
+      ...(steerRunEnabled() ? { afterTools: (id: number) => host.handOverSteers(id) } : {}),
       onReport: error => logs.error("agent", describe(error)) });
     if (richAnswersEnabled() && browserJobsEnabled()) Approvals.for(context.paths.state).searchJob = id => host.profile.searchJob(id);
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
@@ -815,6 +818,37 @@ export class Host {
     } catch (error) { this.logs.warning("notifications", describe(error)); }
   }
 
+  /** Decision 0120: the request of the run of a message the person typed, while it works in this chat. */
+  ownRun(chat: number) { return this.ownRuns.get(chat)?.request; }
+
+  /** Decision 0084: a message from home that has been accepted makes the chat the person's own again. Decision 0120: a run recorded as relay work before that moment (a reply or an offline replay is accepted only after its run is recorded) is the person's own too, so words from away no longer join it. */
+  ownChat(chat: number) {
+    this.relayChats.delete(chat);
+    const run = this.ownRuns.get(chat);
+    if (run) run.relay = false;
+  }
+
+  /** Decision 0120: the request a steer sent now would be meant for: the run of a message the person typed, while it works. Words from away join only a run that began as relay work (what decides is the run's own record, not the chat's mark when the request began: a body that arrives late, or an earlier request from away, leaves the mark as it was); words from home join any such run. */
+  steerRun(chat: number, relayed: boolean) {
+    if (!steerRunEnabled() || !this.profile.busy(chat)) return undefined;
+    const run = this.ownRuns.get(chat);
+    return run && (!relayed || run.relay) ? run.request : undefined;
+  }
+
+  /** Decision 0120: a round of tools has finished, and the run reads at its next step what was sent to it: its steers go to the agent core, which places them before the next request. One that finds the chat idle, or cannot be handed over, stays waiting and goes next. What waits is looked at again before each hand-over, so a steer taken back or held while an earlier one was being handed over is not read. Words from away are read only while the run is still relay work: a message at home accepted since the steer was queued has made the chat the person's own, and the steer waits and goes next. */
+  async handOverSteers(chat: number) {
+    const run = this.ownRuns.get(chat);
+    if (!run || !steerRunEnabled()) return;
+    for (let item = this.queue.steers(chat, run.request)[0]; item; item = this.queue.steers(chat, run.request)[0]) {
+      if (item.relayed && !(run.relay && this.relayChats.has(chat))) return;
+      try { if (!await this.profile.steer(chat, item.text || "Please review the attached files.", item.files, item.id)) return; }
+      catch (error) { this.logs.warning("queue", `a steer could not be handed to the run conversation=${chat}: ${describe(error)}; it waits and goes next`); return; }
+      this.queue.take(item.id);
+      this.logs.info("conversation", `steer conversation=${chat} characters=${item.text.length} attachments=${item.files.length}`);
+      this.changed(chat);
+    }
+  }
+
   /** Decision 0098: a message the person sent to a working chat waits here. It goes, as their own message, once the chat is free. */
   queueMessage(chat: number, message: Omit<QueuedMessage, "chat" | "at">) {
     this.queue.add({ ...message, chat, at: Date.now() });
@@ -996,9 +1030,13 @@ export class Host {
       }
       if (limit) this.runs.begin(id, requestID, Date.now());
       let result: Awaited<ReturnType<LinuxProfile["send"]>>;
+      // Decision 0120: the run a steer may be sent to is the one a message the person typed has started (not a schedule's, and not a public lookup, which is a short fixed task).
+      const steerable = foreground && !schedule && !lookup && steerRunEnabled();
+      if (steerable) this.ownRuns.set(id, { request: requestID, relay: this.relayChats.has(id) });
       // A start that is refused never reaches `finished`, which is where the record goes.
       try { result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined, limit); }
       catch (error) { if (limit) this.runs.end(requestID); throw error; }
+      finally { if (steerable && this.ownRuns.get(id)?.request === requestID) this.ownRuns.delete(id); }
       if ((lookup || namedSources) && quietDiscoveryEnabled(this.settings) && result.outcome === "completed" && result.text) {
         try { await this.vm?.finishDiscoveryTurn(id, requestID, result.text); }
         catch (error) { this.logs.warning("quiet-discovery", describe(error)); }

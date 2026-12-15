@@ -749,3 +749,26 @@ mac("AA-06 an answer that is too large and arrives in chunks through the relay i
     expect(world.f.host.relayChats.has(id)).toBe(false);
   });
 }, 60_000);
+
+/** Decision 0120 (SR-04): the approval of a request belongs to the Host's task for the chat, which a steer joins and does not replace. */
+mac("SR-04 a steer sent to the run while its card waits joins that run: the approval given for the task still covers the next command, which runs at the run's next step with no second card", async () => {
+  await chatting(async world => {
+    world.script([{ command: "echo one" }]);
+    world.script([{ command: "echo two" }]);
+    const id = await world.send();
+    const card = await world.asked(id);
+    expect(card.options).toContain("Approve for this task");
+    // Sent to the run while the card waits: the first command is not run yet, so the steer is read after the step that ends with it.
+    expect((await world.f.api(`/api/conversations/${id}/messages`, "POST", { text: "and then echo two", queue: crypto.randomUUID(), steer: true })).status).toBe(202);
+    expect((await world.f.json<any>(`/api/conversations/${id}`)).queued.map((item: any) => item.steer)).toEqual([true]);
+    expect((await world.reply(id, card.id, "Approve for this task")).ok).toBe(true);
+    // Both steps ran, and nothing asked a second time (`unasked` fails the case if a card came up).
+    await world.unasked(id, 1);
+    const log = await world.commands(id);
+    expect(log.commands).toHaveLength(2);
+    expect(world.outcomes(0)).toEqual([0]);
+    const shown = await world.f.json<any>(`/api/conversations/${id}`);
+    expect(shown.queued).toEqual([]);
+    expect((shown.blocks as any[]).filter(block => block.kind.type === "userText").map(block => block.kind.text)).toEqual(["go", "and then echo two"]);
+  }, { extra: { OPENOX_STEER_RUN: "1" } });
+}, 300_000);

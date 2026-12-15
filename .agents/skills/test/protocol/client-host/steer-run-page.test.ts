@@ -1,0 +1,160 @@
+import { expect, test } from "bun:test";
+import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { fixture, shot, type Fixture } from "./fixtures/model-browser";
+import { callTool, newChat, useModel, view, working, type Model } from "./fixtures/held-model";
+
+// Decision 0120 (SR-P1): the chat's composer while the run is the person's own, on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark, with a fake provider as
+// the scripted model: Send goes to the run, "Send after it finishes" waits as in 0098, the bubble reads "Sent to the run" with Cancel and turns into the person's message when the run reads it.
+const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" };
+const box = (page: Page) => page.getByTestId("composer-input");
+const button = (page: Page, state: "send" | "stop") => page.locator(`[data-testid="send"][data-state="${state}"]`);
+const messages = (chat: number) => `/api/conversations/${chat}/messages`;
+const open = (f: Fixture, cookie: string, width: number, chat: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: `#/c/${chat}` });
+const said = async (page: Page) => (await page.getByTestId("user-message").allInnerTexts()).map(text => text.trim().split("\n")[0]);
+/** The run takes one step with a tool, so that a round ends in which a steer can be read; every other request is answered in words. */
+const oneStep = (model: Model) => { model.plan = request => request.messages.some(message => message.role === "tool") ? undefined : callTool("execute", { purpose: "Look at it", source: "return \"ok\";" }); };
+const fits = (page: Page) => page.evaluate(() => {
+  const composer = document.querySelector<HTMLElement>('[data-testid="composer"]')!.getBoundingClientRect();
+  const after = document.querySelector<HTMLElement>(".composer-after")!.getBoundingClientRect();
+  return { inside: after.left >= composer.left - 1 && after.right <= composer.right + 1 && after.bottom <= composer.bottom + 1, scroll: document.documentElement.scrollWidth <= innerWidth };
+});
+
+test("SR-P1 while the run is the person's own, Send goes to the run and Send after it finishes waits: the bubble says Sent to the run, Cancel takes it back, and a run that reads it shows the person's message; Mac 1280 English, phone 390 Chinese dark", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    oneStep(model);
+    const chat = await working(f, model);
+    const page = await open(f, f.mac, 1280, chat);
+    await box(page).waitFor();
+    // An empty box is Stop, and the second way is not offered; words make Send, named for what it does, with the other way beside it.
+    await button(page, "stop").waitFor();
+    expect(await page.locator(".composer-after").isVisible()).toBe(false);
+    await box(page).fill("make the star gold");
+    await button(page, "send").waitFor();
+    expect(await page.getByTestId("send").getAttribute("aria-label")).toBe("Send to the run");
+    await page.getByTestId("send-after").waitFor({ state: "visible" });
+    expect(await page.getByTestId("send-after").innerText()).toBe("Send after it finishes");
+    expect(await fits(page)).toEqual({ inside: true, scroll: true });
+    await shot(page, "steer-choice-en-1280");
+    // Cancel: the words come back to the box, and the run never reads them.
+    await box(page).press("Enter");
+    const bubble = page.getByTestId("queued-message");
+    await bubble.waitFor();
+    expect(await bubble.getAttribute("data-steer")).not.toBeNull();
+    expect(await page.getByTestId("queued-status").innerText()).toContain("Sent to the run");
+    expect(await page.getByTestId("queued-cancel").innerText()).toBe("Cancel");
+    expect((await view(f, chat)).queued.map((item: any) => [item.text, item.steer])).toEqual([["make the star gold", true]]);
+    await shot(page, "steer-sent-en-1280");
+    await page.getByTestId("queued-cancel").click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="queued-message"]').length === 0);
+    expect(await box(page).inputValue()).toBe("make the star gold");
+    expect((await view(f, chat)).queued).toEqual([]);
+    // Send again: it is read at the run's next step, and turns into the person's own message between the agent's steps.
+    await box(page).press("Enter");
+    await bubble.waitFor();
+    expect(model.requests).toHaveLength(1);
+    model.release();
+    await page.getByTestId("agent-message").filter({ hasText: "Answer 2" }).waitFor();
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    expect(await said(page)).toEqual(["first", "make the star gold"]);
+    expect(JSON.stringify(model.requests[1]!.messages)).toContain("make the star gold");
+    expect((await view(f, chat)).queued).toEqual([]);
+    await shot(page, "steer-read-en-1280");
+    // A steer is not a request that can be edited: once the chat is free the request's menu has Edit, and the steer's has none.
+    await f.until(() => view(f, chat), value => !value.busy);
+    const offersEdit = async (bubble: Locator) => {
+      await bubble.hover();
+      await bubble.getByTestId("message-more").click();
+      const offered = (await page.getByTestId("edit-message").count()) > 0;
+      await page.keyboard.press("Escape");
+      await page.getByTestId("edit-message").waitFor({ state: "detached" });
+      return offered;
+    };
+    expect([await offersEdit(page.locator(".turn.user").first()), await offersEdit(page.locator(".turn.user").last())]).toEqual([true, false]);
+    await page.context().close();
+
+    // The other way: it waits for the chat to be free, as in 0098, and the run does not read it.
+    const second = await working(f, model, "again");
+    const later = await open(f, f.mac, 1280, second);
+    await box(later).fill("and then a readme");
+    await later.getByTestId("send-after").click();
+    const waiting = later.getByTestId("queued-message");
+    await waiting.waitFor();
+    expect(await waiting.getAttribute("data-steer")).toBeNull();
+    expect(await later.getByTestId("queued-status").innerText()).toContain("Waiting for OpenOx to finish");
+    expect((await view(f, second)).queued.map((item: any) => [item.text, "steer" in item])).toEqual([["and then a readme", false]]);
+    model.release();
+    await later.getByTestId("agent-message").filter({ hasText: "Answer" }).last().waitFor();
+    await f.until(() => view(f, second), value => !value.busy && value.queued.length === 0);
+    expect(JSON.stringify(model.requests.find(request => JSON.stringify(request.messages).includes("again") && request.messages.some(message => message.role === "tool"))?.messages)).not.toContain("and then a readme");
+    await later.context().close();
+
+    // A paired phone, in Chinese, dark: the return key is a new line, so Send is the button; native copy; the choice fits the screen.
+    const third = await working(f, model, "第一条");
+    const phone = await open(f, f.phone, 390, third, { language: "zh", dark: true, touch: true });
+    await button(phone, "stop").waitFor();
+    await box(phone).fill("把星星改成金色");
+    await button(phone, "send").waitFor();
+    expect(await phone.getByTestId("send").getAttribute("aria-label")).toBe("发给进行中的任务");
+    await phone.getByTestId("send-after").waitFor({ state: "visible" });
+    expect(await phone.getByTestId("send-after").innerText()).toBe("忙完再发送");
+    expect(await fits(phone)).toEqual({ inside: true, scroll: true });
+    await shot(phone, "steer-choice-zh-dark-390");
+    await phone.getByTestId("send").tap();
+    await phone.getByTestId("queued-message").waitFor();
+    expect(await phone.getByTestId("queued-status").innerText()).toContain("已发给进行中的任务");
+    expect(await phone.getByTestId("queued-cancel").innerText()).toBe("取消");
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot(phone, "steer-sent-zh-dark-390");
+    model.release();
+    await phone.getByTestId("agent-message").filter({ hasText: "Answer" }).last().waitFor();
+    expect(await phone.getByTestId("queued-message").count()).toBe(0);
+    await phone.context().close();
+  }, on, { name: "steering-page" });
+}, 240_000);
+
+test("SR-P1b with the gate off the box is as it was: Send is Send, there is no second way, and a message waits as in 0098", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    const chat = await working(f, model);
+    const page = await open(f, f.mac, 1280, chat);
+    await box(page).fill("second");
+    await button(page, "send").waitFor();
+    expect(await page.getByTestId("send").getAttribute("aria-label")).toBe("Send");
+    expect(await page.locator(".composer-after").isVisible()).toBe(false);
+    await box(page).press("Enter");
+    const bubble = page.getByTestId("queued-message");
+    await bubble.waitFor();
+    expect(await bubble.getAttribute("data-steer")).toBeNull();
+    expect(await page.getByTestId("queued-status").innerText()).toContain("Waiting for OpenOx to finish");
+    model.release();
+    await page.context().close();
+  }, { ...on, OPENOX_STEER_RUN: "0" }, { name: "steering-page-off" });
+}, 120_000);
+
+test("SR-P1c a steer whose run ended without reading it is labelled as a message that waits while the next run works", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    // The first run answers in words, so it never reads a steer.
+    const chat = await working(f, model);
+    const page = await open(f, f.mac, 1280, chat);
+    await box(page).fill("and then a readme");
+    await page.getByTestId("send-after").click();
+    await page.getByTestId("queued-message").waitFor();
+    await box(page).fill("make the star gold");
+    await box(page).press("Enter");
+    const steered = page.locator('[data-testid="queued-message"][data-steer]');
+    await steered.waitFor();
+    expect(await steered.getByTestId("queued-status").innerText()).toContain("Sent to the run");
+    // The first run ends without reading it, and the other message starts the next run (held): the steer, meant for the first run, now waits like any message.
+    model.release();
+    model.hold();
+    await f.until(async () => ({ view: await view(f, chat), requests: model.requests.length }), value => value.view.busy && value.requests === 2);
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="queued-message"][data-steer]').length === 0);
+    const waiting = page.getByTestId("queued-message");
+    expect(await waiting.count()).toBe(1);
+    expect(await waiting.getByTestId("queued-status").innerText()).toContain("Waiting for OpenOx to finish");
+    model.release();
+    await page.context().close();
+  }, on, { name: "steering-page" });
+}, 120_000);

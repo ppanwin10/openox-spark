@@ -23,6 +23,8 @@ export interface QueuedMessage {
   relayed: boolean;
   /** A stop came first: it is not sent, and a device puts it back in the box. */
   held?: true;
+  /** Decision 0120: it is meant for the run of this request, which reads it at its next step. It is handed over only while that run works; otherwise it waits like any message (the mark is not kept across a restart: no run survives one). */
+  steer?: string;
 }
 
 /** Decision 0098: the messages the person sent while a chat was working, in the order sent. Kept in a small file beside host.json, so a restart does not lose them. A file that cannot be read
@@ -90,6 +92,9 @@ export class MessageQueue {
 
   /** The next one to send: the oldest not held. */
   next(chat: number) { return this.list(chat).find(item => !item.held); }
+
+  /** Decision 0120: what is waiting for the run of this request, oldest first, not held. */
+  steers(chat: number, run: string) { return this.list(chat).filter(item => !item.held && item.steer === run); }
 
   /** Remove one (sent, or taken back). */
   take(id: string) {

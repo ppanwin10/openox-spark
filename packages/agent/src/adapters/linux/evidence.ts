@@ -10,6 +10,7 @@ import { ConversationPresentation } from "../../profile/conversations";
 import type { DiscoveryStore } from "./discovery";
 import { OxError } from "./functions";
 import { checkFareExcerpts, checkFareSearch, relatedFareExcerpts, requestedFareItinerary } from "./fare-query";
+import { isSteerMessage, requestUser } from "./steer";
 
 const strict = { additionalProperties: false };
 const integer = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -316,7 +317,8 @@ const isSummary = (message: Message) => message.role === "user"
   && (typeof message.content === "string" ? message.content : message.content.map(part => part.type === "text" ? part.text : "").join(""))
     .startsWith("The conversation history before this point was compacted into the following summary:");
 export function modelEvidenceRoute(messages: readonly Message[]) {
-  const user = [...messages].reverse().find(message => message.role === "user");
+  // Decision 0120: a steer joins the request it was sent to, so the request's message is the newest one that is not a steer.
+  const user = requestUser([...messages].reverse());
   if (!user) return undefined;
   // Decision 0078: a summary that took in the person's request stands in for it; the newest route result after the summary is this request's.
   if (isSummary(user)) {
@@ -474,11 +476,12 @@ export function publicMessages(messages: readonly Message[]) {
     const route = evidenceRoute(message);
     return route?.kind === "public" ? [route.userAt] : [];
   }));
-  const latest = [...messages].reverse().find(message => message.role === "user");
+  const latest = requestUser([...messages].reverse());
   if (latest) allowed.add(latest.timestamp);
   let include = false;
   return messages.filter(message => {
-    if (message.role === "user") include = allowed.has(message.timestamp);
+    // Decision 0120: a steer is part of the request it was sent to, so it keeps what the request had.
+    if (message.role === "user" && !isSteerMessage(message)) include = allowed.has(message.timestamp);
     return include && message.role !== "system";
   // A summary covers the whole chat, private turns too, so public research gets a plain note in its place (decision 0078).
   }).map(message => isSummary(message) ? { ...message, content: [{ type: "text" as const,
@@ -677,7 +680,8 @@ export class PublicEvidence {
             return entries;
           }
           entries.push(entry);
-          if (currentTurn && entry.model?.some(message => message.role === "user")) return entries;
+          // Decision 0120: a steer placed in the middle of the turn does not begin it.
+          if (currentTurn && entry.model?.some(message => message.role === "user" && !isSteerMessage(message))) return entries;
         }
         cursor = page.next;
       } while (cursor && entries.length < 256);
@@ -692,7 +696,7 @@ export class PublicEvidence {
         const page = await tx.scanEntries({ conversationId: id as ConversationId }, 16, cursor);
         for (const entry of page.items) {
           if (entry.kind === "pi.compaction") return true;
-          if (entry.model?.some(message => message.role === "user")) return false;
+          if (entry.model?.some(message => message.role === "user" && !isSteerMessage(message))) return false;
         }
         cursor = page.next;
       } while (cursor);
@@ -700,10 +704,15 @@ export class PublicEvidence {
     }, context);
   }
   async user(id: number) {
+    // Decision 0120: the request's own message, not a steer sent to it; with nothing else in the turn, the newest user message of any kind.
+    let steered: { entry: EntryRecord; message: Extract<Message, { role: "user" }> } | undefined;
     for (const entry of await this.recent(id, true)) {
       const message = [...entry.model ?? []].reverse().find(message => message.role === "user");
-      if (message?.role === "user") return { entry, message };
+      if (message?.role !== "user") continue;
+      if (!isSteerMessage(message)) return { entry, message };
+      steered ??= { entry, message };
     }
+    if (steered) return steered;
     throw invalid("The current original user request is unavailable.");
   }
   private async itinerary(id: number) {
@@ -727,7 +736,7 @@ export class PublicEvidence {
   }
   async route(id: number) {
     const entries = await this.recent(id, true), messages = entries.flatMap(entry => entry.model ?? []);
-    const user = [...entries].flatMap(entry => [...entry.model ?? []].reverse()).find(message => message.role === "user");
+    const user = requestUser(entries.flatMap(entry => [...entry.model ?? []].reverse()));
     if (!user) return undefined;
     return messages.map(evidenceRoute).find(route => route?.userAt === user.timestamp);
   }
@@ -844,7 +853,7 @@ export class PublicEvidence {
   /** Rich answers: a what's-new answer needs this year in a search or a page read during the turn; asked at most twice so a turn can't loop. */
   private async checkRecent(id: number, turn: EntryRecord[]) {
     if (!(await this.route(id))?.recent) return;
-    const messages = turn.flatMap(entry => entry.model ?? []), user = messages.find(message => message.role === "user");
+    const messages = turn.flatMap(entry => entry.model ?? []), user = requestUser(turn.flatMap(entry => [...entry.model ?? []].reverse()));
     const at = user?.timestamp ?? Date.now(), years = new Set([new Date(at - 14 * 3_600_000).getUTCFullYear(), new Date(at + 14 * 3_600_000).getUTCFullYear()].map(String));
     const looked = messages.flatMap(message => message.role === "assistant" && Array.isArray(message.content) ? message.content : [])
       .filter(part => part.type === "toolCall" && (part.name === evidenceSearch || part.name === evidenceReadNames.get("ox.web.fetch")))

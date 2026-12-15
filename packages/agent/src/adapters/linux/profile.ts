@@ -60,6 +60,7 @@ import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
 import { originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
+import { isSteerMessage, steerContent, steerKind } from "./steer";
 import { reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { localLookupEntry, resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
@@ -124,6 +125,8 @@ export interface LinuxProfileOptions {
   onHandoff?(conversationID: number, text: string, title: string): void;
   onStream?(conversationID: number, update: StreamUpdate): void;
   onReport?(error: unknown): void;
+  /** Decision 0120: asked when a round of tools has finished in a conversation, before the core places what waits for it: the Host hands the run the steers that are waiting for it. */
+  afterTools?(conversationID: number): Promise<void>;
   retainMovedReferences?: boolean;
   identityEnabled?: boolean;
   directTools?: boolean;
@@ -243,9 +246,20 @@ interface Live {
 const attachmentContent = (attachment: Attachment) => attachment.data
   ? { type: "image" as const, data: attachment.data, mimeType: attachment.mimeType }
   : { type: "text" as const, text: `Attached ${attachment.name} (${attachment.mimeType}, ${attachment.bytes} bytes):\n${attachment.text ?? ""}` };
-function withTransientImages(messages: readonly Message[], images: TransientImage[]) {
+/** Decision 0120: whether every tool of a round answered with a reply that ends the run (an evidence answer, a clarifying question). Anything that cannot be read counts as ending it: a steer then waits and goes next, which is the safe side. */
+async function endsRun(results: readonly EntryId[], entry: (id: EntryId) => Promise<EntryRecord | undefined>) {
+  for (const id of results) {
+    const message = (await entry(id))?.model?.[0];
+    try { if (message && !evidenceReply(message)) return false; }
+    catch { /* a reply that cannot be read ends the run all the same */ }
+  }
+  return true;
+}
+/** Exported for the tests of decision 0120. */
+export function withTransientImages(messages: readonly Message[], images: TransientImage[]) {
   let start = messages.length - 1;
-  while (start >= 0 && messages[start]!.role !== "user") start--;
+  // Decision 0120: the images of this request's steps stay for the steps after a steer, which is not where the request began.
+  while (start >= 0 && (messages[start]!.role !== "user" || isSteerMessage(messages[start]!))) start--;
   const pending = new Map(images.map(image => [image.marker, image]));
   const next = messages.map((message, index) => {
     if (index < start || message.role !== "toolResult" || !pending.size) return message;
@@ -828,6 +842,8 @@ export class LinuxProfile {
       fileStorage: { kind: "physical", backend, publicFiles: true,
         retainMovedReferences: this.options.retainMovedReferences === true }, mounts: this.options.functions?.mounts ?? [],
       settings: { retry: { enabled: true, maxRetries: 2 }, toolExecution: "parallel", progress: { partialIntervalMs: 50 },
+        // Decision 0120: the steers of one boundary are all placed at it (nothing else is steered).
+        steeringMode: "all",
         ...this.options.lightLongChats ? { compaction: { modelOverrides: this.compactionLimits(this.options.lightLongChats) } } : {} },
       onView: async (id, update) => this.observeView(id, update),
       onReport: error => this.options.onReport?.(error) });
@@ -1188,12 +1204,18 @@ export class LinuxProfile {
     const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions;
     const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [],
       ...hidden ? [hook(GenerationTask, { beforeRequest: request => withoutTools(request.messages, hidden()) })] : [],
+      // Decision 0120: once every tool of a round has finished, and before the core places what waits, the Host hands the run its steers, so that the next request reads them. A round whose every tool is an answer
+      // that ends the run has no next step: the core would place a steer at the run's last boundary and start a run of its own for it, which the Host does not follow, so what waits goes next as a message.
+      ...this.options.afterTools ? [hook(GenerationTask, { afterTools: async (_assistant, results, api, hookContext) => {
+        if (!await endsRun(results, id => api.entry(id, hookContext))) await this.options.afterTools!(api.conversationId as number);
+      } })] : [],
       // A background summary never takes in the person's newest request: when a turn's own steps outgrow the part a summary keeps word for word, it waits
       // for a later turn (decision 0078, code review). A blocking or overflow one goes on, since it's what lets an over-long turn go on.
       hook(CompactionTask, { beforeCompact: async (compaction, api, context) => {
         if (compaction.reason !== "threshold") return;
         if ((await api.snapshot(LiveDoc, api.conversationId, context))?.compactions?.find(status => status.taskId === api.taskId)?.blocking !== false) return;
-        const asks = (entry: EntryRecord) => entry.kind !== "pi.compaction" && entry.kind !== "pi.reset" && entry.model?.some(message => message.role === "user") === true;
+        // Decision 0120: a steer is part of the request it was sent to, not a request the part kept word for word must hold.
+        const asks = (entry: EntryRecord) => entry.kind !== "pi.compaction" && entry.kind !== "pi.reset" && entry.model?.some(message => message.role === "user" && !isSteerMessage(message)) === true;
         if (!compaction.entries.some(asks)) return;
         let cursor: Cursor | undefined;
         do {
@@ -2019,12 +2041,15 @@ export class LinuxProfile {
 
   private async turnOf(id: number, entryID: number) {
     const entries = await this.entries(this.reference(id), 10_000);
-    const asks = (entry: EntryRecord) => displayed(entry) && entry.model!.some(message => message.role === "user");
-    const at = entries.findIndex(entry => entry.id === entryID);
-    if (at < 0 || !asks(entries[at]!)) throw new Error("Message not found");
+    const user = (entry: EntryRecord) => displayed(entry) && entry.model!.some(message => message.role === "user");
+    // Decision 0120: a steer belongs to the request it was sent to, so it neither begins a turn nor ends one; asked for, it stands for that request.
+    const asks = (entry: EntryRecord) => user(entry) && !entry.model!.some(message => isSteerMessage(message));
+    let at = entries.findIndex(entry => entry.id === entryID);
+    if (at < 0 || !user(entries[at]!)) throw new Error("Message not found");
+    while (at > 0 && !asks(entries[at]!)) at--;
     const next = entries.findIndex((entry, index) => index > at && asks(entry));
     const message = entries[at]!.model!.find(item => item.role === "user")!;
-    return { before: at > 0 ? entries[at - 1] : undefined, last: entries[(next < 0 ? entries.length : next) - 1]!,
+    return { entry: entries[at]!.id as number, before: at > 0 ? entries[at - 1] : undefined, last: entries[(next < 0 ? entries.length : next) - 1]!,
       input: message.role === "user" ? userInput(message, entries[at]) : { text: "", files: [] }, reply: originalReply(entries[at]!) };
   }
 
@@ -2096,7 +2121,7 @@ export class LinuxProfile {
   private async rerunHeld(id: number, entryID: number, text?: string) {
     const turn = await this.turnOf(id, entryID);
     const source = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
-    const skill = text === undefined ? (await this.messageMarks(id)).get(entryID)?.skill : undefined;
+    const skill = text === undefined ? (await this.messageMarks(id)).get(turn.entry)?.skill : undefined;
     const prompt = text === undefined ? turn.input.text : text.trim();
     if (text !== undefined && !prompt) throw new Error("Write a message");
     let created: number;
@@ -2484,6 +2509,24 @@ export class LinuxProfile {
 
   async submissionStatus(id: number, requestID: string) {
     return this.runtime.harness.commit(async tx => (await tx.submissionByRequest(id as ConversationId, requestID))?.status ?? null, context);
+  }
+
+  /**
+   * Decision 0120: the person's words for the run that is working in this chat, admitted to the agent core as a steer, which it places as a user message right after the tool round that has just finished.
+   * False when the chat is not working, so nothing was admitted. The request id is the waiting message's own, so a repeat of a hand-over is the same message.
+   */
+  async steer(id: number, text: string, attachments: string[], requestId: string): Promise<boolean> {
+    if (!this.busy(id)) return false;
+    const conversation = await this.handle(id);
+    const files = attachments.map(path => canonical(path));
+    const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
+    try {
+      await conversation.submit({ type: "input", requestId, whenBusy: "steer", whenIdle: "reject", content: steerContent(content), entry: { kind: steerKind, data: { version: 1 } } }, context);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.name === "ConversationIdle") return false;
+      throw error;
+    }
   }
 
   send(id: number, text: string, attachments: string[] = [], origin?: MessageOrigin, requestID: string = crypto.randomUUID(), submission?: MessageSubmission, planning?: { timeZone: string }, limit?: RunLimit) {

@@ -2,6 +2,7 @@ import type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "
 import type { JsonValue } from "@earendil-works/chord/json";
 import { ToolResultEntry, type EntryRecord } from "@earendil-works/pi-durable";
 import { evidenceReply, evidenceRoute, isEvidenceModelMessage } from "./evidence";
+import { isSteerMessage } from "./steer";
 import { localLookupAnswer } from "./public-lookup";
 
 export type StepStatus = "running" | "ok" | "error";
@@ -190,7 +191,8 @@ export const stepsOf = (details: unknown): Step[] => details && typeof details =
   ? (details as { steps: Step[] }).steps : [];
 export const displayed = (entry: EntryRecord) => !hiddenKinds.has(entry.kind) && !!entry.model?.length;
 export function userInput(message: UserMessage, entry?: EntryRecord) {
-  const content = entry?.kind === "ox.user.reply" && Array.isArray(message.content) && message.content[0]?.type === "text"
+  // Decision 0120: a steer shows the person's words, not the sentence the agent core puts after them.
+  const content = (entry?.kind === "ox.user.reply" || isSteerMessage(message)) && Array.isArray(message.content) && message.content[0]?.type === "text"
     ? message.content[0].text : textOf(message.content);
   const lines = content.split("\n");
   return { text: lines.filter(line => !attachment.test(line.trim())).join("\n").trim(), files: lines.flatMap(line => attachment.exec(line.trim())?.[1] ?? []) };
@@ -330,6 +332,8 @@ class Blocks {
     const reply = input && typeof input === "object" && !Array.isArray(input) ? input.reply : undefined;
     const generationRequest = this.live.generationRequests?.get(record.id);
     this.push(`user:${seed}`, { type: "userText", text, attachments: [], files, entry: record.id, ...(reply ? { reply } : {}),
+      // Decision 0120: a steer is not a request of its own, so the page does not offer to edit it.
+      ...(isSteerMessage(message) ? { steer: true } : {}),
       ...(generationRequest ? { generationRequest } : {}),
       ...(source ? { source: `${source}:0` } : {}), ...(note?.schedule !== undefined ? { schedule: note.schedule } : {}),
       ...(note?.skill ? { skill: { name: note.skill.name, argument: note.skill.argument } } : {}) });
@@ -520,7 +524,8 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
     entry.model!.forEach((message, index) => {
       builder.at(message.timestamp);
       const source = sources ? `${entry.id}:${index}` : undefined;
-      if (message.role === "user") { publicMode = false; builder.user(message, `${entry.id}:${index}`, entry, marks.get(entry.id as number), source); }
+      // Decision 0120: a steer is part of the request it was sent to, so it does not end a public answer's mode.
+      if (message.role === "user") { if (!isSteerMessage(message)) publicMode = false; builder.user(message, `${entry.id}:${index}`, entry, marks.get(entry.id as number), source); }
       else if (message.role === "assistant") builder.assistant(message, unique(assistantSeed(message)), false, source, publicMode);
       else if (message.role === "toolResult") {
         const route = evidenceRoute(message);

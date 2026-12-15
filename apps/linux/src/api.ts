@@ -6,7 +6,7 @@ import type { Host } from "./host";
 import { queueID } from "./message-queue";
 import { proactiveMessagesEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
-import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
+import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { periods, type Period } from "./model-usage";
@@ -90,12 +90,15 @@ function clientTimeZone(request: Request) {
   if (zone.length > 100 || !/^[A-Za-z]/.test(zone) || !validTimeZone(zone)) throw new HTTPError(400, "Choose a valid user IANA time zone.");
   return zone;
 }
-async function conversationView(host: Host, id: number) {
+async function conversationView(host: Host, id: number, relayed: boolean) {
   const profileView = await host.profile.view(id);
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
-  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).map(({ id: message, text, files, at, held }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {} })) } : {},
-    ...started !== undefined && profileView.busy ? { runStartedAt: started } : {} };
+  // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
+  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).map(({ id: message, text, files, at, held, steer }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
+    ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},
+    // Decision 0120: a message can go to this run, which is the person's own and works now, if the device reading the view could join it (one away from home cannot join a run that was started at home).
+    ...host.steerRun(id, relayed) !== undefined ? { steerable: true as const } : {} };
   if (!proactiveAgentEnabled()) return view;
   const [todos, notices, watches] = await Promise.allSettled([host.profile.todos.list(), host.profile.inbox.list(), host.conversationWatches(id)]);
   let proactive: ProactiveConversation;
@@ -303,7 +306,7 @@ async function settingsBody(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
-      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
+      ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
@@ -387,9 +390,10 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   // Decision 0084: what the person sends through the relay (a message, an answered card, an edited message run again) makes this chat's work relay work, which cannot use the computer;
   // a message they send at home or at the computer makes it their own again once it is accepted (below). Opening, reading, renaming or stopping a chat does neither. Only a chat that
   // exists is marked, so requests for numbers that are not chats mark nothing and cannot push a real mark out.
-  if (relayed && method === "POST" && (action === "messages" || action === "rerun" || action === "respond") && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) {
-    host.relayChats.add(id);
-  }
+  const markRelay = async () => {
+    if (relayed && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) host.relayChats.add(id);
+  };
+  if (method === "POST" && (action === "messages" || action === "rerun" || action === "respond")) await markRelay();
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
   if (method === "GET" && action === "export" && parts.length === 2) {
     if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
@@ -505,7 +509,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   if (!action) {
     if (method === "GET") {
-      const view = await conversationView(host, id);
+      const view = await conversationView(host, id, relayed);
       // Decision 0105: the page asks for its view without the messages list it never reads; every other caller gets the whole view.
       if (fastOpenEnabled() && request.headers.get("x-openox-view") === "page") { const { messages: _, ...page } = view; return json(page); }
       return json(view);
@@ -527,9 +531,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   if (method === "POST" && action === "messages") {
     const timeZone = clientTimeZone(request);
-    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown; queue?: unknown }>(request,
+    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown; queue?: unknown; steer?: unknown }>(request,
       museParityEnabled() ? messageActionLimits.messageBodyBytes : undefined);
-    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined)) return messageSubmission(host, request, id, body, owner, timeZone, () => { if (!relayed) host.relayChats.delete(id); });
+    // The request was handled from its headers on, and its body may have come later, after a message at home made the chat the person's own: a message from away marks the chat when it arrives.
+    await markRelay();
+    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined)) return messageSubmission(host, request, id, body, owner, timeZone, () => { if (!relayed) host.ownChat(id); });
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const attachments = Array.isArray(body.attachments) ? body.attachments.filter((path): path is string => typeof path === "string").slice(0, 10) : [];
     if (body.skill !== undefined && typeof body.skill !== "string") throw new HTTPError(400, "Choose a skill");
@@ -542,9 +548,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (host.profile.busy(id)) {
       if (queueing && !host.queue.damaged) {
         if (host.queue.full(id)) throw new HTTPError(409, "Too many messages are waiting for this chat.");
-        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed });
-        host.logs.info("conversation", `queue conversation=${id} characters=${text.length} attachments=${attachments.length}`);
-        return json({ accepted: true, queued: { id: queueing } }, { status: 202 });
+        // Decision 0120: a message that asks to go to the run is marked for it when the run is the person's own and the relay's rule allows it (words from away join only a run that began as relay work); otherwise it waits like any message.
+        const run = body.steer === true ? host.steerRun(id, relayed) : undefined;
+        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed, ...run ? { steer: run } : {} });
+        host.logs.info("conversation", `queue conversation=${id} characters=${text.length} attachments=${attachments.length}${run ? " steer=1" : ""}`);
+        return json({ accepted: true, queued: { id: queueing }, ...run ? { steer: true as const } : {} }, { status: 202 });
       }
       throw new HTTPError(409, "This conversation is still working");
     }
