@@ -75,7 +75,7 @@ import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
 import { closeHomeView, renderHome } from "./personal-home";
-import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, refreshMuseMemory, shortcuts, type AgentTab, type MuseHost } from "./muse";
+import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, refreshMuseConnection, refreshMuseMemory, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
@@ -1395,16 +1395,19 @@ function quietConnectionError(error: unknown, unverified?: string) {
 }
 function cantNow(key: "connCantNow" | "connAnswerLater" | "connNewChatLater" = "connCantNow") {
   // Decision 0105: the page is still opening from this device's copy; the Host's answer is a moment away.
-  if (updatingNow()) { toast(t("fastOpenWait"), "info", undefined, { linger: 3_000 }); return; }
+  if (updatingNow()) { toast(t("fastOpenWait"), "info", undefined, { linger: 3_000, icon: "reload" }); return; }
   const env = connectionEnv(), asleep = monitor.snapshot().cause === "asleep";
   toast(say(key === "connCantNow" && asleep ? "connCantNowAsleep" : key, env), "info", undefined,
-    { action: { label: say("connDetails", env), run: () => env.open() }, linger: 4_000 });
+    { action: { label: say("connDetails", env), run: () => env.open() }, linger: 4_000, icon: "warning" });
 }
 /** C8, C9: while the Host is away, what needs it is greyed and says why when tapped, instead of failing: a card's buttons, voice, reactions, Reply, Try again.
  * Decision 0105 (step 3, 3c): a card's answer that waits on this device (`data-keeps`) is given here instead. */
 const cardButtons = '[data-testid^="pending-"] button:not(.request-info)', alsoNeedHost = ['[data-testid="retry-reply"]', '[data-testid="dictate"]',
   '[data-testid="message-react"]', '[data-testid="message-reply"]'];
-const needsHost = [`${cardButtons}:not([data-keeps])`, ...alsoNeedHost].join(", ");
+/** Decision 0107 (point 2, from the OE-16 journey): with Activity's updates kept, what opens an update's details (which marks it read; they aren't kept) and its
+ * read buttons wait for the Host too. */
+const noticeNeedsHost = ["[data-notice-details]", '[data-testid="notification-mark-read"]', '[data-testid="notification-read-recheck"]'];
+const needsHost = [`${cardButtons}:not([data-keeps])`, ...alsoNeedHost, ...noticeNeedsHost].join(", ");
 for (const type of ["pointerdown", "click"] as const) document.addEventListener(type, event => {
   if (!document.documentElement.hasAttribute("data-host-away")) return;
   const target = (event.target as Element | null)?.closest?.(needsHost);
@@ -1998,7 +2001,9 @@ const fillPages = ["/api/review", "/api/review?summary=1", "/api/identity", "/ap
   "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today",
   "/api/voice-input", "/api/media/voices"];
 fillCopy(() => [...state.conversations.filter(chat => !chat.temporary).flatMap(chat => [`/api/conversations/${chat.id}`,
-  ...runCardOn() ? [`/api/conversations/${chat.id}/commands`] : []]), ...fillPages, ...state.settings?.features?.runLimits ? ["/api/run-limit"] : []], mayFill);
+  ...runCardOn() ? [`/api/conversations/${chat.id}/commands`] : []]), ...fillPages, ...state.settings?.features?.runLimits ? ["/api/run-limit"] : [],
+  // Decision 0107 (point 2): Activity's updates, where the Host keeps them.
+  ...state.personal?.available ? ["/api/notifications"] : []], mayFill);
 /** Decision 0105 (2b-3b): whether this device fills its copy now: the iPhone app on Wi-Fi or while charging, as it says (build 23; an earlier one doesn't); the
  * Mac app, and a browser on a computer (a mouse or trackpad) unless it asks to save data; never a phone's browser, which can't tell its network, nor the
  * Host's own computer, which reads it where it is. */
@@ -2011,7 +2016,7 @@ async function mayFill() {
 /** Decision 0107 (2c): the files a full copy keeps as they're opened: larger ones where this device fills, none on the Host's own computer, read while the Host
  * answers. */
 copyFiles({ may: mayFill, own: () => state.deviceID === "local-host", connected: () => state.online && !hostAway() });
-sayNeedsHost(() => updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv()));
+sayNeedsHost(() => updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv()), () => updatingNow() ? "reload" : "warning");
 /** Decision 0105 (2a): reads the Host didn't answer since what the number vouches for began to be read, each read again by its own loader where the page
  * knows one (those a drop makes by itself); any other means `refresh()`. */
 const missedReloads: [RegExp, () => void][] = [
@@ -2709,6 +2714,8 @@ function shortStatus(step: { name: string; args?: unknown }) {
   return t("statusThinking");
 }
 function updatePresence(view: View | null) {
+  // The agent panel's connection line says what the header does.
+  if (museMode()) refreshMuseConnection();
   if (!stageStatus?.isConnected) return;
   let label = "", timed: number | undefined;
   // Decision 0064 (C6): while the Host is away the header says so, never "Thinking".
@@ -2997,8 +3004,8 @@ const museHost: MuseHost = {
   },
   conversations: () => state.conversations,
   mainID: () => state.mainChatID,
-  // Decision 0105: a page opening from this device's copy isn't "disconnected".
-  online: () => state.online || updatingNow(),
+  // Decision 0105: a page opening from this device's copy isn't "disconnected"; in the app shell the panel says what the header's presence does (0064, C6).
+  online: () => appShell() ? !hostUnreachable() : state.online || updatingNow(),
   unread: () => state.personal?.available ? state.personal.unreadCount : 0,
   goalsAvailable: () => state.settings?.features?.goals === true,
   feedAvailable: () => state.settings?.features?.feed === true,
@@ -5384,7 +5391,9 @@ function arrange(view: View): Block[] {
       if (block === head || block.kind.type === "run") return;
       const kind = block.kind;
       if (kind.type === "thinking") { traces.push(block); entries.push(...(kind.trace as Trace).entries); return; }
-      if (kind.type === "confirm" && !(kind as PromptKind).promptId && ["approval", "page", "form"].includes(String((kind as PromptKind).promptKind))) {
+      // Decision 0105 (step 3, 3c): a card answered on this device whose answer waits for the Host, or that says what became of that answer, stays a card.
+      if (kind.type === "confirm" && !(kind as PromptKind).promptId && ["approval", "page", "form"].includes(String((kind as PromptKind).promptKind))
+        && !(kind as PromptKind).answerWaits && !(kind as PromptKind).answerNote) {
         entries.push({ kind: "card", card: block }); return;
       }
       if (kind.type === "agentContent" && !kind.failure) {

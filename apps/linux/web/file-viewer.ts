@@ -30,9 +30,10 @@ const frameURL = (path: string, version: string) => `/api/files/frame?path=${enc
  * knows it can't (or it's the offline start), and says of what isn't kept what the other pages say. */
 const hostAway = () => fullCopyOffered() && (document.documentElement.hasAttribute("data-host-away") || offlineStart());
 let needsHostLine = () => spacedLatin(t("connNeedsHost", { machine: t(document.documentElement.dataset.hostAway === "mac" ? "connMachineMac" : "connMachineComputer") }));
-const needsHost = () => needsHostLine();
-/** What the other pages say of what waits for the Host (app.ts: when it's back, or in a moment while it's updating). */
-export function sayNeedsHost(line: () => string) { needsHostLine = line; }
+let needsHostSign = (): "warning" | "reload" => "warning";
+export const needsHost = () => needsHostLine();
+/** What the other pages say of what waits for the Host (app.ts: when it's back, or in a moment while it's updating), and the sign of a toast saying it. */
+export function sayNeedsHost(line: () => string, sign: () => "warning" | "reload") { needsHostLine = line; needsHostSign = sign; }
 /** What says it waits for the Host says it as the connection changes (in a moment while updating, then when it's back), app.ts asking at each change. */
 export function refreshNeedsHost() {
   const line = needsHost();
@@ -125,7 +126,7 @@ document.addEventListener("click", event => {
 });
 async function saveKept(path: string, name: string) {
   const blob = await copiedFile(path);
-  if (!blob) { toast(needsHost()); return; }
+  if (!blob) { toast(needsHost(), "info", undefined, { icon: needsHostSign() }); return; }
   const address = URL.createObjectURL(blob), link = h("a", { href: address, download: name, hidden: true });
   document.body.append(link);
   link.click();

@@ -39,10 +39,12 @@ const allowed = [/^\/api\/session$/, /^\/api\/settings$/, /^\/api\/identity$/, /
   /^\/api\/schedules(?:\?summary=1)?$/, /^\/api\/todos\?summary=1$/];
 /** Decision 0107 (0105, step 2, 2b-2a): a full copy keeps these too: memory and its suggestions, the agent's skills, every to-do, watches, a chat's run card
  * and the Settings sections a person reads (and the identity with its document, and every chat with all its messages). Decision 0107 (2c): and the Files
- * page's lists and a Space's own read, so Files, the viewer and a Space open without the Host. */
+ * page's lists and a Space's own read, so Files, the viewer and a Space open without the Host. Decision 0107 (point 2, from the OE-16 journey): and Activity's
+ * updates with their count, so Activity shows them without the Host (an update's own read, which opens its details, isn't kept). */
 const fullOnly = [/^\/api\/review(?:\?summary=1)?$/, /^\/api\/review\/[^/?#]+$/, /^\/api\/skills$/, /^\/api\/todos(?:\?[^#]*)?$/, /^\/api\/watches(?:\?[^#]*)?$/,
   /^\/api\/watches\/[^/?#]+$/, /^\/api\/conversations\/\d+\/commands$/, /^\/api\/settings\/models$/, /^\/api\/settings\/usage(?:\?period=[a-z]+)?$/,
-  /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/, /^\/api\/files\?path=[^&#]*$/, /^\/api\/spaces\/[A-Za-z0-9-]{1,64}$/];
+  /^\/api\/run-limit$/, /^\/api\/voice-input$/, /^\/api\/media\/voices$/, /^\/api\/files\?path=[^&#]*$/, /^\/api\/spaces\/[A-Za-z0-9-]{1,64}$/,
+  /^\/api\/notifications(?:\?summary=1)?$/];
 /** What carries a credential, or is kept nowhere, is never kept, whatever the lists above say: devices and pairing, saved passwords, the secure store,
  * provider sign-ins and ADC, connector sign-in flows, the outside connection, data controls' exports and resets, browser data, and the Changes sheet (0108). */
 const neverKept = [/^\/api\/(?:devices|passwords|secrets|data-controls|browser-data)(?:[/?#]|$)/, /^\/api\/settings\/(?:providers|connections)(?:[/?#]|$)/,
@@ -475,7 +477,7 @@ const covers: Record<string, RegExp[]> = {
   devices: [/^\/api\/session$/], identity: [/^\/api\/identity$/], review: [/^\/api\/review(?:[?/]|$)/], skills: [/^\/api\/skills$/],
   todos: [/^\/api\/todos(?:\?|$)/], goals: [/^\/api\/goals(?:\/|$)/], watches: [/^\/api\/watches(?:[?/]|$)/], schedules: [/^\/api\/schedules(?:\?|$)/],
   discovery: [/^\/api\/(?:feed|ideas)(?:\?|$)/], library: [/^\/api\/(?:library|spaces)(?:[?/]|$)/, /^\/api\/files\?path=/], computer: [/^\/api\/computer$/],
-  services: [/^\/api\/connectors$/], repositories: [/^\/api\/connectors$/],
+  services: [/^\/api\/connectors$/], repositories: [/^\/api\/connectors$/], notifications: [/^\/api\/notifications(?:\?|$)/],
 };
 function covered(key: string): RegExp[] {
   const [kind, id] = key.split(":");

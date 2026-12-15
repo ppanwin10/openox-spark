@@ -62,8 +62,8 @@ type CopyHooks = { /** `background`: the copy's own read (filling, or reading an
 let copy: CopyHooks | undefined;
 export function useCopy(hooks: CopyHooks) { copy = hooks; }
 const copyReads = /^\/api\/conversations(?:\/main|\/\d+)?$/;
-/** Decision 0107: with a full copy, the Settings sections it keeps and a chat's run card are answered from it too while the Host is away. */
-const fullReads = /^\/api\/(?:settings\/(?:models|usage)|run-limit|voice-input|media\/voices|conversations\/\d+\/commands)(?:\?|$)/;
+/** Decision 0107: with a full copy, the Settings sections it keeps, a chat's run card and Activity's updates are answered from it too while the Host is away. */
+const fullReads = /^\/api\/(?:settings\/(?:models|usage)|run-limit|voice-input|media\/voices|conversations\/\d+\/commands|notifications)(?:\?|$)/;
 
 /** Decision 0082: the page is This iPhone's, served by the app on its own scheme. */
 export const onPhone = () => location.protocol === "openox-local:";
@@ -307,8 +307,9 @@ export function placeToasts() {
 export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; action?: { label: string; run(): void };
   /** How long an info toast stays, when it has an action to reach (decision 0064). */
   linger?: number;
-  /** Decision 0083 (part 2b): an info toast that isn't a success (a lock for a read-only copy). */
-  icon?: "lock" }) {
+  /** Decision 0083 (part 2b): an info toast that isn't a success (a lock for a read-only copy). Decision 0064 (C8, C9): one saying what waits for the Host has
+   * the connection pill's sign (its warning while the Host is away, its Updating sign while the page updates). */
+  icon?: "lock" | "warning" | "reload" }) {
   const region = placeToasts();
   const muse = document.documentElement.hasAttribute("data-muse");
   if (!muse && !region.matches(":popover-open")) region.showPopover();
@@ -324,7 +325,8 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
       h("p", { "data-testid": "toast-technical-detail" }, detail)) : null,
     extra?.action ? h("button", { type: "button", className: "button secondary small toast-action", "data-testid": "toast-action",
       onclick: () => { dismissToast(element); extra.action!.run(); } }, extra.action.label) : null) : h("span", {}, message);
-  const element: HTMLElement = h("div", { className: `toast ${kind}`, "data-testid": `toast-${kind}`, "data-message": identity }, icon(extra?.icon ?? (kind === "error" ? "warning" : "check"), 16), content);
+  const sign = extra?.icon ?? (kind === "error" ? "warning" : "check");
+  const element: HTMLElement = h("div", { className: `toast ${kind}`, "data-testid": `toast-${kind}`, "data-message": identity, "data-icon": sign }, icon(sign, 16), content);
   if (kind === "error") element.append(h("button", { type: "button", className: "toast-close", "aria-label": t("dismiss"), title: t("dismiss"), "data-testid": "toast-dismiss",
     onclick: () => dismissToast(element) }, icon("close", 14)));
   region.append(element);

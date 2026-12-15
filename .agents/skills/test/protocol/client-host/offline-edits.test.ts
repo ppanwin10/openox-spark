@@ -20,7 +20,9 @@ import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 // times and the answers are kept in an edits record beside each store's own document, which stays as it was, so a build without this still reads it; a
 // reminder going off keeps them. With the gate off nothing changes.
 const gates = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_MUSE_APP_SHELL", "OPENOX_OFFLINE_COPY", "OPENOX_OFFLINE_EDITS"];
-const saved = gates.map(key => [key, process.env[key]] as const);
+// As the page fixture does: with evidence-only answers the scripted chats this suite asks its cards in never ask them.
+const forcedOff = ["OPENOX_EVIDENCE_ONLY"];
+const saved = [...gates, ...forcedOff].map(key => [key, process.env[key]] as const);
 afterAll(() => saved.forEach(([key, value]) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; }));
 
 type Item = { id: string; title: string; revision: number; completed: boolean; createdAt: string; updatedAt: string; changed?: Record<string, number>; outcome?: string;
@@ -37,11 +39,15 @@ type Fixture = { host: Host; events: string[]; api(path: string, method?: string
 
 function gate(on: boolean) {
   for (const key of gates) process.env[key] = "1";
+  for (const key of forcedOff) process.env[key] = "0";
   if (!on) delete process.env.OPENOX_OFFLINE_EDITS;
 }
 
-async function fixture(on: boolean, work: (fixture: Fixture) => Promise<void>) {
+/** `off`: gates unset while this Host runs, put back after. */
+async function fixture(on: boolean, work: (fixture: Fixture) => Promise<void>, off: string[] = []) {
   gate(on);
+  const prior = off.map(key => [key, process.env[key]] as const);
+  for (const key of off) delete process.env[key];
   const data = await mkdtemp(join(tmpdir(), "ox-offline-edits-"));
   const open = () => Host.open({ data, hostID: "Offline edits fixture", version: "fixture", quiet: true });
   let host = await open(), server = await startServer(host, { hostname: "127.0.0.1", port: 0 });
@@ -91,6 +97,7 @@ async function fixture(on: boolean, work: (fixture: Fixture) => Promise<void>) {
     server.stop(true);
     await host.close();
     await rm(data, { recursive: true, force: true });
+    for (const [key, value] of prior) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
 }
 
@@ -763,6 +770,9 @@ return [drink, milk];`);
 }, 90_000);
 
 test("Offline edits OE-H19 (decision 0105, 3c) only listed cards take an answer from a device; anything else is refused even if sent, and the card still waits: Always approve, a hand-off (I'll do it myself, I'll do it, a page), a form with a secret or the Mac password, a form a Host function asks; keys and sign-ins (a secret's delete and its own choice, a model provider's delete, a browser extension's install, a sign-in with a saved login); an action not on the list; an approval that writes a permission; with the gate off no route, no feature, and nothing new kept or shown", async () => {
+  // With OPENOX_IMPLICIT_PLANNING (and the proactive agent) a schedule's delete and a goal's follow-through in a chat the person started take no card, so
+  // there'd be none to check.
+  const planned = ["OPENOX_IMPLICIT_PLANNING"];
   await fixture(false, async ({ api, stored }) => {
     const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
     expect(features.offlineCards).toBeUndefined();
@@ -914,7 +924,7 @@ return await ox.schedule.create({ purpose: "Check back", name: "Check back here"
     await respond(consent.id, { answer: "Deny" });
     await untilView(api, chat, view => !view.busy);
     expect([(await schedules(api)).includes("Check back here"), await granted()]).toEqual([false, []]);
-  });
+  }, planned);
   // A card whose answer writes a permission waits whole (Approve and Deny alike): a goal's standing follow-through (its Approve allows a daily job on paid
   // quota for good) and a one-time check in this chat (its Approve is that run's consent). Nothing is granted, made or turned on.
   const proactive = process.env.OPENOX_PROACTIVE_AGENT;
@@ -945,7 +955,7 @@ return await ox.schedule.create({ purpose: "Check back", name: "Check back here"
       expect((await api(`/api/conversations/${chat}/respond`, "POST", { promptId: once.id, answer: "Approve" })).status).toBe(200);
       await untilView(api, chat, view => !view.busy);
       expect([(await granted()).length, await schedules(api)]).toEqual([1, ["Ticket check"]]);
-    });
+    }, planned);
   } finally { if (proactive === undefined) delete process.env.OPENOX_PROACTIVE_AGENT; else process.env.OPENOX_PROACTIVE_AGENT = proactive; }
 }, 120_000);
 

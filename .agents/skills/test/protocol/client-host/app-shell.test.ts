@@ -1189,6 +1189,59 @@ test("App shell AS-22 the agent sheet on a phone: a tap on the dimmed page only 
   });
 }, 120_000);
 
+test("App shell AS-22b the agent sheet on a phone: the agent's name under its picture shows whole above it, dimmed with the page; while the Host is away the connection pill dims with the page under it too (a finger on its middle reaches the dim, not the pill), so the sheet's tabs stay clear, and it's on top again once the sheet closes; with no copy on this device Activity says it isn't available, as before; on a wide window the panel's connection line says what the header's name chip does, at every change: Offline with its grey dot while the Host is away (never a red Disconnected), and Connected once it's back", async () => {
+  // With no copy (OPENOX_OFFLINE_COPY unset, whatever the environment sets): the pill's part needs no gate; OE-18 tests Activity with one.
+  await gatesOff(["OPENOX_OFFLINE_COPY"], () => fixture(true, async ({ open, stopHost, startHost }) => {
+    const page = await open(390, { hash: "#/main" });
+    const sheet = page.getByTestId("muse-agent");
+    await page.getByTestId("composer-input").waitFor();
+    await iphoneInsets(page);
+    const openSheet = async () => { await page.getByTestId("agent-presence-avatar").click(); await sheet.waitFor(); await settle(page); };
+    // The Host there: the agent's name whole above the sheet, under its dim.
+    await openSheet();
+    expect(await chipAboveSheet(page)).toEqual({ whole: true, dimmed: true });
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    // A wide window with the agent panel open: its line says Connected, with the green dot.
+    const wide = await open(1280, { hash: "#/main" });
+    await wide.getByTestId("agent-presence-avatar").click();
+    await wide.getByTestId("muse-agent-connection").waitFor();
+    const connected = await panelConnection(wide);
+    expect(connected).toEqual(["Connected", ["rgb(0, 181, 40) 1 14px"]]);
+    // From here on, at the end of every change, the panel's line and the header's chip agree on whether the Host can be reached (as the Host goes and as
+    // it comes back, before the stream is up again).
+    await wide.evaluate(() => {
+      const disagreed: string[] = [];
+      Object.defineProperty(window, "__disagreed", { value: disagreed });
+      new MutationObserver(() => {
+        const line = document.querySelector('[data-testid="muse-agent-connection"]'), chip = document.querySelector('[data-testid="agent-presence-status"]');
+        if (line && chip && line.hasAttribute("data-away") !== chip.hasAttribute("data-away")) disagreed.push(`${line.textContent?.trim()} | ${chip.textContent?.trim() || "-"}`);
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-away"] });
+    });
+    stopHost();
+    await until(async () => await hostAwayNow(page) && await hostAwayNow(wide), "the Host away", 20_000);
+    // Away: the panel says what the header's name chip does, with the same grey dot.
+    await until(async () => (await panelConnection(wide))[0] === "Offline", "the panel's line offline");
+    const header = await headerPresence(wide);
+    expect([await panelConnection(wide), header[0]]).toEqual([header, "Offline"]);
+    await openSheet();
+    const clear = await tabsClear(page);
+    await page.getByTestId("muse-agent-error").waitFor();
+    expect([clear.length > 1, clear.every(Boolean), await page.getByTestId("muse-attention-away").count(), await chipAboveSheet(page),
+      await page.getByTestId("connection-pill").count(), await pillOnTop(page)]).toEqual([true, true, 0, { whole: true, dimmed: true }, 1, false]);
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    await settle(page);
+    expect(await pillOnTop(page)).toBe(true);
+    // Back: Connected again, as before, and never apart from the header on the way.
+    await startHost();
+    await until(async () => JSON.stringify(await panelConnection(wide)) === JSON.stringify(connected), "the panel's line connected again", 30_000);
+    expect(await wide.evaluate(() => (window as unknown as { __disagreed: string[] }).__disagreed)).toEqual([]);
+    await wide.context().close();
+    await page.context().close();
+  }));
+}, 150_000);
+
 test("App shell AS-23 menus divide their groups with a hairline", async () => {
   await fixture(true, async ({ ids, open }) => {
     const page = await open(390, { hash: `#/spaces/${ids.spaces["Finance tracker"]}` });
@@ -3202,6 +3255,53 @@ test("App shell AS-71 each load asks the Mac app not to zoom the app itself; wit
   });
 }, 120_000);
 
+test("App shell AS-75 Activity names the chat of each update the chat list leaves out: Main chat before it has a message, and opens it, also on a page open since before Main chat was started again (whose own id for it is the old one: by the Host's word); a temporary chat, as one; only an update from a chat deleted since says it's unavailable", async () => {
+  await fixture(true, async ({ host, api, ids, open }) => {
+    // A page open from before Main chat is started again (it learnt Main chat's id as it started).
+    const early = await open(390, { hash: "#/goals" });
+    await early.getByTestId("agent-presence-avatar").waitFor();
+    // Main chat started again, with no message yet; a reminder goes off in it, as the agent's own reminders do.
+    expect((await api(`/api/conversations/${ids.main}`, "DELETE")).status).toBe(200);
+    const main = ((await (await api("/api/conversations/main", "POST", {})).json()) as { id: number }).id;
+    const todo = (await host.profile.todos.create({ title: "Water the plants", dueAt: new Date(Date.now() - 60_000).toISOString(), timeZone: "UTC" }, crypto.randomUUID(),
+      { conversationId: main })).todo;
+    // Changed through its route, so the Host looks at its reminders again: this one goes off at once.
+    expect((await api(`/api/todos/${todo.id}`, "PATCH", { notes: "Water them well.", expectedRevision: todo.revision })).status).toBe(200);
+    await until(async () => (await host.profile.todos.get(todo.id)).reminder === "queued", "the reminder gone off", 15_000);
+    type Notice = { id: string; tag: string; targetUrl: string };
+    const notices = async () => ((await (await api("/api/notifications")).json()) as { notifications: Notice[] }).notifications;
+    const reminder = (await notices()).find(notice => notice.tag === `todo-${todo.id}`)!;
+    // An update from a side chat, which is then deleted.
+    const [, , bigSur] = ids.sides as [number, number, number];
+    const reply = (await notices()).find(notice => notice.targetUrl === `/#/c/${bigSur}`);
+    // A temporary chat whose card waits: its update says so. (Its message goes without an identity: message actions don't take a temporary chat.)
+    const temporary = ((await (await api("/api/conversations", "POST", { temporary: true })).json()) as { id: number }).id;
+    expect((await api(`/api/conversations/${temporary}/messages`, "POST", { text: `run:${Buffer.from(scheduleAsk("Check the stove")).toString("base64")}` })).status).toBe(202);
+    await until(async () => (await notices()).some(notice => notice.targetUrl === `/#/c/${temporary}`), "the temporary chat's card asking", 30_000);
+    const asking = (await notices()).find(notice => notice.targetUrl === `/#/c/${temporary}`)!;
+    const listed = ((await (await api("/api/conversations")).json()) as { items: { id: number }[] }).items.map(item => item.id);
+    expect([reminder.targetUrl, reply !== undefined, listed.includes(main), listed.includes(temporary)]).toEqual([`/#/c/${main}`, true, false, false]);
+    expect((await api(`/api/conversations/${bigSur}`, "DELETE")).status).toBe(200);
+    const page = await open(390, { hash: "#/goals" });
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId(`muse-attention-${reminder.id}`).waitFor();
+    const said = async (notice: Notice) => (await page.getByTestId(`muse-attention-open-${notice.id}`).innerText()).replace(/\s+/g, " ");
+    await page.getByTestId(`muse-attention-${asking.id}`).waitFor();
+    expect([(await said(reminder)).includes("Main chat ·"), (await said(reminder)).includes("Original chat unavailable"), (await said(asking)).includes("Temporary conversation ·"),
+      (await said(asking)).includes("Original chat unavailable"), (await said(reply!)).includes("Original chat unavailable")]).toEqual([true, false, true, false, true]);
+    await shot(page, "as75-activity-main-chat-390");
+    await page.getByTestId(`muse-attention-open-${reminder.id}`).click();
+    await page.waitForFunction(id => location.hash === `#/c/${id}` || location.hash === "#/main", main);
+    // The page open from before: Main chat by the Host's word (its reminder's alert put away first, so it doesn't lie over the avatar).
+    for (let n = 0; n < 5 && await early.getByTestId("proactive-alert-dismiss").count(); n++) await early.getByTestId("proactive-alert-dismiss").first().click();
+    await early.getByTestId("agent-presence-avatar").click();
+    await early.getByTestId(`muse-attention-${reminder.id}`).waitFor();
+    expect((await early.getByTestId(`muse-attention-open-${reminder.id}`).innerText()).replace(/\s+/g, " ")).toContain("Main chat ·");
+    await early.context().close();
+    await page.context().close();
+  });
+}, 120_000);
+
 // Decision 0064, round 9: one connection status, offline use and trackpad zoom (CS-01…, Z4-01).
 const hostAwayOn = (page: Page, timeout = 8_000) => page.waitForFunction(() => document.documentElement.hasAttribute("data-host-away"), null, { timeout });
 const pillText = (page: Page) => page.evaluate(() => document.querySelector('[data-testid="connection-pill"]')?.textContent ?? null);
@@ -4393,7 +4493,7 @@ test("App shell CS-18 a message the Host refuses (400) says Not sent with Retry,
   });
 }, 150_000);
 
-test("App shell CS-19 away, \"+\", reactions, Reply and the microphone say why instead of acting (1280), and a card's buttons and Try again wait, with the card saying so; its info button still opens", async () => {
+test("App shell CS-19 away, \"+\", reactions, Reply and the microphone say why instead of acting (1280), and a card's buttons and Try again wait, with the card saying so; its info button still opens; each says why with the connection pill's warning, never a success's check", async () => {
   await fixture(true, async ({ open, ids, stopHost }) => {
     const page = await open(1280, { hash: `#/c/${ids.sides[0]}` });
     await page.getByTestId("composer-input").waitFor();
@@ -4415,10 +4515,12 @@ test("App shell CS-19 away, \"+\", reactions, Reply and the microphone say why i
     stopHost();
     await hostAwayOn(page);
     const pressed = () => page.evaluate(() => (window as unknown as { __pressed: string[] }).__pressed);
+    // Each says why with the connection pill's warning, amber as the pill is while the Host is away, not a success's check.
     const toast = async (pattern: RegExp) => {
       const element = page.getByTestId("toast-info").last();
       await element.waitFor();
       expect(await element.innerText()).toMatch(pattern);
+      expect([await element.getAttribute("data-icon"), await element.locator("svg").first().evaluate(svg => getComputedStyle(svg).color)]).toEqual(["warning", "rgb(178, 106, 0)"]);
       await page.evaluate(() => document.querySelectorAll(".toast").forEach(item => item.remove()));
     };
     const cantNow = /Can't do that right now: your (Mac|computer) can't be reached\.|Can't do that while your (Mac|computer) is asleep\./;
@@ -6020,7 +6122,7 @@ async function keptChat(page: Page, id: number, { hold = true } = {}) {
 }
 const pillNow = (page: Page) => page.evaluate(() => document.querySelector<HTMLElement>('[data-testid="connection-pill"]')?.innerText.trim() ?? "");
 
-test("App shell FO-10/11 (decision 0105) with OPENOX_FAST_OPEN a page with this device's copy shows it at once with Updating…, changes wait, and the Host's state replaces it in place", async () => {
+test("App shell FO-10/11 (decision 0105) with OPENOX_FAST_OPEN a page with this device's copy shows it at once with Updating…, changes wait (what needs the Host, tapped, says to wait a moment with the pill's Updating sign), and the Host's state replaces it in place", async () => {
   await fastOpenFixture(async ({ api, open, ids, say }) => {
     for (const [width, language, dark] of [[390, "en", false], [1280, "zh", true]] as const) {
       const page = await open(width, { hash: `#/c/${ids.main}`, language, dark });
@@ -6041,6 +6143,20 @@ test("App shell FO-10/11 (decision 0105) with OPENOX_FAST_OPEN a page with this 
       // FO-11: changes wait, with the reason, and a message sent now goes once the page is live.
       expect(await page.evaluate(() => [document.documentElement.hasAttribute("data-host-away"),
         JSON.parse(getComputedStyle(document.documentElement).getPropertyValue("--conn-answer-later"))])).toEqual([true, language === "zh" ? "稍等，正在更新。" : "Wait a moment: updating."]);
+      // What needs the Host, tapped, says the same, with the pill's own Updating sign, not a success's check.
+      await page.evaluate(() => {
+        const retry = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
+        retry.dataset.testid = "retry-reply";
+        retry.style.cssText = "position:fixed;z-index:60;left:24px;top:50%";
+        document.body.append(retry);
+      });
+      await page.getByTestId("retry-reply").click();
+      const said = page.getByTestId("toast-info").filter({ hasText: language === "zh" ? "稍等，正在更新。" : "Wait a moment: updating." });
+      await said.waitFor();
+      const sign = (svg: SVGElement | HTMLElement) => [svg.querySelector("path")?.getAttribute("d"), getComputedStyle(svg).color];
+      expect([await said.getAttribute("data-icon"), await said.locator("svg").first().evaluate(sign)])
+        .toEqual(["reload", await page.getByTestId("connection-pill").locator("svg").first().evaluate(sign)]);
+      await page.evaluate(() => { document.querySelector('[data-testid="retry-reply"]')?.remove(); document.querySelectorAll(".toast").forEach(item => item.remove()); });
       await shot(page, `fo10-${width}-${language}${dark ? "-dark" : ""}-updating`);
       const text = `Sent while updating ${width}`;
       await page.getByTestId("composer-input").fill(text);
@@ -8401,6 +8517,13 @@ async function keptCurrentFixture(work: (fixture: Fixture) => Promise<void>, { f
   try { await fullCopyFixture(work, { fast }); }
   finally { if (prior === undefined) delete process.env.OPENOX_CHANGE_FEED; else process.env.OPENOX_CHANGE_FEED = prior; }
 }
+/** `work` with these gates set, whatever the environment says. */
+async function gatesOn(gates: Record<string, string>, work: () => Promise<void>) {
+  const prior = Object.keys(gates).map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, gates);
+  try { await work(); }
+  finally { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+}
 /** `work` with these gates off, whatever the environment says (a regression runs with the owner's gates on). */
 async function gatesOff(names: string[], work: () => Promise<void>) {
   const prior = names.map(name => [name, process.env[name]] as const);
@@ -8566,6 +8689,92 @@ test("App shell CF-24f (decision 0105, 2b-3a) a kept read the Host itself can't 
   });
 }, 90_000);
 
+test("App shell CF-24g (decision 0107, point 2, from the OE-16 journey) with a full copy and the change log, Activity's updates are kept and kept current: an update arriving and one read on another device are read again into the copy in the background; with the Host away Activity shows them from the copy, the one read elsewhere as read; what opens an update's details (which marks it read) is greyed and says why when tapped, and nothing is asked of the Host; an update from a chat opens it. A browser that keeps only what's opened says its updates are there when the Mac is back. A device that fills has them though it never opened Activity: on a Host without the proactive agent, whose pages don't read them for their alerts, filling reads them in, and Activity shows them from the copy with the Host away", async () => {
+  await keptCurrentFixture(async ({ host, api, ids, open, stopHost, startHost }) => {
+    type Notice = { id: string; tag: string; targetUrl: string; readAt: string | null };
+    const notices = async () => ((await (await api("/api/notifications")).json()) as { notifications: Notice[] }).notifications;
+    const page = await open(390, { hash: `#/c/${ids.main}`, native: true }), other = await open(390, { hash: `#/c/${ids.main}` });
+    // Activity read once on each with the Host there.
+    for (const each of [page, other]) {
+      await each.getByTestId("user-message").first().waitFor();
+      await each.getByTestId("agent-presence-avatar").click();
+      await each.getByTestId("muse-attention-list").waitFor();
+      await each.keyboard.press("Escape");
+      await each.getByTestId("muse-agent").waitFor({ state: "detached" });
+    }
+    await until(async () => { await background(page); await background(other); const [mine, theirs] = [await storedCopy(page), await storedCopy(other)];
+      return !!mine?.paths.includes("/api/notifications") && keeps(theirs, "/api/schedules"); }, "the copies");
+    expect((await storedCopy(other))!.paths.includes("/api/notifications")).toBe(false);
+    const fromMain = (await notices()).find(notice => notice.targetUrl === `/#/c/${ids.main}`)!;
+    const gift = (await notices()).find(notice => notice.targetUrl === `/#/c/${ids.sides[0]}` && notice.readAt === null)!;
+    expect([fromMain !== undefined, gift !== undefined]).toEqual([true, true]);
+    // In the background (hidden, as the app is: in view, the proactive page reads its updates for its alerts itself), one update is read on another device and
+    // a reminder goes off (changed through its route, so the Host looks again): the copy reads its updates again by itself.
+    await hide(page);
+    await Bun.sleep(1_500);
+    const reads = readsOf(page), title = `CF-24g water the plants ${crypto.randomUUID().slice(0, 8)}`;
+    expect((await api(`/api/notifications/${gift.id}/read`, "PUT", {})).status).toBe(200);
+    const todo = (await host.profile.todos.create({ title, dueAt: new Date(Date.now() - 60_000).toISOString(), timeZone: "UTC" }, crypto.randomUUID())).todo;
+    expect((await api(`/api/todos/${todo.id}`, "PATCH", { notes: "Water them well.", expectedRevision: todo.revision })).status).toBe(200);
+    await until(async () => (await notices()).some(notice => notice.tag === `todo-${todo.id}`), "the reminder gone off", 15_000);
+    const reminder = (await notices()).find(notice => notice.tag === `todo-${todo.id}`)!;
+    // Hidden still, the page writes what it has (a hidden page writes at once).
+    await until(async () => { await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      return !!(await storedCopy(page, title))?.found.includes("/api/notifications"); }, "the copy current in the background", 20_000);
+    expect([reads.includes("/api/notifications"), await page.evaluate(() => document.visibilityState)]).toEqual([true, "hidden"]);
+    await show(page);
+    stopHost();
+    await until(async () => await hostAwayNow(page) && await hostAwayNow(other), "the Host away", 20_000);
+    const asked: string[] = [];
+    page.on("request", request => { const path = new URL(request.url()).pathname; if (path.startsWith("/api/notifications/")) asked.push(`${request.method()} ${path}`); });
+    // Away, in another chat (the sheet opens over a chat): Activity from the copy, the reminder unread, the update read elsewhere read.
+    await visit(page, [`#/c/${ids.sides[1]}`]);
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId(`muse-attention-${reminder.id}`).waitFor();
+    const unread = (notice: Notice, on = page) => on.getByTestId(`muse-attention-${notice.id}`).locator(".dot.unread").count();
+    expect([await page.getByTestId("muse-attention-away").count(), await page.getByTestId("muse-agent-error").count(), await page.getByTestId(`muse-attention-${gift.id}`).count(),
+      await unread(reminder), await unread(gift)]).toEqual([0, 0, 1, 1, 0]);
+    // Its details (which would mark it read) wait for the Mac: greyed, and a tap, on them or on the update that opens them, says why.
+    const details = page.getByTestId(`muse-attention-detail-${reminder.id}`);
+    expect(Number(await details.evaluate(button => getComputedStyle(button).opacity))).toBeLessThan(0.5);
+    const said = page.getByTestId("toast-info").filter({ hasText: /Can't do that right now: your (Mac|computer) can't be reached\./ });
+    await details.click();
+    await said.waitFor();
+    // Gone before the next tap, which would otherwise only keep it longer.
+    await said.waitFor({ state: "hidden", timeout: 10_000 });
+    await page.getByTestId(`muse-attention-open-${reminder.id}`).click();
+    await said.waitFor();
+    expect([await page.getByTestId("muse-notice-detail").count(), asked, await unread(reminder)]).toEqual([0, [], 1]);
+    await shot(page, "cf24g-activity-away-390");
+    // An update from a chat opens it, from the copy.
+    await page.getByTestId(`muse-attention-open-${fromMain.id}`).click();
+    await page.waitForFunction(id => location.hash === `#/c/${id}` || location.hash === "#/main", ids.main);
+    await page.getByTestId("user-message").filter({ hasText: "Book a tee time" }).first().waitFor({ timeout: 5_000 });
+    // A browser that keeps only what's opened: its updates are there when the Mac is back.
+    await other.getByTestId("agent-presence-avatar").click();
+    await other.getByTestId("muse-attention-away").waitFor();
+    expect([await other.getByTestId("muse-attention-list").count(), await other.getByTestId("muse-agent-error").count()]).toEqual([0, 0]);
+    await other.context().close();
+    await page.context().close();
+    // A device that fills (the iPhone app on Wi-Fi) and never opened Activity. With the proactive agent every page in view reads the updates itself, for its
+    // alerts (so CF-28 has them either way); without it, only filling reads them in.
+    await startHost();
+    await gatesOff(["OPENOX_PROACTIVE_AGENT"], async () => {
+      const filling = await open(390, { hash: `#/c/${ids.main}`, native: true, phone: true, network: { fill: true } });
+      await filling.getByTestId("user-message").first().waitFor();
+      expect(await filling.evaluate(() => document.documentElement.hasAttribute("data-proactive"))).toBe(false);
+      await until(async () => { await background(filling); return !!(await storedCopy(filling))?.paths.includes("/api/notifications"); }, "the updates read in", 30_000);
+      stopHost();
+      await until(async () => await hostAwayNow(filling), "the Host away again", 20_000);
+      await filling.getByTestId("agent-presence-avatar").click();
+      await filling.getByTestId(`muse-attention-${reminder.id}`).waitFor();
+      expect([await filling.getByTestId("muse-attention-away").count(), await filling.getByTestId("muse-agent-error").count(),
+        await filling.getByTestId(`muse-attention-${gift.id}`).count(), await unread(reminder, filling), await unread(gift, filling)]).toEqual([0, 0, 1, 1, 0]);
+      await filling.context().close();
+    });
+  });
+}, 180_000);
+
 // Decision 0105 (step 2, 2b-3b): a full copy is filled with what wasn't read here yet, where the device fills.
 /** Chats made on the Host (each with a message), never opened on the page. */
 async function chatsMade(api: Fixture["api"], say: Fixture["say"], count: number, label: string) {
@@ -8581,13 +8790,14 @@ async function chatsMade(api: Fixture["api"], say: Fixture["say"], count: number
 async function fillablePages(api: Fixture["api"]) {
   const answered: string[] = [];
   for (const path of ["/api/review", "/api/todos", "/api/watches", "/api/schedules", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false",
-    "/api/skills", "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/voice-input"]) if ((await api(path)).status === 200) answered.push(path);
+    "/api/skills", "/api/connectors", "/api/settings/models", "/api/settings/usage?period=week", "/api/voice-input", "/api/notifications"]) if ((await api(path)).status === 200) answered.push(path);
   return answered;
 }
 /** Every page read filling makes (app.ts), whether or not the Host answers it here. */
 const fillOrder = ["/api/review", "/api/review?summary=1", "/api/identity", "/api/todos", "/api/todos?summary=1", "/api/watches", "/api/watches?summary=1", "/api/schedules",
   "/api/schedules?summary=1", "/api/goals", "/api/feed?limit=60&includeHidden=false", "/api/ideas?limit=60&includeHidden=false", "/api/skills", "/api/connectors",
-  "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today", "/api/voice-input", "/api/media/voices", "/api/run-limit"];
+  "/api/settings/models", "/api/settings/usage?period=week", "/api/settings/usage?period=all", "/api/settings/usage?period=today", "/api/voice-input", "/api/media/voices", "/api/run-limit",
+  "/api/notifications"];
 /** What the app's `network()` answers from now on, and how often the page has asked. */
 const network = (page: Page, now: { fill: boolean; network?: string }) => page.evaluate(now => { Object.assign((window as unknown as { __network: object }).__network, now); }, now);
 const asks = (page: Page) => page.evaluate(() => (window as unknown as { __network: { asks: number } }).__network.asks);
@@ -8622,8 +8832,9 @@ test("App shell CF-28/28b (decision 0105, 2b-3b) in the iPhone app with a full c
     expect([filled() <= stopped + 2, filled() < chats.length]).toEqual([true, true]);
     // Wi-Fi again: every chat and page.
     await network(page, { fill: true });
-    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id))) && pages.every(path => keeps(copy, path)); },
-      "everything read in", 60_000);
+    // Activity's updates among them (decision 0107, point 2): the list itself, not only its count.
+    await until(async () => { await background(page); const copy = await storedCopy(page); return chats.every(id => keeps(copy, chatRead(id)))
+      && pages.every(path => path === "/api/notifications" ? !!copy?.paths.includes(path) : keeps(copy, path)); }, "everything read in", 60_000);
     expect(most).toBeLessThanOrEqual(2);
     // Filling ends: nothing it read (or failed to) is read again by it.
     const done = reads.length;
@@ -10322,77 +10533,94 @@ const chatDone = async (host: Host, chat: number) => {
 };
 const answerWaits = "Your answer goes when your Mac is back";
 
-test("App shell OE-08 (decision 0105, step 3, 3c) a card answered without the Host shows its answer at once, marked as going when the Mac is back, and the pill counts it, across a reload; Always approve still waits for the Mac; once back the answer is given once, the request goes on and the mark goes", async () => {
-  await editsFixture(async ({ host, api, open, stopHost, startHost }) => {
-    const { chat, card } = await cardWaiting(api, scheduleAsk("Water plants"), { text: "Remind me to water the plants tomorrow evening.", reply: scheduled });
-    const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/todos" });
-    const sent = changesSent(page);
-    await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
-    await chatKept(page, chat);
-    stopHost();
-    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
-    // The answers that may wait are live, and the card says where they go; Always approve waits for the Mac, as before.
-    const buttons = await page.locator('[data-testid="pending-approval"] .request-options button').evaluateAll(list => list.map(button => [(button as HTMLElement).dataset.testid, button.hasAttribute("data-keeps")]));
-    expect(buttons).toEqual([["approval-approve", true], ["approval-approve-for-this-task", false], ["approval-always-approve", false], ["approval-deny", true]]);
-    expect(await page.getByTestId("pending-approval").evaluate(element => getComputedStyle(element, "::after").content)).toBe(JSON.stringify(answerWaits));
-    await page.getByTestId("approval-always-approve").click();
-    await page.getByTestId("toast-info").filter({ hasText: "Answer when your Mac is back" }).waitFor();
-    expect([await page.getByTestId("pending-approval").count(), await waitingLine(page)]).toEqual([1, ""]);
-    // Approve: answered at once, marked, counted; nothing sent.
-    await page.getByTestId("approval-approve").click();
-    const resolved = page.getByTestId("resolved-approval");
-    await resolved.waitFor();
-    expect([(await resolved.locator(".request-result").innerText()).trim(), (await resolved.getByTestId("card-answer-waits").innerText()).trim(), await page.getByTestId("pending-approval").count(),
-      await waitingLine(page), sent]).toEqual(["Approved", answerWaits, 0, "1 change waits for your Mac", []]);
-    expect(await underPill(page, ['[data-testid="resolved-approval"]'])).toEqual([]);
-    await shot(page, "oe08-card-answered-390");
-    // Kept across a reload (an offline start).
-    await page.reload();
-    await until(async () => await offlinePage(page), "the offline start");
-    await visit(page, [`#/c/${chat}`]);
-    await until(async () => await page.getByTestId("card-answer-waits").count() === 1 && await page.getByTestId("pending-approval").count() === 0
-      && await waitingLine(page) === "1 change waits for your Mac", "the answer shown again", 15_000);
-    // Back: given once; the request goes on (its schedule made, its reply written); the mark goes.
-    await startHost();
-    await until(async () => sent.length === 1 && !await offlinePage(page) && await page.getByTestId("card-answer-waits").count() === 0 && await waitingLine(page) === "", "given", 60_000);
-    const done = await chatDone(host, chat);
-    expect([sent.map(change => [change.kind, change.fields]), await scheduleNames(api), plain(done.messages.at(-1)?.content)])
-      .toEqual([[["card.answer", { chat, card, answer: "Approve" }]], ["Water plants"], "Done. I'll remind you tomorrow evening."]);
-    await until(async () => (await page.getByTestId("resolved-approval").innerText().catch(() => "")).includes("Approved"), "the card as the Host has it");
-    await page.context().close();
-  });
-}, 240_000);
+/** OE-08's flow. `clear`: with clear status (decision 0074), where a card answered in a request is one of its steps once the request is done. OE-08 and
+ * OE-09 run with OPENOX_CLEAR_STATUS unset, so there the card stays one of its own whatever the environment sets. */
+const cardAnsweredAway = (clear: boolean) => editsFixture(async ({ host, api, open, stopHost, startHost }) => {
+  const { chat, card } = await cardWaiting(api, scheduleAsk("Water plants"), { text: "Remind me to water the plants tomorrow evening.", reply: scheduled });
+  const page = await open(390, { answer: "yes", serviceWorkers: true, hash: "#/todos" });
+  const sent = changesSent(page);
+  await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
+  await chatKept(page, chat);
+  stopHost();
+  await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+  // The answers that may wait are live, and the card says where they go; Always approve waits for the Mac, as before.
+  const buttons = await page.locator('[data-testid="pending-approval"] .request-options button').evaluateAll(list => list.map(button => [(button as HTMLElement).dataset.testid, button.hasAttribute("data-keeps")]));
+  expect(buttons).toEqual([["approval-approve", true], ["approval-approve-for-this-task", false], ["approval-always-approve", false], ["approval-deny", true]]);
+  expect(await page.getByTestId("pending-approval").evaluate(element => getComputedStyle(element, "::after").content)).toBe(JSON.stringify(answerWaits));
+  await page.getByTestId("approval-always-approve").click();
+  await page.getByTestId("toast-info").filter({ hasText: "Answer when your Mac is back" }).waitFor();
+  expect([await page.getByTestId("pending-approval").count(), await waitingLine(page)]).toEqual([1, ""]);
+  // Approve: answered at once, marked, counted; nothing sent.
+  await page.getByTestId("approval-approve").click();
+  const resolved = page.getByTestId("resolved-approval");
+  await resolved.waitFor();
+  expect([(await resolved.locator(".request-result").innerText()).trim(), (await resolved.getByTestId("card-answer-waits").innerText()).trim(), await page.getByTestId("pending-approval").count(),
+    await waitingLine(page), sent]).toEqual(["Approved", answerWaits, 0, "1 change waits for your Mac", []]);
+  expect(await underPill(page, ['[data-testid="resolved-approval"]'])).toEqual([]);
+  await shot(page, clear ? "oe08b-card-answered-390" : "oe08-card-answered-390");
+  // Kept across a reload (an offline start).
+  await page.reload();
+  await until(async () => await offlinePage(page), "the offline start");
+  await visit(page, [`#/c/${chat}`]);
+  await until(async () => await page.getByTestId("card-answer-waits").count() === 1 && await page.getByTestId("pending-approval").count() === 0
+    && await waitingLine(page) === "1 change waits for your Mac", "the answer shown again", 15_000);
+  // Back: given once; the request goes on (its schedule made, its reply written); the mark goes.
+  await startHost();
+  await until(async () => sent.length === 1 && !await offlinePage(page) && await page.getByTestId("card-answer-waits").count() === 0 && await waitingLine(page) === "", "given", 60_000);
+  const done = await chatDone(host, chat);
+  expect([sent.map(change => [change.kind, change.fields]), await scheduleNames(api), plain(done.messages.at(-1)?.content)])
+    .toEqual([[["card.answer", { chat, card, answer: "Approve" }]], ["Water plants"], "Done. I'll remind you tomorrow evening."]);
+  await until(async () => (await cardGiven(page, clear)).includes("Approved"), "the card as the Host has it");
+  await page.context().close();
+});
+/** The card the Host gave, once its request is done: a card of its own, or with clear status a step in its request's steps row (opened to read it). */
+async function cardGiven(page: Page, clear: boolean) {
+  if (!clear) return (await page.getByTestId("resolved-approval").innerText().catch(() => "")).trim();
+  const toggle = page.getByTestId("activity-toggle").last();
+  if (await toggle.count() === 0) return "";
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  return (await page.locator(".activity-steps [data-testid=activity-card]").allInnerTexts()).join(" ");
+}
 
-test("App shell OE-09 (decision 0105, 3c) a card answered without the Host and at the Mac meanwhile: the phone's answer isn't given, and the card says it was already answered, with the Mac's answer, once", async () => {
-  await editsFixture(async ({ host, api, open, stopHost, startHost }) => {
-    const { chat, card } = await cardWaiting(api, scheduleAsk("Call the bank"), { text: "Remind me to call the bank on Monday.", reply: scheduled });
-    const page = await open(390, { answer: "yes", hash: "#/todos" });
-    const sent = changesSent(page);
-    await chatKept(page, chat);
-    stopHost();
-    await until(async () => await hostAwayNow(page), "the Host away", 20_000);
-    await page.getByTestId("approval-approve").click();
-    await page.getByTestId("card-answer-waits").waitFor();
-    // At the Mac meanwhile: Deny.
-    host.profile.respond(chat, card, "Deny");
-    await chatDone(host, chat);
-    await startHost();
-    const note = page.getByTestId("card-answer-note");
-    await until(async () => sent.length === 1 && await note.count() === 1 && await waitingLine(page) === "", "said", 60_000);
-    expect([(await note.innerText()).trim(), (await page.getByTestId("resolved-approval").locator(".request-result").innerText()).trim(), await page.getByTestId("card-answer-waits").count(),
-      await scheduleNames(api)]).toEqual(["This was already answered: Denied.", "Denied", 0, []]);
-    await shot(page, "oe09-already-answered-390");
-    // Once: drawn again it's still one; the chat left and opened again, it's said.
-    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
-    await Bun.sleep(500);
-    expect(await note.count()).toBe(1);
-    await visit(page, ["#/todos", `#/c/${chat}`]);
-    await page.getByTestId("resolved-approval").waitFor();
-    await Bun.sleep(1_000);
-    expect(await note.count()).toBe(0);
-    await page.context().close();
-  });
-}, 240_000);
+test("App shell OE-08 (decision 0105, step 3, 3c) a card answered without the Host shows its answer at once, marked as going when the Mac is back, and the pill counts it, across a reload; Always approve still waits for the Mac; once back the answer is given once, the request goes on and the mark goes", () => gatesOff(["OPENOX_CLEAR_STATUS"], () => cardAnsweredAway(false)), 240_000);
+
+test("App shell OE-08b (decision 0105, 3c) with clear status (OPENOX_CLEAR_STATUS) a card answered without the Host shows as answered, with its line, until the Host gives it, across a reload; then it's one of its request's steps", () =>
+  gatesOn({ OPENOX_CLEAR_STATUS: "1" }, () => cardAnsweredAway(true)), 240_000);
+
+/** OE-09's flow; `clear` as in OE-08's. */
+const answeredAtTheMac = (clear: boolean) => editsFixture(async ({ host, api, open, stopHost, startHost }) => {
+  const { chat, card } = await cardWaiting(api, scheduleAsk("Call the bank"), { text: "Remind me to call the bank on Monday.", reply: scheduled });
+  const page = await open(390, { answer: "yes", hash: "#/todos" });
+  const sent = changesSent(page);
+  await chatKept(page, chat);
+  stopHost();
+  await until(async () => await hostAwayNow(page), "the Host away", 20_000);
+  await page.getByTestId("approval-approve").click();
+  await page.getByTestId("card-answer-waits").waitFor();
+  // At the Mac meanwhile: Deny.
+  host.profile.respond(chat, card, "Deny");
+  await chatDone(host, chat);
+  await startHost();
+  const note = page.getByTestId("card-answer-note");
+  await until(async () => sent.length === 1 && await note.count() === 1 && await waitingLine(page) === "", "said", 60_000);
+  expect([(await note.innerText()).trim(), (await page.getByTestId("resolved-approval").locator(".request-result").innerText()).trim(), await page.getByTestId("card-answer-waits").count(),
+    await scheduleNames(api)]).toEqual(["This was already answered: Denied.", "Denied", 0, []]);
+  await shot(page, clear ? "oe09d-already-answered-390" : "oe09-already-answered-390");
+  // Once: drawn again it's still one; the chat left and opened again, it's said.
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  await Bun.sleep(500);
+  expect(await note.count()).toBe(1);
+  await visit(page, ["#/todos", `#/c/${chat}`]);
+  await until(async () => (await cardGiven(page, clear)).includes("Denied"), "the card as the Host has it");
+  await Bun.sleep(1_000);
+  expect(await note.count()).toBe(0);
+  await page.context().close();
+});
+
+test("App shell OE-09 (decision 0105, 3c) a card answered without the Host and at the Mac meanwhile: the phone's answer isn't given, and the card says it was already answered, with the Mac's answer, once", () => gatesOff(["OPENOX_CLEAR_STATUS"], () => answeredAtTheMac(false)), 240_000);
+
+test("App shell OE-09d (decision 0105, 3c) with clear status (OPENOX_CLEAR_STATUS) a card answered without the Host and at the Mac meanwhile says it was already answered, once, as a card; then it's one of its request's steps", () =>
+  gatesOn({ OPENOX_CLEAR_STATUS: "1" }, () => answeredAtTheMac(true)), 240_000);
 
 test("App shell OE-09b (decision 0105, 3c) a card answered without the Host whose request was stopped at the Mac meanwhile: nothing is given, and the card says it had ended, when the chat is next opened (the person elsewhere as the Mac came back)", async () => {
   await editsFixture(async ({ host, api, open, stopHost, startHost }) => {
@@ -10420,8 +10648,9 @@ test("App shell OE-09b (decision 0105, 3c) a card answered without the Host whos
   });
 }, 240_000);
 
+// With clear status the card answered at the end is one of its request's steps (OE-08b and OE-09d test that), so this runs without it.
 test("App shell OE-09c (decision 0105, 3c) a card's answer the Host refuses is said once, naming the chat, and the card waits again as the Host has it, to be answered now", async () => {
-  await editsFixture(async ({ api, origin, open, stopHost, startHost }) => {
+  await gatesOff(["OPENOX_CLEAR_STATUS"], () => editsFixture(async ({ api, origin, open, stopHost, startHost }) => {
     const { chat } = await cardWaiting(api, scheduleAsk("Check the boiler"), { text: "Remind me to check the boiler.", reply: scheduled });
     const page = await open(390, { answer: "yes", hash: "#/todos" });
     await chatKept(page, chat);
@@ -10441,7 +10670,7 @@ test("App shell OE-09c (decision 0105, 3c) a card's answer the Host refuses is s
     await until(async () => (await page.getByTestId("resolved-approval").innerText().catch(() => "")).includes("Denied"), "answered");
     expect(await scheduleNames(api)).toEqual([]);
     await page.context().close();
-  });
+  }));
 }, 240_000);
 
 // Decision 0105 (step 3, 3d): a chat's title, pin, archive and recall changed without the Host.
@@ -10986,6 +11215,93 @@ test("App shell OE-11e (decision 0105, 3e) a side chat deleted without the Host 
   });
 }, 180_000);
 
+// Follow-ups from the OE-16 journey (decision 0105): the agent's sheet without the Host.
+/** Whether each of the agent sheet's tabs is what a finger on its middle reaches (not the connection pill over it). */
+const tabsClear = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".muse-agent-tabs button")].map(button => {
+  const box = button.getBoundingClientRect();
+  return !!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest(".muse-agent-tabs");
+}));
+/** The agent's name chip under its picture: whole above the agent's sheet, and under the page's dim (a finger on its middle doesn't reach it). */
+const chipAboveSheet = (page: Page) => page.evaluate(() => {
+  const chip = document.querySelector<HTMLElement>(".app-name-pill")!.getBoundingClientRect(), sheet = document.querySelector<HTMLElement>('[data-testid="muse-agent"]')!.getBoundingClientRect();
+  return { whole: chip.bottom <= sheet.top, dimmed: !document.elementFromPoint(chip.left + chip.width / 2, chip.top + chip.height / 2)?.closest(".app-name-pill") };
+});
+/** The agent panel's line under the agent's name: what it says, and each dot it draws (its own `::before`, as the header's away, and the green one in it), by
+ * colour, opacity and size. */
+const panelConnection = (page: Page) => page.getByTestId("muse-agent-connection").evaluate(line => {
+  const drawn = (style: CSSStyleDeclaration) => `${style.backgroundColor} ${style.opacity} ${style.width}`, before = getComputedStyle(line, "::before");
+  return [line.textContent?.trim(), [...["none", "normal"].includes(before.content) ? [] : [drawn(before)], ...[...line.querySelectorAll(".muse-connection-dot")].map(dot => drawn(getComputedStyle(dot)))]];
+});
+/** The header's line in the agent's name chip (Offline while the Host is away), the same way. */
+const headerPresence = (page: Page) => page.getByTestId("agent-presence-status").evaluate(line => {
+  const before = getComputedStyle(line, "::before");
+  return [line.textContent?.trim(), ["none", "normal"].includes(before.content) ? [] : [`${before.backgroundColor} ${before.opacity} ${before.width}`]];
+});
+/** Whether the connection pill is what a finger on its middle reaches. */
+const pillOnTop = (page: Page) => page.evaluate(() => {
+  const pill = document.querySelector<HTMLElement>('[data-testid="connection-pill"]'), box = pill?.getBoundingClientRect();
+  return !!box && document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('[data-testid="connection-pill"]') === pill;
+});
+
+test("App shell OE-18 (decision 0105, from the OE-16 journey) without the Host, on a phone the agent's sheet dims the connection pill with the page, so its tabs stay clear; Activity shows the scheduled work and the updates this device's full copy keeps, with no error, as the Host goes and opened again; a browser that said no to the full copy (0081's copy) says of the tasks and the updates it doesn't keep that they're there when the Mac is back, with no error and never \"No scheduled tasks\"; back, they show", async () => {
+  await editsFixture(async ({ host, api, open, stopHost, startHost }) => {
+    const created = ((await (await api("/api/schedules", "POST", { name: "Evening digest", prompt: "Do the evening digest.",
+      recurrence: { type: "daily", hour: 18, minute: 0, timeZone: "UTC" }, enabled: true })).json()) as { schedule: { id: string } }).schedule;
+    const rent = (await host.profile.todos.create({ title: "Pay rent", dueAt: new Date(Date.now() + 86_400_000).toISOString(), timeZone: "UTC" }, crypto.randomUUID())).todo;
+    const page = await open(390, { answer: "yes", hash: "#/main" });
+    // A browser that said no to the full copy: 0081's copy, which keeps what's opened but not the to-dos or the updates. Activity isn't opened on it while
+    // the Host is there.
+    const smaller = await open(390, { hash: "#/main" });
+    await smaller.getByTestId("composer-input").waitFor();
+    await iphoneInsets(page);
+    const sheet = page.getByTestId("muse-agent");
+    const openSheet = async () => { await page.getByTestId("agent-presence-avatar").click(); await sheet.waitFor(); await settle(page); };
+    const closeSheet = async () => { await page.keyboard.press("Escape"); await sheet.waitFor({ state: "detached" }); await settle(page); };
+    // Read once with the Host there, so the copy keeps the schedules, the to-dos and the updates; the Host goes with the sheet open, which shows the copy's
+    // (drawn again: a list that wasn't there before).
+    await openSheet();
+    await page.getByTestId("muse-attention-list").waitFor();
+    await until(async () => { await background(page); const copy = await storedCopy(page); return keeps(copy, "/api/schedules") && keeps(copy, "/api/todos") && !!copy?.paths.includes("/api/notifications"); },
+      "the scheduled work and the updates kept");
+    await until(async () => { await background(smaller); return keeps(await storedCopy(smaller), "/api/settings"); }, "the browser's copy");
+    const smallerCopy = (await storedCopy(smaller))!;
+    expect([smallerCopy.paths.includes("/api/todos"), smallerCopy.paths.includes("/api/notifications")]).toEqual([false, false]);
+    await page.getByTestId("muse-attention-list").evaluate(list => list.setAttribute("data-before", ""));
+    stopHost();
+    await until(async () => await hostAwayNow(page) && await page.locator('[data-testid="muse-attention-list"]:not([data-before])').count() === 1, "the Host away, the sheet showing the copy's", 20_000);
+    // Opened again while away, the same.
+    await closeSheet();
+    await openSheet();
+    const clear = await tabsClear(page);
+    expect([clear.length > 1, clear.every(Boolean)]).toEqual([true, true]);
+    const count = page.getByTestId("muse-task-count");
+    await count.waitFor();
+    if (await count.getAttribute("aria-expanded") !== "true") await count.click();
+    expect([await page.getByTestId("muse-agent-error").count(), await page.getByTestId(`muse-task-${created.id}`).count(), await page.getByTestId(`muse-reminder-${rent.id}`).count(),
+      await page.getByTestId("muse-attention-away").count(), await page.getByTestId("muse-attention-list").locator(".muse-attention-row").count() > 0]).toEqual([0, 1, 1, 0, true]);
+    await shot(page, "oe18-agent-sheet-away-390");
+    // The browser with 0081's copy, its Activity opened for the first time away: the tasks and the updates it doesn't keep are there when the Mac is back,
+    // with no error, and the tasks aren't "No scheduled tasks".
+    await until(async () => await hostAwayNow(smaller), "the Host away in the browser", 20_000);
+    await smaller.getByTestId("agent-presence-avatar").click();
+    await smaller.locator('[data-testid="muse-task-count"], [data-testid="muse-agent-error"]').first().waitFor();
+    expect(await smaller.evaluate(() => ["muse-agent-error", "muse-tasks-empty", "muse-tasks-away", "muse-attention-away"]
+      .map(id => document.querySelector(`[data-testid="${id}"]`)?.textContent?.trim() ?? null)))
+      .toEqual([null, null, "Available when your Mac is back", "Available when your Mac is back"]);
+    await smaller.context().close();
+    // Closed, the pill is on top again.
+    await closeSheet();
+    expect(await pillOnTop(page)).toBe(true);
+    // Back: its updates show.
+    await startHost();
+    await until(async () => !await hostAwayNow(page), "the Host back", 20_000);
+    await openSheet();
+    await page.getByTestId("muse-attention-list").waitFor({ timeout: 15_000 });
+    expect(await page.getByTestId("muse-attention-away").count()).toBe(0);
+    await page.context().close();
+  });
+}, 180_000);
+
 test("App shell OE-12 (decision 0105, 3a, 3b, 3c, 3d, 3e) with OPENOX_OFFLINE_EDITS off a change without the Host waits as before: it can't be made, nothing is kept and nothing is sent; memory's sheet, a card's buttons, a chat's menu and a delete say so as before, as they do with the gate on when the Host's settings don't offer memory, cards, chats or deletes", async () => {
   await gatesOff(["OPENOX_OFFLINE_EDITS"], () => fullCopyFixture(async ({ host, api, ids, open, stopHost, startHost }) => {
     const features = ((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features;
@@ -11288,8 +11604,9 @@ test("App shell OE-14 (decision 0105, 3a, 3b, 3c, 3d, 3e) nothing about a change
   });
 }, 120_000);
 
+// With OPENOX_IMPLICIT_PLANNING (and the proactive agent) a goal's follow-through in a chat the person started takes no card, so this runs without it.
 test("App shell OE-15 (decision 0105, 3a, 3c, 3d, 3e) with changes waiting, what never changes without the Host still waits for it: devices and sign-ins, the secure store, permissions and Data controls say they're there when the Mac is back; a card's Always approve, a hand-off, a form asking for a secret, an approval that writes a permission (a goal's daily follow-through) and one from an action not on the list (a model provider's delete) say to answer then; a chat's model isn't offered; a side chat with a message waiting to be sent from here can't be deleted", async () => {
-  await editsFixture(async ({ host, api, ids, say, open, stopHost }) => {
+  await gatesOff(["OPENOX_IMPLICIT_PLANNING"], () => editsFixture(async ({ host, api, ids, say, open, stopHost }) => {
     const insurance = (await host.profile.todos.create({ title: "Renew insurance" }, crypto.randomUUID())).todo;
     const approval = await cardWaiting(api, scheduleAsk("Never without the Mac"));
     const goal = (await host.profile.goals.create({ title: "Follow public tennis news", outcome: "Hear about new articles" }, crypto.randomUUID())).goal;
@@ -11370,5 +11687,5 @@ test("App shell OE-15 (decision 0105, 3a, 3c, 3d, 3e) with changes waiting, what
     await page.getByTestId("dialog-cancel").click();
     expect([asked.includes(awayDelete), await page.getByTestId(`conversation-${shoes}`).count()]).toEqual([false, 1]);
     expect([await waitingLine(page), (await storedPlainly(page)).waiting?.map(change => change.kind)]).toEqual(["1 change waits for your Mac", ["todo.update"]]);
-  });
+  }));
 }, 150_000);

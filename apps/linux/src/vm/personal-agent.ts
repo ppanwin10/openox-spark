@@ -44,7 +44,16 @@ function notificationCounts(notifications: InboxNotice[]) {
   }
   return [...counts].sort(([a], [b]) => a - b).map(([id, unreadCount]) => ({ id, unreadCount }));
 }
-async function notificationList(store: InboxStore, url: URL, attention: boolean, warning: string | null) {
+type ChatOf = (id: number) => Promise<{ title?: string; mainChat?: boolean; temporary?: boolean }>;
+/** The chats the notices are about, as they now are, by id: a page names each notice's chat from these when its chat list leaves the chat out (Main chat
+ * before its first message, a temporary chat, one past the list's first 500), so a chat that's there is never called unavailable. One that's gone isn't here. */
+async function noticeChats(notifications: InboxNotice[], chatOf: ChatOf) {
+  const ids = [...new Set(notifications.flatMap(notice => { const id = noticeConversationID(notice.targetUrl); return id === null ? [] : [id]; }))];
+  const found = await Promise.all(ids.map(async id => [id, await chatOf(id).catch(() => undefined)] as const));
+  return Object.fromEntries(found.flatMap(([id, chat]) => chat ? [[String(id), { title: chat.title ?? "", ...chat.mainChat ? { mainChat: true } : {},
+    ...chat.temporary ? { temporary: true } : {} }]] : []));
+}
+async function notificationList(store: InboxStore, url: URL, attention: boolean, warning: string | null, chatOf: ChatOf) {
   const conversationId = notificationConversation(url), summary = url.searchParams.get("summary") === "1";
   const { notifications, unreadCount, limit } = await store.list();
   if (conversationId !== null) {
@@ -52,7 +61,7 @@ async function notificationList(store: InboxStore, url: URL, attention: boolean,
     const ids = records.map(notice => notice.id), proactiveIds = records.filter(notice => noticeTask(notice.tag)).map(notice => notice.id);
     return { available: true, conversationId, unreadCount: ids.length, limit, ...(summary ? {} : { ids, ...(proactiveIds.length ? { proactiveIds } : {}) }), warning };
   }
-  return { available: true, unreadCount, limit, ...(summary ? {} : { notifications }),
+  return { available: true, unreadCount, limit, ...(summary ? {} : { notifications, chats: await noticeChats(notifications, chatOf) }),
     ...(attention && summary ? { conversationCounts: notificationCounts(notifications) } : {}), warning };
 }
 
@@ -224,7 +233,7 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
         }
         if (url.searchParams.has("conversationId") && (parts.length || request.method !== "GET")) throw new HTTPError(400, "Conversation selection is only supported on the notification collection.");
         if (!parts.length && request.method === "GET") {
-          return json(await notificationList(store, url, attention, context.notificationProblem?.() ?? null));
+          return json(await notificationList(store, url, attention, context.notificationProblem?.() ?? null, chat => context.profile().summary(chat)));
         }
         if (parts.length === 1 && id === "read" && request.method === "PUT") {
           const notifications = await store.readConversation(await payload(request));

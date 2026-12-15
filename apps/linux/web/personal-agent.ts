@@ -12,7 +12,9 @@ export type PersonalSummary = { available: false } | { available: true; unreadCo
   conversationCounts?: { id: number; unreadCount: number }[] };
 export type PersonalPage = "todos" | "inbox";
 type TodoList = { available: boolean; todos: Todo[]; warning: string | null; limit: number };
-export type NoticeList = { available: boolean; notifications: InboxNotice[]; unreadCount: number; warning: string | null; limit: number };
+/** `chats`: the chats the notices are about, as they now are, by id (a chat that's gone isn't there; a Host from before this sends none). */
+export type NoticeList = { available: boolean; notifications: InboxNotice[]; unreadCount: number; warning: string | null; limit: number;
+  chats?: Record<string, { title: string; mainChat?: true; temporary?: true }> };
 let version = 0;
 let stopVisibility = () => {};
 let taskFilter: "open" | "completed" | "all" = "open";
@@ -78,7 +80,10 @@ export async function loadNotices() {
   const result = await api<NoticeList>("/api/notifications", { signal: AbortSignal.timeout(10_000) });
   if (result.available !== true || !Array.isArray(result.notifications) || !Number.isSafeInteger(result.limit) || result.limit < 1
     || result.notifications.length > result.limit || !Number.isSafeInteger(result.unreadCount)
-    || result.warning !== null && typeof result.warning !== "string") throw new Error(t("personalDataInvalid"));
+    || result.warning !== null && typeof result.warning !== "string"
+    || result.chats !== undefined && (!result.chats || typeof result.chats !== "object" || Object.values(result.chats).some(chat => !chat || typeof chat.title !== "string"))) {
+    throw new Error(t("personalDataInvalid"));
+  }
   result.notifications.forEach(validNotice);
   if (result.unreadCount !== result.notifications.filter(notice => notice.readAt === null && notice.cancelledAt === null).length) throw new Error(t("personalDataInvalid"));
   return result;

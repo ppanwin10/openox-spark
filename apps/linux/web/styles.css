@@ -1416,7 +1416,6 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .muse-agent-identity-status { max-width: calc(100% - 32px); color: var(--danger); font-size: 11px; line-height: 16px; text-align: center; }
 .muse-agent-connection { display: flex; align-items: center; gap: 5px; font-size: 16px; line-height: 22px; color: var(--text-secondary); }
 .muse-connection-dot { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: #00B528; color: #181818; }
-.muse-agent-connection.disconnected .muse-connection-dot { background: var(--danger); }
 .muse-agent-tabs { display: flex; flex: none; height: 36px; margin: 0 16px 12px; padding: 3px; background: var(--surface); border-radius: 22px; }
 .muse-agent-tabs button { display: grid; place-items: center; position: relative; flex: 1; border: 0; border-radius: 20px; background: transparent; color: var(--text-secondary); }
 .muse-agent-tabs button::before { content: ""; position: absolute; inset: -7px 0; }
@@ -2723,9 +2722,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* Decision 0061: in the app shell the agent sheet dims the page like every other sheet, with a real layer under it (the iPhone draws the glass header over a
    spread shadow), so the header dims too */
 @media (max-width: 599px) {
-  :root[data-app-shell][data-rich-pages] .shell.muse-shell > .muse-agent { box-shadow: none; }
+  /* It starts under the header, so the agent's name under its picture shows whole above it, dimmed with the page. */
+  :root[data-app-shell][data-rich-pages] .shell.muse-shell > .muse-agent { box-shadow: none; height: min(85dvh, calc(100dvh - var(--app-top) - 8px)); }
   :root[data-app-shell][data-rich-pages] .shell.app-shell[data-agent="open"]:has(> .muse-agent:not([data-closing])) > .scrim { visibility: visible; z-index: 44; background: var(--kit-dim);
     pointer-events: auto; transition: none; animation: app-dim-in 0.3s ease-out; }
+  /* The connection pill dims with the page under the sheet, as under any other sheet, so it never lies over the sheet's tabs. */
+  :root[data-app-shell][data-rich-pages]:has(.shell.app-shell[data-agent="open"] > .muse-agent:not([data-closing])) .connection-pill { z-index: 43; }
 }
 
 /* Rich pages: Settings → Skills (SK-02) and the Identity tab's Skills card (SK-03). */
@@ -3865,10 +3867,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 /* On the Host, Keep awake (while the Always-on card doesn't have it) is a card of its own after it. */
 .computer-content-simple > .computer-power { padding: 16px 20px; border-radius: 24px; background: var(--surface); }
 .computer-content-simple > .computer-power .computer-keep-awake { padding-top: 0; border-top: 0; }
-/* C6: "Offline" in the header, grey and still */
+/* C6: "Offline" in the header, and under the agent's name in its panel, grey and still */
 .agent-presence-status[data-away] { color: var(--text-secondary); }
 .agent-presence-status[data-away] > svg { display: none; }
-.agent-presence-status[data-away]::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: 0.7; }
+:is(.agent-presence-status, .muse-agent-connection)[data-away]::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: 0.7; }
 /* C6: what was going on stays still until the Host answers with its real state */
 :root[data-host-away] .activity.running .shimmer { animation: none; color: var(--text-secondary); background: none; }
 :root[data-host-away] .activity.running .activity-summary > :first-child { animation-play-state: paused; opacity: 0.5; }
@@ -3892,7 +3894,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-host-away] [data-testid^="pending-"]::after { content: var(--conn-answer-later); display: block; margin-top: 10px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
 /* Decision 0105 (step 3, 3c): a card whose answer can wait on this device says it goes once the Host is back; under one answered here, the same until it has */
 :root[data-host-away] [data-testid^="pending-"][data-keeps]::after { content: var(--conn-answer-kept); }
-:root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"]) { opacity: 0.4; }
+:root[data-host-away] :is([data-testid="retry-reply"], [data-testid="message-react"], [data-testid="message-reply"], [data-testid^="muse-attention-detail-"],
+  [data-testid="notification-mark-read"], [data-testid="notification-read-recheck"]) { opacity: 0.4; }
+/* C8, C9: the toast saying why has the connection pill's sign, never a success's check: its warning, amber, while the Host is away; Updating's, grey */
+:root[data-muse] .toast.info[data-icon="warning"] > svg { color: light-dark(#B26A00, #FFB340); }
+:root[data-muse] .toast.info[data-icon="reload"] > svg { color: var(--text-secondary); }
 /* Decision 0083 (part 2b): This iPhone put away, opened to read: a neutral line, and what would change something greyed (a tap says why) */
 :root[data-app-shell] .connection-pill[data-tone="read-only"] > svg { color: var(--text-secondary); }
 /* Decision 0085: the away chat. Above the message box: where messages go now, and Wait. */

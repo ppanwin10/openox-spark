@@ -35,6 +35,14 @@ changing legacy Schedules/Push behavior. Back up or restore them with the owning
 Profile database through its existing procedure; predecessor native import and
 native presentation of these new documents are not yet certified.
 
+With a full copy (decision 0107, `OPENOX_FULL_COPY`), a browser's copy (IndexedDB
+`ox-offline`) also keeps the notices list Activity reads (`/api/notifications`,
+with the chats it names) and the unread counts, each sealed like the copy's other
+reads, read again in the background when the Host's notices change, and wiped
+with the copy. Nothing about notices is stored differently on the Host, and the
+copy marks nothing read: a notice's details, whose opening marks it read, are not
+kept and wait for the Host.
+
 The same preview owns version-2 `ox.review` in that database (version1 is
 prepared by the original document migration): paused-by-default
 assistant submissions, inactive memory/Skill proposals, owner decisions and

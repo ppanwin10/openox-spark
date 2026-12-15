@@ -1,11 +1,12 @@
-import { copiedAvatar, keepAvatar, offlineStart } from "./offline-copy";
+import { copiedAvatar, copyOn, keepAvatar, offlineStart } from "./offline-copy";
 import { richDescribe } from "./explain";
 import { appShellOn } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow } from "./capabilities";
-import { fileURL } from "./file-viewer";
+import { fileURL, needsHost } from "./file-viewer";
+import { isNetworkError } from "./connection";
 import { editMemory } from "./review";
 import { memoryWaiting } from "./offline-edits";
 import { editIdentityDocument } from "./identity-document";
@@ -312,6 +313,16 @@ export function openMuseSearch(host: MuseHost, query = "") {
 }
 
 export function closeMuseAgent() { generation++; clearTimeout(refreshTimer); panel?.lifetime.abort(); panel = undefined; disposeComputer?.(); disposeComputer = undefined; }
+/** Whether the Host answers, under the agent's name in the panel: as the header says it (decision 0064, C6: Offline while the Host can't be reached, with the
+ * header's grey dot; never red). */
+const connectionLine = (host: MuseHost, online = host.online()) => h("span", { className: "muse-agent-connection", "data-away": !online,
+  title: t("museHostConnection"), "data-testid": "muse-agent-connection" }, online ? h("span", { className: "muse-connection-dot", "aria-hidden": "true" }, icon("spark", 10)) : null,
+  t(online ? "museConnected" : "connPresenceOffline"));
+/** The open panel's connection line, drawn again as the connection changes (the panel itself isn't). */
+export function refreshMuseConnection() {
+  const line = panel?.element.querySelector<HTMLElement>('[data-testid="muse-agent-connection"]');
+  if (panel && line && line.hasAttribute("data-away") === panel.host.online()) line.replaceWith(connectionLine(panel.host));
+}
 export function refreshMuseAgent() {
   clearTimeout(refreshTimer);
   const current = panel;
@@ -403,8 +414,7 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
           else host.openAgent("identity");
         } }, icon("pencil", 18))),
     h("strong", { className: "muse-agent-name", "data-testid": "muse-agent-name" }, host.identityAvailable() && agent ? agent.name : t("appName")),
-    h("span", { className: `muse-agent-connection${host.online() ? "" : " disconnected"}`, title: t("museHostConnection") },
-      h("span", { className: "muse-connection-dot", "aria-hidden": "true" }, icon("spark", 10)), t(host.online() ? "museConnected" : "museDisconnected")),
+    connectionLine(host),
     h("span", { className: "muse-agent-identity-status", hidden: true, "data-testid": "muse-identity-status" }));
   const tabs: { id: AgentTab; name: IconName; label: string }[] = [
     { id: "activity", name: "activity", label: t("museActivity") }, { id: "approvals", name: "shieldCheck", label: t("museApprovals") },
@@ -462,18 +472,26 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
   }
 }
 async function renderActivity(body: HTMLElement, host: MuseHost, active: () => boolean) {
-  const [scheduled, watched, notices, reminders, computer] = await Promise.all([api<{ schedules: ScheduleRow[] }>("/api/schedules"),
-    api<{ watches: { id: string; name: string; enabled: boolean; lastError: string | null }[]; warning: string | null }>("/api/watches"), loadNotices(),
+  // Decision 0105: without the Host, with a copy on this device, what the copy keeps shows (scheduled work; with a full copy, the reminders, watches and
+  // updates too), and a part it doesn't keep says it's there when the Mac is back, rather than the whole tab saying it isn't available. A read
+  // the Host didn't answer counts as away (as the copy's own reads do), so the tab open as the Host goes shows the same.
+  const fromCopy = (error: unknown) => (copyOn() || offlineStart()) && isNetworkError(error);
+  const kept = <T>(read: Promise<T>) => read.catch((error: unknown) => { if (fromCopy(error)) return null; throw error; });
+  const [scheduled, watched, notices, reminders, computer] = await Promise.all([kept(api<{ schedules: ScheduleRow[] }>("/api/schedules")),
+    kept(api<{ watches: { id: string; name: string; enabled: boolean; lastError: string | null }[]; warning: string | null }>("/api/watches")), kept(loadNotices()),
     document.documentElement.hasAttribute("data-proactive") ? loadTodoList().then(result => {
       if (!result.available) throw new Error(t("personalUnavailable"));
       const rows = result.todos.filter(todo => !todo.completed && todo.reminder === "pending").sort((a, b) => (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));
-      return { rows, warning: result.warning };
-    }).catch((error: unknown) => ({ rows: [], warning: describe(error) })) : null,
+      return { rows, warning: result.warning } as { rows: typeof rows; warning: string | null; missing?: true };
+    }).catch((error: unknown) => fromCopy(error) ? { rows: [], warning: null, missing: true as const } : { rows: [], warning: describe(error) }) : null,
     host.computerUseAvailable() ? api<ComputerAgent>("/api/computer/agent").catch(() => null) : null]);
-  if (!Array.isArray(scheduled.schedules) || !Array.isArray(watched.watches)) throw new Error(t("personalDataInvalid"));
+  if (scheduled && !Array.isArray(scheduled.schedules) || watched && !Array.isArray(watched.watches)) throw new Error(t("personalDataInvalid"));
   const view = panel;
   if (!active() || !view) return;
-  const items = scheduled.schedules;
+  const items = scheduled?.schedules ?? [];
+  // Scheduled work the copy doesn't keep (or didn't yet): said under what it does keep, in place of "No scheduled tasks".
+  const missing = !scheduled || reminders?.missing === true;
+  const later = () => h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-away" }, needsHost());
   if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Muse: reminders and repeating jobs are one list of scheduled tasks; the first three show, the rest are behind "See all"; rows open a dialog
     const tasks: ScheduledTask[] = [...(reminders?.rows ?? []).map(todo => ({ kind: "reminder" as const, todo })), ...items.map(schedule => ({ kind: "schedule" as const, schedule }))];
@@ -481,10 +499,10 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
     const list = h("div", { className: "muse-task-list", id: "muse-task-list", hidden: !view.tasksExpanded },
       ...tasks.slice(0, 3).map(task => taskRow(task, task.kind === "reminder" ? `muse-reminder-${task.todo.id}` : `muse-task-${task.schedule.id}`, () => open(task))),
       tasks.length > 3 ? h("button", { type: "button", className: "muse-tasks-all", "data-testid": "muse-tasks-all", onclick: () => openAllTasks(tasks, refreshMuseAgent) }, t("taskSeeAll")) : null,
-      !tasks.length && !reminders?.warning ? h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")) : null,
+      !tasks.length && !reminders?.warning && !missing ? h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")) : null, missing ? later() : null,
       // Decision 0080: where the scheduled work runs.
       items.length ? runsOnLine() : null);
-    const heading = reminders?.warning ? t("automationScheduled") : t(tasks.length === 1 ? "museScheduledOne" : "museScheduledCount", { count: tasks.length });
+    const heading = reminders?.warning || missing ? t("automationScheduled") : t(tasks.length === 1 ? "museScheduledOne" : "museScheduledCount", { count: tasks.length });
     const disclosure = h("button", { type: "button", className: "muse-section-heading", "aria-expanded": String(view.tasksExpanded), "aria-controls": list.id, "data-testid": "muse-task-count",
       onclick: () => { view.tasksExpanded = !view.tasksExpanded; list.hidden = !view.tasksExpanded; disclosure.setAttribute("aria-expanded", String(view.tasksExpanded)); } },
     h("span", {}, heading), icon("expand", 16));
@@ -503,39 +521,49 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
       h("small", {}, h("time", { datetime: todo.dueAt }, reminderAt(todo.dueAt, todo.timeZone)))), icon("chevron", 14)));
   }
   const count = items.length + (reminders?.rows.length ?? 0);
-  const heading = reminders?.warning ? t("automationScheduled") : t(count === 1 ? "museScheduledOne" : "museScheduledCount", { count });
+  const heading = reminders?.warning || missing ? t("automationScheduled") : t(count === 1 ? "museScheduledOne" : "museScheduledCount", { count });
   const disclosure = h("button", { type: "button", className: "muse-section-heading", "aria-expanded": String(view.tasksExpanded), "aria-controls": list.id, "data-testid": "muse-task-count",
     onclick: () => { view.tasksExpanded = !view.tasksExpanded; list.hidden = !view.tasksExpanded; disclosure.setAttribute("aria-expanded", String(view.tasksExpanded)); } },
   h("span", {}, heading), icon("expand", 16));
-  if (!count && !reminders?.warning) list.append(h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")));
+  if (!count && !reminders?.warning && !missing) list.append(h("p", { className: "muse-panel-note", "data-testid": "muse-tasks-empty" }, t("museNoScheduled")));
+  if (missing) list.append(later());
   if (!document.documentElement.hasAttribute("data-rich-pages")) {
     body.replaceChildren(disclosure, list);
     if (reminders?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(reminders.warning)),
       h("button", { type: "button", className: "button secondary", "data-testid": "muse-task-retry", onclick: refreshMuseAgent }, t("museRetry")));
   }
-  if (watched.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(watched.warning)));
-  if (watched.watches.length) body.append(h("h3", { className: "muse-section-heading" }, t("watchPublicPages")),
+  if (watched?.warning) body.append(h("p", { className: "form-error", role: "alert" }, hostText(watched.warning)));
+  if (watched?.watches.length) body.append(h("h3", { className: "muse-section-heading" }, t("watchPublicPages")),
     ...watched.watches.map(watch => h("a", { href: `#/activity/watches/${watch.id}`, className: "muse-task-row", "data-testid": `muse-watch-${watch.id}` }, icon("globe", 16),
       h("span", {}, h("strong", {}, watch.name), h("small", {}, watch.lastError ?? t(watch.enabled ? "watchEnabled" : "watchPaused"))), icon("chevron", 14))));
+  if (!notices) {
+    body.append(h("h3", { className: "muse-section-heading muse-attention-heading", "data-testid": "muse-attention-count" }, t("museAttentionUpdates")),
+      h("p", { className: "muse-panel-note", "data-testid": "muse-attention-away" }, needsHost()));
+    if (computer && (computer.task || computer.actions.length)) body.prepend(computerActivity(computer, host));
+    return;
+  }
   const updates = h("div", { className: "muse-attention-list", "data-testid": "muse-attention-list" });
   const continuation = h("div", { className: "muse-history-continuation" });
   let visible = panel?.attentionLimit ?? 30;
   const chats = new Map(host.conversations().map(chat => [chat.id, chat]));
   const draw = () => {
     updates.replaceChildren(...notices.notifications.slice(0, visible).map(notice => {
-      const target = noticeConversationID(notice.targetUrl), linked = target !== null && chats.has(target);
+      // A chat the chat list leaves out is still named: Main chat by its id (it can have no message yet, as when its reminders go off), and any other by what
+      // the Host says of the notices' chats (a temporary chat, one past the list's first 500). Only one that's gone is unavailable.
+      const target = noticeConversationID(notice.targetUrl), listed = target === null ? undefined : chats.get(target), known = target === null ? undefined : notices.chats?.[target];
+      const main = target !== null && (target === host.mainID() || known?.mainChat === true), linked = main || !!listed || !!known;
       const unread = notice.readAt === null && notice.cancelledAt === null;
-      const context = target === null ? t("museAttentionUnlinked") : !linked ? t("museAttentionChatMissing") : target === host.mainID() ? t("museMainChat")
-        : chats.get(target!)!.title || t("untitled");
+      const context = target === null ? t("museAttentionUnlinked") : !linked ? t("museAttentionChatMissing") : main ? t("museMainChat")
+        : known?.temporary ? t("temporaryTitle") : listed?.title || known?.title || t("untitled");
       return h("div", { className: `muse-attention-row${unread ? " unread" : ""}`, "data-testid": `muse-attention-${notice.id}` },
-        h("button", { type: "button", className: "muse-task-row", "data-testid": `muse-attention-open-${notice.id}`,
+        h("button", { type: "button", className: "muse-task-row", "data-testid": `muse-attention-open-${notice.id}`, "data-notice-details": !linked,
           onclick: () => { if (linked) host.openChat(target!); else host.openNotice(notice.id); } }, icon(linked ? "chat" : "activity", 16),
         h("span", {}, h("strong", {}, notice.title[locale]), h("small", { className: "clamp" }, notice.body[locale]),
           // Rich pages: a notice that isn't from a chat just shows its time.
           h("small", {}, ...(target === null && document.documentElement.hasAttribute("data-rich-pages") ? [] : [context, " · "]), h("time", { datetime: notice.createdAt, title: when(notice.createdAt) }, relativeTime(Date.parse(notice.createdAt))))),
         unread ? h("span", { className: "dot unread", role: "img", "aria-label": t("noticeUnread") }) : null),
         h("button", { type: "button", className: "icon-button", "aria-label": t("museAttentionDetail"), title: t("museAttentionDetail"),
-          "data-testid": `muse-attention-detail-${notice.id}`, onclick: () => host.openNotice(notice.id) }, icon("more", 16)));
+          "data-testid": `muse-attention-detail-${notice.id}`, "data-notice-details": true, onclick: () => host.openNotice(notice.id) }, icon("more", 16)));
     }));
     continuation.replaceChildren(...(visible < notices.notifications.length ? [h("button", { type: "button", className: "button secondary",
       "data-testid": "muse-attention-more", onclick: () => { visible += 30; if (panel) panel.attentionLimit = visible; draw(); } }, t("libraryLoadMore", { count: Math.min(visible, notices.notifications.length), total: notices.notifications.length }))] : []));
