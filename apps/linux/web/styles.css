@@ -421,6 +421,8 @@ textarea.field { resize: vertical; }
 .kept-tile-mark { display: grid; place-items: center; width: 48px; height: 48px; overflow: hidden; border-radius: 12px; background: var(--bg); color: var(--text-secondary); }
 .kept-tile-art { width: 100%; height: 100%; object-fit: contain; }
 .kept-tile-name { max-width: 100%; color: var(--text); font-size: 16px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
+/* Decision 0107 (2d-2): in the apps, Open shows the kept page in the app's own viewer. */
+.kept-tile .kept-open { margin-top: 4px; }
 .library-space-thumb .kept-tile { gap: 4px; padding: 8px 12px; font-size: 12px; line-height: 16px; }
 .library-space-thumb .kept-tile-mark { width: 36px; height: 36px; border-radius: 10px; }
 .library-space-thumb .kept-tile-name { font-size: 14px; line-height: 18px; }

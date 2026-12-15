@@ -1,12 +1,13 @@
 /** Decision 0107 (0105, step 2, 2d-1): a Space's page kept on this device, shown without the Host. In a browser that keeps everything it runs in place: the page
  * hands it to its worker under a one-time address and frames that address (offline-copy.ts keeps it, file-viewer.ts frames it); its line says where it's from.
- * Where it can't run (the apps until their own viewer, a worker gone), and in a preview, the Space shows a tile. */
+ * Where it can't run (an app from before its own viewer, a worker gone), and in a preview, the Space shows a tile. Decision 0107 (2d-2): in the apps the tile
+ * has Open, which shows the page in the app's own viewer. */
 import type { Space } from "@openox/agent/linux";
 import { nativeShell } from "./client";
 import { clock } from "./connection-ui";
 import { h, icon } from "./dom";
 import { spacedLatin, t, type StringKey } from "./i18n";
-import { keptPageTile } from "./offline-copy";
+import { keptPageTile, onCopyWiped, type KeptPage, type KeptPageData } from "./offline-copy";
 
 let machine = (): "mac" | "computer" => "mac", showsNow = () => true;
 /** The Host's computer as the person knows it (a Mac, or another computer). */
@@ -41,6 +42,57 @@ export async function holdKeptPage(body: string, policy: string): Promise<string
     worker.postMessage({ type: "kept-page", token, body, policy }, [channel.port2]);
   });
   return held ? token : null;
+}
+
+/** Decision 0107 (2d-2; iPhone build 24, Mac build 27): the app's own viewer of a kept Space page; null in a browser, or an app from before it. */
+const appViewer = () => nativeShell()?.keptViewer ?? null;
+export const keptInApp = () => appViewer() !== null;
+/** Whether the app's viewer may show a kept page: kept with the bridge the Host last named (its calls work at the top of the viewer), under a policy that
+ * sandboxes it without its origin (as the app checks too). */
+export const keptRunsInApp = (kept: { current: boolean; policy: string }) => kept.current && sandboxes(kept.policy);
+/** The page goes to the app in parts of 4 MB at most, none ending inside a character. */
+const partLength = 4 * 1024 * 1024;
+function pageParts(body: string) {
+  const parts: string[] = [];
+  for (let start = 0; start < body.length || !parts.length;) {
+    let end = Math.min(body.length, start + partLength);
+    const last = body.charCodeAt(end - 1);
+    if (end < body.length && last >= 0xd800 && last <= 0xdbff) end--;
+    parts.push(body.slice(start, end));
+    start = end;
+  }
+  return parts;
+}
+/** The kept page the app's viewer shows now (it shows one at a time), and its hand-over, from the first part until the viewer closes (an Open tapped again
+ * meanwhile waits for the same answer). */
+let inApp: string | null = null, handing: Promise<string> | null = null;
+/** Shows a kept page in the app's viewer: the page as kept, in parts, then the policy kept with it, what the viewer answers its calls with, whether the Host is
+ * back, and its words. Nothing of it stays with the app. Answered as the viewer closes: "live" (Show live), "done", or "closed" (the copy gone, another page
+ * opened); refused by the app, it rejects. */
+export function openInApp(page: KeptPage, data: KeptPageData, name: string, back: boolean) {
+  handing ??= handOver(page, data, name, back).finally(() => { handing = null; });
+  return handing;
+}
+async function handOver(page: KeptPage, data: KeptPageData, name: string, back: boolean) {
+  const viewer = appViewer();
+  if (!viewer) throw new Error("This app has no viewer for kept pages.");
+  const id = crypto.randomUUID(), parts = pageParts(page.body);
+  for (const [index, text] of parts.entries()) await viewer.part(id, index, parts.length, text);
+  inApp = id;
+  try {
+    return await viewer.open(id, { name, policy: page.policy, back, reads: data.reads, sources: data.sources,
+      text: { done: t("done"), showLive: t("keptShowLive"), line: say("keptLine", { time: clock(page.at) }), back: say("keptBack"), needsHost: keptNeedsHost(),
+        startupError: t("spaceStartupError") } });
+  } finally { if (inApp === id) inApp = null; }
+}
+/** The Host back, or away again, while the app's viewer shows a kept page: it's told, so its line offers Show live, or doesn't. */
+export function keptBackInApp(on: boolean) { if (inApp) void appViewer()?.back(on).catch(() => {}); }
+onCopyWiped(() => { if (inApp) void appViewer()?.close().catch(() => {}); });
+/** A Space's tile in the apps: its mark, its name, when its page was kept here, and Open. */
+export function appTile(name: string, at: number, mark: Blob | null, open: () => void) {
+  const tile = keptTile(name, say("keptTileTime", { time: clock(at) }), false, mark);
+  tile.append(h("button", { type: "button", className: "button primary small kept-open", "data-testid": "kept-open", onclick: open }, t("open")));
+  return tile;
 }
 
 /** The line above a kept page: kept here, when it was read, and that changes need the Host; once it's back, that it is, with Show live. */

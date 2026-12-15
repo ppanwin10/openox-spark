@@ -1500,15 +1500,19 @@ export async function keptSpacePage(path: string): Promise<KeptPage | null> {
   } catch { return null; }
 }
 /** For a Space's tile (where its page can't run, and its preview): when its page kept here was last read, and its Space's mark kept with it (decrypted in
- * memory only; null when there's none); null when the page isn't kept. */
-export async function keptPageTile(path: string): Promise<{ at: number; mark: Blob | null } | null> {
+ * memory only; null when there's none); null when the page isn't kept. Decision 0107 (2d-2): its Space, and whether it was kept with the bridge the Host last
+ * named (its settings as kept, or as last read here: a copy cleared and kept again holds them only once they're read again; an app's viewer runs only such a
+ * page, and its policy, if it sandboxes the page without its origin). */
+export async function keptPageTile(path: string): Promise<{ at: number; mark: Blob | null; space: string; current: boolean; policy: string } | null> {
   if (pagesOffered !== true || !possible() || localStorage.getItem(marker) !== "1") return null;
   try {
     return await withDatabase(async db => {
       const key = await cryptoKey(db, false), kept = key ? (await storedFiles(db, key)).get(pageKey(path)) : undefined;
       if (!key || !kept?.page) return null;
       const mark = kept.page.mark, plain = mark?.parts.length ? await openParts(db, key, { ...kept, parts: mark.parts }) : null;
-      return { at: readAt(kept, kept.page.space), mark: plain && mark ? new Blob(plain, { type: mark.type }).slice(0, mark.size, mark.type) : null };
+      const bridge = bridgeOf(entries.get("/api/settings")?.body) || lastBridge || "";
+      return { at: readAt(kept, kept.page.space), mark: plain && mark ? new Blob(plain, { type: mark.type }).slice(0, mark.size, mark.type) : null, space: kept.page.space,
+        current: !!bridge && kept.page.bridge === bridge, policy: kept.page.policy };
     });
   } catch { return null; }
 }
@@ -1527,6 +1531,25 @@ export async function keptAnswer(path: string, space: string, name: string, args
     : name === "ox.space.source.read" ? answerPath(path, args) : undefined;
   const body = read ? await bodyOf(read) : undefined;
   return body === undefined ? undefined : { value: structuredClone(body) };
+}
+/** Decision 0107 (2d-2): what an app's viewer answers a kept page's calls with, as the frame's answers are made above: the slots its page reads, as last read,
+ * and the page's own answers to `ox.space.source.read`, with their arguments (as they were asked, without the purpose). */
+export type KeptPageData = { reads: { slot: string; value: unknown }[]; sources: { arguments: Record<string, unknown>; value: unknown }[] };
+export async function keptPageData(path: string, space: string): Promise<KeptPageData> {
+  const data: KeptPageData = { reads: [], sources: [] }, prefix = `answer:${path}:`;
+  for (const read of [...entries.keys()]) {
+    const slot = slotRead.exec(read);
+    if (slot?.[1] === space) {
+      const value = await bodyOf(read);
+      if (value !== undefined) data.reads.push({ slot: slot[2]!, value: structuredClone(value) });
+    } else if (read.startsWith(prefix)) {
+      let pairs: unknown;
+      try { pairs = JSON.parse(read.slice(prefix.length)); } catch { continue; }
+      const value = await bodyOf(read);
+      if (value !== undefined && Array.isArray(pairs)) data.sources.push({ arguments: Object.fromEntries(pairs as [string, unknown][]), value: structuredClone(value) });
+    }
+  }
+  return data;
 }
 /** The page's own answer to `ox.space.source.read`, given by the Host: kept with its arguments and time, for the page without the Host (its 20 latest). */
 export function keepAnswer(path: string, args: unknown, value: unknown) {

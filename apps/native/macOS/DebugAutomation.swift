@@ -94,6 +94,35 @@ extension AppModel {
             if let view { view.delegate?.menuNeedsUpdate?(view); view.update() }
             let items = view?.items.map(\.title).filter { !$0.isEmpty } ?? []
             record("zoom: app=\(appZoom) magnify=\(webView?.allowsMagnification ?? false) magnification=\(webView?.magnification ?? 0) pageZoom=\(webView?.pageZoom ?? 0) menu=\(items.joined(separator: "|"))")
+        case "kept-js":
+            // Decision 0107 (2d-2, CF-41/42): script in the viewer's page, in a world of its own (the page can't see it), after its own checks have run.
+            guard let web = KeptCoordinator.shown else { record("kept-js: no viewer"); break }
+            web.evaluateJavaScript(value, in: nil, in: .world(name: "automation")) { result in
+                switch result {
+                case .success(let value): self.record("kept-js: \(value) error: none")
+                case .failure(let error): self.record("kept-js: nil error: \(error)")
+                }
+            }
+        case "kept-click":
+            // A person's click at "<x>,<y>" in the viewer's page (its own coordinates), handed to the web view as AppKit hands it a click (the app stays in the
+            // background: through the window, a click in a window that isn't key would only make it key).
+            let numbers = value.split(separator: ",").compactMap { Double($0) }
+            guard let web = KeptCoordinator.shown, let window = web.window, numbers.count == 2 else { record("kept-click: no viewer, or not x,y"); break }
+            let point = web.convert(NSPoint(x: numbers[0], y: web.isFlipped ? numbers[1] : web.bounds.height - numbers[1]), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+                else { continue }
+                if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+            }
+            record("kept-click: \(value)")
+        case "kept-info":
+            record("kept-info: open=\(keptViewer != nil) name=\(keptViewer?.name ?? "") back=\(keptViewer?.back ?? false) startupError=\(keptViewer?.startupError ?? false) url=\(KeptCoordinator.shown?.url?.absoluteString ?? "nil") title=\(KeptCoordinator.shown?.title ?? "")")
+        case "kept-done", "kept-live":
+            // The viewer's Done, or Show live (shown once the Host is back).
+            if action == "kept-live", keptViewer?.back != true { record("kept-live: not offered"); break }
+            keptViewer?.close(action == "kept-done" ? .done : .live)
+            record("\(action): ok")
         case "remote":
             record("remote: \(ComputerBridge.shared.debugIndicators)")
         case "input-check":
@@ -184,6 +213,11 @@ extension AppModel {
         let window = console ? windows.first { $0.title.contains("Console") } ?? windows.first
             : windows.first { !$0.title.contains("Console") && $0.level == .normal }
         guard let window, let image = capture(window) else { return }
+        // Decision 0107 (2d-2): the kept page's viewer over the workspace (a sheet), each drawn from its own snapshot.
+        if let sheet = window.attachedSheet, let kept = KeptCoordinator.shown, kept.window === sheet {
+            snapshotWithViewer(window: window, sheet: sheet, kept: kept, fallback: image, to: file)
+            return
+        }
         // WebKit stops painting windows macOS considers hidden (as while the Mac is locked), so draw the web view's own snapshot over its frame.
         guard window.attachedSheet == nil, let web = console ? consoleWebView : webView, web.window === window, !web.isHiddenOrHasHiddenAncestor else {
             write(image, to: file)
@@ -198,6 +232,37 @@ extension AppModel {
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             context.draw(picture, in: CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale))
             self.write(context.makeImage() ?? image, to: file)
+        }
+    }
+
+    /// The workspace's window with the kept page's viewer over it, drawn from snapshots (the window's own capture is empty while the Mac is locked): the
+    /// workspace's page, then the viewer's top bar and its page where the sheet is.
+    private func snapshotWithViewer(window: NSWindow, sheet: NSWindow, kept: WKWebView, fallback: CGImage, to file: URL) {
+        let scale = window.backingScaleFactor, width = Int(window.frame.width * scale), height = Int(window.frame.height * scale)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let content = sheet.contentView else { write(fallback, to: file); return }
+        context.setFillColor(NSColor.workspaceBackground.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let place = { (view: NSView, offset: CGPoint) -> CGRect in
+            let frame = view.convert(view.bounds, to: nil)
+            return CGRect(x: (frame.minX + offset.x) * scale, y: (frame.minY + offset.y) * scale, width: frame.width * scale, height: frame.height * scale)
+        }
+        let sheetOffset = CGPoint(x: sheet.frame.minX - window.frame.minX, y: sheet.frame.minY - window.frame.minY)
+        let finish = {
+            // The sheet's own views (its top bar), then its page.
+            if let bar = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                content.cacheDisplay(in: content.bounds, to: bar)
+                if let picture = bar.cgImage { context.draw(picture, in: place(content, sheetOffset)) }
+            }
+            kept.takeSnapshot(with: nil) { picture, _ in
+                if let picture = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil) { context.draw(picture, in: place(kept, sheetOffset)) }
+                self.write(context.makeImage() ?? fallback, to: file)
+            }
+        }
+        guard let web = webView, web.window === window, !web.isHiddenOrHasHiddenAncestor else { finish(); return }
+        web.takeSnapshot(with: nil) { picture, _ in
+            if let picture = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil) { context.draw(picture, in: place(web, .zero)) }
+            finish()
         }
     }
 

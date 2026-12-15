@@ -48,6 +48,10 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
   away?: boolean;
   /** Decision 0105 (2b-3b, with `native`): the app's `network()` (iPhone build 23): what it answers, from `window.__network` (changed in place; `asks` counts). */
   network?: { fill: boolean; network?: string };
+  /** Decision 0107 (2d-2, with `native` or `mac`): the app's viewer of a kept Space page (iPhone build 24, Mac build 27), as a stand-in keeping what the page
+   * hands it (`window.__kept`: the parts, each opening, what the Host's coming and going told it, the closings; `finish(reason)` closes it as Done or Show
+   * live would; `refuse` makes the next opening refused). */
+  keptViewer?: boolean;
   /** Decision 0107 (2b-2b): what this browser has answered whether to keep a full copy (other pages: no). */
   answer?: "yes" };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
@@ -223,6 +227,29 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
+      // Decision 0107 (2d-2): the apps' viewer of a kept Space page, for the bridge below.
+      if (options.keptViewer) await context.addInitScript(() => {
+        type Opened = { id: string; page: string; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
+          sources: { arguments: Record<string, unknown>; value: unknown }[]; text: Record<string, string> };
+        const kept = { parts: [] as { id: string; index: number; count: number; length: number }[], building: "", opens: [] as Opened[], backs: [] as boolean[], closes: 0,
+          refuse: false, pending: null as ((reason: string) => void) | null,
+          finish(reason: string) { const pending = kept.pending; kept.pending = null; pending?.(reason); } };
+        Object.defineProperty(window, "__kept", { value: kept });
+        Object.defineProperty(window, "__keptViewer", { value: Object.freeze({
+          part(id: string, index: number, count: number, text: string) {
+            kept.parts.push({ id, index, count, length: text.length });
+            kept.building = index === 0 ? text : kept.building + text;
+            return Promise.resolve(true);
+          },
+          open(id: string, details: Omit<Opened, "id" | "page">) {
+            kept.opens.push({ ...structuredClone(details), id, page: kept.building });
+            if (kept.refuse) { kept.refuse = false; return Promise.reject(new Error("refused")); }
+            kept.finish("closed");
+            return new Promise<string>(resolve => { kept.pending = resolve; });
+          },
+          back(on: boolean) { kept.backs.push(on); return Promise.resolve(true); },
+          close() { kept.closes++; kept.finish("closed"); return Promise.resolve(true); } }) });
+      });
       // The iPhone app's bridge (build 7): record what the page asks of it.
       if (options.native) await context.addInitScript(({ files, withAway, network }) => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
@@ -289,7 +316,9 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         const networkBridge = networkNow ? { network() { networkNow.asks++; return Promise.resolve({ fill: networkNow.fill, network: networkNow.network ?? "wifi", expensive: false,
           constrained: false, charging: false, lowPower: false }); } } : {};
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
-          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge, ...networkBridge }), writable: false, configurable: false });
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge, ...networkBridge,
+          ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
+          writable: false, configurable: false });
       }, { files: options.nativeFiles === true, withAway: options.away === true, network: options.network ?? null });
       // Decision 0105 (1c): the apps' bridge for their saved page.
       if (options.savedPageBridge) await context.addInitScript(() => {
@@ -321,7 +350,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[] };
         Object.defineProperty(window, "__native", { value: calls });
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "macos", version: "0.1.0", showHosts() {}, fullControl() {},
-          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, appZoom(on: boolean) { calls.zoom.push(on); } }),
+          haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, appZoom(on: boolean) { calls.zoom.push(on); },
+          ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
           writable: false, configurable: false });
       });
       if (options.holdDecodes) await context.addInitScript(() => {
@@ -10479,6 +10509,147 @@ test("App shell CF-44 (decision 0107, 2d-1) over the files' cap, a Space page fi
     await page.context().close();
   });
 }, 240_000);
+
+// Decision 0107 (0105, step 2, 2d-2): the apps open a kept Space page in a viewer of their own (iPhone build 24, Mac build 27); here their bridge is a stand-in
+// (`keptViewer`), so these are the page's side: the tile with Open, what Open hands the app, and what the page tells it as the Host comes and goes and the copy goes.
+type KeptOpened = { id: string; page: { length: number; sha256: string }; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
+  sources: { arguments: Record<string, unknown>; value: unknown }[]; text: Record<string, string> };
+/** What the page handed the app's viewer (each opening's page as its length and hash), and what it told it since. */
+const keptCalls = (page: Page) => page.evaluate(async () => {
+  const kept = (window as unknown as { __kept: { parts: { id: string; index: number; count: number; length: number }[]; opens: (Omit<KeptOpened, "page"> & { page: string })[];
+    backs: boolean[]; closes: number } }).__kept;
+  const hash = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, "0")).join("");
+  return { parts: kept.parts, backs: kept.backs, closes: kept.closes,
+    opens: await Promise.all(kept.opens.map(async opened => ({ ...opened, page: { length: opened.page.length, sha256: await hash(opened.page) } }))) as KeptOpened[] };
+});
+/** Closes the app's viewer as Done ("done") or Show live ("live") would. */
+const finishViewer = (page: Page, reason: "done" | "live") => page.evaluate(reason => (window as unknown as { __kept: { finish(reason: string): void } }).__kept.finish(reason), reason);
+const appTile = (page: Page) => page.getByTestId("kept-tile").first();
+
+test("App shell CF-41a (decision 0107, 2d-2) in the iPhone and Mac apps (their bridge a stand-in), a kept Space page without the Host is its tile with Open: its mark, its name and when it was kept here; Open hands the app's viewer the page as kept, in parts of 4 MB at most, with the policy kept with it, the slot its page reads as last read and the viewer's words, and Done leaves the tile; a chat showing the page and the file viewer offer the same; an app without the viewer says when it will be available, with no Open", async () => {
+  await keptPagesFixture(async ({ host, open, api, say, stopHost }) => {
+    // A page of over 4 MB as the Host frames it (its picture inlined), so it goes to the app in two parts.
+    await host.profile.writeFile("artifacts/cf-41-photo.png", new Uint8Array(3 * 1024 * 1024).fill(7));
+    const space = await readingSpace(host, api, "CF-41 planner", "CF-41 notes", probePage("CF-41 planner", `<img src="cf-41-photo.png" alt="">`), spaceMark("#2f7d5b"));
+    const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
+    await say(chat, `Reply with: The planner. ![Planner](${space.entry})`);
+    const apps = [["the iPhone app", "iPhone", await open(390, { native: true, phone: true, network: { fill: true }, keptViewer: true, hash: `#/spaces/${space.id}` })],
+      ["the Mac app", "Mac", await open(1280, { mac: true, phone: true, keptViewer: true, hash: `#/spaces/${space.id}` })]] as const;
+    const older = await open(390, { native: true, phone: true, network: { fill: true }, hash: `#/spaces/${space.id}` });
+    for (const [label, , app] of [...apps, ["an app without the viewer", "", older] as const]) {
+      await until(async () => await probed(app, anyFrame, "notes") === "CF-41 notes", `${label}: shown with the Host`, 20_000);
+      await until(async () => await keptHere(app, space) && (await storedPage(app, space.entry))?.mark?.parts === 1, `${label}: kept, with its mark`, 60_000);
+      await visit(app, [`#/c/${chat}`], 1_000);
+      await until(async () => await probed(app, anyFrame, "notes") === "CF-41 notes", `${label}: the chat shown with the Host`, 20_000);
+      await app.evaluate(watchFrames);
+    }
+    const kept = (await storedPage(apps[0][2], space.entry))!;
+    stopHost();
+    for (const [label, , app] of [...apps, ["an app without the viewer", "", older] as const]) await until(() => hostAwayNow(app), `${label}: the Host away`, 20_000);
+    for (const [label, device, app] of apps) {
+      // The Space: its tile, with its mark, its name, when it was kept here and Open; nothing runs in the app's own page.
+      await visit(app, ["#/main", `#/spaces/${space.id}`], 1_000);
+      await appTile(app).getByTestId("kept-open").waitFor({ timeout: 15_000 });
+      expect([label, await appTile(app).innerText()]).toEqual([label, expect.stringMatching(new RegExp(`CF-41 planner\\s+Kept on this ${device} · updated .+\\s+Open`))]);
+      await until(async () => await appTile(app).locator("img.kept-tile-art").evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0).catch(() => false),
+        `${label}: the mark as kept`);
+      expect([label, await app.locator(anyFrame).count(), await unsandboxed(app)]).toEqual([label, 0, []]);
+      // Open: the page as kept, in two parts, with the policy kept with it, the slot as last read and the viewer's words.
+      await appTile(app).getByTestId("kept-open").click();
+      await until(async () => (await keptCalls(app)).opens.length === 1, `${label}: given to the viewer`);
+      const calls = await keptCalls(app), opened = calls.opens[0]!;
+      expect([label, calls.parts.map(part => [part.id === opened.id, part.index, part.count]), calls.parts.every(part => part.length <= 4 * 1024 * 1024)])
+        .toEqual([label, [[true, 0, 2], [true, 1, 2]], true]);
+      expect([label, opened.page, opened.policy, opened.name, opened.back]).toEqual([label, { length: kept.text.length, sha256: sha256(kept.text) }, framePolicy, "CF-41 planner", false]);
+      expect([label, opened.reads.map(read => [read.slot, (read.value as { data?: { notes?: string } }).data?.notes]), opened.sources]).toEqual([label, [["notes", "CF-41 notes"]], []]);
+      expect([label, opened.text]).toEqual([label, { done: "Done", showLive: "Show live", line: expect.stringMatching(new RegExp(`^Kept on this ${device} · updated .+ · Changes need your Mac$`)),
+        back: "Your Mac is back", needsHost: "This needs your Mac. It isn't reachable now.", startupError: expect.stringContaining("didn’t finish loading") }]);
+      // Done: the tile stays, and nothing was told of the Host.
+      await finishViewer(app, "done");
+      await Bun.sleep(1_000);
+      expect([label, await appTile(app).getByTestId("kept-open").count(), await app.locator(anyFrame).count(), (await keptCalls(app)).backs]).toEqual([label, 1, 0, []]);
+      // The chat showing the page, and the file viewer opened from its name: the same tile, and Open hands it over again.
+      await visit(app, [`#/c/${chat}`], 1_000);
+      await appTile(app).getByTestId("kept-open").click();
+      await until(async () => (await keptCalls(app)).opens.length === 2, `${label}: the chat's page given to the viewer`);
+      await finishViewer(app, "done");
+      await app.getByTestId("canvas-name").first().click();
+      await app.locator('[data-testid="file-viewer"] [data-testid="kept-tile"] [data-testid="kept-open"]').click();
+      await until(async () => (await keptCalls(app)).opens.length === 3, `${label}: the file viewer's page given to the viewer`);
+      expect([label, (await keptCalls(app)).opens.map(each => each.page.sha256 === sha256(kept.text))]).toEqual([label, [true, true, true]]);
+      await finishViewer(app, "done");
+      await app.keyboard.press("Escape");
+      expect([label, await unsandboxed(app)]).toEqual([label, []]);
+    }
+    // An app without the viewer (before build 24): the tile says when it will be available, with no Open.
+    await visit(older, ["#/main", `#/spaces/${space.id}`], 1_000);
+    await appTile(older).waitFor({ timeout: 15_000 });
+    expect([await appTile(older).innerText(), await appTile(older).getByTestId("kept-open").count()]).toEqual([expect.stringContaining(awayLine), 0]);
+    await older.context().close();
+    for (const [, , app] of apps) await app.context().close();
+  });
+}, 360_000);
+
+test("App shell CF-41b (decision 0107, 2d-2) while the app's viewer (a stand-in) shows a kept page: the Host back tells it, so its line offers Show live, and the Space behind goes live; Show live leaves the live page; the Host away again tells it too; the copy cleared closes it; a page the app refuses, one kept with another version of the Host's bridge and one under a kept policy that doesn't sandbox it say when they will be available, with no Open", async () => {
+  await keptPagesFixture(async ({ host, open, api, stopHost, startHost }) => {
+    const space = await readingSpace(host, api, "CF-41b planner", "CF-41b notes", probePage("CF-41b planner"), spaceMark("#7d2f5b"));
+    const app = await open(390, { native: true, phone: true, network: { fill: true }, keptViewer: true, hash: `#/spaces/${space.id}` });
+    await until(async () => await probed(app, anyFrame, "notes") === "CF-41b notes", "shown with the Host", 20_000);
+    await until(() => keptHere(app, space), "kept", 60_000);
+    const away = async () => { stopHost(); await until(() => hostAwayNow(app), "the Host away", 20_000); };
+    const back = async () => { await startHost(); await until(async () => !await hostAwayNow(app), "the Host back", 30_000); };
+    const openKept = async (count: number) => {
+      await visit(app, ["#/main", `#/spaces/${space.id}`], 1_000);
+      await appTile(app).getByTestId("kept-open").click({ timeout: 15_000 });
+      await until(async () => (await keptCalls(app)).opens.length === count, `opened (${count})`);
+    };
+    await away();
+    await openKept(1);
+    // The Host back: the app is told, and the Space behind it goes live.
+    await back();
+    await until(async () => (await keptCalls(app)).backs.join() === "true", "the viewer told the Host is back", 20_000);
+    await until(async () => await app.locator(`${anyFrame}:not([data-kept])`).count() === 1 && await probed(app, anyFrame, "notes") === "CF-41b notes", "the live page behind it", 30_000);
+    expect(await app.getByTestId("kept-tile").count()).toBe(0);
+    // Show live: the live page stays (it isn't loaded again).
+    const loads: string[] = [];
+    app.on("request", request => { if (new URL(request.url()).pathname === "/api/files/frame") loads.push(request.url()); });
+    await finishViewer(app, "live");
+    await Bun.sleep(2_000);
+    expect([loads, await probed(app, anyFrame, "notes")]).toEqual([[], "CF-41b notes"]);
+    // Away again with it open, then back: told each time.
+    await away();
+    await openKept(2);
+    await back();
+    await away();
+    await until(async () => (await keptCalls(app)).backs.join() === "true,true,false", "the viewer told of each change", 20_000);
+    // The copy cleared while it's open (the Host back meanwhile): the app closes it.
+    await back();
+    await until(async () => (await keptCalls(app)).backs.join() === "true,true,false,true", "the viewer told the Host is back again", 20_000);
+    await visit(app, ["#/settings/data"], 1_000);
+    await app.getByTestId("data-copy-clear").click();
+    await app.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => (await keptCalls(app)).closes === 1, "the viewer closed with the copy", 15_000);
+    await app.keyboard.press("Escape");
+    // Kept again, then a page the app refuses (its policy, or no room): when it will be available.
+    await visit(app, ["#/main", `#/spaces/${space.id}`], 1_000);
+    await until(() => keptHere(app, space), "kept again", 60_000);
+    await away();
+    await app.evaluate(() => { (window as unknown as { __kept: { refuse: boolean } }).__kept.refuse = true; });
+    await openKept(3);
+    await until(async () => (await appTile(app).innerText().catch(() => "")).includes(awayLine), "refused: when it will be available", 15_000);
+    expect(await appTile(app).getByTestId("kept-open").count()).toBe(0);
+    // A page kept with another version of the Host's bridge (its calls wouldn't reach the viewer), then under a kept policy that doesn't sandbox it: no Open,
+    // and nothing handed over.
+    const kept = (await storedPage(app, space.entry))!;
+    for (const change of [{ bridge: "0".repeat(64) }, { policy: "default-src 'none'; script-src 'unsafe-inline'" }]) {
+      await seedKept(app, space.entry, { bridge: kept.bridge, policy: kept.policy, ...change });
+      await visit(app, ["#/main", `#/spaces/${space.id}`], 1_000);
+      await until(async () => (await appTile(app).innerText().catch(() => "")).includes(awayLine), `${Object.keys(change)[0]}: when it will be available`, 15_000);
+      expect([change, await appTile(app).getByTestId("kept-open").count(), (await keptCalls(app)).opens.length]).toEqual([change, 0, 3]);
+    }
+    await app.context().close();
+  });
+}, 360_000);
 
 // Decision 0105 (step 3, 3a): changes made without the Host go back as operations (OPENOX_OFFLINE_EDITS): to-dos and goals, here with a full copy.
 async function editsFixture(work: (fixture: Fixture) => Promise<void>) {

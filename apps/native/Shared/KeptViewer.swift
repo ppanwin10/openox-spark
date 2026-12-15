@@ -1,0 +1,456 @@
+import OSLog
+import SwiftUI
+import WebKit
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
+
+/// Decision 0107 (0105, step 2, 2d-2; iPhone build 24, Mac build 27): a Space page kept on this device, shown in the app's own viewer while its Host is away.
+/// The Host's page hands it over (`openoxNativeKept`): the page in parts, then the policy kept with it, what the viewer answers the page's calls with and the
+/// viewer's words. Nothing of it is written to the app's storage; it's let go as the viewer closes.
+@Observable
+final class KeptViewer: Identifiable {
+    enum Ending: String { case done, live, closed }
+    struct Words {
+        let done: String
+        let showLive: String
+        let line: String
+        let back: String
+        let needsHost: String
+        let startupError: String
+    }
+
+    let id = UUID()
+    let hostID: UUID
+    let name: String
+    let words: Words
+    /// The Host is back: the line says so, with Show live.
+    var back: Bool
+    /// The page said its start failed (a script stopped): the viewer says so above it.
+    var startupError = false
+    let page: Data
+    let policy: String
+    let rules: WKContentRuleList
+    private let reads: [String: Any]
+    private let sources: [String: Any]
+    @ObservationIgnored private var ended: ((Ending) -> Void)?
+
+    /// The page's one address: its own top-level document, from the app's scheme.
+    var address: URL { URL(string: "\(KeptScheme.scheme)://space/\(id.uuidString.lowercased())")! }
+
+    /// Whether `url` is the page's own document (its scheme, host and path), whatever fragment or query its own history (`pushState`, `replaceState`) gave it.
+    func isPage(_ url: URL?) -> Bool {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        parts.fragment = nil
+        parts.query = nil
+        return parts.url == address
+    }
+
+    init?(hostID: UUID, page: Data, opening: [String: Any], rules: WKContentRuleList, ended: @escaping (Ending) -> Void) {
+        guard let name = opening["name"] as? String, let policy = opening["policy"] as? String, KeptScheme.sandboxes(policy),
+              let text = opening["text"] as? [String: Any], let words = KeptViewer.words(text),
+              let reads = opening["reads"] as? [[String: Any]], let sources = opening["sources"] as? [[String: Any]],
+              reads.count <= KeptViewer.mostAnswers, sources.count <= KeptViewer.mostAnswers else { return nil }
+        var slots: [String: Any] = [:], answers: [String: Any] = [:]
+        for read in reads {
+            guard let slot = read["slot"] as? String, slot.range(of: "^[a-z][a-z0-9_-]{0,39}$", options: .regularExpression) != nil, let value = read["value"] else { return nil }
+            slots[slot] = value
+        }
+        for source in sources {
+            guard let arguments = source["arguments"] as? [String: Any], let key = KeptViewer.key(arguments), let value = source["value"] else { return nil }
+            answers[key] = value
+        }
+        self.hostID = hostID
+        self.name = String(name.prefix(200))
+        self.words = words
+        self.back = opening["back"] as? Bool == true
+        self.page = page
+        self.policy = policy
+        self.rules = rules
+        self.reads = slots
+        self.sources = answers
+        self.ended = ended
+    }
+
+    private static let mostAnswers = 64
+
+    private static func words(_ text: [String: Any]) -> Words? {
+        func word(_ key: String) -> String? { (text[key] as? String).map { String($0.prefix(500)) } }
+        guard let done = word("done"), let showLive = word("showLive"), let line = word("line"), let back = word("back"), let needsHost = word("needsHost"),
+              let startupError = word("startupError") else { return nil }
+        return Words(done: done, showLive: showLive, line: line, back: back, needsHost: needsHost, startupError: startupError)
+    }
+
+    /// A source answer is kept by its arguments as the page asked (without the purpose), compared as JSON with sorted keys.
+    private static func key(_ arguments: [String: Any]) -> String? {
+        var rest = arguments
+        rest["purpose"] = nil
+        guard JSONSerialization.isValidJSONObject(rest), let data = try? JSONSerialization.data(withJSONObject: rest, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// What the page's call is answered with from what was handed over: a slot its page reads, as last read, or its own answer to the same arguments of
+    /// `ox.space.source.read`; nil for anything else (a write, a proof, a service, a slot not kept), which needs the Host.
+    func answer(_ function: String, _ arguments: Any?) -> Any? {
+        let arguments = arguments as? [String: Any] ?? [:]
+        switch function {
+        case "ox.space.data.read": return (arguments["slot"] as? String).flatMap { reads[$0] }
+        case "ox.space.source.read": return Self.key(arguments).flatMap { sources[$0] }
+        default: return nil
+        }
+    }
+
+    /// Closes it once: the page that opened it hears how (Done, Show live, or closed by the page or the app).
+    func close(_ ending: Ending) {
+        guard let ended else { return }
+        self.ended = nil
+        Log.workspace.info("kept viewer closed ending=\(ending.rawValue, privacy: .public)")
+        ended(ending)
+        if AppModel.shared.keptViewer === self { AppModel.shared.keptViewer = nil }
+    }
+}
+
+/// `openoxNative.keptViewer`: only the Host's own page, in the main frame, hands over a kept page (as with `probe()`). The page comes in parts of 4 MB at
+/// most (16 at most), in order; `open` shows it once the content rule list is ready, and its answer waits for the viewer to close. `back` and `close` reach
+/// the viewer it opened.
+final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
+    static let handlerName = "openoxNativeKept"
+    private static let partLength = 4 * 1024 * 1024, mostParts = 16
+    private let host: HostRecord
+    private var incoming: (id: String, count: Int, parts: [String])?
+
+    init(host: HostRecord) { self.host = host }
+
+    /// A computer's page keeps a full copy; This iPhone's and an away chat's don't.
+    static func offered(_ host: HostRecord) -> Bool { host.kind == .remote || host.kind == .thisMac }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        let security = message.frameInfo.securityOrigin
+        var components = URLComponents()
+        components.scheme = security.protocol
+        components.host = security.host
+        if security.port != 0 { components.port = security.port }
+        guard message.frameInfo.isMainFrame, let origin = components.url, HostAddress.sameOrigin(origin, host.origin), let body = message.body as? [String: Any],
+              let action = body["action"] as? String else { replyHandler(nil, "refused"); return }
+        switch action {
+        case "part":
+            if take(body) { replyHandler(true, nil) } else { replyHandler(nil, "refused") }
+        case "open": open(body, replyHandler: replyHandler)
+        case "back":
+            if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id { viewer.back = body["on"] as? Bool == true }
+            replyHandler(true, nil)
+        case "close":
+            if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
+            replyHandler(true, nil)
+        default: replyHandler(nil, "refused")
+        }
+    }
+
+    private func take(_ body: [String: Any]) -> Bool {
+        guard let id = body["id"] as? String, id.count <= 64, let index = (body["index"] as? NSNumber)?.intValue, let count = (body["count"] as? NSNumber)?.intValue,
+              let text = body["text"] as? String, (1...Self.mostParts).contains(count), (0..<count).contains(index), text.utf16.count <= Self.partLength else {
+            incoming = nil
+            return false
+        }
+        if index == 0 { incoming = (id, count, [text]); return true }
+        guard var now = incoming, now.id == id, now.count == count, now.parts.count == index else { incoming = nil; return false }
+        now.parts.append(text)
+        incoming = now
+        return true
+    }
+
+    private func open(_ body: [String: Any], replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard let id = body["id"] as? String, let now = incoming, now.id == id, now.parts.count == now.count, let opening = body["opening"] as? [String: Any] else {
+            incoming = nil
+            replyHandler(nil, "refused")
+            return
+        }
+        incoming = nil
+        let page = Data(now.parts.joined().utf8), host = self.host
+        Task {
+            guard let rules = await KeptRules.list(),
+                  let viewer = KeptViewer(hostID: host.id, page: page, opening: opening, rules: rules, ended: { replyHandler(["closed": $0.rawValue], nil) }) else {
+                Log.workspace.warning("kept viewer refused host=\(host.address, privacy: .public)")
+                replyHandler(nil, "refused")
+                return
+            }
+            AppModel.shared.keptViewer?.close(.closed)
+            Log.workspace.info("kept viewer opened host=\(host.address, privacy: .public) bytes=\(page.count)")
+            AppModel.shared.keptViewer = viewer
+        }
+    }
+}
+
+/// The second layer under the policy: a content rule list blocking every `http(s)` and `ws(s)` load (a preconnect, a navigation the delegate let through),
+/// compiled once. Not a new window's: WebKit would block it before the delegate, which loads none and opens a link a person tapped outside the app.
+enum KeptRules {
+    static let identifier = "openox-kept-no-network"
+    static let source = #"[{"trigger":{"url-filter":"^https?://","resource-type":["document","image","style-sheet","script","font","raw","svg-document","media","ping","fetch","websocket","other"]},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}}]"#
+    private static var compiled: WKContentRuleList?
+
+    static func list() async -> WKContentRuleList? {
+        if let compiled { return compiled }
+        let list: WKContentRuleList? = await withCheckedContinuation { continuation in
+            guard let store = WKContentRuleListStore.default() else { continuation.resume(returning: nil); return }
+            store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source) { list, error in
+                if let error { Log.workspace.error("kept rule list failed \(error.localizedDescription, privacy: .public)") }
+                continuation.resume(returning: list)
+            }
+        }
+        compiled = list
+        return list
+    }
+}
+
+/// `openox-kept:` answers the viewer's one address with the kept page under the policy kept with it, as a header (only an `HTTPURLResponse` carries it), if
+/// that policy sandboxes the page without its origin; anything else, a page with nothing in it.
+final class KeptScheme: NSObject, WKURLSchemeHandler {
+    static let scheme = "openox-kept"
+    private static let empty = Data("<!doctype html><meta charset=\"utf-8\"><title></title>".utf8)
+    private static let emptyPolicy = "sandbox; default-src 'none'"
+    private weak var viewer: KeptViewer?
+
+    init(viewer: KeptViewer) { self.viewer = viewer }
+
+    /// The policy has `sandbox` and no `allow-same-origin`, as the browsers' worker checks it: the page's origin is opaque.
+    static func sandboxes(_ policy: String) -> Bool {
+        policy.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.contains { $0 == "sandbox" || $0.hasPrefix("sandbox ") }
+            && policy.range(of: "allow-same-origin", options: .caseInsensitive) == nil
+    }
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url else { task.didFailWithError(URLError(.badURL)); return }
+        let kept = viewer.flatMap { url == $0.address && Self.sandboxes($0.policy) ? $0 : nil }
+        let headers = ["Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": kept?.policy ?? Self.emptyPolicy, "Cache-Control": "no-store",
+                       "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"]
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers) else { task.didFailWithError(URLError(.badURL)); return }
+        if kept == nil { Log.workspace.warning("kept page address not held") }
+        task.didReceive(response)
+        task.didReceive(kept?.page ?? Self.empty)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+
+/// The page's own bridge at the top of the viewer (`oxKept`, in the page world): its calls answered from what was handed over, by reply (never
+/// `evaluateJavaScript`, whose answer would count as a tap); anything else `needs_host`. Its own messages: Escape closes the viewer; a failed start is shown.
+final class KeptBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let name = "oxKept"
+    private weak var viewer: KeptViewer?
+
+    init(viewer: KeptViewer) { self.viewer = viewer }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard let viewer, message.frameInfo.isMainFrame, viewer.isPage(message.frameInfo.request.url), let body = message.body as? [String: Any] else {
+            replyHandler(nil, "refused")
+            return
+        }
+        if body["type"] as? String == "ox-page" {
+            if body["startupError"] as? Bool == true { viewer.startupError = true }
+            if body["key"] as? String == "Escape" { viewer.close(.done) }
+            replyHandler(nil, nil)
+            return
+        }
+        let function = body["function"] as? String ?? ""
+        if let value = viewer.answer(function, body["arguments"]) {
+            Log.workspace.info("kept call function=\(function, privacy: .public) answered=true")
+            replyHandler(["ok": true, "value": value], nil)
+        } else {
+            Log.workspace.info("kept call function=\(function, privacy: .public) answered=false")
+            replyHandler(["ok": false, "error": ["code": "needs_host", "message": viewer.words.needsHost, "recovery": ""]], nil)
+        }
+    }
+}
+
+/// The viewer's web view: a configuration of its own (not the workspace's), with a non-persistent store, the app's scheme, the rule list, no windows opened by
+/// script, and only the page's bridge. It admits the kept address once; any other navigation, every new window and every download is refused. A link the
+/// person taps (`http(s)`, `mailto`, `tel`) opens outside the app: the page's guard opens such a link in a new window, which WebKit asks for only with a tap
+/// (windows aren't opened by script). `window.close()` closes the viewer.
+final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    #if DEBUG
+    /// The viewer's web view, for the Mac QA app's automation (`openox-agent://debug/kept-…`).
+    static weak var shown: WKWebView?
+    #endif
+    private let viewer: KeptViewer
+    private var admitted = false
+
+    init(viewer: KeptViewer) { self.viewer = viewer }
+
+    func makeWebView() -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.setURLSchemeHandler(KeptScheme(viewer: viewer), forURLScheme: KeptScheme.scheme)
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.preferences.isElementFullscreenEnabled = false
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        #if os(iOS)
+        configuration.allowsInlineMediaPlayback = true
+        configuration.dataDetectorTypes = []
+        #endif
+        let controller = WKUserContentController()
+        controller.addScriptMessageHandler(KeptBridge(viewer: viewer), contentWorld: .page, name: KeptBridge.name)
+        controller.add(viewer.rules)
+        configuration.userContentController = controller
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        #if DEBUG
+        view.isInspectable = true
+        Self.shown = view
+        #endif
+        #if DEBUG && os(macOS)
+        view.keepRenderingForAutomation()
+        #endif
+        // The page's own canvas, as a browser paints a page at its top (white unless the page says otherwise), as in its frame.
+        view.load(URLRequest(url: viewer.address))
+        return view
+    }
+
+    func dismantle(_ view: WKWebView) {
+        view.stopLoading()
+        view.configuration.userContentController.removeAllScriptMessageHandlers()
+        view.configuration.userContentController.removeAllContentRuleLists()
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+    }
+
+    /// A navigation within the page's document (as the workspace's view has it): to a fragment of the same address, or through its history; never a reload
+    /// or a form's.
+    private static func sameDocument(_ action: WKNavigationAction, in webView: WKWebView) -> Bool {
+        switch action.navigationType {
+        case .reload, .formSubmitted, .formResubmitted: return false
+        default: break
+        }
+        guard let target = action.request.url?.absoluteString, let current = webView.url?.absoluteString,
+              action.navigationType == .backForward || target.contains("#") else { return false }
+        let document = { (address: String) in address.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? address }
+        return document(target) == document(current)
+    }
+
+    private func openOutside(_ url: URL) {
+        guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else { return }
+        Log.workspace.info("kept viewer opened a link outside scheme=\(url.scheme ?? "", privacy: .public)")
+        #if os(iOS)
+        UIApplication.shared.open(url)
+        #else
+        NSWorkspace.shared.open(url)
+        #endif
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let url = action.request.url
+        if action.shouldPerformDownload {
+            Log.workspace.info("kept viewer refused a download")
+            decisionHandler(.cancel)
+            return
+        }
+        if !admitted, action.targetFrame?.isMainFrame == true, url == viewer.address {
+            admitted = true
+            decisionHandler(.allow)
+            return
+        }
+        // Within the page: its own fragments (a `#` link, `location.hash`, its history), which load nothing, as in its frame.
+        if admitted, action.targetFrame?.isMainFrame == true, Self.sameDocument(action, in: webView) { decisionHandler(.allow); return }
+        if action.targetFrame?.isMainFrame == false, url?.scheme == "about" { decisionHandler(.allow); return }
+        Log.workspace.info("kept viewer refused a navigation type=\(action.navigationType.rawValue) scheme=\(url?.scheme ?? "", privacy: .public)")
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(response.isForMainFrame && response.response.url == viewer.address ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.cancel(nil) }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.cancel(nil) }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        Log.workspace.info("kept viewer refused a window")
+        if let url = action.request.url { openOutside(url) }
+        return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) { viewer.close(.done) }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Log.workspace.error("kept viewer content process ended")
+        viewer.close(.closed)
+    }
+
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType, decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        decisionHandler(.deny)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {}
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool { false }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        nil
+    }
+}
+
+struct KeptViewerView: View {
+    let viewer: KeptViewer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button(viewer.words.done) { viewer.close(.done) }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("kept.done")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: viewer.name).font(.headline).foregroundStyle(Theme.text).lineLimit(1).accessibilityIdentifier("kept.name")
+                    Text(verbatim: viewer.back ? viewer.words.back : viewer.words.line).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                        .accessibilityIdentifier("kept.line")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if viewer.back {
+                    Button(viewer.words.showLive) { viewer.close(.live) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("kept.showLive")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            if viewer.startupError {
+                Text(verbatim: viewer.words.startupError).font(.footnote).foregroundStyle(Theme.danger).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.bottom, 8).accessibilityIdentifier("kept.startupError")
+            }
+            Divider()
+            KeptWebView(viewer: viewer)
+                .ignoresSafeArea(edges: .bottom)
+                .accessibilityIdentifier("kept.web")
+        }
+        .background(Color.workspaceBackground)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("kept.viewer")
+        .onDisappear { viewer.close(.done) }
+        #if os(macOS)
+        .frame(minWidth: 760, idealWidth: 980, minHeight: 560, idealHeight: 720)
+        #endif
+    }
+}
+
+struct KeptWebView {
+    let viewer: KeptViewer
+    func makeCoordinator() -> KeptCoordinator { KeptCoordinator(viewer: viewer) }
+}
+
+#if os(iOS)
+extension KeptWebView: UIViewRepresentable {
+    func makeUIView(context: Context) -> WKWebView { context.coordinator.makeWebView() }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+    static func dismantleUIView(_ view: WKWebView, coordinator: KeptCoordinator) { coordinator.dismantle(view) }
+}
+#else
+extension KeptWebView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WKWebView { context.coordinator.makeWebView() }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+    static func dismantleNSView(_ view: WKWebView, coordinator: KeptCoordinator) { coordinator.dismantle(view) }
+}
+#endif

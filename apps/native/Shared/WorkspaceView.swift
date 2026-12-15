@@ -37,6 +37,12 @@ struct RootView: View {
         }
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         #if os(iOS)
+        // Decision 0107 (2d-2): a Space page kept on this device, full screen in the app's own viewer.
+        .fullScreenCover(item: $model.keptViewer) { KeptViewerView(viewer: $0) }
+        #else
+        .sheet(item: $model.keptViewer) { KeptViewerView(viewer: $0) }
+        #endif
+        #if os(iOS)
         .sheet(item: $model.download) { DownloadSheet(file: $0) }
         // Decision 0085: the away chat, over its computer's workspace.
         .fullScreenCover(item: Binding(get: { AwayCenter.shared.shown }, set: { AwayCenter.shared.shown = $0 })) { AwayChatView(shown: $0) }
@@ -328,6 +334,15 @@ struct WorkspaceView: View {
             if !asked, model.filesInFlight > 0 {
                 Log.workspace.info("workspace stays offline while a file picker is open host=\(host.address, privacy: .public)")
                 while model.filesInFlight > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+                now = true
+                continue
+            }
+            // Decision 0107 (2d-2): a kept page shown in the app's viewer isn't swapped by itself: its line says the Host is back, with Show live, and the live
+            // workspace opens once it's closed.
+            if let viewer = model.keptViewer, viewer.hostID == host.id {
+                Log.workspace.info("workspace stays offline while a kept page is shown host=\(host.address, privacy: .public)")
+                viewer.back = true
+                while model.keptViewer === viewer, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
                 now = true
                 continue
             }

@@ -3,8 +3,9 @@ import { highlight } from "./code";
 import { h, icon, type IconName } from "./dom";
 import { hostText, spacedLatin, t } from "./i18n";
 import { markdown, type Resolve } from "./markdown";
-import { copiedFile, copyFile, fullCopyOffered, keepAnswer, keptAnswer, keptPagesOffered, keptPageTile, keptSpacePage, keptSpaceRead, offlineStart, onCopyWiped, pageShown } from "./offline-copy";
-import { holdKeptPage, keptLine, keptNeedsHost, keptNow, keptTile } from "./kept-pages";
+import { copiedFile, copyFile, fullCopyOffered, keepAnswer, keptAnswer, keptPageData, keptPagesOffered, keptPageTile, keptSpacePage, keptSpaceRead, offlineStart, onCopyWiped,
+  pageShown } from "./offline-copy";
+import { appTile, holdKeptPage, keptBackInApp, keptInApp, keptLine, keptNeedsHost, keptNow, keptRunsInApp, keptTile, openInApp } from "./kept-pages";
 import { approvalCard, formCard, pageHandoffCard, type Field, type PageCard } from "./prompts";
 import { closeViewerIn, openViewer, viewerOpenIn } from "./viewer";
 import { zoomable } from "./mermaid";
@@ -80,6 +81,8 @@ type Media = HTMLImageElement | HTMLMediaElement | HTMLSourceElement;
 /** Images and players that failed before the page knew the Host was away (put right once it knows), images shown as tiles meanwhile (put back once it's
  * back), and what else follows it going and coming back (an open viewer, a Space's frame). */
 const failedEarly = new Set<Media>(), tiles = new Map<HTMLElement, HTMLImageElement>(), awayWatchers = new Set<(away: boolean) => void>();
+// Decision 0107 (2d-2): the app's viewer showing a kept page hears of the Host's coming and going.
+awayWatchers.add(away => keptBackInApp(!away));
 /** A file's image or player, from the copy where it's kept; an image that isn't is a quiet tile of its size that says when it will be. */
 async function showKept(element: Media, path: string) {
   const blob = await copiedFile(path);
@@ -331,12 +334,25 @@ const placeholder = (message: string, loading: boolean) => h("div", { className:
   loading ? h("span", { className: "spinner", "aria-hidden": "true" }) : icon("globe", 28), h("span", {}, message));
 
 /** Decision 0107 (0105, step 2, 2d-1): a Space's page as kept here, run without the Host: `frame`, with when it and its data were last read; `tile` (its Space's
- * name and the mark kept with it), when it's kept but can't run here; null when it isn't kept. */
-type Kept = { frame: HTMLIFrameElement; at: number; spaceName: () => Promise<string> } | { tile: string; mark: Blob | null };
+ * name and the mark kept with it), when it's kept but can't run here; null when it isn't kept. Decision 0107 (2d-2): `app`, in an app with its own viewer, which
+ * `open` shows the page in (answered as the viewer closes). */
+type AppKept = { name: string; at: number; mark: Blob | null; open(back: boolean): Promise<string> };
+type Kept = { frame: HTMLIFrameElement; at: number; spaceName: () => Promise<string> } | { tile: string; mark: Blob | null } | { app: AppKept };
 /** The kept page goes to the worker under a one-time /kept/ address, and its frame is made there (with no sandbox attribute: the policy kept with it sandboxes
  * the page, with an opaque origin) only once the worker holds it; nothing here holds its text after that. Its calls are answered from the copy: a readable
  * slot as last read, a source's answer as last given; anything else needs the Host. Its height, a failed start and Escape work as in its frame from the Host. */
 async function keptPageFrame(path: string, title: string, events: PageEvents): Promise<Kept | null> {
+  if (keptInApp()) {
+    const tile = await keptPageTile(path);
+    if (!tile) return null;
+    const name = (await keptSpaceRead(tile.space).catch(() => undefined))?.name || title;
+    if (!keptRunsInApp(tile)) return { tile: name, mark: tile.mark };
+    return { app: { name, at: tile.at, mark: tile.mark, open: async back => {
+      const page = await keptSpacePage(path);
+      if (!page) throw new Error("The page isn't kept here any more.");
+      return openInApp(page, await keptPageData(path, page.space), name, back);
+    } } };
+  }
   const found = await keptSpacePage(path);
   if (!found) return null;
   const { space, at } = found, token = await holdKeptPage(found.body, found.policy);
@@ -466,6 +482,7 @@ class CanvasCard extends Embed {
       if (run !== this.keptRun || this.gone || !hostAway() || !this.surface) { if (kept && "frame" in kept) dropFrame(kept.frame); return; }
       if (!kept) return;
       if ("tile" in kept) { this.showTile(kept.tile, kept.mark); return; }
+      if ("app" in kept) { this.showInApp(kept.app); return; }
       this.awaitingHost = false;
       this.frame = kept.frame;
       this.keptName = kept.spaceName;
@@ -491,6 +508,21 @@ class CanvasCard extends Embed {
     this.surface.className = "canvas-surface failed kept";
     this.surface.style.height = "";
     this.surface.replaceChildren(keptTile(name, needsHost(), true, mark));
+  }
+  /** Decision 0107 (2d-2): in an app with its own viewer, the Space's tile has Open, which shows the kept page there; the live page loads here once the Host is
+   * back (Show live closes the viewer on it). Refused by the app, the tile says when it will be available. */
+  private showInApp(app: AppKept) {
+    if (!this.surface) return;
+    this.release();
+    this.awaitingHost = true;
+    this.surface.className = "canvas-surface failed kept";
+    this.surface.style.height = "";
+    const run = this.keptRun;
+    this.surface.replaceChildren(appTile(app.name, app.at, app.mark, () => {
+      void app.open(!hostAway()).then(reason => {
+        if (reason === "live" && this.awaitingHost && !hostAway() && !this.gone) { this.awaitingHost = false; this.load(this.version ?? ""); }
+      }, () => { if (run === this.keptRun && this.awaitingHost && hostAway() && !this.gone) this.showTile(app.name, app.mark); });
+    }));
   }
   /** Show live: the page from the Host, in place of what was kept. */
   private showLive() {
@@ -837,6 +869,16 @@ export function openFile(path: string) {
         keptShown = keptLine(kept.at, () => { keptShown = undefined; void load(); });
         actions.replaceChildren();
         body.replaceChildren(h("div", { className: "file-page kept" }, keptShown.element, kept.frame));
+        return;
+      }
+      // Decision 0107 (2d-2): in an app with its own viewer, Open shows it there; refused, the tile says when it will be available.
+      if (kept && "app" in kept) {
+        const app = kept.app, waiting = () => keptTile(app.name, needsHost(), true, app.mark);
+        actions.replaceChildren();
+        body.replaceChildren(appTile(app.name, app.at, app.mark, () => {
+          void app.open(!hostAway()).then(reason => { if (reason === "live" && active(request) && !hostAway() && body.querySelector('[data-testid="kept-tile"]')) void load(); },
+            () => { if (active(request) && hostAway()) body.replaceChildren(waiting()); });
+        }));
         return;
       }
       if (kept) {

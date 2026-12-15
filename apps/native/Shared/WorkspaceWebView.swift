@@ -112,6 +112,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             self.probe = probe
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
+            // Decision 0107 (2d-2): a computer's page shows a Space page it keeps in the app's own viewer.
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeKept.handlerName, contentWorld: .page)
+            if NativeKept.offered(host) {
+                view.configuration.userContentController.addScriptMessageHandler(NativeKept(host: host), contentWorld: .page, name: NativeKept.handlerName)
+            }
             #if os(iOS)
             // Decision 0085: an away chat takes no files (they wait for its computer).
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
@@ -172,6 +177,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
         probe = nil
+        // A popup shares the page's content controller: only the page's own view lets its viewer go.
+        if !isPopup {
+            view.configuration.userContentController.removeScriptMessageHandler(forName: NativeKept.handlerName, contentWorld: .page)
+            if let viewer = model.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
+        }
         #if os(iOS)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeFiles.handlerName, contentWorld: .page)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeAway.handlerName, contentWorld: .page)
@@ -511,6 +521,12 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             openLive() { handler.postMessage({ action: "open-live" }); },
             ...(\(leave) ? { leave() { handler.postMessage({ action: "leave" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
+            ...(window.webkit.messageHandlers.\(NativeKept.handlerName) ? { keptViewer: Object.freeze((() => {
+              const ask = (action, extra) => window.webkit.messageHandlers.\(NativeKept.handlerName).postMessage(Object.assign({ action }, extra || {}));
+              return { part(id, index, count, text) { return ask("part", { id: String(id), index: Number(index), count: Number(count), text: String(text) }); },
+                open(id, opening) { return ask("open", { id: String(id), opening }).then(reply => reply && typeof reply.closed === "string" ? reply.closed : "closed"); },
+                back(on) { return ask("back", { on: on === true }); }, close() { return ask("close"); } };
+            })()) } : {}),
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {
               pick(kind) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "pick", kind: String(kind) }); },
               upload(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "upload", id: String(id), path: String(path), headers: headers || {} }); },
