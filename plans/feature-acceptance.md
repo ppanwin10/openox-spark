@@ -2734,6 +2734,7 @@ All content operations use paired authority, both gates and no-store responses.
 | DC-04 | Actual populated original/older owners including hidden lineage/files/media/all private content → export/download/parse | Complete SQLite/physical/VM content plus versions/scope/hashes; no automatic secret/token/cookie/authority export; changed/busy/unsafe/badstate/oversized refuses |
 | DC-05 | Small authorized all-owner fixture, two clients → actual summary/cancel/stale/busy/confirmed Reset; I/O failure/restart | Durable confirmed phase before deletion, exact inventory erasure, old tasks/context cannot resurrect, original kept bytes/identity preserved, incomplete never success |
 | DC-06 | Original paired browser UI15 dark EN; light/ZH/compact/off/dependencies; actual X writer→Y ordinary writes→Reset→second launch | Stable foreground captures and viewer review, real late/SSE/tab/abort/proof handling, true stored-owner compatibility; formal foreground V95 remains0 unless actually measured |
+| DC-07 | A Space page its device left open on the Host (a tab closed or reloaded, or the device away when it went: no close came) → summary/confirmed Reset | Reset completes without a restart and holds nothing (no pending recovery; ordinary reads answer); the page is dropped without running conversation hooks on closed content, and its session is refused (410) in the new workspace |
 
 Maintained protocol owner is `linux-host-workspace.test.ts`; rendered exploration
 reuses session `muse-workspace-ui.ts --data-controls`, not a fourth suite.

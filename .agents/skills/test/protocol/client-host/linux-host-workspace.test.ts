@@ -7794,6 +7794,26 @@ test("Muse Data controls DC-05 later confirmed phases revalidate original VM con
   expect(status.complete).toBe(false);
 }), 60_000);
 
+test("Muse Data controls DC-07 a page its device left open on the Host (a tab closed or reloaded, or the device away when it went) is dropped by a Reset that completes without holding the workspace", async () => dataControlsFixture(async () => {
+  const fixture = await spSpace("dc-left-open"); await spGrant(fixture);
+  await spJSON(await api("/api/permissions", { method: "PUT", json: { scope: "action", id: `ox.space.bridge:${fixture.space.id}`, policy: "allow" } }));
+  const session = crypto.randomUUID();
+  expect((await spPage(fixture.path, await spOpening(fixture.path), session, "ox.space.data.read", { purpose: "A page left open", slot: "default" })).ok).toBe(true);
+  // No close reaches the Host. Its call may still be settling for a moment (409), so it's asked again.
+  let preparing = await api("/api/data-controls/resets", { method: "POST", json: { requestId: crypto.randomUUID() } });
+  for (const end = Date.now() + 5_000; preparing.status === 409 && Date.now() < end;) {
+    await Bun.sleep(200);
+    preparing = await api("/api/data-controls/resets", { method: "POST", json: { requestId: crypto.randomUUID() } });
+  }
+  const confirmed = await dcConfirm(await dcRead(preparing, 201));
+  const state = await (await api("/api/data-controls")).json() as { resetPending?: boolean; epoch?: number };
+  expect({ reset: confirmed.status === 200 ? "200" : `${confirmed.status} ${await confirmed.text()}`, resetPending: state.resetPending,
+    workspace: (await api("/api/library?category=documents&limit=1")).status }).toEqual({ reset: "200", resetPending: false, workspace: 200 });
+  // The page's session went with the old workspace: closed, not carried into the new one.
+  expect((await api("/api/canvas/call", { method: "POST", headers: { "x-openox-content-epoch": String(state.epoch) },
+    json: { session, path: fixture.path, function: "ox.space.data.read", arguments: { purpose: "The page left open", slot: "default" } } })).status).toBe(410);
+}), 45_000);
+
 type SearchItem = { id: string; kind: "conversation" | "message" | "file"; title: string; snippet: string; match: { start: number; end: number } | null;
   source: { conversationId?: number; mainChat?: boolean; fileId?: string; path?: string } };
 type SearchPage = { available: boolean; epoch: number; requestId: string; items: SearchItem[]; nextCursor: string | null; complete: boolean;

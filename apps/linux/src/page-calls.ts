@@ -11,7 +11,7 @@ const catalogs = [services, spaces, [...spaces, "ox.space.source.read"]].map(nam
 }));
 export const pageCatalog = () => catalogs[publicLookupEnabled() ? 2 : museParityEnabled() ? 1 : 0]!;
 const argumentLimit = 1024 * 1024, resultLimit = 8 * 1024 * 1024, waitingLimit = 16, minuteLimit = 120, activeLimit = 60_000, sessionLimit = 64, closedLimit = 256;
-const answerLimit = 15 * 60_000, valueLimit = 16_384;
+const answerLimit = 15 * 60_000, valueLimit = 16_384, releaseLimit = 5_000;
 const validSession = /^[A-Za-z0-9-]{8,64}$/;
 
 export type PageCallFailure = { code: string; message: string; recovery: string };
@@ -59,21 +59,25 @@ export function pageCallFailure(error: unknown): PageCallFailure {
 export class PageCalls {
   private readonly sessions = new Map<string, Session>();
   private readonly closed = new Set<string>();
+  /** The releases still running for pages just closed, each for up to `releaseLimit` (one stuck longer isn't waited for): until they end, content isn't idle. */
+  private readonly releases = new Set<Promise<unknown>>();
   private readonly host: PageCallHost;
   private owners = 0;
   private readonly openings = new Map<string, { device: string; path: string; source: Source; expires: number }>();
   constructor(host: PageCallHost) { this.host = host; }
-  get contentBusy() { return [...this.sessions.values()].some(session => session.waiting > 0); }
-  async resetContent() {
-    if (this.contentBusy) throw new HTTPError(409, "An HTML page is working. Finish or explicitly close it before Reset.");
+  get contentBusy() { return this.releases.size > 0 || [...this.sessions.values()].some(session => session.waiting > 0); }
+  /** Lets the releases of pages just closed end, so a content operation about to hold the content doesn't refuse for one ending now. */
+  async settle() { await Promise.all(this.releases); }
+  /** A reset drops the pages still open on the Host (a tab closed or reloaded, or a device away when it went, sends no close). They aren't conversations,
+   * so no conversation hook runs for them: content is closed while it resets, and the VM's pause and the reset clear what they held. It can't fail, so it
+   * never stops a confirmed reset. */
+  resetContent() {
     this.openings.clear();
-    const sessions = [...this.sessions];
-    for (const [id, session] of sessions) {
+    for (const [id, session] of this.sessions) {
       this.closed.add(`${session.device} ${id}`);
-      this.discard(id, session);
-      await session.tail;
-      await this.host.released(session.owner);
+      session.controller.abort();
     }
+    this.sessions.clear();
   }
 
   issue(device: string, path: string, source: Source) {
@@ -170,7 +174,10 @@ export class PageCalls {
   private discard(id: string, session: Session) {
     session.controller.abort();
     this.sessions.delete(id);
-    void this.host.released(session.owner).catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const release = Promise.race([this.host.released(session.owner).catch(() => {}), new Promise<void>(resolve => { timer = setTimeout(resolve, releaseLimit); timer.unref?.(); })]);
+    this.releases.add(release);
+    void release.then(() => { clearTimeout(timer); this.releases.delete(release); });
   }
 
   private evict() {

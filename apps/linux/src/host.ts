@@ -211,7 +211,10 @@ export class Host {
   private inbox?: Inbox;
   readonly pageCalls = new PageCalls({ handler: name => this.vm?.functions.handlers[name], profile: () => this.profile,
     authorizePage: (call, previous) => this.pageAuthority(call, previous),
-    released: async owner => { await this.vm?.functions.conversationRemoved?.(owner); } });
+    released: async owner => {
+      try { await this.vm?.functions.conversationRemoved?.(owner); }
+      catch (error) { this.logs.warning("page-calls", `A closed page's release failed: ${describe(error)}`); }
+    } });
   active: number | null = null;
   private vm?: Awaited<ReturnType<typeof createVM>>;
   async conversationWatches(id: number) { return this.vm ? this.vm.conversationWatches(id) : []; }
@@ -424,7 +427,9 @@ export class Host {
   }
   async resetVMContent(expected: Record<string, string | null>) {
     if (!this.vm) throw new HTTPError(503, "The original VM content owners are unavailable.");
-    await this.pageCalls.resetContent();
+    // Pages left open are dropped, not released as conversations (content is closed now); nothing about them may stop a confirmed reset.
+    try { this.pageCalls.resetContent(); }
+    catch (error) { this.logs.warning("data-controls", `Reset went on after dropping the open pages failed: ${describe(error)}`); }
     await this.vm.resetContent(expected);
   }
   async withContentIdle<T>(work: (snapshot: HostContentSnapshot) => Promise<T>) {
@@ -434,6 +439,8 @@ export class Host {
     const epoch = this.contentEpoch;
     let paused = false;
     try {
+      // A page closed just now may still be releasing: that ends first (or is no longer waited for), before content is paused.
+      await this.pageCalls.settle();
       if (this.profile.contentBusy || this.vm?.contentBusy() || this.browser.list().length || this.pageCalls.contentBusy || this.inbox?.contentBusy) {
         throw new HTTPError(409, "A model, worker or HTML/browser page is active. Finish or explicitly stop it first.");
       }
