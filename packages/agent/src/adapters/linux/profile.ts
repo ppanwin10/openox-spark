@@ -3,7 +3,7 @@ import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { AgentDoc, CompactionTask, defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolResultEntry, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type JsonObject, type LiveState, type SubmissionId, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { AgentDoc, CompactionTask, defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolResultEntry, type Conversation, type ConversationId, type Cursor, type EntryId, type EntryRecord, type Extension, type JsonObject, type LiveState, type SubmissionId, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { FileError } from "@earendil-works/pi-durable/env";
 import type { AssistantMessage, Message, Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
@@ -789,7 +789,7 @@ export class LinuxProfile {
     this.offlineMemoryStore = undefined; this.offlineCardsStore = undefined; this.chatEditsStore = undefined;
     // The source checks read the runtime they were made with; the old one is closed now.
     this.evidenceStore = undefined;
-    this.lives.clear(); this.projections.clear(); this.resolvedRequests.clear();
+    this.lives.clear(); this.projections.clear(); this.resolvedRequests.clear(); this.places.clear();
     await this.start();
     this.contentSuspended = false;
   }
@@ -1760,11 +1760,22 @@ export class LinuxProfile {
 
   /** Decision 0083: the chat a combine made from a device's chat, if any (an interrupted commit looks before making it again). */
   async importedChat(importId: string, source: string) {
+    return this.chatWith(fields => { const from = importedFrom(fields?.importedFrom); return from?.import === importId && from.source === source; });
+  }
+
+  /** Decision 0105 (step 4, 4b): the fork an Undo made of a chat for an item, if it's still there (an Undo resumed after a restart looks before making a
+   * second). */
+  async undoFork(importId: string, source: string) {
+    return this.chatWith(fields => { const undo = fields?.combineUndo as { import?: unknown; source?: unknown } | undefined; return undo?.import === importId && undo.source === source; },
+      true);
+  }
+
+  private async chatWith(match: (fields: JsonObject | undefined) => boolean, visibleOnly = false) {
     for (let cursor: Cursor | undefined, guard = 0; guard < 500; guard++) {
       const page = await this.runtime.harness.commit(tx => tx.scanConversations({}, 100, cursor), context);
       for (const row of page.items) {
-        const from = importedFrom((await this.runtime.harness.snapshot(ConversationApplicationMetadata, row.id as ConversationId, context))?.fields.importedFrom);
-        if (from?.import === importId && from.source === source) return row.id as number;
+        if (!match((await this.runtime.harness.snapshot(ConversationApplicationMetadata, row.id as ConversationId, context))?.fields)) continue;
+        if (!visibleOnly || (await this.runtime.harness.snapshot(ConversationPresentation, row.id as ConversationId, context))?.visible === true) return row.id as number;
       }
       if (!page.next) return null;
       cursor = page.next;
@@ -1789,6 +1800,13 @@ export class LinuxProfile {
     this.held.add(id);
     this.changed(id);
     try { return await work(); } finally { this.held.delete(id); this.changed(id); }
+  }
+
+  /** Decision 0105 (step 4, 4b): holds the chat while `work` runs, as `holding` does, but without failing: undefined when it's busy (or held). A send waits
+   * for the hold, then goes. */
+  async holdIfFree<T>(id: number, work: () => Promise<T>): Promise<{ value: T } | undefined> {
+    if (this.busy(id)) return undefined;
+    return { value: await this.holding(id, work) };
   }
 
   async list(limit = 100, cursor?: ConversationIndexCursor) {
@@ -1957,16 +1975,135 @@ export class LinuxProfile {
     return conversation.id as number;
   }
 
-  async exportSource(id: number) {
+  /** A chat's messages for its package. Decision 0105 (step 4, 4b): with `range`, the chat read whole and only its messages from the entries after `after`
+   * up to `upTo`, with the entry each came from; undefined when either entry isn't in the chat. */
+  async exportSource(id: number, range?: { after?: number; upTo: number }) {
     await this.handle(id);
-    const entries = (await this.entries(this.reference(id), 20_000)).filter(displayed);
+    const read = range ? await this.entriesWhole(id, range) : await this.entries(this.reference(id), 20_000);
+    if (!read) return undefined;
+    const entries = read.filter(displayed);
     const marks = await this.messageMarks(id);
-    const scheduled = new Map<Message, string>();
+    const scheduled = new Map<Message, string>(), entryOf = new Map<Message, number>();
     for (const entry of entries) {
       const name = marks.get(entry.id as number)?.schedule;
-      if (name !== undefined) for (const message of entry.model!) if (message.role === "user") scheduled.set(message, name);
+      for (const message of entry.model!) {
+        entryOf.set(message, entry.id as number);
+        if (name !== undefined && message.role === "user") scheduled.set(message, name);
+      }
     }
-    return { summary: await this.summary(id), messages: entries.flatMap(entry => entry.model!.filter(message => message.role !== "system")), scheduled };
+    return { summary: await this.summary(id), messages: entries.flatMap(entry => entry.model!.filter(message => message.role !== "system")), scheduled, entryOf };
+  }
+
+  /** Decision 0105 (step 4, 4b): a chat's entries, oldest first, page by page (following a fork into the chat it came from, past the 20,000 a view reads):
+   * those after `after` up to `upTo`, and undefined when either isn't in the chat. */
+  private async entriesWhole(id: number, range: { after?: number; upTo?: number }) {
+    await this.runtime.prepareConversation(this.reference(id));
+    const conversation = await this.handle(id);
+    if (range.upTo !== undefined && !await this.contains(conversation, range.upTo) || range.after !== undefined && !await this.contains(conversation, range.after)) return undefined;
+    const entries: EntryRecord[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries({ ...range.after !== undefined ? { minEntryId: (range.after + 1) as EntryId } : {},
+        ...range.upTo !== undefined ? { maxEntryId: range.upTo as EntryId } : {}, order: "ascending" }, 100, cursor, context);
+      entries.push(...page.items);
+      cursor = page.next;
+    } while (cursor);
+    return entries;
+  }
+
+  private async contains(conversation: Conversation, entry: number) {
+    return (await conversation.entries({ minEntryId: entry as EntryId, maxEntryId: entry as EntryId }, 1, undefined, context)).items.length > 0;
+  }
+
+  /** Decision 0105 (step 4, 4b): whether an entry is in the chat's history (following a fork into the chat it came from). */
+  async hasEntry(id: number, entry: number) {
+    await this.runtime.prepareConversation(this.reference(id));
+    return await this.contains(await this.handle(id), entry);
+  }
+
+  /** Decision 0105 (step 4, 4b): what `packagePlace` has read of each chat: its newest entry, its turns, and where its last two turns end. */
+  private places = new Map<number, { newest: number; turns: number; last: number | null; previous: number | null; agent: boolean }>();
+
+  /** Decision 0105 (step 4, 4b): where This iPhone's chat is, for merging it back by difference: the entry ending its last whole turn (`upTo`; a reply at
+   * work isn't whole yet) and how many turns its package has up to there, as `exportConversation` makes them. Undefined: it has none. A chat is read a
+   * page at a time, once, and then only from its newest entry on (entries never change), so a manifest doesn't hold any chat's history. */
+  async packagePlace(id: number) {
+    await this.runtime.prepareConversation(this.reference(id));
+    const conversation = await this.handle(id), cached = this.places.get(id);
+    // A place read before, only while its newest entry is still in the chat: a second guard, as entries are only ever added and Reset forgets the places.
+    const known = cached && (cached.newest < 0 || await this.contains(conversation, cached.newest)) ? cached : undefined;
+    const place = known ? { ...known } : { newest: -1, turns: 0, last: null as number | null, previous: null as number | null, agent: false };
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries({ ...place.newest >= 0 ? { minEntryId: (place.newest + 1) as EntryId } : {}, order: "ascending" }, 100, cursor, context);
+      for (const entry of page.items) {
+        place.newest = Math.max(place.newest, entry.id as number);
+        if (displayed(entry)) for (const message of entry.model!) {
+          // A turn starts with each of the person's messages, and with the agent's first after one; its later messages and results end it further on.
+          const starts = message.role === "user" || message.role === "assistant" && !place.agent;
+          if (starts) { place.previous = place.last; place.turns++; place.agent = message.role === "assistant"; }
+          if (starts || message.role !== "system" && place.agent) place.last = entry.id as number;
+        }
+      }
+      cursor = page.next;
+    } while (cursor);
+    this.places.set(id, place);
+    const working = place.agent && this.busy(id), turns = working ? place.turns - 1 : place.turns, upTo = working ? place.previous : place.last;
+    return turns > 0 && upTo !== null ? { upTo, turns } : undefined;
+  }
+
+  /** Decision 0105 (step 4, 4b): the entry of the chat's last message (one the model reads: not a card or another entry of data only), or null. */
+  async lastMessage(id: number) {
+    const reference = this.reference(id);
+    let cursor;
+    do {
+      const page = await this.runtime.conversations.history(reference, 100, cursor);
+      const found = page.items.find(displayed);
+      if (found) return found.id as number;
+      cursor = page.next;
+    } while (cursor);
+    return null;
+  }
+
+  /** Decision 0105 (step 4, 4b): the messages an import brought into this chat as it made it (its first `ox.import` entries), each with its entry, and
+   * the chat's last message: a chat brought before merges by difference is matched with the device's once by these. Read from the start, only as far as
+   * what that import brought. */
+  async importedGroups(id: number) {
+    await this.runtime.prepareConversation(this.reference(id));
+    const conversation = await this.handle(id), groups: { entry: number; model: readonly Message[] }[] = [];
+    let cursor: Cursor | undefined, past = false;
+    do {
+      const page = await conversation.entries({ order: "ascending" }, 100, cursor, context);
+      for (const entry of page.items) {
+        if (!displayed(entry)) continue;
+        if (entry.kind !== "ox.import" || (entry.data as { combine?: unknown } | undefined)?.combine !== undefined) { past = true; break; }
+        groups.push({ entry: entry.id as number, model: entry.model! });
+      }
+      cursor = page.next;
+    } while (cursor && !past);
+    return { groups, last: await this.lastMessage(id) };
+  }
+
+  /** Decision 0105 (step 4, 4b): the messages a merge appended to this chat for one of the device's chats (each entry names the import and the item), so a
+   * step cut off by a restart finds them rather than adding them twice: the first and last entry, how many, and the entry just before them. Read newest
+   * first, back no further than `after` (the place the part went after: where the last merge left the chat, or where a branch starts). */
+  async importedPart(id: number, importId: string, source: string, after: number | null) {
+    const ours = (entry: EntryRecord) => {
+      const combine = (entry.data as { combine?: { import?: unknown; source?: unknown } } | undefined)?.combine;
+      return entry.kind === "ox.import" && combine?.import === importId && combine.source === source;
+    };
+    const conversation = await this.runtime.prepareConversation(this.reference(id)).then(() => this.handle(id)).catch(() => undefined);
+    if (!conversation) return null;
+    let first: number | undefined, last: number | undefined, count = 0, before: number | null = null, found = false, cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries({ ...after !== null ? { minEntryId: after as EntryId } : {} }, 100, cursor, context);
+      for (const entry of page.items) {
+        if (ours(entry)) { last ??= entry.id as number; first = entry.id as number; count++; }
+        else if (first !== undefined) { before = entry.id as number; found = true; break; }
+      }
+      cursor = page.next;
+    } while (cursor && !found);
+    return first === undefined || last === undefined ? null : { first, last, count, before };
   }
 
   private resolvedRequests = new Map<string, number>();
@@ -2039,6 +2176,36 @@ export class LinuxProfile {
     return id;
   }
 
+  /** Decision 0105 (step 4, 4b): a device's new messages a merge by difference appends at the end of a chat it brought before, as an import writes them
+   * (`ox.import` entries, in one commit), each naming the import and the device's chat it came for (`combine`), with their files in the chat's folder.
+   * The chat's "From {device}" label then lasts until `until`. Returns its first and last entry, how many, the entry before them, and when the label ended
+   * before; undefined when nothing could be written (every turn empty). */
+  async appendImported(id: number, options: { files: { name: string; data: Uint8Array }[]; messages(folder: string): { model: Message[]; schedule?: string }[];
+    combine: { import: string; source: string }; from: { device: string; kind: string }; until: number }) {
+    const folder = `conversations/${id}`, groups = options.messages(folder);
+    if (!groups.length) return undefined;
+    for (const file of options.files) await this.writeFile(`${folder}/${file.name}`, file.data);
+    const conversation = await this.handle(id);
+    let first = 0, last = 0, before = null as number | null, ended = undefined as number | undefined;
+    await conversation.commit(async tx => {
+      before = ((await tx.scanEntries({ conversationId: id as ConversationId }, 1)).items[0]?.id as number | undefined) ?? null;
+      const scheduled: MessageMark[] = [];
+      for (const group of groups) {
+        const record = await tx.appendEntry(id as ConversationId, { kind: "ox.import", model: group.model, data: { combine: { ...options.combine } } });
+        first ||= record.id as number;
+        last = record.id as number;
+        if (group.schedule !== undefined) scheduled.push({ name: group.schedule, entry: record.id as number });
+      }
+      const fields = (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields, from = importedFrom(fields.importedFrom);
+      if (scheduled.length) storeMarks(fields, [...marksOf(fields), ...scheduled]);
+      ended = from?.until;
+      fields.importedFrom = { ...from ?? options.combine, ...options.from, until: Math.max(from?.until ?? 0, options.until) };
+    }, context);
+    this.runtime.index.refresh(id as ConversationId);
+    this.changed(id);
+    return { first, last, count: groups.length, before, until: ended };
+  }
+
   private async turnOf(id: number, entryID: number) {
     const entries = await this.entries(this.reference(id), 10_000);
     const user = (entry: EntryRecord) => displayed(entry) && entry.model!.some(message => message.role === "user");
@@ -2066,8 +2233,9 @@ export class LinuxProfile {
     return agent?.model ? { provider: agent.model.provider, modelId: agent.model.modelId, ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel as ModelThinkingLevel } : {}) } : undefined;
   }
 
-  /** A fork is an ordinary chat of the person's: it is no child of the chat that handed its source a task (decision 0106), unless it replaces that source (`keepFamily`, an edited message run again). */
-  private async forkAt(id: number, entryID: number, keepFamily = false) {
+  /** A fork is an ordinary chat of the person's: it is no child of the chat that handed its source a task (decision 0106), unless it replaces that source (`keepFamily`, an edited message run again).
+   * Decision 0105 (step 4, 4b): `edit` changes its record as it's made (where a merge's part came from, or an Undo's identity), and `title` names it. */
+  private async forkAt(id: number, entryID: number, options: { keepFamily?: boolean; edit?: (fields: JsonObject) => void; title?: string } = {}) {
     const source = await this.handle(id);
     const choice = await this.choiceOf(id);
     const resolved = new Map<string, number>();
@@ -2087,7 +2255,7 @@ export class LinuxProfile {
         delete metadata.fields.messageActions;
         // Decision 0113: the mark is of this chat's own cards, not the one it came from.
         delete metadata.fields.reviewPending;
-        if (!keepFamily) delete metadata.fields.parent;
+        if (!options.keepFamily) delete metadata.fields.parent;
         metadata.fields.createdAt = Date.now() / 1000 - referenceSeconds;
         metadata.fields.lineage = [id, ...lineageOf(metadata.fields)];
         const marks = marksOf(metadata.fields);
@@ -2095,6 +2263,8 @@ export class LinuxProfile {
           const entry = mark.entry ?? (mark.request ? resolved.get(mark.request) : undefined);
           return entry === undefined ? [] : [settledMark(mark, entry)];
         }));
+        options.edit?.(metadata.fields);
+        if (options.title !== undefined) (await tx.doc(ConversationPresentation, forkID)).title = Array.from(options.title).slice(0, 200).join("").trim();
       } }, context);
     if (resolved.size) void this.writeMarks(id, resolved).catch(error => this.options.onReport?.(error));
     await this.runtime.files.createConversation(conversation.id);
@@ -2125,7 +2295,7 @@ export class LinuxProfile {
     const prompt = text === undefined ? turn.input.text : text.trim();
     if (text !== undefined && !prompt) throw new Error("Write a message");
     let created: number;
-    if (turn.before) created = await this.forkAt(id, turn.before.id, true);
+    if (turn.before) created = await this.forkAt(id, turn.before.id, { keepFamily: true });
     else {
       created = await this.create(await this.choiceOf(id), { lineage: [id, ...lineageOf(source?.fields)], ...(typeof source?.fields.parent === "number" ? { parent: source.fields.parent } : {}) });
       const { title } = await this.summary(id);
@@ -2140,6 +2310,76 @@ export class LinuxProfile {
     await this.retire(id);
     return { id: created, text: prompt || "Please review the attached files.", files: turn.input.files,
       ...(turn.reply ? { origin: { reply: turn.reply } as MessageOrigin } : skill ? { origin: { skill: skill.name, argument: skill.argument } as MessageOrigin } : {}) };
+  }
+
+  /** Decision 0105 (step 4, 4b): a device's part of a chat that went on here too goes to a branch of it, made at `entryID` (where the last merge left it):
+   * an ordinary chat of the person's, reading the history before from the chat it came from, its title, pin, archive and recall the device's, and where it
+   * came from set as it's made (so a commit cut off by a restart finds it with `importedChat`, rather than making a second). */
+  async branchImported(id: number, entryID: number, options: { title: string; importedFrom: ImportedFrom; favorite: boolean; archived: boolean; recallOff: boolean }) {
+    const branch = await this.forkAt(id, entryID, { title: options.title, edit: fields => {
+      fields.importedFrom = { ...options.importedFrom };
+      if (options.archived) fields.archived = true; else delete fields.archived;
+      if (options.recallOff) fields.recallOff = true; else delete fields.recallOff;
+    } });
+    if (options.favorite) await this.runtime.conversations.present(this.reference(branch), { favorite: true });
+    return branch;
+  }
+
+  /** Decision 0105 (step 4, 4b): Undo of the messages a merge appended to a chat: a fork of it at `before` (the entry before them), to take its place whole.
+   * It's made with its Undo identity (`undo`) and the label the chat had before that merge (`until`; null: none), so a resumed Undo finds it; then it's
+   * given the chat's role as Main chat, its pin, its fields' times and its read state, and the chat's entries after `before` that aren't messages (a later
+   * Combine's card) are copied into it, so they stay. Returns the fork and the entry each copied one has there. The caller holds the chat and checks it
+   * first, points what names the chat at the fork (`replaced` hands its schedules and children over), then removes the chat, which is kept hidden. */
+  async forkBack(id: number, before: number, undo: { import: string; source: string }, until: number | null | undefined) {
+    const fork = await this.undoFork(undo.import, undo.source) ?? await this.forkAt(id, before, { keepFamily: true, edit: fields => {
+      fields.combineUndo = { ...undo };
+      const from = importedFrom(fields.importedFrom);
+      if (until === null) delete fields.importedFrom;
+      else if (from && until !== undefined) fields.importedFrom = { ...from, until };
+    } });
+    const copied = await this.entriesWhole(fork, { after: before }) ?? [], kept = (await this.entriesWhole(id, { after: before }) ?? []).filter(entry => !entry.model?.length);
+    const entries = new Map<number, number>();
+    if (copied.length) kept.forEach((entry, index) => { if (copied[index]) entries.set(entry.id as number, copied[index]!.id as number); });
+    else if (kept.length) await (await this.handle(fork)).commit(async tx => {
+      for (const entry of kept) {
+        const record = await tx.appendEntry(fork as ConversationId, { kind: entry.kind, ...entry.data !== undefined ? { data: structuredClone(entry.data) } : {} });
+        entries.set(entry.id as number, record.id as number);
+      }
+    }, context);
+    const summary = await this.summary(id), source = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
+    if (source?.fields.mainChat === true) await this.runtime.harness.commit(async tx => {
+      delete (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.mainChat;
+      (await tx.doc(ConversationApplicationMetadata, fork as ConversationId)).fields.mainChat = true;
+    }, context);
+    if (summary.favorite) await this.runtime.conversations.present(this.reference(fork), { favorite: true });
+    await this.chatEdits.copy(id, fork);
+    if (!summary.unread) await this.markRead(fork);
+    this.runtime.index.refresh(fork as ConversationId);
+    this.changed(fork);
+    return { fork, entries };
+  }
+
+  /** Decision 0105 (step 4, 4b): another chat took this one's place (an Undo's fork): what depends on it (its schedules, its children) goes there. */
+  async replaced(from: number, to: number) {
+    await this.options.functions?.conversationReplaced?.(from, to).catch(error => this.options.onReport?.(error));
+  }
+
+  /** Decision 0105 (step 4, 4b): an Undo's fork that can't take the chat's place after all (the chat went on meanwhile, or is busy): the chat gets Main
+   * chat's role back, and the fork goes, unless something was said in it after `before` (where it was made): then it stays, an ordinary chat that's no
+   * longer the Undo's. */
+  async revertFork(fork: number, chat: number, before: number | null) {
+    if ((await this.runtime.harness.snapshot(ConversationApplicationMetadata, fork as ConversationId, context))?.fields.mainChat === true) {
+      await this.runtime.harness.commit(async tx => {
+        delete (await tx.doc(ConversationApplicationMetadata, fork as ConversationId)).fields.mainChat;
+        (await tx.doc(ConversationApplicationMetadata, chat as ConversationId)).fields.mainChat = true;
+      }, context);
+      this.changed(chat);
+    }
+    const there = (await this.existing([fork])).has(fork);
+    const said = there && (before === null || (await this.entriesWhole(fork, { after: before }) ?? []).some(displayed));
+    if (!said) { if (there) await this.remove(fork); return; }
+    await this.runtime.harness.commit(async tx => { delete (await tx.doc(ConversationApplicationMetadata, fork as ConversationId)).fields.combineUndo; }, context);
+    this.changed(fork);
   }
 
   async setModel(id: number, choice: ModelChoice) {

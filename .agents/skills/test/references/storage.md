@@ -238,6 +238,42 @@ by content once more. With the gate in This iPhone's core (the iPhone app's
 (`lastCombined`: its time, import and This iPhone's install) in its Hosts record
 for good.
 
+4b (chats, the same gate and file) adds: a chat's `mark` (`of: "chat"`: the chat
+here, the device's entry its last merge reached, `upTo`, and its `turns` then, the
+chat's last message here once merged, `here`, and its title, pin, archive and
+recall as `device` and `now`; `reset` when the device lost its place in the
+chat, which outranks the chat's earlier marks until a later merge marks it
+again, and doesn't count once its import is undone; `taken` on a later mark
+whose place an Undo of the merge before it took back: the mark then has the
+place before that merge, and `taken` the device's entry up to which it was
+taken back, and when); `chat.append` (the
+device's messages a merge appended to a chat: its first and last entry, how
+many, the entry before them, and when the chat's label ended before),
+`chat.branch` (a branch made for the device's part of a chat that went on here
+too) and `chat.update` (a chat's fields a merge set and what they were); a
+`chat` entry's `back` (a chat deleted here that came back whole). An import's
+`plan.parts` says what the device sends of each chat (its turns after `after`
+up to `upTo`), `plan.skip.lost` the chats whose place it lost, `journal.merging`
+the chat being merged and how (written before anything is), and an Undo's
+`journal.rollback.forks` each chat it replaces by a fork, with its phase
+(`forking`, `forked`, `pointed`, `retired`) and the entry each copied card has
+there. The messages a merge appends are `ox.import` entries whose data names the
+import and the device's chat (`combine`); an Undo's fork records which import and
+chat it undoes (`combineUndo`) in the chat's application metadata as it's made,
+gets the chat's role as Main chat, its pin, read state and its fields' times
+(its `ox.chats.edits` entry copied), and the chat it replaces is retired (hidden,
+as an edited message run again leaves one). A phase is saved after what it
+names: at `forked`, the chat's schedules, children and waiting messages may
+already name the fork. A fork that can't take the place after all (the chat went
+on, or was busy when a resumed Undo went on) hands them back, whatever the
+phase, gives Main chat's role back and is deleted, or, with something said in
+it, stays as an ordinary chat without `combineUndo`; its
+`journal.rollback.forks` entry goes. The same happens when the recorded fork is
+gone (deleted here meanwhile): the chat isn't removed, as nothing would read its
+history.
+With the gate, a chat's title, pin, archive and recall changes are dated in
+`ox.chats.edits` as with 3d, on a computer and in This iPhone's core.
+
 Version-1 private `ox.library` in that same Profile stores at most 500 named
 Space bindings/5,000 create receipts and 1,000 explicit audio-classification
 records/tombstones. It references original file-owner identities, not copied

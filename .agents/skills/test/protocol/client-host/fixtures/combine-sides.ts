@@ -14,13 +14,19 @@ export const gates = { OPENOX_COMBINE: "1", OPENOX_PERSONAL_AGENT: "1", OPENOX_M
 const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
   choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 const stream = (...parts: string[]) => new Response(parts.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+/** Decision 0105 (step 4, 4b): a reply to words with "Take your time" in them waits until `answer()` lets it go, so a chat stays busy for a while. Only the
+ * person's latest message counts: the prompt also quotes other chats (recent chats), and a chat that quotes one waiting mustn't wait too. */
+const waiting: (() => void)[] = [];
+export const answer = () => { for (const go of waiting.splice(0)) go(); };
 export const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture-model" }] });
-  const body = await request.json() as { tools?: { function: { name: string } }[] };
+  const body = await request.json() as { tools?: { function: { name: string } }[]; messages?: { role: string; content?: unknown }[] };
   if (body.tools?.length === 1 && body.tools[0]!.function.name === "ox_evidence_route") {
     return stream(chunk({ role: "assistant", tool_calls: [{ index: 0, id: "route", type: "function", function: { name: "ox_evidence_route", arguments: JSON.stringify({ kind: "direct", language: "en" }) } }] }),
       chunk({}, "tool_calls"));
   }
+  const asked = body.messages?.filter(message => message.role === "user").at(-1);
+  if (JSON.stringify(asked?.content ?? "").includes("Take your time")) await new Promise<void>(resolve => waiting.push(resolve));
   return stream(chunk({ role: "assistant", content: "Done." }), chunk({}, "stop"));
 } });
 
@@ -212,32 +218,48 @@ export async function mergeBack(computer: Side, manifest: any, options: { again?
  * what it merges by difference and when this install last merged there (`state`); reads its package by difference right before the preview (its time sets
  * how the computer corrects the phone's clock); with nothing new, makes no import (`nothing`) unless it adds back what an Undo took (`again`); otherwise
  * the import, the chats and skills staged, the reminders held (its to-dos with a time still to come that are still its own: not `moved`), the commit, then
- * each reminder moved or released as the receipt says. */
-export async function phoneMerge(phone: Phone, computer: Side, options: { again?: true; stopBeforeCommit?: true } = {}): Promise<{ state: any; manifest: any;
-  preview: any; nothing: boolean; started: any; reminders: string[]; held?: { upcoming: string[] }; receipt: any }> {
+ * each reminder moved or released as the receipt says. 4b (as 4b-2's app will): asked by a computer that lists `chats` (unless `chats: false`, an app
+ * from before), with where each chat is; each chat fetched as the import's `parts` say (the turns after `after` up to `upTo`), and one whose place the
+ * core lost (409 `mark_missing`), or that `lost` names, left out and named in the skip's `lost`. */
+export async function phoneMerge(phone: Phone, computer: Side, options: { again?: true; stopBeforeCommit?: true; chats?: false; lost?: string[] } = {}): Promise<{
+  state: any; manifest: any; preview: any; nothing: boolean; started: any; reminders: string[]; held?: { upcoming: string[] }; receipt: any; lost: string[] }> {
   const host = (await manifestOf(phone)).device.host as string;
   const state = await read<any>(computer, `/api/combine?device=${encodeURIComponent(host)}`), difference = Array.isArray(state.difference);
-  const manifest = await read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone${difference ? "&difference=1" : ""}`);
+  const chats = difference && options.chats !== false && state.difference.includes("chats");
+  const manifest = await read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone${difference ? "&difference=1" : ""}${chats ? "&chats=1" : ""}`);
   const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
-  if (preview.difference?.nothing && !options.again) return { state, manifest, preview, nothing: true, started: undefined, reminders: [], receipt: undefined };
-  const started = await read<{ import: string; chats: string[]; skills: string[] }>(computer, "/api/combine/imports", "POST",
-    { preview: preview.preview, keys: [], name: "computer", ...options.again ? { again: true } : {} }, 201);
+  if (preview.difference?.nothing && !options.again) return { state, manifest, preview, nothing: true, started: undefined, reminders: [], receipt: undefined, lost: [] };
+  const started = await read<{ import: string; chats: string[]; skills: string[]; parts?: Record<string, { after?: number; upTo: number }> }>(computer, "/api/combine/imports",
+    "POST", { preview: preview.preview, keys: [], name: "computer", ...options.again ? { again: true } : {} }, 201);
+  const lost: string[] = [];
   for (const chat of started.chats) {
-    const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}`)).arrayBuffer());
+    if (options.lost?.includes(chat)) { lost.push(chat); continue; }
+    const bytes = await partOf(phone, chat, started.parts?.[chat]);
+    if (bytes === "mark_missing") { lost.push(chat); continue; }
     await read(computer, `/api/combine/imports/${started.import}/chats/${encodeURIComponent(chat)}`, "PUT", bytes);
   }
+  if (lost.length) await read(computer, `/api/combine/imports/${started.import}/skip`, "POST", { chats: [], keys: [], skills: [], lost });
   for (const item of started.skills ?? []) {
     const bytes = new Uint8Array(await (await send(phone, `/api/combine/package/skills/${encodeURIComponent(item.slice("skill:".length))}`)).arrayBuffer());
     await read(computer, `/api/combine/imports/${started.import}/skills/${encodeURIComponent(item)}`, "PUT", bytes);
   }
   const reminders = (manifest.items as any[]).filter(item => item.kind === "todo" && !item.completed && !item.moved && item.dueAt)
     .map(item => (item.id as string).slice("todo:".length));
-  if (options.stopBeforeCommit) return { state, manifest, preview, started, reminders, nothing: false, receipt: undefined };
+  if (options.stopBeforeCommit) return { state, manifest, preview, started, reminders, nothing: false, receipt: undefined, lost };
   const held = reminders.length ? await read<{ upcoming: string[] }>(phone, "/api/combine/package/reminders", "POST", { action: "hold", ids: reminders }) : { upcoming: [] };
   const receipt = await read<any>(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: held.upcoming });
   if (receipt.reminders.taken.length) await read(phone, "/api/combine/package/reminders", "POST", { action: "moved", ids: receipt.reminders.taken });
   if (receipt.reminders.left.length) await read(phone, "/api/combine/package/reminders", "POST", { action: "release", ids: receipt.reminders.left });
-  return { state, manifest, preview, started, reminders, held, nothing: false, receipt };
+  return { state, manifest, preview, started, reminders, held, nothing: false, receipt, lost };
+}
+/** Decision 0105 (step 4, 4b): one of This iPhone's chats as its core gives it: whole, or (`part`) its turns after `after` up to `upTo`; `mark_missing`
+ * when the core no longer has that place in the chat. */
+export async function partOf(phone: Side, chat: string, part?: { after?: number; upTo: number }): Promise<Uint8Array | "mark_missing"> {
+  const query = part ? `?${new URLSearchParams({ ...part.after !== undefined ? { after: String(part.after) } : {}, upTo: String(part.upTo) })}` : "";
+  const response = await send(phone, `/api/combine/package/chats/${encodeURIComponent(chat)}${query}`);
+  if (response.status === 409 && ((await response.clone().json().catch(() => ({}))) as { code?: string }).code === "mark_missing") return "mark_missing";
+  if (!response.ok) throw new Error(`The chat's package ${chat}${query}: ${response.status} ${await response.text()}`);
+  return new Uint8Array(await response.arrayBuffer());
 }
 /** Nothing new since the device's last merge: the preview says so, and no import is made (409 `combine_nothing`). Its preview. */
 export async function nothingNew(computer: Side, manifest: any) {

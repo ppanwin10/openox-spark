@@ -15,7 +15,7 @@ import { Notifications, noticeText, preview, reviewNotice, type Notice, type Not
 import { reviewName } from "./review-card";
 import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
-import { changeFeedEnabled, nativePushEnabled, offlineEditsEnabled, phoneDifferenceEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, combineDifferenceEnabled, nativePushEnabled, offlineEditsEnabled, phoneDifferenceEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -170,6 +170,8 @@ export class Host {
   private awakeWarned = 0;
   private awakeTimer?: ReturnType<typeof setInterval>;
   private readonly draining = new Set<number>();
+  /** Decision 0105 (step 4, 4b): chats an Undo replaced by a fork, and the fork: what waits for one when it's gone goes to the fork. */
+  private readonly replacedBy = new Map<number, number>();
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
   /** Decision 0120: the run a message the person typed has started in a chat, while it works: what a steer is sent to, and whether the run began as relay work (the chat was the relay's when it started). */
@@ -331,6 +333,7 @@ export class Host {
       applyChatChange: (id, key, at, change) => host.applyChatChange(id, key, at, change),
       applyChatDelete: (id, key, seen) => host.applyChatDelete(id, key, seen),
       relayInherit: (from, to) => host.relayChats.inherit(from, to),
+      chatReplaced: (from, to) => { host.chatReplaced(from, to); },
       relayMark: id => host.relayChats.add(id),
       relayForget: id => host.relayChats.delete(id),
       relayTouch: (request, taskId) => { if (!requestChannels.has(request)) return false; host.relayChats.addTask(taskId); return true; },
@@ -529,10 +532,12 @@ export class Host {
     return next;
   }
   /** Decision 0062: a chat's title, model, pin, archive and recall from the chat menus. Decision 0105 (step 3, 3d): with OPENOX_OFFLINE_EDITS, each of its
-   * title, pin, archive and recall that changes is dated now (in ox.chats.edits), as a person's change; a time that can't be kept leaves the change as made. */
+   * title, pin, archive and recall that changes is dated now (in ox.chats.edits), as a person's change; a time that can't be kept leaves the change as made.
+   * Step 4 (4b): and with OPENOX_COMBINE_DIFFERENCE, so This iPhone's core sends them with its chats, and a computer's latest change wins over an earlier
+   * one from a device's own agent. */
   updateChat(id: number, change: ChatChange & { model?: unknown }) {
     return this.chatTurn(async () => {
-      const before = offlineEditsEnabled() ? chatValues(await this.profile.summary(id)) : undefined;
+      const before = offlineEditsEnabled() || combineDifferenceEnabled() ? chatValues(await this.profile.summary(id)) : undefined;
       try {
         if (change.recall !== undefined) await this.profile.setRecall(id, change.recall);
         if (change.title !== undefined) await this.profile.rename(id, change.title);
@@ -890,6 +895,16 @@ export class Host {
     this.changed(chat);
   }
 
+  /** Decision 0105 (step 4, 4b): an Undo's fork took a chat's place: the messages waiting for the chat go to the fork, in order, and so does any sent to it
+   * until it's gone. */
+  private chatReplaced(from: number, to: number) {
+    // Pointed back (an Undo that couldn't finish): the chat replaces its fork, not the other way round.
+    this.replacedBy.delete(to);
+    this.replacedBy.set(from, to);
+    this.queue.move(from, to);
+    void this.drain(to);
+  }
+
   /** Sends the chat's next waiting message if the chat is free (no run, and no answer to a card waiting to start its turn). One message starts at a time; the next goes when that request settles. */
   private async drain(chat: number) {
     if (this.answersClosed || this.draining.has(chat) || !this.queue.has(chat)) return;
@@ -897,8 +912,14 @@ export class Host {
     let started = false;
     try {
       // The chat was deleted while messages waited (by the agent, or a schedule): nothing to send them to, held or not. Any other failure leaves the line as it is.
+      // Decision 0105 (step 4, 4b): one an Undo's fork replaced hands them to the fork.
       try { await this.profile.summary(chat); }
-      catch (error) { if (/not found/i.test(describe(error))) this.queue.drop(chat); return; }
+      catch (error) {
+        const fork = this.replacedBy.get(chat);
+        if (fork !== undefined && /not found/i.test(describe(error))) { this.queue.move(chat, fork); void this.drain(fork); }
+        else if (/not found/i.test(describe(error))) this.queue.drop(chat);
+        return;
+      }
       if (!this.queue.next(chat) || this.profile.busy(chat) || this.answersWaiting(chat)) return;
       // The request that has just ended may still hold its permission scope for a moment: a new one cannot start before it closes.
       const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));

@@ -1,8 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { zipDecode } from "../../../../../apps/linux/src/vm/skills-package";
+import { readConversationPackage } from "../../../../../apps/linux/src/conversation-package";
+import { zipDecode, zipEncode } from "../../../../../apps/linux/src/vm/skills-package";
 import { gates, combinePaths, send, read, until, startPhone, openComputer, closeComputer, setMemory, memoryText, cleanUp, deviceName, at, zone, handed,
-  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, type Phone, type Running, type Side } from "./fixtures/combine-sides";
+  differenceGates, own, ownDevice, ownManifest, mergeBack, nothingNew, phoneMerge, partOf, say, chats, answer, type Phone, type Running, type Side } from "./fixtures/combine-sides";
 
 // Decision 0105, step 4, slice 4a-1 (OA-H1…OA-H9; decision 0117): with OPENOX_COMBINE_DIFFERENCE (and OPENOX_COMBINE) a computer takes a device's own agent
 // back by difference. Each merge leaves a mark of each memory line, goal and to-do it brought or found here (what the device had, and what this computer had,
@@ -13,6 +15,9 @@ import { gates, combinePaths, send, read, until, startPhone, openComputer, close
 // again. The manifests are made here by hand, as 4a-2's iPhone app will send them; This iPhone's core takes none.
 // Slice 4a-2 (OA-H1's phone half, OA-H19 to OA-H21): This iPhone's core with the gate (the app's OX_COMBINE_DIFFERENCE) dates its goals' and to-dos' fields
 // as they change, and gives its package by difference when the app asks (only of a computer that takes one); the app's part is `phoneMerge`.
+// Slice 4b-1 (OA-H10 to OA-H16, OA-H24 to OA-H28): chats. The core says where each chat is (`chats=1`) and gives a chat's turns after a place; the computer
+// appends them to the chat here, or a branch of it when it went on here too, brings back one deleted here, merges a chat's title, pin, archive and recall,
+// matches a chat brought before 4b once, and takes appended messages back by a fork. The device's chats are the core's own, merged by `phoneMerge`.
 afterAll(cleanUp);
 
 type Goal = { id: string; title: string; outcome: string; notes: string; completed: boolean; revision: number; updatedAt: string };
@@ -114,7 +119,7 @@ test("Merge by difference OA-H1 (decision 0105, step 4, 4a) without OPENOX_COMBI
   gate(true);
   const on = await computerWith();
   try {
-    expect(await combineState(on)).toMatchObject({ difference: ["memory", "goals", "todos"], last: null });
+    expect(await combineState(on)).toMatchObject({ difference: ["memory", "goals", "todos", "chats"], last: null });
     expect(await read<any>(on, "/api/combine")).not.toHaveProperty("last");
     // A manifest from before merges as today, and leaves no marks.
     const today = await mergeBack(on, ownManifest(items, { difference: false }));
@@ -608,7 +613,7 @@ test("Merge by difference OA-H20 (decision 0105, step 4, 4a-2) This iPhone merge
     const milk = await todoOn(phone, { title: "Buy milk" }), mum = await todoOn(phone, { title: "Call mum" }), rent = await todoOn(phone, { title: "Pay the rent", dueAt: at(24) });
     // The first merge by difference (none before): all of it new, as Combine brings it; the rent's reminder becomes the computer's.
     const first = await phoneMerge(phone, computer);
-    expect(first.state).toMatchObject({ difference: ["memory", "goals", "todos"], last: null });
+    expect(first.state).toMatchObject({ difference: ["memory", "goals", "todos", "chats"], last: null });
     expect([first.manifest.difference, first.preview.difference.since, first.preview.difference.nothing]).toEqual([true, null, false]);
     expect(first.receipt.added).toMatchObject({ goals: 2, todos: 3, reminders: 1 });
     expect([first.receipt.review, first.receipt.reminders]).toEqual([1, { taken: [rent.id], left: [] }]);
@@ -789,4 +794,782 @@ test("Merge by difference OA-H23 (decision 0105, step 4, 4a-2) one iPhone mergin
     expect(await atOffice("Call mum on Friday")).toEqual([later, "queued"]);
     await until(() => sendsHere(phone, mum.id), value => value);
   } finally { await stop(phone); await closeComputer(studio); await closeComputer(office); }
+}, 180_000);
+
+/** Decision 0105 (step 4, 4b): a chat's messages as its view has them: each of the person's (without the lines naming attached files) and each reply's text. */
+const said = async (side: Side, id: number) => (await read<{ messages: { role: string; content: string | { type: string; text?: string }[] }[] }>(side,
+  `/api/conversations/${id}`)).messages.flatMap(message => {
+  const text = typeof message.content === "string" ? message.content : message.content.flatMap(part => part.type === "text" ? [part.text ?? ""] : []).join("");
+  return message.role === "user" ? [text.split("\n").filter(line => !/^\[Attachment: .+\]$/.test(line.trim())).join("\n").trim()]
+    : message.role === "assistant" && text ? [text] : [];
+});
+/** A chat on This iPhone's core, with what's said in it (each answered), and its title. */
+const chatOn = async (phone: Side, title: string, ...words: string[]) => {
+  const id = (await read<{ id: number }>(phone, "/api/conversations", "POST", {})).id;
+  for (const text of words) await say(phone, id, text);
+  await read(phone, `/api/conversations/${id}`, "PATCH", { title });
+  return id;
+};
+/** The device's item for one of its chats, as its manifest lists it. */
+const itemFor = (manifest: any, id: number) => (manifest.items as any[]).find(item => item.kind === "chat" && (item.id as string).endsWith(`:${id}`));
+/** The chats here with this title. */
+const chatsNamed = async (side: Side, title: string) => (await chats(side)).filter(chat => chat.title === title);
+const chatHere = async (side: Side, title: string) => (await chatsNamed(side, title))[0]?.id as number;
+/** A chat's package as it was made: its header, and its turns with what the reader leaves out (the entry each names). */
+const unzipped = (bytes: Uint8Array) => {
+  const files = zipDecode(bytes, 128 * 1_048_576, 32 * 1_048_576, 256), text = (path: string) => new TextDecoder().decode(files.find(file => file.path === path)!.data);
+  return { header: JSON.parse(text("conversation.json")), turns: text("turns.jsonl").split("\n").filter(Boolean).map(line => JSON.parse(line)) };
+};
+const intents = (turns: any[]) => turns.flatMap(turn => turn.type === "user" ? [turn.user.intent] : []);
+/** One of an object's methods replaced while `work` runs (a Host that stops there, or one that waits there). */
+async function patched<T>(target: object, name: string, replacement: (real: (...args: any[]) => Promise<any>, self: unknown, args: any[]) => Promise<unknown>,
+  work: () => Promise<T>) {
+  const methods = target as Record<string, (...args: any[]) => Promise<any>>, real = methods[name]!, own = Object.hasOwn(target, name);
+  methods[name] = async function (this: unknown, ...args: any[]) { return await replacement(real, this, args); };
+  try { return await work(); } finally { if (own) methods[name] = real; else delete methods[name]; }
+}
+/** A gate a patched method waits at: `reached` once it's there, and `open` lets it go on. */
+const waitHere = () => {
+  let reach!: () => void, open!: () => void;
+  const reached = new Promise<void>(resolve => { reach = resolve; }), opened = new Promise<void>(resolve => { open = resolve; });
+  return { reached, open, wait: async () => { reach(); await opened; } };
+};
+/** A chat on This iPhone's core made from the turns given, as importing a conversation package makes one, so their times and words are what a case needs. */
+const reference = 978_307_200;
+const seconds = (milliseconds: number) => milliseconds / 1000 - reference;
+async function importChat(phone: Side, title: string, turns: unknown[], files: Record<string, string> = {}) {
+  const encoder = new TextEncoder(), sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+  const entries = [{ path: "turns.jsonl", data: encoder.encode(turns.map(turn => JSON.stringify(turn)).join("\n") + "\n") },
+    ...Object.entries(files).map(([name, text]) => ({ path: `artifacts/${name}`, data: encoder.encode(text) }))];
+  const header = { packageVersion: 1, transcriptSchemaVersion: 1, title, createdAt: seconds(Date.now()), exportedAt: seconds(Date.now()), turnCount: turns.length,
+    artifactCount: Object.keys(files).length, hasContext: false, hasCompactedContext: false, serviceDomains: [],
+    files: entries.map(entry => ({ path: entry.path, bytes: entry.data.length, sha256: sha(entry.data) })) };
+  const archive = zipEncode([{ path: "conversation.json", data: encoder.encode(JSON.stringify(header)) }, ...entries], 128 * 1_048_576);
+  const staged = await read<{ token: string }>(phone, "/api/conversations/import", "POST", archive);
+  return (await read<{ id: number }>(phone, `/api/conversations/import/${staged.token}`, "POST", {}, 201)).id;
+}
+const person = (intent: string, at: number, attachments: string[] = []) => ({ id: crypto.randomUUID(), type: "user", user: { intent, attachments, at } });
+const reply = (at: number, step: { text: string } | { source: string }) => {
+  const generation = crypto.randomUUID();
+  return { id: crypto.randomUUID(), type: "agent", agent: { at, generations: [{ id: generation, at, model: "fixture-model", outcome: { type: "completed", at: at + 1 } }],
+    steps: ["text" in step ? { id: crypto.randomUUID(), generation, type: "text", text: step.text } : { id: crypto.randomUUID(), generation, type: "action",
+      action: { type: "execute", execute: { source: step.source, effects: [], outcome: { type: "succeeded", output: "ok" } } } }],
+    outcome: { type: "completed", at: at + 1 } } };
+};
+/** Settings the busy and waiting-send cases need: a message sent while a chat works waits for it (decision 0098). */
+const waitingGates = { ...differenceGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_QUEUE_SWEEP_MS: "100" };
+
+test("Merge by difference OA-H10 (decision 0105, step 4, 4b) a chat brought before and continued only on the device: only its new turns and their files are sent (after its mark, up to the manifest's place) and appended to the same chat here, its number unchanged; devices hear the chat change; its mark moves with the messages; nothing starts the agent here", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-append");
+  try {
+    const trip = await chatOn(phone, "Trip plan", "Plan a trip to Kyoto");
+    const first = await phoneMerge(phone, computer), firstItem = itemFor(first.manifest, trip);
+    expect([firstItem.turns, first.preview.add.items]).toEqual([2, [{ kind: "chat", id: firstItem.id, title: "Trip plan" }]]);
+    expect(first.started.parts).toEqual({ [firstItem.id]: { upTo: firstItem.upTo } });
+    const here = await chatHere(computer, "Trip plan");
+    expect(await said(computer, here)).toEqual(["Plan a trip to Kyoto", "Done."]);
+    // On the phone since: one more exchange, with a file.
+    const path = (await read<{ path: string }>(phone, `/api/conversations/${trip}/attachments?name=nara.txt`, "POST", new TextEncoder().encode("Deer park, Todai-ji"))).path;
+    await say(phone, trip, "Add a day in Nara", [path]);
+    const heard: number[] = [], hearing = computer.host.subscribe(event => { if (event.type === "conversation") heard.push(event.id); });
+    const second = await phoneMerge(phone, computer, { stopBeforeCommit: true }), item = itemFor(second.manifest, trip);
+    expect([item.turns, second.preview.add.items]).toEqual([4, []]);
+    expect(second.preview.difference.chats).toEqual({ messages: 2, chats: 1, items: [{ kind: "chat", id: item.id, title: "Trip plan", messages: 2 }], branches: [],
+      back: { count: 0, items: [] } });
+    expect(second.started.parts).toEqual({ [item.id]: { after: firstItem.upTo, upTo: item.upTo } });
+    // What's sent: the two new turns and their file, from the entries after the mark up to the manifest's place.
+    const part = readConversationPackage(await partOf(phone, item.id, second.started.parts[item.id]) as Uint8Array);
+    expect([part.turns.map(turn => turn.type), [...part.artifacts.keys()], part.header.after, part.header.upTo]).toEqual([["user", "agent"], ["nara.txt"], firstItem.upTo, item.upTo]);
+    const receipt = await read<any>(computer, `/api/combine/imports/${second.started.import}/commit`, "POST", { upcoming: [] });
+    // A chat's change is sent a moment after it's made.
+    await until(async () => heard, ids => ids.includes(here)).catch(() => undefined);
+    hearing();
+    expect(receipt.difference.chats).toEqual({ messages: 2, chats: 1, branches: [], back: [] });
+    // The same chat here, the new messages after the earlier ones, the file in the chat's own folder; nothing started the agent (no reply of its own).
+    expect((await chatsNamed(computer, "Trip plan")).map(chat => chat.id)).toEqual([here]);
+    expect(await said(computer, here)).toEqual(["Plan a trip to Kyoto", "Done.", "Add a day in Nara", "Done."]);
+    const view = await read<{ busy: boolean; messages: unknown[] }>(computer, `/api/conversations/${here}`);
+    expect([view.busy, JSON.stringify(view.messages).includes(`[Attachment: conversations/${here}/nara.txt]`), heard.includes(here)]).toEqual([false, true, true]);
+    // Its mark moved with them: the device's place now, its turns, and the chat's last message here.
+    expect(marksOf((await stored(computer)).imports[second.started.import]!.ledger).find(entry => entry.source === item.id))
+      .toMatchObject({ of: "chat", conversation: here, upTo: item.upTo, turns: 4, here: expect.any(Number) });
+    // At once again: nothing new.
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H11 (decision 0105, step 4, 4b) a chat continued on both sides: the device's part goes to a branch made where the last merge left it, \"{title} (from {device})\", reading the earlier history from the chat it came from and labelled From iPhone; the chat here unchanged; the next merge appends to the branch", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-branch");
+  try {
+    const trip = await chatOn(phone, "Trip plan", "Plan a trip to Kyoto");
+    await phoneMerge(phone, computer);
+    const here = await chatHere(computer, "Trip plan"), title = `Trip plan (from ${deviceName})`;
+    await say(computer, here, "Book the ryokan");
+    await say(phone, trip, "Add a day in Nara");
+    const second = await phoneMerge(phone, computer), item = itemFor(second.manifest, trip);
+    expect(second.preview.difference.chats).toMatchObject({ messages: 0, chats: 0, items: [], branches: [{ kind: "chat", id: item.id, title: "Trip plan", messages: 2 }] });
+    const branch = (await chatsNamed(computer, title))[0]!;
+    expect(second.receipt.difference.chats).toEqual({ messages: 0, chats: 0, branches: [{ title: "Trip plan", branch: title, conversation: branch.id }], back: [] });
+    expect(await said(computer, here)).toEqual(["Plan a trip to Kyoto", "Done.", "Book the ryokan", "Done."]);
+    expect(await said(computer, branch.id)).toEqual(["Plan a trip to Kyoto", "Done.", "Add a day in Nara", "Done."]);
+    expect(branch.from).toMatchObject({ device: deviceName, kind: "iPhone" });
+    // On the phone again: appended to the branch; the chat here as it was.
+    await say(phone, trip, "And Osaka");
+    const third = await phoneMerge(phone, computer);
+    expect(third.receipt.difference.chats).toEqual({ messages: 2, chats: 1, branches: [], back: [] });
+    expect(await said(computer, branch.id)).toEqual(["Plan a trip to Kyoto", "Done.", "Add a day in Nara", "Done.", "And Osaka", "Done."]);
+    expect([(await said(computer, here)).length, (await chatsNamed(computer, title)).length]).toEqual([4, 1]);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H12 (decision 0105, step 4, 4b) a chat deleted here and continued on the device comes back whole, and the card says so; one deleted here and unchanged on the device stays deleted; nothing is removed here for one deleted on the device", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-back");
+  try {
+    const packing = await chatOn(phone, "Packing list", "Pack for Kyoto");
+    await chatOn(phone, "Budget", "Set a budget");
+    const old = await chatOn(phone, "Old notes", "Remember the hotel");
+    await phoneMerge(phone, computer);
+    for (const title of ["Packing list", "Budget"]) await read(computer, `/api/conversations/${await chatHere(computer, title)}`, "DELETE");
+    await say(phone, packing, "Add an umbrella");
+    await read(phone, `/api/conversations/${old}`, "DELETE");
+    const run = await phoneMerge(phone, computer);
+    expect([run.preview.add.items, run.preview.difference.chats?.back]).toEqual([[], { count: 1, items: [{ kind: "chat", id: itemFor(run.manifest, packing).id, title: "Packing list" }] }]);
+    const back = await chatHere(computer, "Packing list");
+    expect(await said(computer, back)).toEqual(["Pack for Kyoto", "Done.", "Add an umbrella", "Done."]);
+    expect([run.receipt.added.chats, run.receipt.difference.chats]).toEqual([0, { messages: 0, chats: 0, branches: [], back: [{ title: "Packing list", conversation: back }] }]);
+    expect((await cardsOf(computer, run.started.import))[0].difference.chats.back).toEqual([{ title: "Packing list", conversation: back }]);
+    expect([await chatsNamed(computer, "Budget"), (await chatsNamed(computer, "Old notes")).length]).toEqual([[], 1]);
+    // Then nothing new: the one deleted here and unchanged on the device stays deleted.
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H13 (decision 0105, step 4, 4b) a chat's title, pin, archive and recall changed on the device since its mark are taken where the device's change is the latest a person made (3d's rule); a rename here later than the device's stays; an archive goes through the menu's path (its daily tasks to Main chat)", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-fields");
+  try {
+    const trip = await chatOn(phone, "Trip plan", "Plan a trip"), notes = await chatOn(phone, "Notes", "Write it down");
+    await phoneMerge(phone, computer);
+    const tripHere = await chatHere(computer, "Trip plan"), notesHere = await chatHere(computer, "Notes");
+    // On the phone: Trip plan renamed, pinned, archived and left out of other chats; Notes renamed. Then, later, Notes renamed here too.
+    await read(phone, `/api/conversations/${trip}`, "PATCH", { title: "Kyoto trip", favorite: true, archived: true, recall: false });
+    await read(phone, `/api/conversations/${notes}`, "PATCH", { title: "Phone notes" });
+    await Bun.sleep(300);
+    await read(computer, `/api/conversations/${notesHere}`, "PATCH", { title: "Mac notes" });
+    const manifest = await read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone&difference=1&chats=1`);
+    expect(Object.keys(itemFor(manifest, trip).times ?? {}).sort()).toEqual(["archived", "favorite", "recall", "title"]);
+    const archived: number[] = [];
+    const run = await patched(computer.host, "archiveConversation", async (real, self, args) => { if (args[1] === true) archived.push(args[0]); return await real.apply(self, args); },
+      () => phoneMerge(phone, computer));
+    expect([...run.preview.difference.chats.items].sort((a: any, b: any) => a.title.localeCompare(b.title))).toEqual([
+      { kind: "chat", id: itemFor(run.manifest, trip).id, title: "Kyoto trip", messages: 0, fields: true },
+      { kind: "chat", id: itemFor(run.manifest, notes).id, title: "Phone notes", messages: 0, fields: true }]);
+    const all = (await read<{ items: { id: number; title: string; favorite: boolean; archived?: true; recallOff?: true }[] }>(computer, "/api/conversations")).items;
+    expect(all.find(chat => chat.id === tripHere)).toMatchObject({ title: "Kyoto trip", favorite: true, archived: true, recallOff: true });
+    expect([all.find(chat => chat.id === notesHere)!.title, archived, run.receipt.difference.updated]).toEqual(["Mac notes", [tripHere], { goals: 0, todos: 0, chats: 1 }]);
+    // Said once: the same again is nothing new, and the title here isn't taken over.
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H14 (decision 0105, step 4, 4b) at the write: an idle chat is appended to, held without waiting; one replying here, and one whose turn finished after the preview, go to branches, never next to a reply; a message sent while the step holds a chat lands after the part; the Host stopped after a part's entries, before the ledger: at start the mark is recorded from the chat's own entries, nothing appended twice", async () => {
+  gate(true);
+  let computer = await computerWith(waitingGates);
+  const phone = await startPhone("own-hold");
+  try {
+    const titles = { idle: "Idle", busy: "Busy", late: "Late", send: "Send" }, ids: Record<string, number> = {}, here: Record<string, number> = {};
+    for (const [key, title] of Object.entries(titles)) ids[key] = await chatOn(phone, title, "One");
+    await phoneMerge(phone, computer);
+    for (const [key, title] of Object.entries(titles)) here[key] = await chatHere(computer, title);
+    for (const id of Object.values(ids)) await say(phone, id, "Two");
+    const run = await phoneMerge(phone, computer, { stopBeforeCommit: true });
+    expect([run.preview.difference.chats?.chats, run.preview.difference.chats?.branches]).toEqual([4, []]);
+    // After the preview, here: Busy is replying (and still is at the commit); Late has a turn, finished by the commit.
+    await read(computer, `/api/conversations/${here.busy}/messages`, "POST", { text: "Take your time", attachments: [], requestId: crypto.randomUUID() }, 202);
+    await until(() => read<{ busy: boolean }>(computer, `/api/conversations/${here.busy}`), view => view.busy);
+    await say(computer, here.late!, "Here too");
+    // Send's part waits once its chat is held; meanwhile the person sends a message there, which waits for the chat.
+    const gate_ = waitHere();
+    const receipt = await patched(computer.host.profile, "appendImported", async (real, self, args) => {
+      if (args[0] === here.send) await gate_.wait();
+      return await real.apply(self, args);
+    }, async () => {
+      const committing = read<any>(computer, `/api/combine/imports/${run.started.import}/commit`, "POST", { upcoming: [] });
+      await gate_.reached;
+      expect((await read<{ busy: boolean }>(computer, `/api/conversations/${here.send}`)).busy).toBe(true);
+      expect(await read<any>(computer, `/api/conversations/${here.send}/messages`, "POST", { text: "Book it", attachments: [], queue: crypto.randomUUID() }, 202))
+        .toMatchObject({ queued: {} });
+      gate_.open();
+      return await committing;
+    });
+    const branch = (title: string) => `${title} (from ${deviceName})`;
+    expect(receipt.difference.chats).toEqual({ messages: 4, chats: 2, back: [],
+      branches: expect.arrayContaining([{ title: "Busy", branch: branch("Busy"), conversation: await chatHere(computer, branch("Busy")) },
+        { title: "Late", branch: branch("Late"), conversation: await chatHere(computer, branch("Late")) }]) });
+    expect(await said(computer, here.idle!)).toEqual(["One", "Done.", "Two", "Done."]);
+    expect(await said(computer, await chatHere(computer, branch("Busy")))).toEqual(["One", "Done.", "Two", "Done."]);
+    expect(await said(computer, await chatHere(computer, branch("Late")))).toEqual(["One", "Done.", "Two", "Done."]);
+    expect(await said(computer, here.late!)).toEqual(["One", "Done.", "Here too", "Done."]);
+    // The reply here was never interrupted, and nothing was put next to it.
+    answer();
+    await until(() => said(computer, here.busy!), words => words.length === 4);
+    expect(await said(computer, here.busy!)).toEqual(["One", "Done.", "Take your time", "Done."]);
+    // The message that waited went after the part.
+    await until(() => said(computer, here.send!), words => words.length === 6);
+    expect(await said(computer, here.send!)).toEqual(["One", "Done.", "Two", "Done.", "Book it", "Done."]);
+
+    // The Host stops just after a part's entries are written, before the merge records them; at start it finds them and only records the mark.
+    await say(phone, ids.idle!, "Three");
+    const cut = await phoneMerge(phone, computer, { stopBeforeCommit: true });
+    await patched(computer.host.profile, "appendImported", async (real, self, args) => { await real.apply(self, args); throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${cut.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    computer = await restart(computer, undefined, waitingGates);
+    const state = await until(() => read<any>(computer, `/api/combine/imports/${cut.started.import}`), value => value.state === "committed");
+    expect(state.receipt.difference.chats).toMatchObject({ messages: 2, chats: 1 });
+    expect(await said(computer, here.idle!)).toEqual(["One", "Done.", "Two", "Done.", "Three", "Done."]);
+    expect(marksOf((await stored(computer)).imports[cut.started.import]!.ledger).find(entry => entry.source === itemFor(cut.manifest, ids.idle!).id))
+      .toMatchObject({ upTo: itemFor(cut.manifest, ids.idle!).upTo });
+    // Review round 1: the device's next turn comes with a pin, and the Host stops as it sets the pin, after the part was recorded with the pin's own entry; at
+    // start the part is recorded once, and the pin set.
+    await say(phone, ids.idle!, "Four");
+    await read(phone, `/api/conversations/${ids.idle}`, "PATCH", { favorite: true });
+    const pinned = await phoneMerge(phone, computer, { stopBeforeCommit: true });
+    await patched(computer.host, "applyChatChange", async () => { throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${pinned.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    computer = await restart(computer, undefined, waitingGates);
+    const settled = await until(() => read<any>(computer, `/api/combine/imports/${pinned.started.import}`), value => value.state === "committed");
+    expect([settled.receipt.difference.chats, settled.receipt.difference.updated.chats]).toEqual([{ messages: 2, chats: 1, branches: [], back: [] }, 1]);
+    expect((await stored(computer)).imports[pinned.started.import]!.ledger.filter(entry => entry.kind === "chat.append").length).toBe(1);
+    expect([(await chats(computer)).find(chat => chat.id === here.idle)!.favorite, await said(computer, here.idle!)])
+      .toEqual([true, ["One", "Done.", "Two", "Done.", "Three", "Done.", "Four", "Done."]]);
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+  } finally { answer(); await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H15 (decision 0105, step 4, 4b) Undo of a merge that appended to one chat, branched another and added a third, a fourth appended and continued here since: the appended messages go by a fork of the chat at the entry before them, which takes its place (the longer one hidden, the earlier import pointed at the fork); the branch and the new chat go; the continued one stays; what it took back stays out of the next merge, listed", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-undo");
+  try {
+    const appended = await chatOn(phone, "Appended", "One"), branched = await chatOn(phone, "Branched", "One"), kept = await chatOn(phone, "Kept", "One");
+    const first = await phoneMerge(phone, computer);
+    const here = { appended: await chatHere(computer, "Appended"), branched: await chatHere(computer, "Branched"), kept: await chatHere(computer, "Kept") };
+    await say(computer, here.branched, "Here");
+    for (const id of [appended, branched, kept]) await say(phone, id, "Two");
+    await chatOn(phone, "Added", "One");
+    const second = await phoneMerge(phone, computer), branch = `Branched (from ${deviceName})`;
+    expect(second.receipt.difference.chats).toEqual({ messages: 4, chats: 2, branches: [{ title: "Branched", branch, conversation: await chatHere(computer, branch) }], back: [] });
+    expect(second.receipt.added.chats).toBe(1);
+    await say(computer, here.kept, "Continued here");
+    const plan = await read<any>(computer, `/api/combine/imports/${second.started.import}/undo`, "POST", {});
+    expect([...plan.removes].sort((a: any, b: any) => a.title.localeCompare(b.title))).toEqual([{ kind: "chat", title: "Added" },
+      { kind: "messages", title: "Appended", count: 2 }, { kind: "chat", title: branch }]);
+    expect(plan.stays).toEqual([{ kind: "chat", title: "Kept", reason: "continuedHere" }]);
+    expect(await read<any>(computer, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    // A fork of Appended took its place, with only what came before the part; the longer chat is gone from the list, and where it went is known.
+    const fork = await chatHere(computer, "Appended");
+    expect([fork !== here.appended, await said(computer, fork), (await send(computer, `/api/conversations/${here.appended}`)).status]).toEqual([true, ["One", "Done."], 404]);
+    expect(await read<any>(computer, `/api/combine/forks/${here.appended}`)).toEqual({ conversation: fork });
+    const ledger = (await stored(computer)).imports[first.started.import]!.ledger;
+    expect(ledger.filter(entry => entry.kind === "chat" && entry.source === itemFor(first.manifest, appended).id).map(entry => entry.conversation)).toEqual([fork]);
+    expect(marksOf(ledger).find(entry => entry.source === itemFor(first.manifest, appended).id)).toMatchObject({ conversation: fork });
+    expect([await chatsNamed(computer, branch), await chatsNamed(computer, "Added")]).toEqual([[], []]);
+    expect(await said(computer, here.kept)).toEqual(["One", "Done.", "Two", "Done.", "Continued here", "Done."]);
+    expect(await said(computer, here.branched)).toEqual(["One", "Done.", "Here", "Done."]);
+    // The next merge leaves out what the Undo took back, lists it, and has nothing new.
+    const next = await phoneMerge(phone, computer);
+    expect([next.nothing, next.preview.difference.takenBack.items.map((item: any) => item.title).sort()]).toEqual([true, ["Added", "Appended", "Branched"]]);
+    // Asked for again, the messages come back into the fork, the branch and the new chat once more.
+    const again = await phoneMerge(phone, computer, { again: true });
+    expect(again.receipt.difference.chats).toMatchObject({ messages: 2, chats: 1, branches: [{ title: "Branched", branch }] });
+    expect(await said(computer, fork)).toEqual(["One", "Done.", "Two", "Done."]);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H15b (decision 0105, step 4, 4b-1 review round 1) Undo of a merge whose part, branch or new chat a later merge only pinned: the later marks go back to the place before it, so the next merge lists what was taken back (not \"nothing new\"), goes on in the fork or branches where the chat was (never from an entry the fork doesn't have, so the import isn't stuck), and Add them again brings the rest back", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-rewind");
+  try {
+    const ids: Record<string, number> = {}, here: Record<string, number> = {};
+    for (const title of ["Kept", "Went on", "Branched"]) ids[title] = await chatOn(phone, title, "One");
+    const first = await phoneMerge(phone, computer);
+    for (const title of ["Kept", "Went on", "Branched"]) here[title] = await chatHere(computer, title);
+    await say(computer, here.Branched!, "Here");
+    for (const title of ["Kept", "Went on", "Branched"]) await say(phone, ids[title]!, "Two");
+    ids.Added = await chatOn(phone, "Added", "One");
+    const second = await phoneMerge(phone, computer);
+    expect([second.receipt.added.chats, second.receipt.difference.chats?.messages, second.receipt.difference.chats?.branches.length]).toEqual([1, 4, 1]);
+    // A later merge only pins each; then the merge before it is undone.
+    for (const id of Object.values(ids)) await read(phone, `/api/conversations/${id}`, "PATCH", { favorite: true });
+    const third = await phoneMerge(phone, computer);
+    expect(third.receipt.difference.updated.chats).toBe(4);
+    expect(await read<any>(computer, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    // The later marks: back at the place before the undone merge (none for the chat it brought whole), with what was taken back.
+    const marks = marksOf((await stored(computer)).imports[third.started.import]!.ledger), source = (title: string) => itemFor(second.manifest, ids[title]!).id;
+    const markFor = (title: string) => marks.find(entry => entry.source === source(title))!;
+    for (const title of ["Kept", "Went on", "Branched"]) {
+      expect(markFor(title)).toMatchObject({ upTo: itemFor(first.manifest, ids[title]!).upTo, taken: { upTo: itemFor(second.manifest, ids[title]!).upTo, at: expect.any(Number) } });
+    }
+    expect(markFor("Added")).toMatchObject({ taken: { upTo: itemFor(second.manifest, ids.Added!).upTo } });
+    expect(markFor("Added")).not.toHaveProperty("conversation");
+    // The device goes on in two of them: one goes on in its fork, the other branches where the chat here was; the two left as they were are listed.
+    for (const title of ["Went on", "Branched"]) await say(phone, ids[title]!, "Three");
+    const next = await phoneMerge(phone, computer), branch = `Branched (from ${deviceName})`;
+    expect(next.preview.difference.takenBack.items.map((item: any) => item.title).sort()).toEqual(["Added", "Kept"]);
+    expect(next.receipt.difference.chats).toEqual({ messages: 4, chats: 1, back: [], branches: [{ title: "Branched", branch, conversation: await chatHere(computer, branch) }] });
+    const wentOn = (await read<any>(computer, `/api/combine/forks/${here["Went on"]}`)).conversation as number;
+    expect(await said(computer, wentOn)).toEqual(["One", "Done.", "Two", "Done.", "Three", "Done."]);
+    expect(await said(computer, await chatHere(computer, branch))).toEqual(["One", "Done.", "Two", "Done.", "Three", "Done."]);
+    expect(await said(computer, here.Branched!)).toEqual(["One", "Done.", "Here", "Done."]);
+    // Add them again: the part into its fork, and the chat brought whole again.
+    const again = await phoneMerge(phone, computer, { again: true });
+    expect([again.receipt.added.chats, again.receipt.difference.chats]).toEqual([1, { messages: 2, chats: 1, branches: [], back: [] }]);
+    const kept = (await read<any>(computer, `/api/combine/forks/${here.Kept}`)).conversation as number;
+    expect([await said(computer, kept), (await chatsNamed(computer, "Kept")).map(chat => chat.id)]).toEqual([["One", "Done.", "Two", "Done."], [kept]]);
+    expect(await said(computer, await chatHere(computer, "Added"))).toEqual(["One", "Done."]);
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H15c (decision 0105, step 4, 4b-1 review round 2) later marks are rewound to the mark that counts: after Undo of the merge that brought a chat (it stays, it went on) and then of the merge that appended to it, the chat goes on in its fork from where the first merge left it; after Undo of an append and then of the merge that added the chat, it stays out, listed, until asked for again", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-rewound");
+  try {
+    const undo = async (id: string) => expect(await read<any>(computer, `/api/combine/imports/${id}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    // Brought, appended to, then only pinned. Undo of the first: the chat stays (it went on); then of the append.
+    const stays = await chatOn(phone, "Stays", "One");
+    const brought = await phoneMerge(phone, computer), staysHere = await chatHere(computer, "Stays");
+    await say(phone, stays, "Two");
+    const appended = await phoneMerge(phone, computer);
+    await read(phone, `/api/conversations/${stays}`, "PATCH", { favorite: true });
+    await phoneMerge(phone, computer);
+    expect((await read<any>(computer, `/api/combine/imports/${brought.started.import}/undo`, "POST", {})).stays).toEqual([{ kind: "chat", title: "Stays", reason: "continued" }]);
+    await undo(brought.started.import);
+    await undo(appended.started.import);
+    // The device goes on: everything after where the first merge left the chat, into the fork that took its place.
+    await say(phone, stays, "Three");
+    expect((await phoneMerge(phone, computer)).receipt.difference.chats).toEqual({ messages: 4, chats: 1, branches: [], back: [] });
+    const fork = (await read<any>(computer, `/api/combine/forks/${staysHere}`)).conversation as number;
+    expect([await said(computer, fork), (await chatsNamed(computer, "Stays")).map(chat => chat.id)]).toEqual([["One", "Done.", "Two", "Done.", "Three", "Done."], [fork]]);
+    // Added, appended to, then only pinned. Undo of the append, then of the merge that added the chat: what the device has is what was taken back.
+    const out = await chatOn(phone, "Out", "One");
+    const added = await phoneMerge(phone, computer);
+    await say(phone, out, "Two");
+    const more = await phoneMerge(phone, computer);
+    await read(phone, `/api/conversations/${out}`, "PATCH", { favorite: true });
+    await phoneMerge(phone, computer);
+    await undo(more.started.import);
+    await undo(added.started.import);
+    const next = await phoneMerge(phone, computer);
+    expect([next.nothing, next.preview.difference.takenBack.items.map((item: any) => item.title), await chatsNamed(computer, "Out")]).toEqual([true, ["Out"], []]);
+    const again = await phoneMerge(phone, computer, { again: true });
+    expect([again.receipt.added.chats, await said(computer, await chatHere(computer, "Out"))]).toEqual([1, ["One", "Done.", "Two", "Done."]]);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H16 (decision 0105, step 4, 4b) chats brought before 4b and continued on the device are matched once by their messages' times and words: one with a file and one whose reply only ran a step get the rest at the end; one that went on here too gets a branch from the last message they share; one with two turns alike can't be told apart and comes whole as a new chat, once; then nothing is matched again", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-match");
+  try {
+    const hour = seconds(Date.now() - 3_600_000);
+    const map = await importChat(phone, "Map", [person("See the map", hour, ["map.txt"]), reply(hour + 1, { text: "Got it." })], { "map.txt": "Kyoto station" });
+    const script = await importChat(phone, "Script", [person("Run it", hour + 10), reply(hour + 11, { source: "print(1)" })]);
+    const twice = await importChat(phone, "Twice", [person("Hi", hour + 20), reply(hour + 21, { text: "Hello" }), person("Hi", hour + 20), reply(hour + 21, { text: "Hello" })]);
+    const wentOn = await importChat(phone, "Went on", [person("Plan a trip", hour + 30), reply(hour + 31, { text: "Sure." })]);
+    // Brought by an app from before 4b: whole, with no mark of where each chat was.
+    const before = await phoneMerge(phone, computer, { chats: false });
+    expect([before.started.parts, marksOf((await stored(computer)).imports[before.started.import]!.ledger).filter(entry => entry.of === "chat")]).toEqual([undefined, []]);
+    const here = { map: await chatHere(computer, "Map"), script: await chatHere(computer, "Script"), twice: await chatHere(computer, "Twice"),
+      wentOn: await chatHere(computer, "Went on") };
+    for (const id of [map, script, twice, wentOn]) await say(phone, id, "One more");
+    await say(computer, here.wentOn, "Here too");
+    // Each is estimated from what that import brought, and sent whole, to be matched at the commit.
+    const run = await phoneMerge(phone, computer);
+    expect(run.preview.difference.chats).toMatchObject({ messages: 8, chats: 4, branches: [] });
+    expect(run.preview.difference.chats.items.every((item: any) => item.estimated === true)).toBe(true);
+    expect(Object.values(run.started.parts).every((part: any) => part.after === undefined)).toBe(true);
+    const branch = `Went on (from ${deviceName})`;
+    expect([run.receipt.added.chats, run.receipt.difference.chats]).toEqual([1, { messages: 4, chats: 2, back: [],
+      branches: [{ title: "Went on", branch, conversation: await chatHere(computer, branch) }] }]);
+    expect(await said(computer, here.map)).toEqual(["See the map", "Got it.", "One more", "Done."]);
+    expect(await said(computer, here.script)).toEqual(["Run it", "One more", "Done."]);
+    expect(await said(computer, here.wentOn)).toEqual(["Plan a trip", "Sure.", "Here too", "Done."]);
+    expect(await said(computer, await chatHere(computer, branch))).toEqual(["Plan a trip", "Sure.", "One more", "Done."]);
+    const copies = await chatsNamed(computer, "Twice");
+    expect([copies.length, await said(computer, here.twice), await said(computer, copies.find(chat => chat.id !== here.twice)!.id)])
+      .toEqual([2, ["Hi", "Hello", "Hi", "Hello"], ["Hi", "Hello", "Hi", "Hello", "One more", "Done."]]);
+    // Matched or copied once: each is marked, so the next merge has nothing new and makes no third copy.
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+    expect((await chatsNamed(computer, "Twice")).length).toBe(2);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+/** This iPhone's core's manifest by difference, with where each chat is (`chats`, as a computer that lists chats asks) or without (a 4a computer). */
+const manifestOn = (phone: Side, chats: boolean) =>
+  read<any>(phone, `/api/combine/package?name=${encodeURIComponent(deviceName)}&kind=iPhone&difference=1${chats ? "&chats=1" : ""}`);
+
+test("Merge by difference OA-H24 (decision 0105, step 4, 4b) This iPhone's core gives a chat by entry: each turn names its last entry; after a place, only the turns since, cut at upTo; a place not in the chat is 409 mark_missing; a chat over 20,000 entries and a fork of it are read whole; the manifest says where each chat is and when its fields changed only with chats=1; a rename is dated", async () => {
+  gate(true);
+  const phone = await startPhone("own-entries");
+  try {
+    const trip = await chatOn(phone, "Trip plan", "Plan a trip to Kyoto");
+    const two = itemFor(await manifestOn(phone, true), trip);
+    const notes = await chatOn(phone, "Notes", "Write it down");
+    await say(phone, trip, "Add a day in Nara");
+    const renamed = Date.now();
+    await read(phone, `/api/conversations/${trip}`, "PATCH", { title: "Kyoto trip" });
+    const plain = itemFor(await manifestOn(phone, false), trip), item = itemFor(await manifestOn(phone, true), trip);
+    for (const field of ["upTo", "turns", "times"]) expect(plain).not.toHaveProperty(field);
+    expect([two.turns, item.turns, item.upTo > two.upTo, Object.keys(item.times ?? {}), item.times?.title >= renamed]).toEqual([2, 4, true, ["title"], true]);
+    // The chat up to its place: each turn names the last entry its messages came from.
+    const whole = unzipped(await partOf(phone, item.id, { upTo: item.upTo }) as Uint8Array);
+    expect([whole.turns.map(turn => turn.type), whole.header.upTo, "after" in whole.header]).toEqual([["user", "agent", "user", "agent"], item.upTo, false]);
+    expect(whole.turns.every((turn, index) => Number.isSafeInteger(turn.entry) && (index === 0 || turn.entry > whole.turns[index - 1].entry))).toBe(true);
+    expect([whole.turns[1].entry, whole.turns[3].entry]).toEqual([two.upTo, item.upTo]);
+    // After the earlier place: only the turns since; cut at the third turn's entry, only that turn.
+    const since = unzipped(await partOf(phone, item.id, { after: two.upTo, upTo: item.upTo }) as Uint8Array);
+    expect([intents(since.turns), since.turns.map(turn => turn.type), since.header.after, since.header.upTo]).toEqual([["Add a day in Nara"], ["user", "agent"], two.upTo, item.upTo]);
+    const third = unzipped(await partOf(phone, item.id, { after: two.upTo, upTo: whole.turns[2].entry }) as Uint8Array);
+    expect([third.turns.map(turn => turn.type), intents(third.turns)]).toEqual([["user"], ["Add a day in Nara"]]);
+    // A place that isn't in this chat (another chat's entry): mark_missing, not a busy chat.
+    expect(await partOf(phone, item.id, { after: itemFor(await manifestOn(phone, true), notes).upTo, upTo: item.upTo })).toBe("mark_missing");
+    // Asked without a place, today's package: no entries named.
+    const today = unzipped(await partOf(phone, item.id) as Uint8Array);
+    expect([today.turns.length, today.turns.some(turn => "entry" in turn), "upTo" in today.header]).toEqual([4, false, false]);
+
+    // A chat over 20,000 entries, and a fork of it: by entry, read whole; today's package still has its newest 20,000.
+    const day = seconds(Date.now() - 86_400_000);
+    const long = await importChat(phone, "Long", Array.from({ length: 20_001 }, (_, index) => person(`Line ${index + 1}`, day + index)));
+    const longItem = itemFor(await manifestOn(phone, true), long);
+    const turns = async (chat: string, part?: { after?: number; upTo: number }) => intents(readConversationPackage(await partOf(phone, chat, part) as Uint8Array).turns);
+    const byEntry = await turns(longItem.id, { upTo: longItem.upTo }), legacy = await turns(longItem.id);
+    expect([longItem.turns, byEntry.length, byEntry[0], byEntry.at(-1), legacy.length, legacy[0]]).toEqual([20_001, 20_001, "Line 1", "Line 20001", 20_000, "Line 2"]);
+    const fork = (await read<{ id: number }>(phone, `/api/conversations/${long}/branch`, "POST", { entry: longItem.upTo }, 201)).id;
+    const forked = await turns(`chat:0:${fork}`, { upTo: longItem.upTo });
+    expect([forked.length, forked[0], forked.at(-1)]).toEqual([20_001, "Line 1", "Line 20001"]);
+  } finally { await stop(phone); }
+}, 300_000);
+
+test("Merge by difference OA-H25 (decision 0105, step 4, 4b) mixed builds: a manifest that doesn't say where its chats are (iPhone build 24, or the core asked without chats=1, as for a 4a computer) merges its chats as today, whole, and the rest by difference; nothing is refused; an app with 4b then marks those chats where they are without sending them, and merges them by difference from then on", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-mixed");
+  try {
+    const trip = await chatOn(phone, "Trip plan", "Plan a trip");
+    const sail = await goalOn(phone, { title: "Learn to sail", outcome: "Sail solo" });
+    const first = await phoneMerge(phone, computer, { chats: false });
+    expect(first.manifest.items.find((entry: any) => entry.kind === "chat")).not.toHaveProperty("upTo");
+    expect([first.started.parts, first.receipt.added.chats, first.receipt.added.goals]).toEqual([undefined, 1, 1]);
+    await say(phone, trip, "Add a day in Nara");
+    await changeGoal(phone, sail.id, { title: "Learn to sail a dinghy" });
+    // As today, the chat that changed comes whole once more; the goal, by difference.
+    const second = await phoneMerge(phone, computer, { chats: false });
+    expect([second.receipt.added.chats, second.receipt.difference.updated]).toEqual([1, { goals: 1, todos: 0 }]);
+    expect([(await chatsNamed(computer, "Trip plan")).length, (await goalsOf(computer)).map(goal => goal.title)]).toEqual([2, ["Learn to sail a dinghy"]]);
+    // With 4b: unchanged since, the chat is marked where the last merge left it, and not sent.
+    const third = await phoneMerge(phone, computer);
+    expect([third.nothing, third.preview.difference.quiet, third.started?.chats, third.receipt?.difference.nothing]).toEqual([false, true, [], true]);
+    await say(phone, trip, "And Osaka");
+    const fourth = await phoneMerge(phone, computer);
+    expect([fourth.receipt.difference.chats, (await chatsNamed(computer, "Trip plan")).length]).toEqual([{ messages: 2, chats: 1, branches: [], back: [] }, 2]);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H26 (decision 0105, step 4, 4b) an upload that isn't the part the plan asked for is refused (400 part_mismatch); a chat that went on on the device after the preview comes up to the manifest's place, the rest next time; a chat whose place the device lost is reset, survives a restart, and comes whole once, not matched, then by difference; Undo of the merge that reset it lets the earlier marks count again", async () => {
+  gate(true);
+  let computer = await computerWith();
+  const phone = await startPhone("own-parts");
+  try {
+    const trip = await chatOn(phone, "Trip plan", "Plan a trip to Kyoto");
+    await phoneMerge(phone, computer);
+    const original = await chatHere(computer, "Trip plan");
+    await say(phone, trip, "Add a day in Nara");
+    // As the app does, by hand: the plan's part of the chat; then the chat goes on on the device, and uploads that don't fit the plan.
+    const manifest = await manifestOn(phone, true), item = itemFor(manifest, trip);
+    const preview = await read<any>(computer, "/api/combine/preview", "POST", { manifest });
+    const started = await read<any>(computer, "/api/combine/imports", "POST", { preview: preview.preview, keys: [], name: "computer" }, 201);
+    const part = started.parts?.[item.id], path = `/api/combine/imports/${started.import}/chats/${encodeURIComponent(item.id)}`;
+    expect([part, (await read<any>(computer, `/api/combine/imports/${started.import}`)).parts]).toEqual([{ after: expect.any(Number), upTo: item.upTo }, started.parts]);
+    await say(phone, trip, "And Osaka");
+    const first = unzipped(await partOf(phone, item.id, part) as Uint8Array).turns[0].entry as number;
+    for (const wrong of [await partOf(phone, item.id), await partOf(phone, item.id, { upTo: part.upTo }), await partOf(phone, item.id, { after: part.after, upTo: first })]) {
+      const response = await send(computer, path, "PUT", wrong);
+      expect([response.status, ((await response.json()) as { code?: string }).code]).toEqual([400, "part_mismatch"]);
+    }
+    await read(computer, path, "PUT", await partOf(phone, item.id, part));
+    await read(computer, `/api/combine/imports/${started.import}/commit`, "POST", { upcoming: [] });
+    expect(await said(computer, original)).toEqual(["Plan a trip to Kyoto", "Done.", "Add a day in Nara", "Done."]);
+    expect((await phoneMerge(phone, computer)).receipt.difference.chats).toEqual({ messages: 2, chats: 1, branches: [], back: [] });
+    expect((await said(computer, original)).slice(4)).toEqual(["And Osaka", "Done."]);
+
+    // After three merges of the chat, the device has lost its place in it (409 mark_missing) and names it lost: the chat here stays, and it's reset.
+    await say(phone, trip, "Book the ryokan");
+    const lost = await phoneMerge(phone, computer, { lost: [item.id] });
+    expect([lost.lost, lost.receipt.difference.chats, (await cardsOf(computer, lost.started.import))[0].notMoved]).toEqual([[item.id], undefined, [{ reason: "chats", count: 1 }]]);
+    expect(marksOf((await stored(computer)).imports[lost.started.import]!.ledger).filter(entry => entry.source === item.id))
+      .toEqual([{ kind: "mark", source: item.id, of: "chat", reset: true }]);
+    expect((await said(computer, original)).length).toBe(6);
+    // After a restart the reset still outranks the chat's marks: the next merge brings it whole as a new chat, once, not matched with the one here.
+    computer = await restart(computer);
+    const whole = await phoneMerge(phone, computer);
+    expect([whole.preview.add.items, whole.started.parts]).toEqual([[{ kind: "chat", id: item.id, title: "Trip plan" }],
+      { [item.id]: { upTo: itemFor(whole.manifest, trip).upTo } }]);
+    const copy = (await chatsNamed(computer, "Trip plan")).find(chat => chat.id !== original)!.id;
+    expect(await said(computer, copy)).toEqual(["Plan a trip to Kyoto", "Done.", "Add a day in Nara", "Done.", "And Osaka", "Done.", "Book the ryokan", "Done."]);
+    await say(phone, trip, "Pack light");
+    const after = await phoneMerge(phone, computer);
+    expect([after.receipt.difference.chats, (await chatsNamed(computer, "Trip plan")).length]).toEqual([{ messages: 2, chats: 1, branches: [], back: [] }, 2]);
+
+    // Undo of the two merges since, then of the one that reset the chat: the third merge's mark counts again. What the Undos took back stays out; asked
+    // for again, the device's turns since that mark come by difference, into the chat here.
+    for (const id of [after.started.import, whole.started.import, lost.started.import]) {
+      expect(await read<any>(computer, `/api/combine/imports/${id}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    }
+    expect((await chatsNamed(computer, "Trip plan")).map(chat => chat.id)).toEqual([original]);
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+    const again = await phoneMerge(phone, computer, { again: true });
+    expect([again.preview.add.items, again.receipt.difference.chats]).toEqual([[], { messages: 4, chats: 1, branches: [], back: [] }]);
+    expect([(await said(computer, original)).slice(6), (await chatsNamed(computer, "Trip plan")).length]).toEqual([["Book the ryokan", "Done.", "Pack light", "Done."], 1]);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 240_000);
+
+test("Merge by difference OA-H27 (decision 0105, step 4, 4b) cut off: a Host stopped after a branch's fork makes no second branch; an Undo stopped after a chat's fork, after pointing what names the chat at it, and after removing the chat goes on from each at start, with one fork each; the earlier import's ledger and marks name the fork", async () => {
+  gate(true);
+  let computer = await computerWith();
+  const phone = await startPhone("own-cut");
+  try {
+    const titles = ["Forked", "Pointed", "Retired", "Branched"], ids: Record<string, number> = {}, here: Record<string, number> = {};
+    for (const title of titles) ids[title] = await chatOn(phone, title, "One");
+    const first = await phoneMerge(phone, computer);
+    for (const title of titles) here[title] = await chatHere(computer, title);
+    await say(computer, here.Branched!, "Here");
+    for (const title of titles) await say(phone, ids[title]!, "Two");
+    // The Host stops just after the branch is made; at start the commit finds it by where it came from.
+    const run = await phoneMerge(phone, computer, { stopBeforeCommit: true });
+    await patched(computer.host.profile, "branchImported", async (real, self, args) => { await real.apply(self, args); throw new Error("The Host stopped"); },
+      async () => expect((await send(computer, `/api/combine/imports/${run.started.import}/commit`, "POST", { upcoming: [] })).ok).toBe(false));
+    computer = await restart(computer);
+    await until(() => read<any>(computer, `/api/combine/imports/${run.started.import}`), value => value.state === "committed");
+    const branch = `Branched (from ${deviceName})`, branches = await chatsNamed(computer, branch);
+    expect([branches.length, await said(computer, branches[0]!.id)]).toEqual([1, ["One", "Done.", "Two", "Done."]]);
+    // Undo stops once just after Forked's fork is made, once with Pointed's fork pointed at but the chat still there, and once just after Retired is
+    // removed; each time the Host starts again, and the Undo goes on where it stopped.
+    const profiles = Object.getPrototypeOf(computer.host.profile) as object, stopped = new Set<string>();
+    const stopOnce = (phase: string) => { if (stopped.has(phase)) return; stopped.add(phase); throw new Error("The Host stopped"); };
+    await patched(profiles, "forkBack", async (real, self, args) => { const value = await real.apply(self, args); if (args[0] === here.Forked) stopOnce("forked"); return value; },
+      () => patched(profiles, "remove", async (real, self, args) => {
+        if (args[0] === here.Pointed) stopOnce("pointed");
+        const value = await real.apply(self, args);
+        if (args[0] === here.Retired) stopOnce("retired");
+        return value;
+      }, async () => {
+        expect((await send(computer, `/api/combine/imports/${run.started.import}/undo`, "POST", { confirm: true })).ok).toBe(false);
+        for (let tries = 0; tries < 3; tries++) {
+          const count = stopped.size;
+          computer = await restart(computer);
+          const now = await until(async () => ({ state: (await read<any>(computer, `/api/combine/imports/${run.started.import}`)).state as string, stopped: stopped.size }),
+            value => value.state === "undone" || value.stopped > count);
+          if (now.state === "undone") break;
+        }
+      }));
+    expect([(await read<any>(computer, `/api/combine/imports/${run.started.import}`)).state, [...stopped].sort()]).toEqual(["undone", ["forked", "pointed", "retired"]]);
+    const ledger = (await stored(computer)).imports[first.started.import]!.ledger;
+    for (const title of ["Forked", "Pointed", "Retired"]) {
+      const named = await chatsNamed(computer, title), fork = named[0]!.id, source = itemFor(first.manifest, ids[title]!).id;
+      expect([named.length, fork !== here[title], await said(computer, fork)]).toEqual([1, true, ["One", "Done."]]);
+      expect(await read<any>(computer, `/api/combine/forks/${here[title]}`)).toEqual({ conversation: fork });
+      expect(ledger.filter(entry => entry.source === source).map(entry => [entry.kind, entry.conversation])).toEqual([["chat", fork], ["mark", fork]]);
+    }
+    expect(await chatsNamed(computer, branch)).toEqual([]);
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 240_000);
+
+test("Merge by difference OA-H27 (decision 0105, step 4, 4b) Undos in a row: the later merge's messages, then the earlier one's, each go by a fork of the chat before (followed from the first chat to the last fork); a message sent while an Undo holds a chat goes to its fork; a chat replying here stays, its reply not stopped", async () => {
+  gate(true);
+  const computer = await computerWith(waitingGates), phone = await startPhone("own-row");
+  try {
+    const ids: Record<string, number> = {}, here: Record<string, number> = {};
+    for (const title of ["Trip plan", "Notes", "Busy"]) ids[title] = await chatOn(phone, title, "One");
+    const first = await phoneMerge(phone, computer);
+    for (const title of ["Trip plan", "Notes", "Busy"]) { here[title] = await chatHere(computer, title); await say(phone, ids[title]!, "Two"); }
+    const second = await phoneMerge(phone, computer);
+    await say(phone, ids["Trip plan"]!, "Three");
+    const third = await phoneMerge(phone, computer);
+    expect(await read<any>(computer, `/api/combine/imports/${third.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    const firstFork = (await read<any>(computer, `/api/combine/forks/${here["Trip plan"]}`, "GET", undefined, 200)).conversation as number;
+    expect(await said(computer, firstFork)).toEqual(["One", "Done.", "Two", "Done."]);
+    // Busy replies here as the earlier merge is undone; a message sent to Notes while the Undo holds it waits.
+    await read(computer, `/api/conversations/${here.Busy}/messages`, "POST", { text: "Take your time", attachments: [], requestId: crypto.randomUUID() }, 202);
+    await until(() => read<{ busy: boolean }>(computer, `/api/conversations/${here.Busy}`), view => view.busy);
+    const plan = await read<any>(computer, `/api/combine/imports/${second.started.import}/undo`, "POST", {});
+    expect([[...plan.removes].sort((a: any, b: any) => a.title.localeCompare(b.title)), plan.stays]).toEqual([[{ kind: "messages", title: "Notes", count: 2 },
+      { kind: "messages", title: "Trip plan", count: 2 }], [{ kind: "chat", title: "Busy", reason: "continuedHere" }]]);
+    // Review round 1: another is sent once the fork has the messages that waited, while the chat is still held, just before it's removed.
+    const holding = waitHere(), removing = waitHere();
+    const queue = (text: string) => read<any>(computer, `/api/conversations/${here.Notes}/messages`, "POST", { text, attachments: [], queue: crypto.randomUUID() }, 202);
+    await patched(computer.host.profile, "forkBack", async (real, self, args) => { if (args[0] === here.Notes) await holding.wait(); return await real.apply(self, args); },
+      () => patched(computer.host.profile, "remove", async (real, self, args) => { if (args[0] === here.Notes) await removing.wait(); return await real.apply(self, args); },
+        async () => {
+          const undoing = read<any>(computer, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true });
+          await holding.reached;
+          expect(await queue("Book it")).toMatchObject({ queued: {} });
+          holding.open();
+          await removing.reached;
+          expect(await queue("And Nara")).toMatchObject({ queued: {} });
+          removing.open();
+          expect(await undoing).toMatchObject({ state: "undone" });
+        }));
+    // Trip plan: a fork of the first fork, followed from the chat the first merge made; the first merge's ledger names it.
+    const lastFork = (await read<any>(computer, `/api/combine/forks/${here["Trip plan"]}`)).conversation as number;
+    expect([lastFork !== firstFork, await said(computer, lastFork), (await chatsNamed(computer, "Trip plan")).map(chat => chat.id)])
+      .toEqual([true, ["One", "Done."], [lastFork]]);
+    expect((await stored(computer)).imports[first.started.import]!.ledger.filter(entry => entry.source === itemFor(first.manifest, ids["Trip plan"]!).id)
+      .map(entry => entry.conversation)).toEqual([lastFork, lastFork]);
+    // The messages sent to Notes went to its fork, in order; neither was dropped with the chat.
+    const notesFork = (await read<any>(computer, `/api/combine/forks/${here.Notes}`)).conversation as number;
+    await until(() => said(computer, notesFork), words => words.length === 6);
+    expect(await said(computer, notesFork)).toEqual(["One", "Done.", "Book it", "Done.", "And Nara", "Done."]);
+    // Busy stayed, and its reply wasn't stopped.
+    answer();
+    await until(() => said(computer, here.Busy!), words => words.length === 6);
+    expect(await said(computer, here.Busy!)).toEqual(["One", "Done.", "Two", "Done.", "Take your time", "Done."]);
+  } finally { answer(); await stop(phone); await closeComputer(computer); }
+}, 180_000);
+
+test("Merge by difference OA-H27b (decision 0105, step 4, 4b-1 review rounds 2 and 3) an Undo cut off once a chat's fork took its place (\"pointed\"), or had Main chat's role and the chat's schedule before \"pointed\" was saved (\"forked\"), that finds the chat busy when it goes on at start, gives the chat its place back: what was pointed at the fork, its schedule too, points at the chat again, the chat keeps Main chat's role and its messages, and the fork goes, or stays an ordinary chat when a message ran in it", async () => {
+  gate(true);
+  // With the agent's own messages, so Main chat can have a schedule of its own (the morning note's).
+  const env = { ...waitingGates, OPENOX_PROACTIVE_MESSAGES: "1" };
+  let computer = await openComputer(undefined, env);
+  const phone = await startPhone("own-give-back");
+  try {
+    const main = (await read<{ id: number }>(phone, "/api/conversations/main", "POST", {}, 201)).id;
+    await say(phone, main, "Plan my week");
+    const notes = await chatOn(phone, "Notes", "One");
+    const moved = await phoneMerge(phone, computer);
+    const mainHere = (await read<{ id: number }>(computer, "/api/conversations/main")).id!, notesHere = await chatHere(computer, "Notes");
+    expect(moved.preview.mode).toBe("move");
+    await say(phone, main, "Add yoga on Monday");
+    const toMain = await phoneMerge(phone, computer);
+    await say(phone, notes, "Two");
+    const toNotes = await phoneMerge(phone, computer);
+    const profiles = Object.getPrototypeOf(computer.host.profile) as object;
+    const busyAtStart = (chat: number, id: string) => patched(profiles, "holdIfFree", async (real, self, args) => args[0] === chat ? undefined : await real.apply(self, args),
+      async () => {
+        computer = await restart(computer, undefined, env);
+        await until(() => read<any>(computer, `/api/combine/imports/${id}`), value => value.state === "undone");
+      });
+
+    // "pointed": the Host stops as it removes Notes, after the fork took its place and a message that waited for Notes ran there.
+    const holding = waitHere();
+    await patched(computer.host.profile, "forkBack", async (real, self, args) => { if (args[0] === notesHere) await holding.wait(); return await real.apply(self, args); },
+      () => patched(computer.host.profile, "remove", async (real, self, args) => { if (args[0] === notesHere) throw new Error("The Host stopped"); return await real.apply(self, args); },
+        async () => {
+          const undoing = send(computer, `/api/combine/imports/${toNotes.started.import}/undo`, "POST", { confirm: true });
+          expect(await Promise.race([holding.reached.then(() => "held"), undoing.then(() => "done")])).toBe("held");
+          expect(await read<any>(computer, `/api/conversations/${notesHere}/messages`, "POST", { text: "Book it", attachments: [], queue: crypto.randomUUID() }, 202))
+            .toMatchObject({ queued: {} });
+          holding.open();
+          expect((await undoing).ok).toBe(false);
+        }));
+    const notesFork = (await read<any>(computer, `/api/combine/forks/${notesHere}`)).conversation as number;
+    await until(() => said(computer, notesFork), words => words.length === 4);
+    await busyAtStart(notesHere, toNotes.started.import);
+    const notesSource = itemFor(toNotes.manifest, notes).id;
+    expect([await read<any>(computer, `/api/combine/forks/${notesHere}`), await said(computer, notesHere), await said(computer, notesFork)])
+      .toEqual([{ conversation: null }, ["One", "Done.", "Two", "Done."], ["One", "Done.", "Book it", "Done."]]);
+    expect(await computer.host.profile.undoFork(toNotes.started.import, notesSource)).toBeNull();
+    expect((await stored(computer)).imports[moved.started.import]!.ledger.filter(entry => entry.source === notesSource).map(entry => entry.conversation))
+      .toEqual([notesHere, notesHere]);
+
+    // "forked" (review round 3): Main chat has the morning note's schedule, due in twelve hours. The Host stops once `replaced` has moved it to the fork,
+    // which has Main chat's role by then, before "pointed" is saved.
+    const later = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(Date.now() + 12 * 3_600_000);
+    expect((await read<any>(computer, "/api/routines/morning-note", "PUT", { enabled: true, time: later })).conversationId).toBe(mainHere);
+    const noteIn = async () => (await read<{ routines: { kind: string; conversationId: number | null }[] }>(computer, "/api/routines")).routines
+      .find(routine => routine.kind === "morning-note")!.conversationId;
+    const mainSource = itemFor(toMain.manifest, main).id;
+    await patched(computer.host.profile, "replaced", async (real, self, args) => {
+      const value = await real.apply(self, args);
+      if (args[0] === mainHere) throw new Error("The Host stopped");
+      return value;
+    }, async () => expect((await send(computer, `/api/combine/imports/${toMain.started.import}/undo`, "POST", { confirm: true })).ok).toBe(false));
+    const mainFork = (await read<{ id: number }>(computer, "/api/conversations/main")).id!;
+    expect([mainFork !== mainHere, await noteIn(), (await stored(computer)).imports[toMain.started.import]!.journal.rollback.forks[mainSource].phase])
+      .toEqual([true, mainFork, "forked"]);
+    await busyAtStart(mainHere, toMain.started.import);
+    expect([(await read<{ id: number }>(computer, "/api/conversations/main")).id, (await chats(computer)).filter(chat => chat.mainChat).map(chat => chat.id),
+      await said(computer, mainHere), await read<any>(computer, `/api/combine/forks/${mainHere}`), await noteIn()])
+      .toEqual([mainHere, [mainHere], ["Plan my week", "Done.", "Add yoga on Monday", "Done."], { conversation: null }, mainHere]);
+    expect(await computer.host.profile.undoFork(toMain.started.import, mainSource)).toBeNull();
+  } finally { await stop(phone); await closeComputer(computer); delete process.env.OPENOX_PROACTIVE_MESSAGES; }
+}, 240_000);
+
+test("Merge by difference OA-H27c (decision 0105, step 4, 4b-1 review round 4) an Undo cut off once a chat's fork took its place (\"pointed\"), or once the fork was made (\"forked\"), whose fork is deleted here meanwhile: going on, it keeps the chat whole, with its part, rather than removing it for good with nothing reading its history, and what was pointed at the fork names the chat again", async () => {
+  gate(true);
+  const computer = await computerWith(), phone = await startPhone("own-fork-gone");
+  try {
+    const titles = ["Pointed", "Forked"], ids: Record<string, number> = {}, here: Record<string, number> = {};
+    for (const title of titles) ids[title] = await chatOn(phone, title, "One");
+    const first = await phoneMerge(phone, computer);
+    for (const title of titles) here[title] = await chatHere(computer, title);
+    const appended: Record<string, Awaited<ReturnType<typeof phoneMerge>>> = {};
+    for (const title of titles) { await say(phone, ids[title]!, "Two"); appended[title] = await phoneMerge(phone, computer); }
+    for (const [title, phase, stopAt] of [["Pointed", "pointed", "remove"], ["Forked", "forked", "replaced"]] as const) {
+      const chat = here[title]!, id = appended[title]!.started.import, source = itemFor(appended[title]!.manifest, ids[title]!).id;
+      // The Host stops at that phase. The fork is a second chat of that name here, and the person deletes it.
+      await patched(computer.host.profile, stopAt, async (real, self, args) => { if (args[0] === chat) throw new Error("The Host stopped"); return await real.apply(self, args); },
+        async () => expect((await send(computer, `/api/combine/imports/${id}/undo`, "POST", { confirm: true })).ok).toBe(false));
+      const fork = (await stored(computer)).imports[id]!.journal.rollback.forks[source];
+      expect([fork.phase, (await chatsNamed(computer, title)).map(item => item.id).sort((a, b) => a - b)]).toEqual([phase, [chat, fork.to].sort((a, b) => a - b)]);
+      await read(computer, `/api/conversations/${fork.to}`, "DELETE");
+      // The Undo goes on: the chat keeps its place and its part, and says so.
+      const undone = await read<{ state: string; kept: { kind: string; title: string }[] }>(computer, `/api/combine/imports/${id}/undo`, "POST", { confirm: true });
+      expect([undone.state, undone.kept.map(item => [item.kind, item.title])]).toEqual(["undone", [["chat", title]]]);
+      expect([await said(computer, chat), (await chatsNamed(computer, title)).map(item => item.id), await read<any>(computer, `/api/combine/forks/${chat}`)])
+        .toEqual([["One", "Done.", "Two", "Done."], [chat], { conversation: null }]);
+      const imports = (await stored(computer)).imports, rollback = imports[id]!.journal.rollback;
+      expect([rollback.forks?.[source], rollback.took ?? []]).toEqual([undefined, []]);
+      expect(imports[first.started.import]!.ledger.filter(entry => entry.source === itemFor(first.manifest, ids[title]!).id).map(entry => [entry.kind, entry.conversation]))
+        .toEqual([["chat", chat], ["mark", chat]]);
+    }
+  } finally { await stop(phone); await closeComputer(computer); }
+}, 240_000);
+
+test("Merge by difference OA-H28 (decision 0105, step 4, 4b) Main chat brought with Move: the card after its messages isn't the chat going on, so the next part is appended, not branched; Undo of that part after a goals-only merge added its card makes a fork that is Main chat, with the later card and its fields' times, so a device's change older than one here stays out", async () => {
+  gate(true);
+  const computer = await openComputer(undefined, differenceGates), phone = await startPhone("own-main");
+  try {
+    const main = (await read<{ id: number }>(phone, "/api/conversations/main", "POST", {}, 201)).id;
+    await say(phone, main, "Plan my week");
+    const moved = await phoneMerge(phone, computer);
+    const mainHere = (await read<{ id: number }>(computer, "/api/conversations/main")).id!;
+    expect([moved.preview.mode, await said(computer, mainHere), (await cardsOf(computer, moved.started.import)).length]).toEqual(["move", ["Plan my week", "Done."], 1]);
+    await say(phone, main, "Add yoga on Monday");
+    const appended = await phoneMerge(phone, computer);
+    expect([appended.receipt.difference.chats, await said(computer, mainHere)]).toEqual([{ messages: 2, chats: 1, branches: [], back: [] },
+      ["Plan my week", "Done.", "Add yoga on Monday", "Done."]]);
+    // A goals-only merge adds its card after the part. The device turns Main chat's recall off; later, here, it goes off and on again.
+    await goalOn(phone, { title: "Run a 10k", outcome: "Under an hour" });
+    const goals = await phoneMerge(phone, computer);
+    expect([goals.receipt.added.goals, goals.receipt.difference.chats]).toEqual([1, undefined]);
+    await read(phone, `/api/conversations/${main}`, "PATCH", { recall: false });
+    await Bun.sleep(300);
+    for (const recall of [false, true]) await read(computer, `/api/conversations/${mainHere}`, "PATCH", { recall });
+    // Undo of the part: the fork is Main chat, without the part, with the goals-only merge's card.
+    expect((await read<any>(computer, `/api/combine/imports/${appended.started.import}/undo`, "POST", {})).removes).toEqual([{ kind: "messages", title: "", count: 2 }]);
+    expect(await read<any>(computer, `/api/combine/imports/${appended.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+    const fork = (await read<{ id: number }>(computer, "/api/conversations/main")).id!;
+    expect([fork !== mainHere, (await read<any>(computer, `/api/combine/forks/${mainHere}`)).conversation, await said(computer, fork)])
+      .toEqual([true, fork, ["Plan my week", "Done."]]);
+    expect([(await cardsOf(computer, moved.started.import)).length, (await cardsOf(computer, goals.started.import)).length]).toEqual([1, 1]);
+    // The device's change to recall was before the one here: it stays out (the fork has the chat's times), while the part comes again, as the chat
+    // changed on the device since.
+    const after = await phoneMerge(phone, computer);
+    expect([after.receipt.difference.chats, after.receipt.difference.updated]).toEqual([{ messages: 2, chats: 1, branches: [], back: [] }, { goals: 0, todos: 0 }]);
+    const listed = (await chats(computer)).find(chat => chat.id === fork)!;
+    expect([listed.mainChat, (listed as { recallOff?: true }).recallOff, await said(computer, fork)]).toEqual([true, undefined,
+      ["Plan my week", "Done.", "Add yoga on Monday", "Done."]]);
+  } finally { await stop(phone); await closeComputer(computer); }
 }, 180_000);

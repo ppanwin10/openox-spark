@@ -89,7 +89,7 @@ import { keepSpacePages, keptPagesOffered, knownSpaces } from "./offline-copy";
 import { keptMachine, keptWhen } from "./kept-pages";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
-import { combineCardItem, combineCardKey, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
+import { combineCardItem, combineCardKey, combineForkOf, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
@@ -1149,6 +1149,14 @@ async function loadView() {
         renderConversationHeader(); return;
       }
       if (error instanceof APIError && error.status === 404) {
+        // Decision 0105 (step 4, 4b): a chat an Undo replaced by a fork, which took its place: the page goes there.
+        const fork = combineOn() ? await combineForkOf(id).catch(() => null) : null;
+        if (fork !== null && state.route.name === "chat" && state.route.id === id) {
+          viewCache.delete(id);
+          if (id === state.mainChatID) { await loadMainChat().catch(() => {}); go("#/main", true); }
+          else go(`#/c/${fork}`, true);
+          return;
+        }
         if (museMode()) {
           retireViewerHandoff(id);
           viewCache.delete(id); conversationsRequest++;

@@ -11,6 +11,11 @@
 // goals and the to-dos whose reminder a computer took are listed too (`completed`, `moved`), each goal and to-do with when each of its dated fields last
 // changed on this iPhone (`times`; a to-do's time as `due`). The app asks so only of a computer whose GET /api/combine says `difference`. Not for an away
 // space's package (until 4d), nor a computer's.
+// 4b: asked with ?difference=1&chats=1 (of a computer whose `difference` lists `chats`), each chat says where it is: the entry ending its last whole turn
+// (`upTo`), its turns, and when its title, pin, archive and recall last changed (`times`, from ox.chats.edits, which the core keeps with the gate). And a
+// chat's package is given by entry: GET /api/combine/package/chats/:id?after=E&upTo=F answers only its turns from the entries after E up to F (without
+// `after`, the whole chat up to F), each turn naming its last entry, read whole; F cuts it even if the chat went on since; an entry not in the chat is 409
+// `mark_missing`. Without the gate, or for an away space, `after` and `upTo` are refused.
 import { defaultAgentName, defaultSoul } from "@openox/agent/linux";
 import { conversationPackageType, exportConversation } from "../conversation-package";
 import { join } from "node:path";
@@ -49,8 +54,8 @@ const folderBytes = async (profile: ReturnType<VMContext["profile"]>, path: stri
 };
 
 /** Builds the manifest from this Host's own data: This iPhone's for Combine, or (part 3b, `copy`) a computer's for Keep a copy. `difference` (decision 0105,
- * step 4, 4a-2): This iPhone's by difference. */
-export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false, difference = false): Promise<Manifest> {
+ * step 4, 4a-2): This iPhone's by difference; `chats` (4b): with where each chat is. */
+export async function packageManifest(context: VMContext, device: { name: string; kind: DeviceKind }, copy = false, difference = false, chats = false): Promise<Manifest> {
   const profile = context.profile(), items: ManifestItem[] = [];
   // The chats a combine brought (from its import's ledger): the device and its own chat, and the chat as it came, so one that went on here isn't taken for it.
   type Brought = { device: string; source: string; title: string; lastActivity: number | null; adopted?: string };
@@ -72,10 +77,12 @@ export async function packageManifest(context: VMContext, device: { name: string
       // Unchanged here since it came: as its import recorded it, or (past the import's Undo window) by the digest kept instead.
       const came = brought.get(chat.id), unchanged = !!came && (came.adopted !== undefined ? came.adopted === fingerprintOf([chat.title, chat.lastActivity])
         : came.title === chat.title && came.lastActivity === chat.lastActivity), from = unchanged ? came : undefined;
+      const place = chats ? await profile.packagePlace(chat.id) : undefined, times = chats ? await profile.chatEdits.times(chat.id) : {};
       items.push({ kind: "chat", id: `chat:${chat.createdAt}:${chat.id}`, fingerprint: fingerprintOf([chat.title, chat.lastActivity]), title: chat.title,
         lastActivity: chat.lastActivity, ...chat.mainChat ? { mainChat: true as const } : {}, ...chat.favorite ? { favorite: true as const } : {},
         ...chat.archived ? { archived: true as const } : {}, ...chat.recallOff ? { recallOff: true as const } : {},
-        ...copy ? { bytes: await folderBytes(profile, `conversations/${chat.id}`) } : {}, ...from ? { from: { device: from.device, source: from.source } } : {} });
+        ...copy ? { bytes: await folderBytes(profile, `conversations/${chat.id}`) } : {}, ...from ? { from: { device: from.device, source: from.source } } : {},
+        ...place ? { upTo: place.upTo, turns: place.turns } : {}, ...Object.keys(times).length ? { times } : {} });
     }
     cursor = page.next;
     if (!cursor) break;
@@ -137,6 +144,17 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
     if (!match) throw new HTTPError(404, "That chat isn't in this package.");
     return Number(match[1]);
   };
+  /** Decision 0105 (step 4, 4b): the part of a chat asked for (`after`, `upTo`: entries), only from This iPhone's own core with the gate. */
+  const partOf = (url: URL) => {
+    const after = url.searchParams.get("after"), upTo = url.searchParams.get("upTo");
+    if (after === null && upTo === null) return undefined;
+    const entry = (value: string | null) => value !== null && /^\d{1,15}$/.test(value) ? Number(value) : undefined;
+    const range = { ...after !== null ? { after: entry(after) } : {}, upTo: entry(upTo) };
+    if (!phoneDifferenceEnabled() || context.away?.() || range.upTo === undefined || "after" in range && (range.after === undefined || range.after >= range.upTo)) {
+      throw new HTTPError(400, "This package can't be given by entry here.");
+    }
+    return range as { after?: number; upTo: number };
+  };
 
   /** One owner at a time: held reminders leave the app's list (it unschedules them) and the core doesn't send them; released ones come back; moved ones stay
    * off, until they're returned (after Undo on the computer, which removed its copies). */
@@ -173,13 +191,14 @@ export const combinePackageModule: VMFactory = (context: VMContext) => {
           const copy = url.searchParams.get("copy") === "1";
           // By difference only This iPhone's own (an away space's waits for 4d), only with the gate, and only when asked: without it, as before.
           const difference = !copy && url.searchParams.get("difference") === "1" && phoneDifferenceEnabled() && !context.away?.();
-          return json(await packageManifest(context, deviceOf(url), copy, difference));
+          return json(await packageManifest(context, deviceOf(url), copy, difference, difference && url.searchParams.get("chats") === "1"));
         }
         if (request.method === "GET" && parts.length === 3 && parts[1] === "chats") {
           const id = chatID(decodeURIComponent(parts[2]!));
+          const range = partOf(url);
           const profile = context.profile();
           if (profile.busy(id)) throw new HTTPError(409, "This chat is still working.");
-          const { archive } = await exportConversation({ profile, attachedServices: async () => [] }, id);
+          const { archive } = await exportConversation({ profile, attachedServices: async () => [] }, id, range);
           return new Response(archive, { headers: { "content-type": conversationPackageType, "cache-control": "no-store" } });
         }
         if (request.method === "GET" && parts.length === 3 && parts[1] === "skills") {

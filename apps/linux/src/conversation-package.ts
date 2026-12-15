@@ -33,10 +33,14 @@ type Execute = { source: string; effects: never[]; outcome: { type: "running" } 
 type Step = { id: string; generation: string } & ({ type: "reasoning"; reasoning: string } | { type: "text"; text: string } | { type: "action"; action: { type: "execute"; execute: Execute } });
 type Generation = { id: string; at: number; model: string; outcome: Outcome };
 type AgentTurn = { at: number; generations: Generation[]; steps: Step[]; outcome: Outcome };
-type Turn = { id: string; type: "user"; user: { intent: string; attachments: string[]; at: number; scheduleName?: string } } | { id: string; type: "agent"; agent: AgentTurn };
+/** Decision 0105 (step 4, 4b): in a package by entry, each turn names `entry`, the last of the chat's entries its messages came from. */
+type Turn = ({ id: string; type: "user"; user: { intent: string; attachments: string[]; at: number; scheduleName?: string } } | { id: string; type: "agent"; agent: AgentTurn })
+  & { entry?: number };
 type Header = {
   packageVersion: number; transcriptSchemaVersion: number; title: string; createdAt: number; lastActivity?: number; exportedAt: number; turnCount: number;
   artifactCount: number; hasContext: boolean; hasCompactedContext: boolean; serviceDomains: string[]; files: { path: string; bytes: number; sha256: string }[];
+  /** Decision 0105 (step 4, 4b): a package by entry: the chat's turns from its entries after `after` (when given) up to `upTo`. */
+  after?: number; upTo?: number;
 };
 export interface ConversationPackage { header: Header; turns: Turn[]; artifacts: Map<string, Uint8Array> }
 
@@ -68,8 +72,12 @@ function outcomeOf(message: AssistantMessage): Outcome {
 
 /** What a conversation's package is read from: a Host, or This iPhone's core when it joins a computer (decision 0083). */
 export type PackageSource = Pick<Host, "profile" | "attachedServices">;
-export async function exportConversation(host: PackageSource, id: number) {
-  const { summary, messages, scheduled } = await host.profile.exportSource(id);
+/** Decision 0105 (step 4, 4b): with `range`, the package by entry: the chat read whole, only its turns from the entries after `after` up to `upTo` (cut there
+ * even if the chat went on since), each turn naming its last entry; 409 `mark_missing` when either entry isn't in the chat. */
+export async function exportConversation(host: PackageSource, id: number, range?: { after?: number; upTo: number }) {
+  const source = await host.profile.exportSource(id, range);
+  if (!source) throw new HTTPError(409, "This chat no longer has the place its last merge reached.", "mark_missing");
+  const { summary, messages, scheduled, entryOf } = source;
   const artifacts = new Map<string, { name: string; data: Uint8Array }>();
   const taken = new Set<string>();
   const tooLarge = () => new HTTPError(400, zipMessages.tooLarge);
@@ -89,7 +97,7 @@ export async function exportConversation(host: PackageSource, id: number) {
   };
   const turns: Turn[] = [];
   const pending = new Map<string, Execute>();
-  let agent: AgentTurn | undefined;
+  let agent: AgentTurn | undefined, last: Turn | undefined;
   for (const message of messages) {
     if (message.role === "user") {
       agent = undefined;
@@ -97,10 +105,10 @@ export async function exportConversation(host: PackageSource, id: number) {
       const attachments: string[] = [];
       for (const path of input.files) { const name = await artifact(path); if (name) attachments.push(name); }
       const scheduleName = scheduled.get(message);
-      turns.push({ id: uuid(), type: "user", user: { intent: input.text, attachments, at: seconds(message.timestamp), ...(scheduleName !== undefined ? { scheduleName } : {}) } });
+      turns.push(last = { id: uuid(), type: "user", user: { intent: input.text, attachments, at: seconds(message.timestamp), ...(scheduleName !== undefined ? { scheduleName } : {}) } });
     } else if (message.role === "assistant") {
       const generation: Generation = { id: uuid(), at: seconds(message.timestamp), model: message.model || "unknown", outcome: outcomeOf(message) };
-      if (!agent) { agent = { at: generation.at, generations: [], steps: [], outcome: generation.outcome }; turns.push({ id: uuid(), type: "agent", agent }); }
+      if (!agent) { agent = { at: generation.at, generations: [], steps: [], outcome: generation.outcome }; turns.push(last = { id: uuid(), type: "agent", agent }); }
       agent.generations.push(generation);
       agent.outcome = generation.outcome;
       for (const part of message.content) {
@@ -124,6 +132,7 @@ export async function exportConversation(host: PackageSource, id: number) {
       const reply = evidenceReply(message), generation = agent?.generations.at(-1);
       if (reply && agent && generation) agent.steps.push({ id: uuid(), generation: generation.id, type: "text", text: reply.text });
     }
+    if (range && last && (message.role !== "toolResult" || agent)) last.entry = entryOf.get(message);
   }
   for (const execute of pending.values()) if (execute.outcome.type === "running") execute.outcome = { type: "failed", output: "No result was recorded." };
   if (!turns.length) throw new HTTPError(400, "This conversation has no messages to export");
@@ -135,7 +144,8 @@ export async function exportConversation(host: PackageSource, id: number) {
   const header: Header = { packageVersion: 1, transcriptSchemaVersion: 1, title: packageTitle(summary.title), createdAt: seconds(summary.createdAt),
     ...(summary.lastActivity === null ? {} : { lastActivity: seconds(summary.lastActivity) }), exportedAt: seconds(Date.now()), turnCount: turns.length,
     artifactCount: artifacts.size, hasContext: false, hasCompactedContext: false, serviceDomains: services,
-    files: files.map(file => ({ path: file.path, bytes: file.data.length, sha256: sha256(file.data) })) };
+    files: files.map(file => ({ path: file.path, bytes: file.data.length, sha256: sha256(file.data) })),
+    ...(range ? { ...(range.after !== undefined ? { after: range.after } : {}), upTo: range.upTo } : {}) };
   const archive = zipEncode([{ path: "conversation.json", data: encoder.encode(`${JSON.stringify(sorted(header), null, 2)}\n`) }, ...files],
     conversationPackageLimits.archive, key => new HTTPError(400, zipMessages[key]));
   return { title: header.title, archive };
@@ -282,6 +292,17 @@ export function packageMessages(turns: Turn[], folder: string): { model: Message
     if (group.length) groups.push({ model: group });
   }
   return groups;
+}
+
+/** Decision 0105 (step 4, 4b): what makes two of a chat's turns, as an import writes them (`packageMessages`' groups), the same turn: the person's by its
+ * time (in seconds) and its words without attachment lines; the agent's by its time and its text. */
+export function groupKey(model: readonly Message[]) {
+  const texts = (message: Message) => typeof message.content === "string" ? message.content
+    : (message.content as { type: string; text?: string }[]).flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n");
+  const first = model[0];
+  if (!first) return "";
+  if (first.role === "user") return JSON.stringify(["user", Math.round(first.timestamp / 1000), texts(first).split("\n").filter(line => !attachmentLine.test(line)).join("\n").trim()]);
+  return JSON.stringify(["agent", Math.round(first.timestamp / 1000), model.filter(message => message.role === "assistant").map(texts).join("\n")]);
 }
 
 const staged = new Map<string, { package: ConversationPackage; expires: number }>();

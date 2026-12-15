@@ -83,6 +83,8 @@ export interface VMContext {
   applyChatDelete?(conversationId: number, key: string, seen: ChatSeen): Promise<{ result: "applied" | "gone" | "asks" | "refused"; reason?: string; item?: unknown }>;
   /** Decision 0084: a chat the agent starts, or a check made for a chat, starts as the chat it comes from is. */
   relayInherit?(from: number, to: number): void;
+  /** Decision 0105 (step 4, 4b): an Undo's fork took a chat's place: the messages waiting for the chat go to the fork. */
+  chatReplaced?(from: number, to: number): void;
   /** Decision 0084: the chat a relay-written task runs in is relay work, and a check chat that is over no longer needs its mark. */
   relayMark?(conversationId: number): void;
   relayForget?(conversationId: number): void;

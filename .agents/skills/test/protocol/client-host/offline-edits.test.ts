@@ -1087,6 +1087,7 @@ test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwh
     const kept = await chatOf(api, chat), tasks = ((await (await api("/api/schedules")).json()) as { schedules: { conversationId: number | null }[] }).schedules;
     expect([kept.archived, kept.title, tasks.map(task => task.conversationId), await host.profile.chatEdits.times(chat)]).toEqual([undefined, title, [chat], {}]);
   });
+  // Decision 0105 (step 4, 4b): a merge by difference dates a chat's changes too, so its gate is off here as well.
   await fixture(false, async ({ api, stored }) => {
     expect((await api("/api/changes/apply", "POST", chatChange(1, { title: "Away" }))).status).toBe(404);
     expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.offlineChats).toBeUndefined();
@@ -1094,7 +1095,7 @@ test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwh
     await renamed(api, chat, "Renamed at the Mac");
     expect((await api(`/api/conversations/${chat}`, "PATCH", { favorite: true })).status).toBe(200);
     expect(stored(["ox.chats.edits"])).toEqual([]);
-  });
+  }, ["OPENOX_COMBINE_DIFFERENCE"]);
 }, 60_000);
 
 // Decision 0105, step 3, slice 3e (OE-H23, OE-H24): a to-do, a goal or a side chat deleted on a device without the Host (`todo.delete`, `goal.delete`,

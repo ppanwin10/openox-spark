@@ -468,6 +468,8 @@ textarea.field { resize: vertical; }
 .combine-card-text { color: var(--text-secondary); font-size: 15px; line-height: 21px; overflow-wrap: anywhere; }
 .combine-card-review { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 15px; line-height: 21px; }
 .combine-card-review .button { flex: none; }
+.combine-card-chat { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.combine-card-chat .button { flex: none; }
 .combine-card-section { display: grid; gap: 2px; margin-top: 10px; }
 .combine-card-heading { color: var(--text-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
 .combine-card-list { margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }

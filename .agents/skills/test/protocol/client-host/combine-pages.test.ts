@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { gates, read, say, startPhone, openComputer, closeComputer, setMemory, memoryText, combine, cleanUp, deviceName, at, zone, send, chats,
-  makeSkill, builtInModel, setSoul, manifestOf, combinePaths, differenceGates, own, ownManifest, mergeBack, nothingNew, type Phone, type Running } from "./fixtures/combine-sides";
+  makeSkill, builtInModel, setSoul, manifestOf, combinePaths, differenceGates, own, ownManifest, mergeBack, nothingNew, phoneMerge, type Phone, type Running } from "./fixtures/combine-sides";
 
 // Decision 0083 (WR-55): the computer's pages once a phone's OpenOx joined it, in Chromium: the summary card in Main chat, "From iPhone" on the chats and goals it
 // brought, Suggested changes "From Percy's iPhone" with Save all, Data controls › Combined from other devices, and the Undo dialog. At 390 (English, light)
@@ -112,6 +112,11 @@ const plain = (value: string) => value.replace(/[\u00a0\u202f]/g, " ").replace(/
 const text = async (locator: { innerText(): Promise<string> }) => plain(await locator.innerText());
 const texts = async (page: Page, selector: string) => (await page.locator(selector).evaluateAll(list => list.map(element => (element as HTMLElement).innerText.trim()))).map(plain);
 const fits = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => element.scrollWidth <= element.clientWidth + 1);
+/** How a line of text is drawn: its colour, size, line height and weight. */
+const drawn = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => {
+  const style = getComputedStyle(element);
+  return [style.color, style.fontSize, style.lineHeight, style.fontWeight].join(" ");
+});
 async function sidebar(page: Page, look: Look) {
   if (look.width < 600) {
     await page.getByTestId("app-menu-button").tap();
@@ -648,3 +653,97 @@ test("Merge by difference OA-01/OA-02/OA-03 (decision 0105, step 4, 4a): a devic
     delete process.env.OPENOX_COMBINE_DIFFERENCE;
   }
 }, 180_000);
+
+test("Merge by difference OA-05 (decision 0105, step 4, 4b): a device's chats merged back by difference: the card says the new messages it brought into chats here, the branch (with Open) and the chat that came back, and nothing about what was here already; the Undo dialog lists the new messages it takes back and the chat continued here since; Data controls says what came; the chat it added to and the branch say From iPhone; a page showing a chat an Undo forks goes to the fork; at 390 English light and 1280 Chinese dark", async () => {
+  const here = await openComputer(undefined, differenceGates), device = await startPhone("phone-pages-own");
+  try {
+    await say(here, (await read<{ id: number }>(here, "/api/conversations/main", "POST", {})).id, "Hello from the Mac");
+    const ids: Record<string, number> = {};
+    for (const title of ["Trip plan", "Notes", "Packing list", "Budget"]) {
+      ids[title] = (await read<{ id: number }>(device, "/api/conversations", "POST", {})).id;
+      await say(device, ids[title]!, `About the ${title.toLowerCase()}`);
+      await read(device, `/api/conversations/${ids[title]}`, "PATCH", { title });
+    }
+    const first = await phoneMerge(device, here);
+    const chatHere = async (title: string) => (await chats(here)).find(chat => chat.title === title)?.id as number;
+    const trip = await chatHere("Trip plan"), notes = await chatHere("Notes"), budget = await chatHere("Budget");
+    // Here since: Notes went on, and Packing list was deleted. On the device since: each of the four went on. Then Budget goes on here too.
+    await say(here, notes, "Here too");
+    await read(here, `/api/conversations/${await chatHere("Packing list")}`, "DELETE");
+    for (const id of Object.values(ids)) await say(device, id, "One more thing");
+    const second = await phoneMerge(device, here);
+    await say(here, budget, "Continued here");
+    const branchTitle = `Notes (from ${deviceName})`, branch = await chatHere(branchTitle), back = await chatHere("Packing list");
+    expect(second.receipt.difference.chats).toEqual({ messages: 4, chats: 2, branches: [{ title: "Notes", branch: branchTitle, conversation: branch }],
+      back: [{ title: "Packing list", conversation: back }] });
+    for (const look of [{ width: 390 }, { width: 1280, zh: true, dark: true }] as Look[]) {
+      const zh = !!look.zh, tag = zh ? "zh-1280-dark" : "en-390", page = await open(here, look, "#/main");
+      try {
+        const card = page.locator(`[data-testid="combine-card"][data-import="${second.started.import}"]`);
+        await card.waitFor();
+        await card.scrollIntoViewIfNeeded();
+        expect(await text(card.getByTestId("combine-card-since"))).toBe(await sinceLine(page, first.receipt.committedAt, second.receipt.committedAt, zh));
+        expect(await card.locator('[data-testid="combine-card-added"], [data-testid="combine-card-updated"]').count()).toBe(0);
+        expect(await text(card.getByTestId("combine-card-messages"))).toBe(zh ? "已把 4 条新消息加进 2 个对话。" : "Brought 4 new messages into 2 chats.");
+        expect(await text(card.getByTestId("combine-card-branch").locator("span"))).toBe(zh
+          ? `“Notes”在这里和 ${deviceName} 上都接着聊了，所以 iPhone 上的新消息放进了分支“${branchTitle}”。`
+          : `“Notes” went on both here and on ${deviceName}, so the iPhone's new messages are in a branch: “${branchTitle}”.`);
+        const open_ = card.getByTestId("combine-card-branch-open");
+        expect([await text(open_), await open_.getAttribute("href")]).toEqual([zh ? "打开" : "Open", `#/c/${branch}`]);
+        expect(await text(card.getByTestId("combine-card-back"))).toBe(zh ? `“Packing list”在这里删掉了，但 ${deviceName} 上还在接着聊，所以又放回来了。`
+          : `“Packing list” was deleted here but continued on ${deviceName}, so it's back.`);
+        // Each summary line is drawn alike, the branch's beside its Open too.
+        const line = (id: string) => `[data-testid="combine-card"][data-import="${second.started.import}"] [data-testid="${id}"]`;
+        const looks = await Promise.all([line("combine-card-since"), line("combine-card-messages"), `${line("combine-card-branch")} span`, line("combine-card-back")]
+          .map(selector => drawn(page, selector)));
+        expect(looks).toEqual(looks.map(() => looks[0]));
+        expect(await fits(page, `[data-testid="combine-card"][data-import="${second.started.import}"]`)).toBe(true);
+        await shot(page, `oa05-card-${tag}`);
+
+        // Undo from the card: the branch, the chat that came back and the new messages in Trip plan go; Budget, continued here since, stays. Cancelled here.
+        const undo = card.getByTestId("combine-card-undo");
+        if (look.width < 600) await undo.tap(); else await undo.click();
+        const dialog = page.getByTestId("combine-undo-dialog");
+        await dialog.waitFor();
+        expect(await text(page.getByTestId("combine-undo-removes"))).toBe(zh ? "2 个对话和“Trip plan”中的 2 条新消息" : "2 chats and 2 new messages in “Trip plan”");
+        expect(await texts(page, '[data-testid="combine-undo-stays"] li')).toEqual([zh ? "Budget\n之后在这里接着聊过" : "Budget\ncontinued here since"]);
+        expect(await fits(page, '[data-testid="combine-undo-dialog"] form')).toBe(true);
+        await shot(page, `oa05-undo-${tag}`);
+        await press(page, "dialog-cancel", look);
+        await dialog.waitFor({ state: "detached" });
+
+        // The chat it added to and the branch say where they came from.
+        await sidebar(page, look);
+        for (const title of ["Trip plan", branchTitle]) {
+          await sideRow(page, title).waitFor();
+          expect(await text(sideRow(page, title).locator(".chat-from"))).toBe(zh ? "来自 iPhone" : "From iPhone");
+        }
+        await shot(page, `oa05-sidebar-${tag}`);
+
+        // Data controls: what came by difference.
+        await go(page, "#/settings/data");
+        await press(page, "muse-data-combined", look);
+        const row = page.getByTestId(`combined-${second.started.import}`);
+        await row.waitFor();
+        expect(await text(row.locator(".setting-description").first())).toBe(`${await dayAndTime(page, second.receipt.committedAt, zh)} · ${zh
+          ? "2 个对话中的 4 条新消息" : "4 new messages in 2 chats"}`);
+        await shot(page, `oa05-data-controls-${tag}`);
+      } finally { await page.context().close(); }
+    }
+    // A page showing Trip plan as the merge is undone goes to the fork that takes its place.
+    const page = await open(here, { width: 1280 }, `#/c/${trip}`);
+    try {
+      await page.getByTestId("transcript").getByText("One more thing").first().waitFor();
+      expect(await read<any>(here, `/api/combine/imports/${second.started.import}/undo`, "POST", { confirm: true })).toMatchObject({ state: "undone" });
+      const fork = (await read<{ conversation: number }>(here, `/api/combine/forks/${trip}`)).conversation;
+      await page.waitForFunction(id => location.hash === `#/c/${id}`, fork);
+      await page.waitForFunction(() => { const text = document.querySelector('[data-testid="transcript"]')?.textContent ?? "";
+        return text.includes("About the trip plan") && !text.includes("One more thing"); });
+    } finally { await page.context().close(); }
+  } finally {
+    device.child.kill();
+    await device.child.exited;
+    await closeComputer(here);
+    delete process.env.OPENOX_COMBINE_DIFFERENCE;
+  }
+}, 240_000);

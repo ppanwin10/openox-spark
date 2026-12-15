@@ -63,4 +63,13 @@ export class ChatEditsStore {
       for (const chat of chats) delete state.changed[String(chat)];
     }, context);
   }
+  /** Decision 0105 (step 4, 4b): a chat that takes another's place (an Undo's fork) takes its times too. */
+  async copy(from: number, to: number) {
+    const changed = (await this.stored())?.changed;
+    if (!changed || !Object.hasOwn(changed, String(from))) return;
+    await this.harness.commit(async tx => {
+      const state = valid(await tx.doc(ChatEdits));
+      if (Object.hasOwn(state.changed, String(from))) state.changed[String(to)] = { ...state.changed[String(from)] };
+    }, context);
+  }
 }

@@ -10,6 +10,9 @@
 // - Decision 0105 (step 4, 4a): a merge by difference from a device's own agent: "Changes since {date}" (its time, the same day), what it added and
 //   updated, what was deleted here but changed on the device; Undo lists the changes it takes back, and Data controls what it updated, each row with its
 //   time. A merge with nothing new has no card or row.
+// - 4b: the new messages it brought into chats here ("Brought 9 new messages into 2 chats."), each branch it made for a chat that went on here too (with
+//   Open), and each chat that came back; Undo lists the new messages it takes back from each chat ("9 new messages in “Main chat (from iPhone)”") and a chat
+//   continued here since as staying; a page showing a chat an Undo replaced by a fork is taken to the fork (`combineForkOf`).
 import { api, ask, failed, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, spacedLatin, t, type StringKey } from "./i18n";
@@ -17,8 +20,10 @@ import { memoryHash } from "./review";
 export { combineOn, fromLabel, goalLabels, importedTitle, reasonText, type ImportedFrom } from "./combine-labels";
 
 type Added = { chats: number; goals: number; todos: number; reminders: number; keys: number; skills?: number };
-/** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, and the device's last merge here before it. */
-type Difference = { updated: { goals: number; todos: number }; since: number | null };
+/** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, and the device's last merge here before it. 4b: the chats whose
+ * title, pin, archive or recall it changed, and what it did with the device's chats' new messages. */
+type Difference = { updated: { goals: number; todos: number; chats?: number }; since: number | null;
+  chats?: { messages: number; chats: number; branches: { title: string; branch: string; conversation: number }[]; back: { title: string; conversation: number }[] } };
 export type CombineCardItem = { import: string; device: string; deviceKind: string; at: number; undoUntil: number; added: Added; review: number; already: number;
   notMoved: { reason: string; count?: number }[]; kept: string[]; agent?: string; agentFrom?: string; agentParts?: string[]; entry: number; undone: boolean;
   undoneAt?: number;
@@ -29,7 +34,7 @@ type Receipt = { import: string; committedAt: number; undoUntil: number; added: 
   difference?: Difference };
 export type CombinedImport = { import: string; device: { name: string; kind: string }; state: "committed" | "undone" | "committing" | "undoing" | "cancelling";
   committedAt?: number; undoUntil?: number; undoneAt?: number; receipt?: Receipt; canUndo: boolean; stopped?: true };
-type UndoPlan = { import: string; removes: { kind: string; title: string }[]; stays: { kind: string; title: string; reason: string }[]; keys: string[];
+type UndoPlan = { import: string; removes: { kind: string; title: string; count?: number }[]; stays: { kind: string; title: string; reason: string }[]; keys: string[];
   /** What stays because a later import brought it too (from which device). */
   shared?: { kind: string; title: string; device?: string }[] };
 export interface CombineHost {
@@ -54,6 +59,12 @@ const sameDay = (one: number, other: number) => new Date(one).toDateString() ===
 const joined = (parts: string[]) => spacedLatin(new Intl.ListFormat(zh() ? "zh-CN" : "en-GB", { type: "conjunction" }).format(parts));
 // Chinese keeps a space around Latin names and numbers, but not inside a date (12月7日), so the date goes in after the spacing.
 const dated = (key: StringKey, values: Record<string, string>, date: string) => spacedLatin(t(key, { ...values, date: "\u0001" })).replace("\u0001", date);
+/** Decision 0105 (step 4, 4b): a line with chats' titles in it: Chinese spaces Latin words and numbers, but a title stays as the person wrote it. */
+const titled = (key: StringKey, values: Record<string, string | number>, titles: Record<string, string>) => {
+  const names = Object.keys(titles), marks = names.map((_, index) => String.fromCharCode(1 + index));
+  return names.reduce((text, name, index) => text.replace(marks[index]!, () => titles[name]!),
+    spacedLatin(t(key, { ...values, ...Object.fromEntries(names.map((name, index) => [name, marks[index]!])) })));
+};
 const counted = (count: number, one: StringKey, many: StringKey) => t(count === 1 ? one : many, { count });
 /** A list shown on its own starts with a capital ("The SOUL it brought"). */
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -70,9 +81,12 @@ const addedParts = (added: Added) => {
     ["skills", added.skills ?? 0], ["keys", added.keys]];
   return counts.filter(([, count]) => count > 0).map(([kind, count]) => countOf(kind, count));
 };
-/** Decision 0105 (step 4, 4a): what a merge by difference updated ("1 goal and 2 to-dos"), for the card and Data controls. */
+/** Decision 0105 (step 4, 4a): what a merge by difference updated ("1 goal and 2 to-dos"), for the card and Data controls. 4b: and chats. */
 const updatedParts = (difference: Difference | undefined) => difference ? [...difference.updated.goals ? [countOf("goals", difference.updated.goals)] : [],
-  ...difference.updated.todos ? [countOf("todos", difference.updated.todos)] : []] : [];
+  ...difference.updated.todos ? [countOf("todos", difference.updated.todos)] : [], ...difference.updated.chats ? [countOf("chats", difference.updated.chats)] : []] : [];
+/** Decision 0105 (step 4, 4b): the new messages a merge by difference brought into chats here ("9 new messages" and "2 chats"), if any. */
+const broughtParts = (difference: Difference | undefined) => difference?.chats?.messages
+  ? { messages: counted(difference.chats.messages, "combineNewMessagesOne", "combineNewMessages"), chats: countOf("chats", difference.chats.chats) } : undefined;
 
 function notMovedText(item: { reason: string; count?: number }, device: string) {
   if (item.reason === "keys") return counted(item.count ?? 1, "combineNotMovedKeysOne", "combineNotMovedKeys");
@@ -117,12 +131,23 @@ export function combineCardItem(card: CombineCardItem, host: CombineHost): HTMLE
   const keptText: Record<string, () => string> = { agent: () => spacedLatin(t("combineKeptAgent", { name: card.agent ?? "" })), name: () => t("combineKeptName"),
     tabs: () => t("combineKeptTabs"), model: () => t("defaultModel") };
   const kept = ["agent", "name", "tabs", "model"].filter(item => card.kept.includes(item) && (item !== "agent" || card.agent)).map(item => h("li", { "data-kept": item }, keptText[item]!()));
+  // Decision 0105 (step 4, 4b): what it did with the device's chats: the new messages it brought into chats here, each branch (Open goes to it), each chat
+  // that came back.
+  const brought = broughtParts(card.difference), chatsCame = card.difference?.chats;
+  const device = { device: card.device };
   return root(
     // The device's last merge here: its time when that was the same day as this one ("Changes since 2:41 PM"), else its date.
     since ? h("p", { className: "combine-card-text", "data-testid": "combine-card-since" }, sameDay(since, card.at)
       ? spacedLatin(t("combineSince", { when: shortTime(since) })) : t("combineSince", { when: shortDate(since) })) : null,
     addedText ? h("p", { className: "combine-card-text", "data-testid": "combine-card-added" }, addedText) : null,
+    brought ? h("p", { className: "combine-card-text", "data-testid": "combine-card-messages" }, spacedLatin(t("combineBrought", brought))) : null,
     updated.length ? h("p", { className: "combine-card-text", "data-testid": "combine-card-updated" }, spacedLatin(t("combineUpdated", { list: joined(updated) }))) : null,
+    ...(chatsCame?.branches ?? []).map(branch => h("div", { className: "combine-card-chat", "data-testid": "combine-card-branch" },
+      h("span", { className: "combine-card-text" }, titled("combineBranch", { ...device, kind: card.deviceKind },
+        { title: branch.title || t("museMainChat"), branch: branch.branch })),
+      h("a", { className: "button secondary small", href: `#/c/${branch.conversation}`, "data-testid": "combine-card-branch-open" }, t("combineOpenChat")))),
+    ...(chatsCame?.back ?? []).map(chat => h("p", { className: "combine-card-text", "data-testid": "combine-card-back" },
+      titled("combineBack", device, { title: chat.title || t("museMainChat") }))),
     card.agentFrom ? h("p", { className: "combine-card-text", "data-testid": "combine-card-agent" },
       spacedLatin(t("combineAgentFrom", { name: card.agentFrom, device: card.device })))
     : card.agentParts?.length ? h("p", { className: "combine-card-text", "data-testid": "combine-card-agent" },
@@ -162,17 +187,25 @@ function awayCard(card: CombineCardItem, away: NonNullable<CombineCardItem["away
       t("combineUndoUntil", { date: shortDate(card.undoUntil) })) : null) : null);
 }
 
-const stayReasons: Record<string, StringKey> = { continued: "combineStayContinued", renamed: "combineStayRenamed", edited: "combineStayEdited" };
-const stayKinds: Record<string, StringKey> = { name: "combineKeptName", tabs: "combineKeptTabs", model: "defaultModel" };
+const stayReasons: Record<string, StringKey> = { continued: "combineStayContinued", continuedHere: "combineStayContinuedHere", renamed: "combineStayRenamed",
+  edited: "combineStayEdited" };
+// What a line names when it has no title of its own: a chat without one is Main chat.
+const stayKinds: Record<string, StringKey> = { name: "combineKeptName", tabs: "combineKeptTabs", model: "defaultModel", chat: "museMainChat" };
 
 /** What Undo would do, for its dialog. */
 function undoList(plan: UndoPlan, host: CombineHost) {
   const count = (kind: string) => plan.removes.filter(item => item.kind === kind).length;
   const agent = plan.removes.find(item => item.kind === "agent");
   // Decision 0105 (step 4, 4a): the changes a merge by difference made to goals and to-dos it had brought before ("the changes to 1 goal and 1 to-do").
-  const changes = [...count("goalChange") ? [countOf("goals", count("goalChange"))] : [], ...count("todoChange") ? [countOf("todos", count("todoChange"))] : []];
+  // 4b: and to chats; and the new messages it brought into each chat ("9 new messages in “Main chat (from iPhone)”"), each chat's title put in once the
+  // list is spaced, so a title stays as the person wrote it.
+  const changes = [...count("goalChange") ? [countOf("goals", count("goalChange"))] : [], ...count("todoChange") ? [countOf("todos", count("todoChange"))] : [],
+    ...count("chatChange") ? [countOf("chats", count("chatChange"))] : []];
+  const appended = plan.removes.filter(item => item.kind === "messages"), mark = (index: number) => String.fromCharCode(0xe000 + index);
+  const messages = appended.map((item, index) => t(item.count === 1 ? "combineUndoMessagesOne" : "combineUndoMessages", { count: item.count ?? 1, title: mark(index) }));
+  const titledList = (text: string) => appended.reduce((list, item, index) => list.replace(mark(index), () => item.title || t("museMainChat")), text);
   const removes = [...(["chat", "memory", "suggestion", "goal", "todo", "reminder", "skill"] as const).flatMap(kind =>
-    count(kind) ? [countOf(kind === "memory" ? "memories" : `${kind}s`, count(kind))] : []),
+    count(kind) ? [countOf(kind === "memory" ? "memories" : `${kind}s`, count(kind))] : []), ...messages,
   ...changes.length ? [t("combineUndoChanges", { list: joined(changes) })] : [],
   ...agent ? [t("combineUndoAgent", { name: agent.title })] : [], ...count("name") ? [t("combineUndoName")] : [],
   ...count("soul") ? [t("combineUndoSoul")] : [], ...count("description") ? [t("combineUndoDescription")] : [],
@@ -191,7 +224,8 @@ function undoList(plan: UndoPlan, host: CombineHost) {
   return h("div", { className: "combine-undo", "data-testid": "combine-undo-list" },
     heading("combineUndoRemoves"),
     // Nothing goes: because it all changed since, or (then the lists below say why) because another device brought it too.
-    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? sentence(joined(removes)) : t(shared.length ? "combineUndoNone" : "combineUndoNothing")),
+    h("p", { className: "combine-undo-text", "data-testid": "combine-undo-removes" }, removes.length ? titledList(sentence(joined(removes)))
+      : t(shared.length ? "combineUndoNone" : "combineUndoNothing")),
     ...shown.length ? [heading("combineUndoStays"), h("ul", { className: "combine-undo-list", "data-testid": "combine-undo-stays" }, ...shown.map(item =>
       h("li", {}, h("span", { className: "combine-undo-item" }, item.title || (stayKinds[item.kind] ? t(stayKinds[item.kind]!) : "")),
         h("span", { className: "combine-undo-why" }, stayReasons[item.reason] ? t(stayReasons[item.reason]!) : ""))),
@@ -244,15 +278,15 @@ export async function combinedList(host: CombineHost, signal?: AbortSignal): Pro
   return h("div", {}, intro, h("div", { className: "settings-card combined-list", "data-testid": "combined-list" }, ...result.imports.map(item => {
     const receipt = item.receipt, parts = receipt ? [...addedParts(receipt.added), ...receipt.review ? [counted(receipt.review, "combineReviewOne", "combineReview")] : []] : [];
     // Decision 0105 (step 4, 4a): what a merge by difference updated, after what it added ("Dec 13, 2:41 PM · 1 chat · 1 goal updated"). Each row has its
-    // time too: a device that merges by difference can merge twice in a day.
-    const updated = updatedParts(receipt?.difference);
+    // time too: a device that merges by difference can merge twice in a day. 4b: and the new messages it brought ("9 new messages in 2 chats").
+    const updated = updatedParts(receipt?.difference), brought = broughtParts(receipt?.difference);
     const state = item.state === "undone" ? t("combineUndoneOn", { date: shortDate(item.undoneAt ?? Date.now()) }) : item.state === "committing"
       ? t(item.stopped ? "combineStopped" : "combineWorking") : item.state === "undoing" || item.state === "cancelling" ? t("combineUndoing") : item.canUndo ? null : t("combineUndoEnded");
     const stopped = item.state === "committing" && item.stopped;
     return h("div", { className: "setting-row combined-row", "data-testid": `combined-${item.import}`, "data-state": item.state },
       h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, item.device.name),
         h("span", { className: "setting-description" }, [item.committedAt ? dateAndTime(item.committedAt) : "", parts.length ? joined(parts) : "",
-          updated.length ? spacedLatin(t("combineUpdatedRow", { list: joined(updated) })) : ""].filter(Boolean).join(" · ")),
+          brought ? spacedLatin(t("combineBroughtRow", brought)) : "", updated.length ? spacedLatin(t("combineUpdatedRow", { list: joined(updated) })) : ""].filter(Boolean).join(" · ")),
         state ? h("span", { className: "setting-description combined-state", "data-testid": `combined-state-${item.import}` }, state) : null),
       item.canUndo && item.undoUntil ? h("button", { type: "button", className: "button secondary small", "data-testid": `combined-undo-${item.import}`,
         onclick: (event: Event) => void undoCombine(item.import, item.device.name, host, event.currentTarget as HTMLButtonElement, !!item.receipt?.away) },
@@ -263,4 +297,10 @@ export async function combinedList(host: CombineHost, signal?: AbortSignal): Pro
         h("button", { type: "button", className: "button secondary small", "data-testid": `combined-cancel-${item.import}`,
           onclick: (event: Event) => void finishStopped(item, "cancel", host, event.currentTarget as HTMLButtonElement) }, t("combineStoppedCancel"))) : null);
   })));
+}
+
+/** Decision 0105 (step 4, 4b): the chat that took the place of one an Undo replaced by a fork (null: none), for a page that was showing it. */
+export async function combineForkOf(id: number) {
+  const result = await api<{ conversation?: unknown }>(`/api/combine/forks/${id}`);
+  return Number.isSafeInteger(result.conversation) ? result.conversation as number : null;
 }

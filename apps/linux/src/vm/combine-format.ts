@@ -9,7 +9,10 @@
 //   field refuses it (unknown fields are), so the app sends one only to a computer whose GET /api/combine says `away`.
 // - Decision 0105 (step 4, 4a): a device's own agent merges back by difference: a manifest marked `difference` lists done goals and to-dos whose reminder a
 //   computer took, each with its fields' times. Only a computer whose GET /api/combine says `difference` takes one; any other refuses it, as with `away`.
+// - Decision 0105 (step 4, 4b): in a manifest by difference, a chat can carry its mark: the entry ending its last whole turn (`upTo`), its turns, and when
+//   its title, pin, archive and recall last changed. The device sends it only to a computer whose `difference` lists `chats`.
 import { createHash } from "node:crypto";
+import { chatFields } from "@openox/agent/linux";
 
 export const combineVersion = 1;
 export const undoDays = 7;
@@ -24,7 +27,12 @@ export type DeviceKind = "iPhone" | "iPad" | "Mac";
 export type ChatItem = { kind: "chat"; id: string; fingerprint: string; title: string; lastActivity: number | null; mainChat?: true; favorite?: true; archived?: true;
   recallOff?: true;
   /** Part 3b, in a computer's package for Keep a copy only: its files' size, and the device and chat it came from when a combine brought it. */
-  bytes?: number; from?: { device: string; source: string } };
+  bytes?: number; from?: { device: string; source: string };
+  /** Decision 0105 (step 4, 4b), by difference: the device's entry ending the chat's last whole turn, how many turns its package has up to it, and when its
+   * title, pin, archive and recall last changed (ms, on its own clock). */
+  upTo?: number; turns?: number; times?: ChatTimes };
+/** Decision 0105 (step 4, 4b): a chat's fields' times, by the names 3d dates them with. */
+export type ChatTimes = Partial<Record<typeof chatFields[number], number>>;
 export type MemoryItem = { kind: "memory"; id: string; fingerprint: string; text: string };
 /** Decision 0105 (step 4, 4a): in a manifest by difference, when the device last changed each of an item's fields (ms, on its own clock): a goal's title,
  * outcome, notes and done; a to-do's title, notes, done and due time (its instant and zone, as one). */
@@ -88,12 +96,12 @@ const hex = (value: unknown) => typeof value === "string" && /^[0-9a-f]{64}$/.te
 const time = (value: unknown, field: string) => value === null ? null : typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : fail(`${field} is invalid`);
 const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key)) || fail(`Unknown field in ${String(value.kind ?? "the manifest")}`);
 /** Decision 0105 (step 4, 4a): an item's fields' times: only its kind's fields, each a time in ms. */
-const fieldTimes = (value: unknown, fields: readonly string[]): FieldTimes | undefined => {
+const fieldTimes = <F extends string>(value: unknown, fields: readonly F[]): Partial<Record<F, number>> | undefined => {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("An item's times are invalid");
   const entries = Object.entries(value as Record<string, unknown>);
-  if (entries.some(([field, at]) => !fields.includes(field) || typeof at !== "number" || !Number.isFinite(at) || at < 0)) fail("An item's times are invalid");
-  return Object.fromEntries(entries) as FieldTimes;
+  if (entries.some(([field, at]) => !(fields as readonly string[]).includes(field) || typeof at !== "number" || !Number.isFinite(at) || at < 0)) fail("An item's times are invalid");
+  return Object.fromEntries(entries) as Partial<Record<F, number>>;
 };
 
 /** Reads a manifest strictly: unknown fields, and anything secret-looking, are refused (W18). A newer version asks for an update. `difference` (decision
@@ -140,16 +148,20 @@ export function readManifest(value: unknown, options: { difference?: boolean } =
     if (!item || typeof item !== "object") fail("An item is invalid");
     let parsed: ManifestItem;
     if (item.kind === "chat") {
-      only(item, ["kind", "id", "fingerprint", "title", "lastActivity", "mainChat", "favorite", "archived", "recallOff", "bytes", "from"]);
+      only(item, ["kind", "id", "fingerprint", "title", "lastActivity", "mainChat", "favorite", "archived", "recallOff", "bytes", "from",
+        ...difference ? ["upTo", "turns", "times"] : []]);
       const from = item.from as Record<string, unknown> | undefined;
       if (from !== undefined && (!from || typeof from !== "object" || Array.isArray(from))) fail("A chat's origin is invalid");
       if (from) only(from, ["device", "source"]);
+      const count = (value: unknown, least: number) => Number.isSafeInteger(value) && (value as number) >= least ? value as number : fail("A chat's mark is invalid");
+      if ((item.upTo === undefined) !== (item.turns === undefined)) fail("A chat's mark is invalid");
+      const marked = item.upTo === undefined ? {} : { upTo: count(item.upTo, 0), turns: count(item.turns, 1) }, times = fieldTimes(item.times, chatFields);
       parsed = { kind: "chat", id: id(item.id, "chat"), fingerprint: hex(item.fingerprint), title: text(item.title, 300, "A chat's title", true),
         lastActivity: item.lastActivity === null ? null : typeof item.lastActivity === "number" && Number.isFinite(item.lastActivity) ? item.lastActivity : fail("A chat's time is invalid"),
         ...flag(item.mainChat, "mainChat") ? { mainChat: true as const } : {}, ...flag(item.favorite, "favorite") ? { favorite: true as const } : {},
         ...flag(item.archived, "archived") ? { archived: true as const } : {}, ...flag(item.recallOff, "recallOff") ? { recallOff: true as const } : {},
         ...item.bytes === undefined ? {} : { bytes: Number.isSafeInteger(item.bytes) && (item.bytes as number) >= 0 ? item.bytes as number : fail("A chat's size is invalid") },
-        ...from ? { from: { device: text(from.device, 200, "A chat's origin"), source: id(from.source, "chat") } } : {} };
+        ...from ? { from: { device: text(from.device, 200, "A chat's origin"), source: id(from.source, "chat") } } : {}, ...marked, ...times ? { times } : {} };
     } else if (item.kind === "memory") {
       only(item, ["kind", "id", "fingerprint", "text"]);
       // Memory as a whole holds 512 KiB, so one line can't be longer.

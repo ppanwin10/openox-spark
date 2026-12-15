@@ -162,6 +162,13 @@ export class MessageQueue {
     this.persist();
   }
 
+  /** Decision 0105 (step 4, 4b): another chat took this one's place (an Undo's fork): what waits goes there, in order. */
+  move(from: number, to: number) {
+    if (!this.has(from)) return;
+    for (const item of this.items) if (item.chat === from) item.chat = to;
+    this.persist();
+  }
+
   /** Data controls › Reset. */
   clear() {
     this.items = [];

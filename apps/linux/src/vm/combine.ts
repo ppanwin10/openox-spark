@@ -13,22 +13,30 @@
 // - GET    /api/combine/imports/:id               its state, what's still missing, and its receipt once committed
 // - POST   /api/combine/imports/:id/commit        applies everything from a journal (a commit cut off by a restart completes at start), records each item made in
 //                                                the import's ledger, adds the summary card to Main chat last, and answers with the receipt; again: the same receipt
-// - POST   /api/combine/imports/:id/skip          {chats, keys, skills}: what the device couldn't send (a chat it can't package, a key it can't read); listed as not moved
+// - POST   /api/combine/imports/:id/skip          {chats, keys, skills}: what the device couldn't send (a chat it can't package, a key it can't read); listed as not moved.
+//                                                Decision 0105 (step 4, 4b): `lost`, chats whose place the device lost (409 `mark_missing` from its package): not
+//                                                moved, and reset, so the next merge brings them whole
 // - DELETE /api/combine/imports/:id               Cancel: staging is dropped; a commit that can't finish is rolled back (what changed since stays, as with Undo)
 // - GET    /api/combine/imports                   the list for Data controls
 // - POST   /api/combine/imports/:id/undo          {confirm} -> first what will be removed and what stays (changed since), then removes the rest as one unit; 7 days
 // - GET    /api/combine/labels                    the goals an import added, for their "From iPhone" label while it can be undone (chats carry theirs)
+// - GET    /api/combine/forks/:id                 decision 0105 (step 4, 4b): the chat that took the place of one an Undo replaced by a fork, if any
 // The imports are content (Data controls exports them and Reset clears them): vm/state/combine-imports.json. What's staged, with the device's manifest, is
 // in vm/combine-staging/<import> (outside what Data controls reads, so a large chat can't hold it up) until the commit, Cancel, 24 hours or Reset.
 // Decision 0105 (step 4; decision 0117), OPENOX_COMBINE_DIFFERENCE: a device's own agent merges back by difference. Each merge by difference leaves a mark
 // of each item it brought or found here (what the device had, and what this computer had, then); marks outlive Undo's 7 days. The next merge takes only
 // what changed since: a memory line once (declined or not), a goal's or to-do's changed fields one by one through the stores' own rule (the latest change
 // wins, each field answered once by its receipt). What an Undo took back stays out unless it changed on the device since, or the device asks for it again.
+// 4b, chats: a chat's mark is the device's entry its last merge reached (`upTo`) and the chat here as that merge left it. The device then sends only the turns
+// after that entry (`parts`, checked as they're staged: 400 `part_mismatch`), appended to the chat here if it didn't go on here since, else to a branch of it;
+// a chat deleted here that went on on the device comes back whole; its title, pin, archive and recall merge one by one (3d's rule); a chat brought before
+// 4b is matched once by its messages. Undo takes appended messages back by a fork of the chat that takes its place (GET /api/combine/forks/:id: where a chat
+// an Undo replaced went, for a page showing it). A chat whose place the device lost (`lost`) is reset: the next merge brings it whole.
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { OxError, type Goal, type ImportedFrom, type ModelChoice, type Todo } from "@openox/agent/linux";
+import { chatFields, contentRevision, OxError, type ChatField, type Goal, type ImportedFrom, type ModelChoice, type Todo } from "@openox/agent/linux";
 import { appNavigationOf, combineDifferenceEnabled, phoneHostEnabled, readJSON, writeJSON, type AppNavigation } from "../config";
-import { conversationPackageLimits, packageMessages, packageTitle, readConversationPackage } from "../conversation-package";
+import { conversationPackageLimits, groupKey, packageMessages, packageTitle, readConversationPackage, type ConversationPackage } from "../conversation-package";
 import { HTTPError, bodyBytes, json, payload } from "../http";
 import { NewerVersion, ManifestError, combineVersion, copyCapBytes, fingerprintOf, goalFields, goalKey, memoryLines, memorySuggestionLimit, normalize, previewMinutes,
   readManifest, skillFingerprint, stagingHours, todoFields, todoKey, undoDays, type ChatItem, type GoalItem, type Manifest, type MemoryItem, type SkillItem,
@@ -48,12 +56,14 @@ const describe = (error: unknown) => error instanceof Error ? error.message : St
 // Undoing and cancelling are recorded before anything is removed, so a restart in between finishes the removal rather than the commit.
 type State = "staging" | "committing" | "committed" | "cancelled" | "undone" | "expired" | "undoing" | "cancelling";
 /** Decision 0105 (step 4, 4a): what a merge by difference compares of a goal or to-do, field by field: a goal's title, outcome, notes and done; a to-do's
- * title, notes, done and due time (its instant and zone, as one). */
+ * title, notes, done and due time (its instant and zone, as one). 4b: and of a chat, its title, pin, archive and recall (on: used in other chats). */
 type Field = "title" | "outcome" | "notes" | "completed" | "due";
-type Values = { title?: string; outcome?: string; notes?: string; completed?: boolean; due?: [string | null, string | null] };
+type Values = { title?: string; outcome?: string; notes?: string; completed?: boolean; due?: [string | null, string | null]; favorite?: boolean; archived?: boolean;
+  recall?: boolean };
 type Ledger =
-  // `messages`: an away chat's (decision 0085), for its card.
-  | { kind: "chat"; source: string; fingerprint: string; conversation: number; title: string; lastActivity: number | null; main?: true; adopted?: string; messages?: number }
+  // `messages`: an away chat's (decision 0085), for its card. Decision 0105 (step 4, 4b): `back`, a chat deleted here that went on on the device, back whole.
+  | { kind: "chat"; source: string; fingerprint: string; conversation: number; title: string; lastActivity: number | null; main?: true; adopted?: string; messages?: number;
+    back?: true }
   | { kind: "memory"; source: string; candidate: string; text: string }
   | { kind: "goal"; source: string; goal: string; revision: number; state: string; notes: { lines: number; hash: string } }
   | { kind: "todo"; source: string; todo: string; revision: number; reminder: boolean; state: string; due?: true }
@@ -68,20 +78,38 @@ type Ledger =
   // Decision 0105 (step 4, 4a): a merge by difference's mark of one of the device's items, for its next merge: a memory line by its id; a goal or to-do with
   // the item here and its revision once merged, what the device had (`device`) and what this computer had (`now`) then. `long`: a memory line too long to
   // suggest, said once. `gone`: an item deleted here since, which the device had changed. Marks outlive Undo's 7 days; an undone import's are what it took
-  // back. New kinds, as are the two below: a build without them skips them.
-  | { kind: "mark"; source: string; of: "memory" | "goal" | "todo"; id?: string; revision?: number; device?: Values; now?: Values; long?: true; gone?: true }
+  // back. New kinds, as are the two below: a build without them skips them. 4b, a chat's: the chat here (`conversation`), the device's entry that ended the
+  // last turn brought (`upTo`, never past what was staged) and its turns then, the chat's last message here once merged (`here`), and its title, pin,
+  // archive and recall as `device` and `now`. `reset`: the device lost its place in the chat; it outranks every earlier mark of the chat (and the match
+  // once) until a later merge marks the chat again, and doesn't count once its import is undone. `taken`: a later merge's mark (only the chat's fields
+  // changed) whose place an Undo of the merge before it took back: the mark now has the place before that merge, and the part up to `upTo` stays out of
+  // later merges (listed, as taken back `at`) unless the device goes on or asks for it again.
+  | { kind: "mark"; source: string; of: "memory" | "goal" | "todo" | "chat"; id?: string; revision?: number; device?: Values; now?: Values; long?: true; gone?: true;
+    conversation?: number; upTo?: number; turns?: number; here?: number | null; reset?: true; taken?: { upTo: number; at: number } }
   // Decision 0105 (step 4, 4a): the fields a merge changed on a goal or to-do brought before: the values it set (`fields`) and what they were (`before`), for
   // Undo; for a to-do, whether it took the device's reminder (`reminder`), or (4a-2) whether its reminder is another computer's (`elsewhere`: the time it
   // set, and the one Undo puts back, never goes off here). Written before any field changes (with all it means to set) and narrowed after.
   | { kind: "goal.update"; source: string; goal: string; fields: Values; before: Values }
-  | { kind: "todo.update"; source: string; todo: string; fields: Values; before: Values; reminder?: true; elsewhere?: true };
+  | { kind: "todo.update"; source: string; todo: string; fields: Values; before: Values; reminder?: true; elsewhere?: true }
+  // Decision 0105 (step 4, 4b), for Undo: the device's messages a merge appended to a chat it brought before (entries `first` to `last`, `messages` of
+  // them, after `before`; `until`, when the chat's "From" label ended before); a branch it made for the device's part of a chat that went on here too
+  // (`from`, the chat it was made from, titled `of`; `last`, its last message once made); and the title, pin, archive and recall it set on a chat
+  // (`fields`) with what they were (`before`), as for a goal.
+  | { kind: "chat.append"; source: string; conversation: number; first: number; last: number; before: number | null; messages: number; until?: number }
+  | { kind: "chat.branch"; source: string; conversation: number; from: number; of: string; title: string; messages: number; last: number | null }
+  | { kind: "chat.update"; source: string; conversation: number; fields: Values; before: Values };
 type Mark = Extract<Ledger, { kind: "mark" }>;
+/** Decision 0105 (step 4, 4b): what a merge by difference does with one of the device's chats: bring it whole as a new chat (`add`), or back (`back`: it was
+ * deleted here); add the turns after its mark to the chat here (`append`, or a branch of it when the chat went on here: `branch`); match a chat brought
+ * before 4b once with the device's (`match`); only mark one brought before 4b and unchanged since (`mark`); or only change its fields (`fields`, also on
+ * an append). `conversation` and `here`: the chat here and its last message as the mark has them. */
+type ChatStep = { step: "add" | "back" | "append" | "branch" | "match" | "mark" | "fields"; conversation?: number; here?: number | null; fields?: true };
 type Plan = { mode: "combine" | "move"; chats: string[]; memory: string[]; goals: string[]; todos: string[]; name: "computer" | "phone"; tabs: boolean; keys: string[];
   already: number; notMoved: { reason: string; count?: number }[]; kept: string[];
   /** Part 1b: the person's own skills to add, and whether the device's default model comes (Move). */
   skills?: string[]; model?: boolean;
-  /** What the device couldn't send: listed as not moved. */
-  skip?: { chats: string[]; keys: string[]; skills?: string[] };
+  /** What the device couldn't send: listed as not moved. Decision 0105 (step 4, 4b): `lost`, the chats among them whose place the device lost (reset). */
+  skip?: { chats: string[]; keys: string[]; skills?: string[]; lost?: string[] };
   /** Memory lines too long for a suggestion (the review's limit). */
   tooLong?: number;
   /** Part 3b: chats a computer's copy leaves on it, over This iPhone's cap for their files. */
@@ -94,8 +122,11 @@ type Plan = { mode: "combine" | "move"; chats: string[]; memory: string[]; goals
   /** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos brought before that the device changed since (`updates`, its items); those
    * deleted here since that it changed (`gone`); memory lines too long to suggest, seen for the first time (`long`); what an Undo took back that comes again
    * (`again`); how far the device's clock was behind this computer's when it sent the manifest (`offset`, ms added to its times); and when it last merged
-   * here (`since`). */
-  difference?: { updates: string[]; gone: string[]; long: string[]; again: string[]; offset: number; since: number | null } };
+   * here (`since`). 4b: what it does with each of the device's chats (`chats`, by its item). */
+  difference?: { updates: string[]; gone: string[]; long: string[]; again: string[]; offset: number; since: number | null; chats?: Record<string, ChatStep> };
+  /** Decision 0105 (step 4, 4b): what the device sends of each chat merged by difference, by its item: its turns from its entries after `after` (its mark's)
+   * up to `upTo` (the manifest's), or without `after` the whole chat up to there. Each upload is checked against it. */
+  parts?: Record<string, { after?: number; upTo: number }> };
 type Also = Record<"chats" | "goals" | "todos" | "memory" | "skills", { here: string; source: string }[]>;
 type Receipt = { import: string; committedAt: number; undoUntil: number; added: { chats: number; goals: number; todos: number; reminders: number; keys: number; skills: number };
   review: number; already: number; card: { conversation: number; entry: number } | null;
@@ -105,19 +136,27 @@ type Receipt = { import: string; committedAt: number; undoUntil: number; added: 
    * card lists them, and the iPhone keeps nothing once it's here). */
   away?: { conversation: number | null; left: number };
   /** Decision 0105 (step 4, 4a): a merge by difference: the goals and to-dos it updated, the device's last merge here before it, and whether it changed
-   * nothing at all (then it has no card, and Data controls doesn't list it). */
-  difference?: { updated: { goals: number; todos: number }; since: number | null; nothing?: true } };
+   * nothing at all (then it has no card, and Data controls doesn't list it). 4b: the device's new messages it added to chats here (`messages`, into
+   * `chats`), the branches it made, and the chats that came back. */
+  difference?: { updated: { goals: number; todos: number; chats?: number }; since: number | null; nothing?: true; chats?: ChatsBrought } };
+/** Decision 0105 (step 4, 4b): what a merge by difference did with the device's chats, for its receipt and its card: the new messages it appended (and into
+ * how many chats), each branch (the chat it was made from, by its title, and the branch), and each chat that came back. */
+type ChatsBrought = { messages: number; chats: number; branches: { title: string; branch: string; conversation: number }[]; back: { title: string; conversation: number }[] };
 type ImportRecord = {
   id: string; caller: string; device: Manifest["device"]; state: State; createdAt: number; touchedAt: number; committedAt?: number; undoUntil?: number; undoneAt?: number;
   plan: Plan; ledger: Ledger[]; receipt?: Receipt;
   /** The commit's place: the chat being adopted, items left out (a full store, a key it couldn't save), what the name and Tabs were before it changed them,
-   * and the last failure. */
+   * and the last failure. Decision 0105 (step 4, 4b): `merging`, the device's chat whose part is being added, and how (decided before anything is written):
+   * appended after `at`, on a branch made at `at`, or whole; `skip`, how many of its turns a chat brought before 4b has here already. */
   journal: { adopting?: string; skipped: string[]; tabsBefore?: AppNavigation | null; error?: string;
+    merging?: { source: string; how: "append" | "branch" | "whole" | "none"; at: number | null; skip: number };
     /** The skill being written, and under which name; the computer's agent and default model before they change. */
     adoptingSkill?: { source: string; name: string }; agentBefore?: { name: string; soul?: string | null; description?: string | null }; modelBefore?: ModelChoice | null;
     /** Undo or Cancel at work: where it ends, its counts as first planned, and the chats it removed. Decision 0105 (step 4, 4a): `took`, the device's
-     * items (their sources) whose memory line, goal, to-do or changes a merge by difference's Undo took back, recorded as each goes. */
-    rollback?: { state: "undone" | "cancelled"; removed: number; kept: number; reminders: { return: string[]; keep: string[] }; took?: string[] };
+     * items (their sources) whose memory line, goal, to-do or changes a merge by difference's Undo took back, recorded as each goes. 4b: `forks`, by the
+     * device's chat, each chat whose appended messages it takes back by a fork (`from`), the fork (`to`), the entries copied there, and how far it got. */
+    rollback?: { state: "undone" | "cancelled"; removed: number; kept: number; reminders: { return: string[]; keep: string[] }; took?: string[];
+      forks?: Record<string, { from: number; to?: number; entries?: [number, number][]; phase: "forking" | "forked" | "pointed" | "retired" }> };
     removedChats?: number[] };
 };
 type Preview = { id: string; caller: string; expiresAt: number; manifest: Manifest; plan: Plan; body: Record<string, unknown> };
@@ -193,16 +232,27 @@ export const combineModule: VMFactory = (context: VMContext) => {
   const valuesOf = (item: GoalItem | TodoItem) => item.kind === "goal" ? goalValues(item) : todoValues(item);
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   const fieldsOf = (kind: "goal" | "todo"): readonly Field[] => kind === "goal" ? goalFields : todoFields;
+  /** Decision 0105 (step 4, 4b): a chat's title, pin, archive and recall as a merge by difference compares them: the device's from its manifest, this
+   * computer's from the chat's summary. */
+  const chatValues = (chat: { title: string; favorite?: boolean; archived?: boolean; recallOff?: boolean }): Values =>
+    ({ title: chat.title, favorite: chat.favorite === true, archived: chat.archived === true, recall: chat.recallOff !== true });
+  /** The fields of a chat the device changed since its mark (only the pin and recall of its Main chat: this computer names its copy, and keeps Main chat out
+   * of the archive); what an Undo took back stays out unless it changed again since. */
+  const changedChatFields = (chat: ChatItem, mark: Mark | undefined, back: Mark | undefined): ChatField[] => {
+    const device = chatValues(chat);
+    return chatFields.filter(field => (!chat.mainChat || field === "favorite" || field === "recall") && !same(device[field], mark?.device?.[field])
+      && (!back || !same(device[field], back.device?.[field])));
+  };
   /** What this computer has of a device's items, by their marks: the newest committed import's, and the newest undone import's of what its Undo took back,
    * each with when its import was committed. What an Undo left (changed here since, or found here already) keeps its mark. Imports cancelled, expired or
-   * still at work don't count. */
+   * still at work don't count, nor (4b) a chat's reset an Undo ended. */
   const marksOf = (host: string) => {
     const current = new Map<string, { mark: Mark; at: number }>(), taken = new Map<string, { mark: Mark; at: number; undone: number }>();
     for (const record of Object.values(imports)) {
       if (record.device.host !== host || (record.state !== "committed" && record.state !== "undone")) continue;
       const at = record.committedAt ?? 0, took = new Set(record.state === "undone" ? record.journal.rollback?.took ?? [] : []);
       for (const entry of record.ledger) {
-        if (entry.kind !== "mark") continue;
+        if (entry.kind !== "mark" || entry.reset && record.state === "undone") continue;
         if (!took.has(entry.source)) { if ((current.get(entry.source)?.at ?? -1) <= at) current.set(entry.source, { mark: entry, at }); }
         else if ((taken.get(entry.source)?.at ?? -1) <= at) taken.set(entry.source, { mark: entry, at, undone: record.undoneAt ?? at });
       }
@@ -283,6 +333,74 @@ export const combineModule: VMFactory = (context: VMContext) => {
     return ids;
   };
 
+  /** Decision 0105 (step 4, 4b): what a merge by difference does with the device's chats that say where they are (`upTo`, `turns`), by their marks here:
+   * - none (never brought): it comes whole up to `upTo`; nor (a merge from before 4b brought it) unchanged since: marked, nothing sent; changed since: matched
+   *   once at the commit (`match`), or back whole when the chat here is gone. A reset (the device lost its place) outranks both: it comes whole.
+   * - marked, and new turns on the device: the part after the mark's entry, appended to the chat here if its last message is still the mark's (`append`),
+   *   else to a branch from there (`branch`); deleted here, it comes back whole (`back`); nothing new and deleted here, it stays deleted.
+   * - marked, only its title, pin, archive or recall changed: those, one by one (`fields`).
+   * What an Undo took back after the mark, unchanged on the device since, stays out and is listed, unless the device asks for it again; so does what it took
+   * back before a later mark that only changed the chat's fields (`taken`). A chat's new messages are counted from its turns (at least 1 when its place
+   * moved); one brought before 4b, from the messages that import brought (estimated). A branch is made where the last merge left the chat, so a place
+   * the chat here doesn't have (or none) brings the chat whole instead. */
+  const planChats = async (host: string, chats: ChatItem[], marks: ReturnType<typeof marksOf>, again: boolean) => {
+    const steps: Record<string, ChatStep> = {}, parts: Record<string, { after?: number; upTo: number }> = {};
+    const added: ChatItem[] = [], back: ChatItem[] = [], already: string[] = [], also: { here: string; source: string }[] = [], brought: string[] = [];
+    const updated: { kind: "chat"; id: string; title: string; messages: number; estimated?: true; fields?: true }[] = [];
+    const branches: { kind: "chat"; id: string; title: string; messages: number }[] = [], takenBack: { kind: string; id: string; title: string; at: number }[] = [];
+    const earlier = new Map<string, { conversation: number; fingerprint: string }>();
+    for (const record of Object.values(imports).filter(record => record.state === "committed" && record.device.host === host)
+      .sort((a, b) => (a.committedAt ?? 0) - (b.committedAt ?? 0))) {
+      for (const entry of record.ledger) if (entry.kind === "chat") earlier.set(entry.source, { conversation: entry.conversation, fingerprint: entry.fingerprint });
+    }
+    const alive = await profile().existing(chats.flatMap(chat => [marks.current.get(chat.id)?.mark.conversation, earlier.get(chat.id)?.conversation]
+      .filter((conversation): conversation is number => conversation !== undefined)));
+    for (const chat of chats) {
+      const upTo = chat.upTo!, turns = chat.turns!, { mark, back: undone, undone: at } = markOf(marks, chat.id, again);
+      if (again && marks.taken.has(chat.id)) brought.push(chat.id);
+      // What an Undo took back: the place its mark had (or, for a mark an earlier Undo rewound, what that one took back), unchanged on the device since.
+      if (undone && (undone.taken?.upTo ?? undone.upTo) === upTo && !changedChatFields(chat, undone, undefined).length) {
+        takenBack.push({ kind: "chat", id: chat.id, title: chat.title, at: at! });
+        continue;
+      }
+      if (!again && mark?.taken && mark.taken.upTo === upTo && !changedChatFields(chat, mark, undefined).length) {
+        takenBack.push({ kind: "chat", id: chat.id, title: chat.title, at: mark.taken.at });
+        continue;
+      }
+      const whole = (step: "add" | "back") => { steps[chat.id] = { step }; parts[chat.id] = { upTo }; (step === "add" ? added : back).push(chat); };
+      if (!mark || mark.reset || mark.conversation === undefined) {
+        const before = mark?.reset ? undefined : earlier.get(chat.id);
+        if (!before) whole("add");
+        else if (before.fingerprint === chat.fingerprint) {
+          steps[chat.id] = { step: "mark", conversation: before.conversation };
+          already.push(chat.id);
+          if (alive.has(before.conversation)) also.push({ here: String(before.conversation), source: chat.id });
+        } else if (!alive.has(before.conversation)) whole("back");
+        else {
+          steps[chat.id] = { step: "match", conversation: before.conversation };
+          parts[chat.id] = { upTo };
+          updated.push({ kind: "chat", id: chat.id, title: chat.title, messages: Math.max(0, turns - (await profile().importedGroups(before.conversation)).groups.length),
+            estimated: true });
+        }
+        continue;
+      }
+      const fields = changedChatFields(chat, mark, undone);
+      if (!alive.has(mark.conversation)) { if (upTo !== mark.upTo) whole("back"); continue; }
+      if (upTo !== mark.upTo) {
+        const here = mark.here ?? null, wentOn = await profile().lastMessage(mark.conversation) !== here, messages = Math.max(1, turns - (mark.turns ?? 0));
+        if (wentOn && (here === null || !await profile().hasEntry(mark.conversation, here))) { whole("add"); continue; }
+        steps[chat.id] = { step: wentOn ? "branch" : "append", conversation: mark.conversation, here, ...fields.length && !wentOn ? { fields: true as const } : {} };
+        parts[chat.id] = { after: mark.upTo!, upTo };
+        if (wentOn) branches.push({ kind: "chat", id: chat.id, title: chat.title, messages });
+        else updated.push({ kind: "chat", id: chat.id, title: chat.title, messages, ...fields.length ? { fields: true as const } : {} });
+      } else if (fields.length) {
+        steps[chat.id] = { step: "fields", conversation: mark.conversation };
+        updated.push({ kind: "chat", id: chat.id, title: chat.title, messages: 0, fields: true });
+      } else already.push(chat.id);
+    }
+    return { steps, parts, added, back, already, also, brought, updated, branches, takenBack };
+  };
+
   /** Works out what happens to each item (0068's 5.5 and 5.6), against this computer as it is now. Decision 0105 (step 4, 4a): a manifest by difference is
    * planned against the device's marks too; `again` brings back what an Undo took. */
   const planOf = async (manifest: Manifest, options: { again?: boolean } = {}) => {
@@ -313,22 +431,33 @@ export const combineModule: VMFactory = (context: VMContext) => {
         else used += chat.bytes;
       }
     }
-    for (const chat of chats) {
-      if (back(chat)) { already.push(chat.id); continue; }
-      if (over.has(chat.id)) { tooBig.push(chat.id); continue; }
-      const conversation = earlier.get(`${chat.id}\u0000${chat.fingerprint}`);
-      if (conversation === undefined) added.chats.push(chat);
-      else { already.push(chat.id); also.chats.push({ here: String(conversation), source: chat.id }); }
-    }
     // Decision 0105 (step 4, 4a): by difference, each memory line, goal and to-do is first looked up by its mark. A line brought before never comes again,
     // whatever became of it here. A goal or to-do brought before brings only the fields the device changed since (`updates`); one deleted here since stays
     // deleted, and the device's changes to it are listed (`gone`). What an Undo took back after its mark stays out, unless it changed on the device since or
     // the device asks for it again; it's listed (`takenBack`). The rest is new, and comes as Combine brings it. A merge from before the gate left no marks:
-    // its items are matched by content once more, as then, and marked from then on.
+    // its items are matched by content once more, as then, and marked from then on. 4b: so are chats that say where they are (`planChats`); one that
+    // doesn't (an app from before 4b) comes as before.
     const difference = manifest.difference === true && differenceHere();
     const marks = difference ? marksOf(manifest.device.host) : undefined, again = options.again === true;
     const updates: string[] = [], gone: string[] = [], long: string[] = [], brought: string[] = [];
     const takenBack: { kind: string; id: string; title: string; at: number }[] = [];
+    const byEntry = (chat: ChatItem) => !!marks && chat.upTo !== undefined && chat.turns !== undefined;
+    for (const chat of chats) {
+      if (back(chat)) { already.push(chat.id); continue; }
+      if (over.has(chat.id)) { tooBig.push(chat.id); continue; }
+      if (byEntry(chat)) continue;
+      const conversation = earlier.get(`${chat.id}\u0000${chat.fingerprint}`);
+      if (conversation === undefined) added.chats.push(chat);
+      else { already.push(chat.id); also.chats.push({ here: String(conversation), source: chat.id }); }
+    }
+    const chatPlan = marks ? await planChats(manifest.device.host, chats.filter(chat => byEntry(chat) && !back(chat) && !over.has(chat.id)), marks, again) : undefined;
+    if (chatPlan) {
+      added.chats.push(...chatPlan.added);
+      already.push(...chatPlan.already);
+      also.chats.push(...chatPlan.also);
+      brought.push(...chatPlan.brought);
+      takenBack.push(...chatPlan.takenBack);
+    }
     const stored = difference ? { goal: new Map((await profile().goals.list()).map(goal => [goal.id, goal] as const)),
       todo: new Map((await profile().todos.list()).map(todo => [todo.id, todo] as const)) } : undefined;
     for (const item of manifest.items) {
@@ -406,10 +535,40 @@ export const combineModule: VMFactory = (context: VMContext) => {
     // merges from before the gate) aren't news either, but they still need their marks: that merge is made, and says nothing.
     const since = difference ? lastMerge(manifest.device.host)?.committedAt ?? null : null;
     const nothing = difference && !added.chats.length && !added.goals.length && !added.todos.length && !added.skills.length && !review.length && !updates.length
-      && !gone.length && !tooLong.length && !tooBig.length && agentTakes === "computer" && !model && !(mode === "move" && manifest.tabs);
-    const unmarked = difference && also.memory.length + also.goals.length + also.todos.length > 0;
+      && !gone.length && !tooLong.length && !tooBig.length && agentTakes === "computer" && !model && !(mode === "move" && manifest.tabs)
+      && !chatPlan?.updated.length && !chatPlan?.branches.length && !chatPlan?.back.length;
+    const unmarked = difference && (also.memory.length + also.goals.length + also.todos.length > 0 || Object.values(chatPlan?.steps ?? {}).some(step => step.step === "mark"));
     return { mode, added, review, already, also, tooLong, tooBig, reminders, identity, agentTakes, differs, keyed, tabsDiffer, model, here,
-      ...difference ? { difference: { updates, gone, long, again: brought, since, takenBack, nothing: nothing && !unmarked, quiet: nothing } } : {} };
+      ...difference ? { difference: { updates, gone, long, again: brought, since, takenBack, nothing: nothing && !unmarked, quiet: nothing, chats: chatPlan! } } : {} };
+  };
+  /** The chats the device sends: those it adds whole, and (4b) each chat by difference that has a part to send. */
+  const chatsOf = (plan: Awaited<ReturnType<typeof planOf>>) => [...new Set([...plan.added.chats.map(chat => chat.id), ...Object.keys(plan.difference?.chats.parts ?? {})])];
+  /** The parts the device sends (4b), when there are any. */
+  const partsOf = (plan: Awaited<ReturnType<typeof planOf>>): Pick<Plan, "parts"> => {
+    const parts = plan.difference?.chats.parts ?? {};
+    return Object.keys(parts).length ? { parts } : {};
+  };
+  /** Decision 0105 (step 4, 4b): the chat that took the place of one an Undo replaced by a fork (once it's pointed at), if any. */
+  const forkOf = (chat: number) => {
+    for (const found of Object.values(imports)) for (const fork of Object.values(found.journal.rollback?.forks ?? {})) {
+      if (fork.from === chat && fork.to !== undefined && (fork.phase === "pointed" || fork.phase === "retired")) return fork.to;
+    }
+    return undefined;
+  };
+  /** Decision 0105 (step 4, 4b): what names a chat an Undo's fork takes the place of is pointed at the fork: every import's entries for it (its earlier
+   * imports' chats, appends and branches, the item's marks), its cards (`entries`: each entry copied into the fork, and the one it has there), and what
+   * later imports found here. (The other way round when the fork goes again.) */
+  const pointAt = (from: number, to: number, entries: ReadonlyMap<number, number>) => {
+    for (const found of Object.values(imports)) {
+      for (const entry of found.ledger) {
+        if (!("conversation" in entry) || entry.conversation !== from) continue;
+        entry.conversation = to;
+        if (entry.kind === "card") entry.entry = entries.get(entry.entry) ?? entry.entry;
+      }
+      const card = found.receipt?.card;
+      if (card?.conversation === from) found.receipt!.card = { conversation: to, entry: entries.get(card.entry) ?? card.entry };
+      for (const item of found.plan.also?.chats ?? []) if (item.here === String(from)) item.here = String(to);
+    }
   };
 
   const previewBody = (preview: Awaited<ReturnType<typeof planOf>>, manifest: Manifest, id: string, expiresAt: number) => ({
@@ -434,15 +593,19 @@ export const combineModule: VMFactory = (context: VMContext) => {
   /** Decision 0105 (step 4, 4a): by difference, what changed on the device since its last merge here (`since`): the goals and to-dos it brought before and
    * changed (to be updated), those deleted here since that it changed (not brought back), what an Undo took back (left out, unless asked for again), and
    * whether there's nothing new at all: `nothing`, no import to make (asked for anyway: 409 `combine_nothing`); `quiet`, nothing to show, though the import
-   * is still made (what it finds here for the first time gets its marks; it adds no card). */
+   * is still made (what it finds here for the first time gets its marks; it adds no card). 4b: `chats`, the new messages it adds to chats here and into how
+   * many (`items` names each, with its messages, and those with only their title, pin, archive or recall changed), the chats whose part will be a branch
+   * because they went on here too, and those that come back. */
   const differenceBody = (difference: NonNullable<Awaited<ReturnType<typeof planOf>>["difference"]>, manifest: Manifest) => {
     const titled = (source: string) => { const item = manifest.items.find(entry => entry.id === source) as GoalItem | TodoItem | undefined;
       return item ? [{ kind: item.kind, id: item.id, title: item.title }] : []; };
-    const update = difference.updates.flatMap(titled), back = difference.takenBack;
+    const update = difference.updates.flatMap(titled), back = difference.takenBack, chats = difference.chats, appended = chats.updated.filter(item => item.messages > 0);
     return { since: difference.since, nothing: difference.nothing, quiet: difference.quiet,
       update: { goals: update.filter(item => item.kind === "goal").length, todos: update.filter(item => item.kind === "todo").length, items: update },
       gone: { count: difference.gone.length, items: difference.gone.flatMap(titled) },
-      takenBack: { count: back.length, at: back.length ? Math.max(...back.map(item => item.at)) : null, items: back.map(({ kind, id, title }) => ({ kind, id, title })) } };
+      takenBack: { count: back.length, at: back.length ? Math.max(...back.map(item => item.at)) : null, items: back.map(({ kind, id, title }) => ({ kind, id, title })) },
+      chats: { messages: appended.reduce((total, item) => total + item.messages, 0), chats: appended.length, items: chats.updated, branches: chats.branches,
+        back: { count: chats.back.length, items: chats.back.map(chat => ({ kind: "chat", id: chat.id, title: chat.title })) } } };
   };
 
   const record = async (id: string) => {
@@ -482,7 +645,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
     if (dropped) context.logs.warning("combine", `staged items dropped import=${found.id} count=${dropped}`);
   };
   const stateOf = async (found: ImportRecord) => ({ import: found.id, state: found.state, device: found.device, mode: found.plan.mode,
-    ...found.state === "staging" ? { missing: await missing(found) } : {}, ...found.receipt ? { receipt: found.receipt } : {},
+    ...found.state === "staging" ? { missing: await missing(found), ...found.plan.parts ? { parts: found.plan.parts } : {} } : {},
+    ...found.receipt ? { receipt: found.receipt } : {},
     ...found.state === "expired" ? { message: "Start again" } : {}, ...found.state === "committing" && found.journal.error ? { problem: found.journal.error } : {},
     // After Undo or Cancel (wherever it was done), what the device does with its reminders: give these back, stop these for good. Only once it's final.
     ...found.journal.rollback && ["undone", "cancelled"].includes(found.state) ? { reminders: found.journal.rollback.reminders } : {} });
@@ -599,6 +763,166 @@ export const combineModule: VMFactory = (context: VMContext) => {
     }
     if (goalsChanged) context.emit({ type: "goals" });
   };
+  /** Decision 0105 (step 4, 4b): the files a part of a chat brings go into the chat's folder here under names free there, and its turns name them so. */
+  const placed = async (conversation: number, value: ConversationPackage, turns: ConversationPackage["turns"]) => {
+    const taken = new Set((await profile().listFiles(`conversations/${conversation}`).catch(() => [])).map(entry => entry.name.toLowerCase()));
+    const names = new Map<string, string>();
+    for (const name of new Set(turns.flatMap(turn => turn.type === "user" ? turn.user.attachments : []))) {
+      const dot = name.lastIndexOf("."), stem = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : "";
+      let free = name;
+      for (let copy = 2; taken.has(free.toLowerCase()); copy++) free = `${stem} (${copy})${extension}`;
+      taken.add(free.toLowerCase());
+      names.set(name, free);
+    }
+    return { files: [...names].flatMap(([name, free]) => { const data = value.artifacts.get(name); return data ? [{ name: free, data }] : []; }),
+      turns: turns.map(turn => turn.type === "user" ? { ...turn, user: { ...turn.user, attachments: turn.user.attachments.map(name => names.get(name) ?? name) } } : turn) };
+  };
+  /** Decision 0105 (step 4, 4b): a chat brought before 4b, matched once with the device's chat (staged whole): the messages that import brought here must be
+   * the start of the device's turns, one to one, by time and words (groups an import leaves out, on both sides); a gap, or a turn of theirs matching two
+   * of the device's, is no match, and the chat comes whole as a new chat. Otherwise the rest goes at the end of the chat here if nothing came after what
+   * that import brought, else to a branch from the last of it; `skip`, how many of the device's turns are here already. */
+  const matchOnce = async (conversation: number, value: ConversationPackage) => {
+    const here = await profile().importedGroups(conversation), keys = here.groups.map(group => groupKey(group.model));
+    const device = value.turns.flatMap((turn, index) => packageMessages([turn], "").map(group => ({ index, key: groupKey(group.model) })));
+    const counts = new Map<string, number>();
+    for (const { key } of device) counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!keys.length || keys.length > device.length || keys.some((key, at) => device[at]!.key !== key || counts.get(key) !== 1)) {
+      return { how: "whole" as const, at: null, skip: 0 };
+    }
+    const at = here.groups.at(-1)!.entry;
+    return { how: here.last === at ? "append" as const : "branch" as const, at, skip: device[keys.length - 1]!.index + 1 };
+  };
+  /** Decision 0105 (step 4, 4b): a chat's title, pin, archive and recall that the device changed since its mark, each set where the device's change is the
+   * latest a person made (3d's rule, through the chat menus' own path: an archive moves the chat's daily tasks to Main chat), at the device's time on this
+   * computer's clock (without one: now, when only the device changed it; never over a change here). Each is its own change, answered once by its key;
+   * what it set and what that was are kept first, for Undo, and narrowed after. */
+  const mergeChatFields = async (found: ImportRecord, source: string, conversation: number, chat: ChatItem, last: Mark | undefined, back: Mark | undefined,
+    persist: () => Promise<void>) => {
+    const read = async () => { const summary = await profile().summary(conversation).catch(() => undefined); return summary && chatValues(summary); };
+    const fields = changedChatFields(chat, last, back), device = chatValues(chat), now = await read(), offset = found.plan.difference!.offset;
+    if (!fields.length || !now || !context.applyChatChange) return;
+    const pick = (values: Values, list: readonly ChatField[]) => Object.fromEntries(list.map(field => [field, values[field]])) as Values;
+    let entry = found.ledger.find((value): value is Extract<Ledger, { kind: "chat.update" }> => value.kind === "chat.update" && value.source === source);
+    const before = entry?.before ?? now;
+    if (!entry) {
+      entry = { kind: "chat.update", source, conversation, fields: pick(device, fields), before: pick(now, fields) };
+      found.ledger.push(entry);
+      await persist();
+    }
+    for (const field of fields) {
+      const current = await read();
+      if (!current || same(current[field], device[field])) continue;
+      const time = chat.times?.[field], at = time === undefined ? same(before[field], last?.now?.[field]) ? Date.now() : 0 : Math.min(Date.now(), Math.max(0, time + offset));
+      await context.applyChatChange(conversation, contentRevision(`combine:${found.id}:${source}:${field}`), at,
+        { [field]: device[field] } as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });
+    }
+    const after = await read(), set = after ? fields.filter(field => same(after[field], device[field]) && !same(before[field], device[field])) : [];
+    if (set.length) { entry.fields = pick(device, set); entry.before = pick(before, set); }
+    else found.ledger.splice(found.ledger.indexOf(entry), 1);
+    await persist();
+  };
+  /** Decision 0105 (step 4, 4b): the device's chats merged by difference that it didn't bring whole, after those it did. Each step's own entries are found
+   * again after a restart, and its mark is recorded last, so nothing is added twice:
+   * - `append`: the device's turns after the mark go at the end of the chat here, held (without waiting) and only if its last message is still the mark's;
+   *   busy (a reply at work), or gone on since the preview, they go to a branch instead. How is recorded before anything is written, and each entry names the
+   *   import and the item. A send waiting on the hold goes after them. Its title, pin, archive and recall too, if they changed.
+   * - `branch`: a fork of the chat at the mark's last message, "{title} (from {device})", made with where it came from, then the turns.
+   * - `match` (brought before 4b): matched once (`matchOnce`), then as above, or whole as a new chat. `mark`: unchanged since, only marked, where that import
+   *   left the chat here. `fields`: only its title, pin, archive and recall.
+   * A chat gone here since the preview is left out, unmarked: the next merge brings it back whole. And a chat whose place the device lost is reset. */
+  const mergeChats = async (found: ImportRecord, tools: { items: Map<string, Manifest["items"][number]>; mark: (entry: Omit<Mark, "kind">) => void;
+    marked: (source: string) => boolean; persist: () => Promise<void>; adoptChat: (source: string, chat: ChatItem, value: ConversationPackage) => Promise<number>;
+    staged: (source: string) => Promise<ConversationPackage>; until: number }) => {
+    const { items, mark, marked, persist, adoptChat, staged, until } = tools, plan = found.plan, difference = plan.difference!, marks = marksOf(found.device.host);
+    const skipped = new Set(plan.skip?.chats ?? []);
+    const leftOut = async (source: string) => { if (!found.journal.skipped.includes(source)) found.journal.skipped.push(source); delete found.journal.merging; await persist(); };
+    for (const [source, step] of Object.entries(difference.chats ?? {})) {
+      const chat = items.get(source);
+      if (step.step === "add" || step.step === "back" || marked(source) || skipped.has(source) || chat?.kind !== "chat") continue;
+      const device = chatValues(chat), { mark: last, back } = markOf(marks, source, difference.again.includes(source)), target = step.conversation!;
+      // What a step wrote before a restart is recorded once: its entry may have been saved with a later step's (the fields after an append).
+      const recorded = (kind: Ledger["kind"]) => found.ledger.some(entry => entry.kind === kind && "source" in entry && entry.source === source);
+      const markChat = async (conversation: number, here: number | null) => {
+        const summary = await profile().summary(conversation).catch(() => undefined);
+        mark({ source, of: "chat", conversation, upTo: chat.upTo, turns: chat.turns, here, device, ...summary ? { now: chatValues(summary) } : {} });
+        delete found.journal.merging;
+        await persist();
+      };
+      const alive = (await profile().existing([target])).has(target);
+      if (step.step === "mark") {
+        const imported = alive ? await profile().importedGroups(target) : undefined;
+        await markChat(target, imported ? imported.groups.at(-1)?.entry ?? imported.last : null);
+        continue;
+      }
+      if (!alive && step.step !== "match") { await leftOut(source); continue; }
+      if (step.step === "fields") {
+        await mergeChatFields(found, source, target, chat, last, back, persist);
+        await markChat(target, last?.here ?? null);
+        continue;
+      }
+      const value = await staged(source);
+      let merging: NonNullable<ImportRecord["journal"]["merging"]> = found.journal.merging?.source === source ? found.journal.merging
+        : { source, ...step.step !== "match" ? { how: step.step === "branch" ? "branch" as const : "append" as const, at: step.here ?? null, skip: 0 }
+          : alive ? await matchOnce(target, value) : { how: "whole" as const, at: null, skip: 0 } };
+      if (merging.how !== "whole" && !packageMessages(value.turns.slice(merging.skip), "").length) merging = { ...merging, how: "none" };
+      const write = async (conversation: number, skip: number) => {
+        const { files, turns } = await placed(conversation, value, value.turns.slice(skip));
+        return await profile().appendImported(conversation, { files, messages: folder => packageMessages(turns, folder), combine: { import: found.id, source },
+          from: { device: found.device.name, kind: found.device.kind }, until }) ?? null;
+      };
+      let written: { first: number; last: number; count: number; before: number | null; until?: number } | null = null;
+      if (merging.how === "append") {
+        const appending = merging;
+        written = await profile().importedPart(target, found.id, source, appending.at);
+        const held = written ? { value: { written } } : await profile().holdIfFree(target, async () => {
+          if (await profile().lastMessage(target) !== appending.at) return undefined;
+          found.journal.merging = appending;
+          await persist();
+          return { written: await write(target, appending.skip) };
+        });
+        if (held?.value) {
+          written = held.value.written;
+          if (written && !recorded("chat.append")) found.ledger.push({ kind: "chat.append", source, conversation: target, first: written.first, last: written.last,
+            before: written.before, messages: written.count, ...written.until !== undefined ? { until: written.until } : {} });
+          if (step.fields) await mergeChatFields(found, source, target, chat, last, back, persist);
+          await markChat(target, written?.last ?? appending.at);
+          continue;
+        }
+        merging = { ...merging, how: "branch" };
+      }
+      if (merging.how === "branch") {
+        // A branch starts where the last merge left the chat: without that place here it's left out, and the next merge brings the chat whole.
+        const made = await profile().importedChat(found.id, source), at = merging.at;
+        if (made === null && (at === null || !await profile().hasEntry(target, at))) { await leftOut(source); continue; }
+        found.journal.merging = merging;
+        await persist();
+        const here = await profile().summary(target), suffix = `(from ${found.device.name})`;
+        const title = here.title.endsWith(suffix) ? here.title : `${here.title || (here.mainChat || chat.mainChat ? "Main chat" : chat.title)} ${suffix}`.trim();
+        const branch = made ?? await profile().branchImported(target, at!, { title,
+          importedFrom: { import: found.id, source, device: found.device.name, kind: found.device.kind, until }, favorite: device.favorite === true,
+          archived: device.archived === true && !chat.mainChat, recallOff: device.recall === false });
+        written = await profile().importedPart(branch, found.id, source, at) ?? await write(branch, merging.skip);
+        const end = await profile().lastMessage(branch);
+        if (!recorded("chat.branch")) found.ledger.push({ kind: "chat.branch", source, conversation: branch, from: target, of: here.title,
+          title: (await profile().summary(branch)).title, messages: written?.count ?? 0, last: end });
+        await markChat(branch, end);
+        continue;
+      }
+      if (merging.how === "whole") {
+        found.journal.merging = merging;
+        await persist();
+        const conversation = await adoptChat(source, chat, value), summary = await profile().summary(conversation);
+        if (!recorded("chat")) found.ledger.push({ kind: "chat", source, fingerprint: chat.fingerprint, conversation, title: summary.title,
+          lastActivity: summary.lastActivity, ...summary.mainChat ? { main: true as const } : {} });
+        delete found.journal.adopting;
+        await markChat(conversation, await profile().lastMessage(conversation));
+        continue;
+      }
+      await markChat(target, merging.at);
+    }
+    for (const source of plan.skip?.lost ?? []) mark({ source, of: "chat", reset: true });
+    await persist();
+  };
   const commitSteps = async (found: ImportRecord) => {
     const done = (kind: Ledger["kind"], source?: string) => found.ledger.some(entry => entry.kind === kind && (source === undefined || "source" in entry && entry.source === source));
     const until = (found.committedAt ??= Date.now()) + undoDays * day;
@@ -616,35 +940,45 @@ export const combineModule: VMFactory = (context: VMContext) => {
     if (plan.mode === "move" && plan.chats.some(id => (items.get(id) as ChatItem | undefined)?.mainChat) && !done("chat")) {
       await profile().retireMainChat().catch(error => context.logs.warning("combine", `Main chat kept: ${describe(error)}`));
     }
-    for (const source of plan.chats) {
-      if (done("chat", source) || skip.chats.has(source)) continue;
-      const chat = items.get(source) as ChatItem;
-      let conversation = found.journal.adopting === source ? await profile().importedChat(found.id, source) : null;
-      if (conversation === null) {
-        found.journal.adopting = source;
-        await persist();
-        const value = readConversationPackage(new Uint8Array(await readFile(chatFile(found.id, source))));
-        const main = !!chat.mainChat, moveMain = main && plan.mode === "move" && !(await profile().mainConversation()).id;
-        const from: ImportedFrom = { import: found.id, source, device: found.device.name, kind: found.device.kind, until, ...main && !moveMain ? { mainChat: true } : {} };
-        const title = moveMain ? "" : main ? `Main chat (from ${found.device.name})` : packageTitle(chat.title || value.header.title);
-        conversation = await profile().adopt({ choice: context.defaultModel(), title, files: [...value.artifacts].map(([name, data]) => ({ name, data })),
-          messages: folder => packageMessages(value.turns, folder), importedFrom: from, ...moveMain ? { mainChat: true as const } : {},
-          ...chat.archived && !moveMain ? { archived: true as const } : {}, ...chat.recallOff ? { recallOff: true as const } : {} });
-        if (chat.favorite) await profile().setFavorite(conversation, true).catch(() => {});
-      }
-      const summary = await profile().summary(conversation);
-      // An away chat's messages (each of the person's and each reply), for its card.
-      const messages = manifest.away ? readConversationPackage(new Uint8Array(await readFile(chatFile(found.id, source)))).turns.length : undefined;
-      found.ledger.push({ kind: "chat", source, fingerprint: chat.fingerprint, conversation, title: summary.title, lastActivity: summary.lastActivity,
-        ...summary.mainChat ? { main: true as const } : {}, ...messages !== undefined ? { messages } : {} });
-      delete found.journal.adopting;
-      await persist();
-    }
-    // Decision 0105 (step 4, 4a): by difference, each item handled leaves its mark, in the same write as what it did (one per item and import). Lines found
-    // already here, and lines too long to suggest seen for the first time, are marked first.
+    // Decision 0105 (step 4, 4a): by difference, each item handled leaves its mark, in the same write as what it did (one per item and import).
     const difference = plan.difference;
     const marked = (source: string) => found.ledger.some(entry => entry.kind === "mark" && entry.source === source);
     const mark = (entry: Omit<Mark, "kind">) => { if (difference && !marked(entry.source)) found.ledger.push({ kind: "mark", ...entry }); };
+    const staged = async (source: string) => readConversationPackage(new Uint8Array(await readFile(chatFile(found.id, source))));
+    /** A device's chat brought whole as a new chat here: one a commit cut off by a restart made already is found, not made twice. */
+    const adoptChat = async (source: string, chat: ChatItem, value: ConversationPackage) => {
+      const made = found.journal.adopting === source ? await profile().importedChat(found.id, source) : null;
+      if (made !== null) return made;
+      found.journal.adopting = source;
+      await persist();
+      const main = !!chat.mainChat, moveMain = main && plan.mode === "move" && !(await profile().mainConversation()).id;
+      const from: ImportedFrom = { import: found.id, source, device: found.device.name, kind: found.device.kind, until, ...main && !moveMain ? { mainChat: true } : {} };
+      const title = moveMain ? "" : main ? `Main chat (from ${found.device.name})` : packageTitle(chat.title || value.header.title);
+      const conversation = await profile().adopt({ choice: context.defaultModel(), title, files: [...value.artifacts].map(([name, data]) => ({ name, data })),
+        messages: folder => packageMessages(value.turns, folder), importedFrom: from, ...moveMain ? { mainChat: true as const } : {},
+        ...chat.archived && !moveMain ? { archived: true as const } : {}, ...chat.recallOff ? { recallOff: true as const } : {} });
+      if (chat.favorite) await profile().setFavorite(conversation, true).catch(() => {});
+      return conversation;
+    };
+    const steps = difference?.chats ?? {};
+    for (const source of plan.chats) {
+      const step = steps[source]?.step;
+      if (done("chat", source) || skip.chats.has(source) || step !== undefined && step !== "add" && step !== "back") continue;
+      const chat = items.get(source) as ChatItem, value = await staged(source);
+      const conversation = await adoptChat(source, chat, value);
+      const summary = await profile().summary(conversation);
+      // An away chat's messages (each of the person's and each reply), for its card.
+      const messages = manifest.away ? value.turns.length : undefined;
+      found.ledger.push({ kind: "chat", source, fingerprint: chat.fingerprint, conversation, title: summary.title, lastActivity: summary.lastActivity,
+        ...summary.mainChat ? { main: true as const } : {}, ...messages !== undefined ? { messages } : {}, ...step === "back" ? { back: true as const } : {} });
+      // Decision 0105 (step 4, 4b): a chat brought whole by difference is marked where the device's chat was when it was staged.
+      if (step) mark({ source, of: "chat", conversation, upTo: chat.upTo, turns: chat.turns, here: await profile().lastMessage(conversation), device: chatValues(chat),
+        now: chatValues(summary) });
+      delete found.journal.adopting;
+      await persist();
+    }
+    if (difference) await mergeChats(found, { items, mark, marked, persist, adoptChat, staged, until });
+    // Lines found already here, and lines too long to suggest seen for the first time, are marked first.
     if (difference) {
       for (const entry of plan.also?.memory ?? []) mark({ source: entry.source, of: "memory" });
       for (const source of difference.long) mark({ source, of: "memory", long: true });
@@ -792,16 +1126,26 @@ export const combineModule: VMFactory = (context: VMContext) => {
       delete found.journal.modelBefore;
       await persist();
     }
-    const added = { chats: found.ledger.filter(entry => entry.kind === "chat").length, goals: found.ledger.filter(entry => entry.kind === "goal").length,
+    const added = { chats: found.ledger.filter(entry => entry.kind === "chat" && !entry.back).length, goals: found.ledger.filter(entry => entry.kind === "goal").length,
       todos: found.ledger.filter(entry => entry.kind === "todo").length, reminders: found.ledger.filter(entry => entry.kind === "todo" && entry.reminder).length,
       keys: found.ledger.filter(entry => entry.kind === "key").length, skills: found.ledger.filter(entry => entry.kind === "skill" && !entry.already).length };
     const review = found.ledger.filter(entry => entry.kind === "memory").length;
     // Decision 0105 (step 4, 4a): by difference, the goals and to-dos it updated, and those deleted here since that the device changed (not brought back).
-    const updated = { goals: found.ledger.filter(entry => entry.kind === "goal.update").length, todos: found.ledger.filter(entry => entry.kind === "todo.update").length };
+    // 4b: the chats whose title, pin, archive or recall it changed, and what it did with the device's chats' new messages.
+    const chatsUpdated = new Set(found.ledger.flatMap(entry => entry.kind === "chat.update" ? [entry.source] : [])).size;
+    const updated = { goals: found.ledger.filter(entry => entry.kind === "goal.update").length, todos: found.ledger.filter(entry => entry.kind === "todo.update").length,
+      ...chatsUpdated ? { chats: chatsUpdated } : {} };
     const goneHere = found.ledger.filter(entry => entry.kind === "mark" && entry.gone).length;
+    const appended = found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat.append" }> => entry.kind === "chat.append");
+    const branched = found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat.branch" }> => entry.kind === "chat.branch");
+    const cameBack = found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat" }> => entry.kind === "chat" && entry.back === true);
+    const chats: ChatsBrought | undefined = appended.length || branched.length || cameBack.length ? {
+      messages: appended.reduce((total, entry) => total + entry.messages, 0), chats: new Set(appended.map(entry => entry.conversation)).size,
+      branches: branched.map(entry => ({ title: entry.of, branch: entry.title, conversation: entry.conversation })),
+      back: cameBack.map(entry => ({ title: entry.title, conversation: entry.conversation })) } : undefined;
     // Nothing at all (what was planned turned out to be here already, or lost to a later change here): no card, and Data controls doesn't list it.
     const nothing = !!difference && !added.chats && !added.goals && !added.todos && !added.skills && !added.keys && !review && !updated.goals && !updated.todos && !goneHere
-      && !found.ledger.some(entry => entry.kind === "identity" || entry.kind === "tabs" || entry.kind === "model") && !found.journal.skipped.length
+      && !chatsUpdated && !chats && !found.ledger.some(entry => entry.kind === "identity" || entry.kind === "tabs" || entry.kind === "model") && !found.journal.skipped.length
       && !skip.chats.size && !skip.skills.size && !plan.tooLong && !plan.tooBig;
     // Decision 0085: an away import's chat, which its card and the app open (the newest, should a space have had two).
     const awayChats = manifest.away ? found.ledger.filter((entry): entry is Extract<Ledger, { kind: "chat" }> => entry.kind === "chat") : [];
@@ -824,7 +1168,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
           already: difference ? 0 : plan.already, notMoved, kept, ...kept.includes("agent") ? { agent: (await profile().identity.get()).name } : {},
           ...renamed ? { agentFrom: came.after } : came ? { agentParts: [...came.soul ? ["soul"] : [], ...came.description ? ["description"] : []] } : {},
           ...manifest.away ? { away: { asleep: manifest.away.asleep, messages: awayChats.reduce((total, entry) => total + (entry.messages ?? 0), 0), conversation: awayChat } } : {},
-          ...difference ? { difference: { updated, since: difference.since } } : {} };
+          ...difference ? { difference: { updated, since: difference.since, ...chats ? { chats } : {} } } : {} };
         // A card added before a restart, but not yet recorded, is the one: never a second.
         const entry = await profile().combineCardEntry(main.id, found.id) ?? await profile().combineCard(main.id, { card: data });
         card = { kind: "card", conversation: main.id, entry, card: data };
@@ -842,13 +1186,14 @@ export const combineModule: VMFactory = (context: VMContext) => {
       card: card ? { conversation: card.conversation, entry: card.entry } : null,
       reminders: { taken: taken.map(device), left: reminding.filter(item => !taken.includes(item)).map(device) },
       ...manifest.away ? { away: { conversation: awayChat, left: found.journal.skipped.length + skip.chats.size + skip.skills.size + (plan.tooLong ?? 0) } } : {},
-      ...difference ? { difference: { updated, since: difference.since, ...nothing ? { nothing: true as const } : {} } } : {} };
+      ...difference ? { difference: { updated, since: difference.since, ...nothing ? { nothing: true as const } : {}, ...chats ? { chats } : {} } } : {} };
     found.state = "committed";
     await save();
     await rm(staging(found.id), { recursive: true, force: true });
     context.logs.info("combine", `committed import=${found.id} chats=${added.chats} review=${review} goals=${added.goals} todos=${added.todos} keys=${added.keys}`
       + ` skills=${added.skills} left=${found.journal.skipped.length + skip.chats.size + skip.skills.size}${manifest.away ? " away=1" : ""}`
-      + `${difference ? ` updated=${updated.goals + updated.todos} gone=${goneHere}${nothing ? " nothing=1" : ""}` : ""}`);
+      + `${difference ? ` updated=${updated.goals + updated.todos} gone=${goneHere}${chats ? ` messages=${chats.messages} branches=${chats.branches.length} back=${chats.back.length}` : ""}`
+        + `${nothing ? " nothing=1" : ""}` : ""}`);
     context.emit({ type: "settings" });
     return found.receipt;
   };
@@ -880,7 +1225,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
 
   /** What Undo removes, and what stays because it changed since (0068's 5.9). */
   const undoPlan = async (found: ImportRecord) => {
-    const removes: { kind: string; title: string }[] = [], stays: { kind: string; title: string; reason: string }[] = [], keysKept: string[] = [];
+    const removes: { kind: string; title: string; count?: number }[] = [], stays: { kind: string; title: string; reason: string }[] = [], keysKept: string[] = [];
     const removedChats = new Set<number>();
     // The device's reminders (its own Todo IDs) that stay with the computer whatever happens (changed or deleted here); the others are decided as each goes.
     const settled: string[] = [];
@@ -888,12 +1233,36 @@ export const combineModule: VMFactory = (context: VMContext) => {
     const goals = new Map((await profile().goals.list()).map(goal => [goal.id, goal])), todos = new Map((await profile().todos.list()).map(todo => [todo.id, todo]));
     const memory = (await profile().memorySnapshot()).text ?? "";
     const work: (() => Promise<void>)[] = [];
+    /** Decision 0105 (step 4, 4b): this import's place in one of the device's chats (a part it appended, a branch it made or a chat it brought whole) is
+     * taken back. A later merge that only changed the chat's fields marked it at that place: its mark goes back to the place before this import (the mark
+     * before it, or none) and keeps what was taken back (`taken`), so the next merge neither starts a branch at an entry the chat no longer has nor takes
+     * that part for one that's here. */
+    const rewind = (source: string) => {
+      const own = found.ledger.find((entry): entry is Mark => entry.kind === "mark" && entry.source === source && entry.of === "chat" && !entry.reset), upTo = own?.upTo;
+      if (!own || upTo === undefined) return;
+      // The chat's marks that count, as `marksOf` takes them: a committed import's, or an undone one's whose Undo didn't take the chat back.
+      const counting = Object.values(imports).filter(record => record.id !== found.id && record.device.host === found.device.host
+        && (record.state === "committed" || record.state === "undone" && !record.journal.rollback?.took?.includes(source)));
+      const before = counting.filter(record => (record.committedAt ?? 0) < (found.committedAt ?? 0)).sort((a, b) => (b.committedAt ?? 0) - (a.committedAt ?? 0))
+        .flatMap(record => record.ledger.filter((entry): entry is Mark => entry.kind === "mark" && entry.source === source && !(entry.reset && record.state === "undone")))[0];
+      const place = before && !before.reset ? { conversation: before.conversation, upTo: before.upTo, turns: before.turns, here: before.here } : {};
+      for (const record of counting.filter(record => (record.committedAt ?? 0) > (found.committedAt ?? 0))) {
+        for (const entry of record.ledger) {
+          if (entry.kind !== "mark" || entry.source !== source || entry.reset || entry.upTo !== upTo || entry.conversation !== own.conversation) continue;
+          delete entry.conversation; delete entry.upTo; delete entry.turns; delete entry.here;
+          Object.assign(entry, place);
+          // An earlier Undo's record stays: what it took back reaches further on the device than this one's.
+          entry.taken ??= { upTo, at: Date.now() };
+        }
+      }
+    };
     // Decision 0105 (step 4, 4a): what a merge by difference's Undo took back, by the device's item, recorded as each goes: its marks then keep it out of the
-    // next merge (the plan's question 4), while what stayed keeps its mark.
-    const tookBack = async (source: string) => {
+    // next merge (the plan's question 4), while what stayed keeps its mark. 4b: a chat's place it took back (`place`) rewinds later marks in the same write.
+    const tookBack = async (source: string, place = false) => {
       const rollback = found.journal.rollback;
       if (!found.plan.difference || !rollback || rollback.took?.includes(source)) return;
       (rollback.took ??= []).push(source);
+      if (place) rewind(source);
       await save();
     };
     // 5.6's rule for every kind (part 3): what a later import found already here, because this one brought it, came from both. It stays, and goes to that
@@ -908,25 +1277,109 @@ export const combineModule: VMFactory = (context: VMContext) => {
       work.push(async () => { if (!by.record.ledger.some(same)) by.record.ledger.push({ ...entry, source: by.source }); });
       return true;
     };
-    const removeChat = (conversation: number, title: string) => {
+    const removeChat = (conversation: number, title: string, source?: string) => {
       removes.push({ kind: "chat", title });
       removedChats.add(conversation);
-      work.push(async () => { await profile().remove(conversation); });
+      // Recorded first: the import isn't counted while it's undoing, and a restart in between removes the chat again.
+      work.push(async () => { if (source) await tookBack(source, true); await profile().remove(conversation); });
     };
-    // A chat a cut-off commit made but hadn't recorded yet goes too.
+    /** Decision 0105 (step 4, 4b): the messages a merge appended to a chat, taken back. Held without waiting, and only while the chat still ends with them, a
+     * fork of it at the entry before them takes its place whole (`forkBack`); what names the chat (the ledgers, the marks, the cards, its schedules and
+     * children, the messages waiting for it) is pointed at the fork; then the chat is removed (kept hidden: the fork reads its history). The hold is kept until
+     * then. Each phase is recorded, so a restart resumes at it, taking the hold and checking the chat again; one that went on meanwhile, is busy then (a
+     * schedule that ran) or whose fork is gone (deleted here) stays, and the fork gives its place back. False: the chat stays (busy, gone on here since, or
+     * its fork gone). */
+    const takeBack = async (entry: Extract<Ledger, { kind: "chat.append" }>) => {
+      const forks = (found.journal.rollback!.forks ??= {}), known = forks[entry.source];
+      if (known?.phase === "retired") return true;
+      const from = known?.from ?? entry.conversation;
+      // Stopped after the chat was removed, before that was recorded.
+      if (known?.phase === "pointed" && known.to !== undefined && !(await profile().existing([from])).has(from)) {
+        context.chatReplaced?.(from, known.to);
+        known.phase = "retired";
+        await save();
+        return true;
+      }
+      /** A fork a resumed Undo made that can't take the chat's place after all: what was pointed at it (the ledgers and marks, the cards, the chat's
+       * schedules, children and waiting messages) points at the chat again, the chat gets Main chat's role back, and the fork goes if it's still there, unless
+       * something was said in it since it was made: then it stays, an ordinary chat. */
+      const giveBack = async () => {
+        const state = forks[entry.source];
+        if (!state) return;
+        const fork = state.to ?? await profile().undoFork(found.id, entry.source);
+        if (fork !== null) {
+          pointAt(fork, from, new Map((state.entries ?? []).map(([kept, copy]) => [copy, kept])));
+          // Whatever the phase: `replaced` and `chatReplaced` write their own stores before "pointed" is saved. With nothing to move, they change nothing.
+          await profile().replaced(fork, from);
+          context.chatReplaced?.(fork, from);
+          await profile().revertFork(fork, from, entry.before);
+        }
+        delete forks[entry.source];
+        await save();
+      };
+      const held = await profile().holdIfFree(from, async () => {
+        let state = forks[entry.source];
+        if (entry.before === null || await profile().lastMessage(from) !== entry.last) {
+          await giveBack();
+          return false;
+        }
+        // A fork recorded before that's gone since (deleted here while the Undo waited, or by a give-back cut off before it was recorded): once removed, the
+        // chat would go for good, as nothing would read its history. It keeps its place, whole.
+        if (state?.to !== undefined && !(await profile().existing([state.to])).has(state.to)) {
+          await giveBack();
+          return false;
+        }
+        if (!state) { state = forks[entry.source] = { from, phase: "forking" }; await save(); }
+        if (state.to === undefined) {
+          const made = await profile().forkBack(from, entry.before, { import: found.id, source: entry.source }, entry.until);
+          Object.assign(state, { to: made.fork, entries: [...made.entries], phase: "forked" });
+          await save();
+        }
+        const to = state.to!;
+        if (state.phase === "forked") {
+          pointAt(from, to, new Map(state.entries ?? []));
+          await profile().replaced(from, to);
+          context.chatReplaced?.(from, to);
+          state.phase = "pointed";
+          await save();
+        }
+        await profile().remove(from);
+        // A message sent to the chat while it was held, after its waiting messages went to the fork, goes there too.
+        context.chatReplaced?.(from, to);
+        state.phase = "retired";
+        await save();
+        return true;
+      });
+      // Busy (a request, or a schedule that ran as the Host started): a fork made before a restart gives the chat its place back.
+      if (!held) await giveBack();
+      return held?.value === true;
+    };
+    // A chat a cut-off commit made but hadn't recorded yet goes too. Decision 0105 (step 4, 4b): so do the device's messages it appended, or the branch it made.
     const adopting = found.journal.adopting ? await profile().importedChat(found.id, found.journal.adopting) : null;
     const visible = await profile().existing([...found.ledger.flatMap(entry => entry.kind === "chat" ? [entry.conversation] : []), ...adopting === null ? [] : [adopting]]);
     if (adopting !== null && !found.ledger.some(entry => entry.kind === "chat" && entry.conversation === adopting) && visible.has(adopting)) {
       removeChat(adopting, (await profile().summary(adopting)).title);
     }
-    for (const entry of found.ledger) {
+    const merging = found.journal.merging, pending: Ledger[] = [];
+    if (merging && !found.ledger.some(entry => (entry.kind === "chat.append" || entry.kind === "chat.branch") && entry.source === merging.source)) {
+      const target = found.plan.difference?.chats?.[merging.source]?.conversation;
+      const branch = merging.how === "branch" ? await profile().importedChat(found.id, merging.source) : null;
+      const part = merging.how === "append" && target !== undefined ? await profile().importedPart(target, found.id, merging.source, merging.at) : null;
+      if (branch !== null) {
+        const title = (await profile().summary(branch).catch(() => undefined))?.title;
+        if (title !== undefined) removeChat(branch, title, merging.source);
+      } else if (part && target !== undefined) {
+        pending.push({ kind: "chat.append", source: merging.source, conversation: target, first: part.first, last: part.last, before: part.before, messages: part.count });
+      }
+    }
+    for (const entry of [...found.ledger, ...pending]) {
       if (entry.kind === "chat") {
         if (!visible.has(entry.conversation)) continue;
         const summary = await profile().summary(entry.conversation);
         if (summary.lastActivity !== entry.lastActivity || summary.title !== entry.title) stays.push({ kind: "chat", title: summary.title, reason: summary.title !== entry.title ? "renamed" : "continued" });
         else if (share("chats", String(entry.conversation), entry, other => other.kind === "chat" && other.conversation === entry.conversation,
           { kind: "chat", title: summary.title })) continue;
-        else removeChat(entry.conversation, summary.title);
+        else removeChat(entry.conversation, summary.title, entry.source);
       } else if (entry.kind === "memory") {
         const record = await profile().review.get(entry.candidate).catch(() => null);
         if (!record) continue;
@@ -1015,6 +1468,49 @@ export const combineModule: VMFactory = (context: VMContext) => {
           else await profile().todos.applyUpdate(change, id, now.revision, Date.now(), patch,
             { reminderUsed: time !== null && (Date.parse(time) <= Date.now() || entry.kind === "todo.update" && entry.elsewhere === true) });
           await tookBack(entry.source);
+        });
+      } else if (entry.kind === "chat.append") {
+        // Decision 0105 (step 4, 4b): the device's messages it appended go, by a fork of the chat, unless the chat went on here since (or is busy) or is gone.
+        const forking = found.journal.rollback?.forks?.[entry.source];
+        // Taken back before a restart: what remains is recording it.
+        if (forking?.phase === "retired") { work.push(async () => { await tookBack(entry.source, true); }); continue; }
+        const from = forking?.from ?? entry.conversation, title = (await profile().summary(from).catch(() => undefined))?.title
+          ?? (forking?.to !== undefined ? (await profile().summary(forking.to).catch(() => undefined))?.title : undefined);
+        if (title === undefined) continue;
+        if (!forking && (profile().busy(from) || await profile().lastMessage(from) !== entry.last)) { stays.push({ kind: "chat", title, reason: "continuedHere" }); continue; }
+        removes.push({ kind: "messages", title, count: entry.messages });
+        work.push(async () => { if (await takeBack(entry)) await tookBack(entry.source, true); else stays.push({ kind: "chat", title, reason: "continuedHere" }); });
+      } else if (entry.kind === "chat.branch") {
+        // A branch it made goes whole, unless it went on here since.
+        const summary = await profile().summary(entry.conversation).catch(() => undefined);
+        if (!summary) continue;
+        if (summary.title !== entry.title) stays.push({ kind: "chat", title: summary.title, reason: "renamed" });
+        else if (profile().busy(entry.conversation) || await profile().lastMessage(entry.conversation) !== entry.last) stays.push({ kind: "chat", title: summary.title, reason: "continuedHere" });
+        else removeChat(entry.conversation, summary.title, entry.source);
+      } else if (entry.kind === "chat.update") {
+        // The title, pin, archive and recall it set go back, each unless it changed here since (then the chat stays, listed). What it took back stays out of
+        // the next merge when there was no part of the chat it brought (the part's own Undo says so otherwise).
+        const summary = await profile().summary(entry.conversation).catch(() => undefined);
+        if (!summary) continue;
+        const now = chatValues(summary), fields = Object.keys(entry.fields) as ChatField[], going = fields.filter(field => same(now[field], entry.fields[field]));
+        if (fields.some(field => !going.includes(field) && !same(now[field], entry.before[field]))) stays.push({ kind: "chat", title: summary.title, reason: "edited" });
+        if (!going.length) continue;
+        removes.push({ kind: "chatChange", title: summary.title });
+        work.push(async () => {
+          const current = await profile().summary(entry.conversation).catch(() => undefined);
+          if (!current) return;
+          const back = going.filter(field => same(chatValues(current)[field], entry.fields[field]));
+          for (const field of back) {
+            const value = entry.before[field];
+            if (field === "title") await profile().rename(entry.conversation, String(value ?? ""));
+            else if (field === "favorite") await profile().setFavorite(entry.conversation, value === true);
+            else if (field === "archived") await profile().setArchived(entry.conversation, value === true);
+            else await profile().setRecall(entry.conversation, value !== false).catch(() => {});
+          }
+          if (back.length) await profile().chatEdits.record(entry.conversation, back, Date.now());
+          if (!found.ledger.some(other => (other.kind === "chat" || other.kind === "chat.append" || other.kind === "chat.branch") && other.source === entry.source)) {
+            await tookBack(entry.source);
+          }
         });
       } else if (entry.kind === "identity") {
         // Each part the import changed goes back unless it was changed since (then it stays, listed). The agent it brought is one line when its name came;
@@ -1151,11 +1647,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
         : marked && entry.kind === "mark" ? [entry] : []) : [];
       if (JSON.stringify(ledger) !== JSON.stringify(found.ledger)
         || found.plan.chats.length + found.plan.memory.length + found.plan.goals.length + found.plan.todos.length + (found.plan.skills?.length ?? 0)
-        || marked && (found.plan.also || found.plan.difference!.updates.length + found.plan.difference!.gone.length + found.plan.difference!.long.length
-          + found.plan.difference!.again.length)) {
+        || marked && (found.plan.also || found.plan.parts || found.plan.difference!.chats || found.plan.difference!.updates.length + found.plan.difference!.gone.length
+          + found.plan.difference!.long.length + found.plan.difference!.again.length)) {
         found.ledger = ledger;
         found.plan = { ...found.plan, chats: [], memory: [], goals: [], todos: [], skills: [], upcoming: undefined,
-          ...marked ? { also: undefined, difference: { ...found.plan.difference!, updates: [], gone: [], long: [], again: [] } } : {} };
+          ...marked ? { also: undefined, parts: undefined, difference: { ...found.plan.difference!, updates: [], gone: [], long: [], again: [], chats: undefined } } : {} };
         changed = true;
       }
     }
@@ -1178,8 +1674,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
           busy: other ? { device: other.device.name, host: other.device.host, import: other.id, since: other.createdAt } : null,
           // Decision 0085: a computer takes the iPhone app's chat from while it was away (This iPhone's own core isn't one).
           ...phoneHostEnabled() ? {} : { away: true },
-          // Decision 0105 (step 4, 4a): what a computer merges by difference, and, asked for a device (its install), that device's last merge here.
-          ...differenceHere() ? { difference: ["memory", "goals", "todos"], ...device !== null ? { last: last ? { import: last.id, at: last.committedAt ?? null } : null } : {} } : {} };
+          // Decision 0105 (step 4, 4a): what a computer merges by difference, and, asked for a device (its install), that device's last merge here. 4b: chats.
+          ...differenceHere() ? { difference: ["memory", "goals", "todos", "chats"], ...device !== null ? { last: last ? { import: last.id, at: last.committedAt ?? null } : null } : {} } : {} };
       }));
       if (parts.length === 1 && parts[0] === "preview" && request.method === "POST") return json(await serial(async () => {
         const body = await payload<{ manifest?: unknown }>(request, manifestBytes);
@@ -1195,13 +1691,19 @@ export const combineModule: VMFactory = (context: VMContext) => {
         // Decision 0105 (step 4, 4a): how far the device's clock is from this computer's, taken as the manifest arrives (the device makes it just before).
         const offset = Date.now() - Date.parse(manifest.createdAt);
         previews.set(id, { id, caller: owner ?? "", expiresAt, manifest, body: body_, plan: {
-          mode: plan.mode, chats: plan.added.chats.map(chat => chat.id), memory: plan.review.map(item => item.id), goals: plan.added.goals.map(goal => goal.id),
+          mode: plan.mode, chats: chatsOf(plan), memory: plan.review.map(item => item.id), goals: plan.added.goals.map(goal => goal.id),
           todos: plan.added.todos.map(todo => todo.id), name: plan.agentTakes === "phone" ? "phone" : "computer", tabs: plan.mode === "move" && !!manifest.tabs,
           keys: [], already: plan.already.length, skills: plan.added.skills.map(skill => skill.id), model: !!plan.model,
           notMoved: neverMoved(manifest), kept: [...plan.mode === "combine" && plan.tabsDiffer ? ["tabs"] : []],
           ...plan.difference ? { difference: { updates: plan.difference.updates, gone: plan.difference.gone, long: plan.difference.long, again: plan.difference.again,
-            offset, since: plan.difference.since } } : {} } });
+            offset, since: plan.difference.since, chats: plan.difference.chats.steps }, ...partsOf(plan) } : {} } });
         return body_;
+      }));
+      if (parts.length === 2 && parts[0] === "forks" && request.method === "GET") return json(await serial(async () => {
+        await load();
+        let chat = Number(parts[1]), fork: number | undefined;
+        for (let hops = 0; hops < 20 && (fork = forkOf(chat)) !== undefined; hops++) chat = fork;
+        return { conversation: chat === Number(parts[1]) ? null : chat };
       }));
       if (parts.length === 1 && parts[0] === "labels" && request.method === "GET") return json(await serial(async () => {
         const goals: Record<string, { device: string; kind: string; until: number }> = {};
@@ -1242,7 +1744,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
         // Decision 0105 (step 4, 4a): by difference, from a device that merged here before, the card says only what changed: not again what every merge
         // says (the keys not chosen, what never moves, the Tabs kept as they were).
         const repeat = !!fresh.difference?.since;
-        const plan: Plan = { ...preview.plan, mode: fresh.mode, chats: fresh.added.chats.map(chat => chat.id), memory: fresh.review.map(item => item.id),
+        const plan: Plan = { ...preview.plan, mode: fresh.mode, chats: chatsOf(fresh), memory: fresh.review.map(item => item.id),
           goals: fresh.added.goals.map(goal => goal.id), todos: fresh.added.todos.map(todo => todo.id), already: fresh.already.length, also: fresh.also, tooLong: fresh.tooLong.length,
           ...fresh.tooBig.length ? { tooBig: fresh.tooBig.length } : {}, name, keys: chosen,
           tabs: fresh.mode === "move" && !!preview.manifest.tabs, skills: fresh.added.skills.map(skill => skill.id), model: !!fresh.model,
@@ -1250,7 +1752,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
           notMoved: [...notChosen && !repeat ? [{ reason: "keys", count: notChosen }] : [], ...preview.manifest.away || repeat ? [] : neverMoved(preview.manifest)],
           kept: [...fresh.mode === "combine" && fresh.tabsDiffer && !repeat ? ["tabs"] : [], ...fresh.agentTakes === "ask" && name === "computer" ? ["agent"] : []],
           ...fresh.difference ? { difference: { updates: fresh.difference.updates, gone: fresh.difference.gone, long: fresh.difference.long, again: fresh.difference.again,
-            offset: preview.plan.difference?.offset ?? 0, since: fresh.difference.since } } : {} };
+            offset: preview.plan.difference?.offset ?? 0, since: fresh.difference.since, chats: fresh.difference.chats.steps }, parts: partsOf(fresh).parts } : {} };
         const id = crypto.randomUUID(), now = Date.now();
         imports[id] = { id, caller: owner ?? "", device: preview.manifest.device, state: "staging", createdAt: now, touchedAt: now, plan, journal: { skipped: [] }, ledger: [] };
         previews.delete(preview.id);
@@ -1259,8 +1761,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         await writeFile(manifestFile(id), JSON.stringify(preview.manifest), { mode: 0o600 });
         await save();
         context.logs.info("combine", `import=${id} from=${preview.manifest.device.kind} mode=${plan.mode} chats=${plan.chats.length} review=${plan.memory.length}`
-          + ` skills=${plan.skills?.length ?? 0}${plan.difference ? ` updates=${plan.difference.updates.length} gone=${plan.difference.gone.length}` : ""}`);
-        return { import: id, mode: plan.mode, chats: plan.chats, keys: plan.keys, skills: plan.skills ?? [] };
+          + ` skills=${plan.skills?.length ?? 0}${plan.difference ? ` updates=${plan.difference.updates.length} gone=${plan.difference.gone.length} parts=${Object.keys(plan.parts ?? {}).length}` : ""}`);
+        return { import: id, mode: plan.mode, chats: plan.chats, keys: plan.keys, skills: plan.skills ?? [], ...plan.parts ? { parts: plan.parts } : {} };
       }), { status: 201 });
       const id = parts[1] ?? "";
       if (parts[0] !== "imports" || !/^[0-9a-f-]{36}$/.test(id)) throw new HTTPError(404, "Not found.");
@@ -1273,7 +1775,11 @@ export const combineModule: VMFactory = (context: VMContext) => {
           mine(found, owner);
           if (found.state !== "staging") throw new HTTPError(409, "This import isn't taking items now.", "combine_state");
           if (!found.plan.chats.includes(item)) throw new HTTPError(404, "That chat isn't part of this import.");
-          readConversationPackage(data);
+          // Decision 0105 (step 4, 4b): only the part the plan asked for (a whole package for a part, another place, or none, is refused).
+          const header = readConversationPackage(data).header, part = found.plan.parts?.[item];
+          if ((header.after ?? null) !== (part?.after ?? null) || (header.upTo ?? null) !== (part?.upTo ?? null)) {
+            throw new HTTPError(400, "This isn't the part of the chat this import asked for.", "part_mismatch");
+          }
           await mkdir(staging(id), { recursive: true, mode: 0o700 });
           await stage(chatFile(id, item), data);
           found.touchedAt = Date.now();
@@ -1320,15 +1826,17 @@ export const combineModule: VMFactory = (context: VMContext) => {
         }));
       }
       if (parts.length === 3 && parts[2] === "skip" && request.method === "POST") {
-        const body = await payload<{ chats?: unknown; keys?: unknown; skills?: unknown }>(request);
+        const body = await payload<{ chats?: unknown; keys?: unknown; skills?: unknown; lost?: unknown }>(request);
         return json(await serial(async () => {
           const found = await record(id);
           mine(found, owner);
           if (found.state !== "staging") throw new HTTPError(409, "This import isn't taking items now.", "combine_state");
           const listed = (value: unknown, known: string[]) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string" && known.includes(entry)) : [];
           const skip = found.plan.skip ?? { chats: [], keys: [] };
-          found.plan.skip = { chats: [...new Set([...skip.chats, ...listed(body.chats, found.plan.chats)])], keys: [...new Set([...skip.keys, ...listed(body.keys, found.plan.keys)])],
-            skills: [...new Set([...skip.skills ?? [], ...listed(body.skills, found.plan.skills ?? [])])] };
+          // Decision 0105 (step 4, 4b): a chat whose place the device lost is one it couldn't send too; only one merged by difference can be lost.
+          const lost = [...new Set([...skip.lost ?? [], ...listed(body.lost, Object.keys(found.plan.parts ?? {}))])];
+          found.plan.skip = { chats: [...new Set([...skip.chats, ...listed(body.chats, found.plan.chats), ...lost])], keys: [...new Set([...skip.keys, ...listed(body.keys, found.plan.keys)])],
+            skills: [...new Set([...skip.skills ?? [], ...listed(body.skills, found.plan.skills ?? [])])], ...lost.length ? { lost } : {} };
           for (const item of found.plan.skip.chats) await rm(chatFile(id, item), { force: true });
           for (const item of found.plan.skip.skills ?? []) await rm(skillFile(id, item), { force: true });
           for (const provider of found.plan.skip.keys) keys.get(id)?.delete(provider);
