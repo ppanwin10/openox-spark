@@ -13,33 +13,45 @@
  * 3e: a to-do, a goal or a side chat deleted waits too, made on what this device last saw of it (a to-do's or goal's revision; a chat's last activity, title,
  * pin, archive and recall), and goes from what shows at once; its own changes still waiting go with it, and one added here goes with nothing sent. The Host
  * deletes it only if it didn't change since; otherwise it asks (`asks`), and the item comes back, as the Host has it, with the question until the person
- * answers: Delete (sent again, naming what the question showed: `confirmed`) or Keep (the change goes). */
+ * answers: Delete (sent again, naming what the question showed: `confirmed`) or Keep (the change goes).
+ * Decision 0107 (2d-3): a kept Space page's save waits too, only while the Host can't be reached (see `keptSave`), one per Space and slot, and its page's
+ * reads show it; the Host may ask about it (its rules ask first, or the slot changed there since), and the person answers in the Space. */
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, keptRead, toast, useEdits } from "./client";
 import { HostAwayError } from "./connection";
+import { h } from "./dom";
 import { openFile } from "./file-viewer";
 import { spacedLatin, t } from "./i18n";
-import { copyHolds, copyOn, copyPossible, copyWorkspace, offlineStart, onCopyWiped, readEdits, writeEdits } from "./offline-copy";
+import { keptNeedsHost, keptViewerOpen, keptWrites, keptWritesChanged, type KeptResult } from "./kept-pages";
+import { copyHolds, copyOn, copyPossible, copyWorkspace, keepSlotRead, keptAnswer as keptPageAnswer, keptPagesOffered, keptSpaceRead, offlineStart, onCopyWiped, readEdits,
+  writeEdits } from "./offline-copy";
 
-type Kind = "todo.create" | "todo.update" | "todo.delete" | "goal.create" | "goal.update" | "goal.delete" | "memory.text" | "card.answer" | "chat.update" | "chat.delete";
+type Kind = "todo.create" | "todo.update" | "todo.delete" | "goal.create" | "goal.update" | "goal.delete" | "memory.text" | "card.answer" | "chat.update" | "chat.delete"
+  | "space.write";
 /** `item`: 3d, for a chat, its id. `name`: the item's title as it showed once changed, to name it if the change can't be made. 3b: `sent`, a memory change
  * that may have reached the Host (marked before it's first sent), which a later save doesn't join; 3e: and a to-do or goal made here, which a delete then
  * follows instead of taking it back. `version`, how often a save joined it (in its revision, so an older sheet is noticed). 3e: `asks`, a delete the Host
- * asked about, with the item (a chat's summary) as the Host then had it: it stays, and isn't sent again, until the person answers. */
+ * asked about, with the item (a chat's summary) as the Host then had it: it stays, and isn't sent again, until the person answers. Decision 0107 (2d-3): a
+ * kept page's save: its Space is the item, `version` counts its saves, `requests` are the page's requests that made it (their data's fingerprint, the
+ * revision each was made on and the save it made), and `asks` what the Host asked about it (`SpaceAsks`). */
 type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number;
-  asks?: Fields };
+  asks?: Fields; requests?: SpaceRequest[] };
+type SpaceRequest = { id: string; data: string; base: string; version: number };
+/** Decision 0107 (2d-3): what the Host asked about a kept page's save: whether to let it save (`permission`, with the digest the person's Allow sends back), or
+ * whether to use it though the slot changed there since (`changed`, with the revision there now and the slot as it is). */
+type SpaceAsks = { reason: "permission" | "changed"; digest?: string; revision?: string; snapshot?: Fields };
 type Stored = { version: 1; offset?: number; edits: Edit[] };
 /** 3b: `review`, how many lines of memory went to Review; `removed`, how many removed here the Host still has; `file`, the Profile file holding the text when
  * Review couldn't take its lines (the first of `parts`). 3c: `answer`, how a card that no longer waited was answered (none: it had ended). 3d: `item`, for a
  * chat, its summary as the Host now has it. */
 type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended" | "asks"; item?: Fields & { id: string; revision: number }; review?: number;
-  removed?: number; file?: string; parts?: number; answer?: string };
+  removed?: number; file?: string; parts?: number; answer?: string; reason?: string; digest?: string; revision?: string; snapshot?: Fields; blocked?: true };
 const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept", "ended", "asks"];
 type Fields = Record<string, unknown>;
 
 /** The Host's gate, with a copy this page keeps. 3b: whether its settings offer memory too (`memoryOffered`), and its kind of machine. 3c: cards too. 3d: chats.
- * 3e: deletes. */
-let on = false, known = false, memoryOffered = false, cardsOffered = false, chatsOffered = false, deletesOffered = false, machine: "mac" | "computer" = "mac";
+ * 3e: deletes. Decision 0107 (2d-3): a kept Space page's saves. */
+let on = false, known = false, memoryOffered = false, cardsOffered = false, chatsOffered = false, deletesOffered = false, spacesOffered = false, machine: "mac" | "computer" = "mac";
 /** 3c: what the Host said of cards answered here that it couldn't give them to (by the card's id): answered already (`answer`), or ended. Kept on this page
  * only, and said once: gone when the person leaves the chat after it was drawn there (`shown`). */
 const cardNotes = new Map<string, { chat: number; answer?: string; shown?: true }>();
@@ -86,11 +98,12 @@ const reachable = () => !document.documentElement.hasAttribute("data-host-away")
 const current = () => edits.filter(edit => edit.workspace === copyWorkspace());
 
 /** The Host's gate, from its settings (after the copy's). Off, the changes waiting go: with the copy, when its gate is off too, or on their own. */
-export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; chats?: boolean; deletes?: boolean; machine?: "mac" | "computer" } = {}) {
+export function setEditsEnabled(enabled: boolean, options: { memory?: boolean; cards?: boolean; chats?: boolean; deletes?: boolean; spaces?: boolean; machine?: "mac" | "computer" } = {}) {
   memoryOffered = options.memory === true;
   cardsOffered = options.cards === true;
   chatsOffered = options.chats === true;
   deletesOffered = options.deletes === true;
+  spacesOffered = options.spaces === true;
   machine = options.machine ?? machine;
   const next = enabled && copyPossible();
   if (known && next === on) return;
@@ -608,7 +621,8 @@ let flushing = false, retry: ReturnType<typeof setTimeout> | undefined, backoff 
  * goes on the revision that change made. A change the Host couldn't make is said once for its item (by the name it last showed here); an item that's gone
  * takes the rest of its changes with it. */
 export async function flushEdits() {
-  if (!on) return;
+  // Decision 0107 (2d-3): nothing goes while the app's viewer shows a kept page (its questions would be under it); it goes once the viewer closes.
+  if (!on || spacesOffered && keptViewerOpen()) return;
   await loading;
   if (!edits.some(goes)) return;
   if (navigator.locks) await navigator.locks.request("ox.offlineEdits.send", { ifAvailable: true }, async lock => { if (lock) await send(); });
@@ -628,9 +642,10 @@ async function send() {
       let answer: Answer | undefined;
       // 3b: before a memory change first leaves this device, it's marked as maybe gone (kept across a reload), so no later save joins it; what goes is it as
       // marked (a save in another tab may have joined it just before). It's marked only when it can leave, and unmarked if it didn't. 3e: a to-do or goal
-      // made here too, so deleting it then can't take back one the Host may have made (its answer lost).
+      // made here too, so deleting it then can't take back one the Host may have made (its answer lost). Decision 0107 (2d-3): a kept page's save too, so
+      // none joins it once it may have gone.
       let marked = false;
-      if ((edit.kind === "memory.text" || edit.kind.endsWith(".create")) && !edit.sent && edit.workspace === copyWorkspace()) {
+      if ((edit.kind === "memory.text" || edit.kind === "space.write" || edit.kind.endsWith(".create")) && !edit.sent && edit.workspace === copyWorkspace()) {
         if (!reachable()) { again = true; break; }
         const id = edit.id;
         await save(list => list.map(other => other.id === id ? { ...other, sent: true } : other));
@@ -656,6 +671,13 @@ async function send() {
         }
       }
       if (run !== generation) return;
+      // Decision 0107 (2d-3): a kept page's save the Host took: the slot as the Host answered it is kept before the change and what it showed go (otherwise it
+      // stays, and goes again: the Host answers it the same).
+      if (edit.kind === "space.write" && answer?.result === "applied" && record(answer.snapshot)
+        && !await keepSlotRead(String(edit.item), String(edit.fields.slot), answer.snapshot).catch(() => false)) {
+        again = true;
+        break;
+      }
       const item = edit.item ?? edit.id, name = edits.findLast(other => (other.item ?? other.id) === item)?.name ?? edit.name;
       // 3d (and 3c): what the Host now has, drawn over what was read before its answer, until the page reads again.
       if (edit.kind === "chat.update" && (answer?.result === "applied" || answer?.result === "merged") && record(answer.item)) heardAnswer({ chat: Number(edit.item), summary: answer.item });
@@ -677,9 +699,11 @@ async function send() {
         told.add(item);
         // 3d: a chat no longer on the Host (deleted, or replaced by a message edited and run again), by the title it showed here (as written, while the
         // words around it are spaced). 3e: a chat deleted here and archived on the Host since isn't deleted, and is in Archived chats.
-        const archived = edit.kind === "chat.delete" && answer.result === "refused" && record(answer.item) && answer.item.archived === true;
-        const said = answer.result === "gone" ? edit.kind === "chat.update" ? "editChatGone" : "editGone" : archived ? "editChatArchived" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused";
-        toast(said === "editChatGone" || said === "editChatArchived"
+        // Decision 0107 (2d-3): a kept page's save its Space can't take any more, or that the person's rules on the Host block.
+        const archived = edit.kind === "chat.delete" && answer.result === "refused" && record(answer.item) && answer.item.archived === true, space = edit.kind === "space.write";
+        const said = answer.result === "gone" ? space ? "keptWriteGone" : edit.kind === "chat.update" ? "editChatGone" : "editGone" : archived ? "editChatArchived"
+          : space && answer.blocked === true ? "keptWriteBlocked" : edit.kind === "card.answer" ? "editCardRefused" : "editRefused";
+        toast(said === "editChatGone" || said === "editChatArchived" || said === "keptWriteGone" || said === "keptWriteBlocked"
           ? spacedLatin(t(said, { title: "\u0000", machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer") })).replace("\u0000", () => name)
           : t(said, { title: name }), "error");
       }
@@ -707,15 +731,17 @@ async function send() {
   changed();
 }
 async function settle(edit: Edit, answer: Answer | undefined) {
-  // 3e: a delete the Host asks about stays, with the item as the Host has it, until the person answers.
-  if (edit.kind.endsWith(".delete") && answer?.result === "asks" && record(answer.item)) {
-    const asks = answer.item;
+  // 3e: a delete the Host asks about stays, with the item as the Host has it, until the person answers. Decision 0107 (2d-3): a kept page's save too, with what
+  // the Host asked.
+  const asks = answer?.result !== "asks" ? undefined : edit.kind === "space.write" ? spaceAsked(answer) : edit.kind.endsWith(".delete") && record(answer.item) ? answer.item : undefined;
+  if (asks) {
     await save(list => list.map(other => other.id === edit.id ? { ...other, asks } : other));
     return;
   }
   const made = edit.kind.endsWith(".create") && answer?.result === "applied" ? answer.item : undefined;
   const moved = edit.kind.endsWith(".update") && answer?.result === "applied" && answer.item?.revision === edit.revision! + 1 ? answer.item.revision : undefined;
-  const gone = answer?.result === "gone" || edit.kind.endsWith(".delete") && answer?.result === "applied" ? edit.item : undefined;
+  // A kept page's save takes only itself (another slot's of its Space stands on its own).
+  const gone = edit.kind !== "space.write" && (answer?.result === "gone" || edit.kind.endsWith(".delete") && answer?.result === "applied") ? edit.item : undefined;
   await save(list => list.filter(other => other.id !== edit.id && (gone === undefined || other.item !== gone)).flatMap(other => {
     if (edit.kind.endsWith(".create") && other.item === edit.id) return made ? [{ ...other, item: made.id }] : [];
     if (moved !== undefined && other.item === edit.item && other.revision === edit.revision) return [{ ...other, revision: moved }];
@@ -737,5 +763,146 @@ async function queued(path: string, method: string, body: unknown): Promise<unkn
   if (reachable()) void flushEdits();
   return kept;
 }
+
+/** Decision 0107 (2d-3): a kept Space page's saves may wait here: the Host's settings offer it, and this device keeps Space pages. */
+const spacesOn = () => on && spacesOffered && keptPagesOffered();
+const machineName = () => t(machine === "mac" ? "connMachineMac" : "connMachineComputer");
+/** The change waiting for a Space's slot (one at most). */
+const spaceWrite = (space: string, slot: unknown) => on ? current().find(edit => edit.kind === "space.write" && edit.item === space && edit.fields.slot === slot) : undefined;
+/** The revision a kept page sees of a slot while its change waits: a token of this device's, new with each save. */
+const spaceToken = (edit: Edit) => `pending:${edit.id}:${edit.version ?? 1}`;
+/** A Space's slot as its kept page reads it (from the copy, as the page's own reads are answered). */
+const keptSlot = async (space: string, slot: string) => (await keptPageAnswer("", space, "ox.space.data.read", { slot }).catch(() => undefined))?.value as Fields | undefined;
+/** A slot's snapshot as kept, with the change waiting for it: the data it saves, its token, and that it waits. */
+const spaceShown = (kept: Fields, edit: Edit): Fields => ({ ...kept, sourceRevision: spaceToken(edit), revision: Number(kept.revision ?? 0) + (edit.version ?? 1),
+  data: edit.fields.data, updatedAt: iso(edit.at), source: { kind: "owner", submissionId: edit.requests?.at(-1)?.id ?? edit.id }, pending: true });
+/** What the Host asked about a kept page's save, as kept with it. */
+const spaceAsked = (answer: Answer): SpaceAsks => ({ reason: answer.reason === "changed" ? "changed" : "permission", ...typeof answer.digest === "string" ? { digest: answer.digest } : {},
+  ...typeof answer.revision === "string" ? { revision: answer.revision } : {}, ...record(answer.snapshot) ? { snapshot: answer.snapshot } : {} });
+/** What a kept page is answered, in the shape the Host answers its calls. */
+const pageError = (code: string, message: string, recovery = "Inspect the current state and function help before retrying."): KeptResult => ({ ok: false, error: { code, message, recovery } });
+const needsHost = (message = keptNeedsHost()): KeptResult => ({ ok: false, error: { code: "needs_host", message, recovery: "" } });
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Notes and a checklist, as a Space's slot takes them. */
+const spaceNotes = (value: unknown) => record(value) && Object.keys(value).length === 2 && typeof value.notes === "string" && value.notes.length <= 32_000
+  && Array.isArray(value.items) && value.items.length <= 200 && value.items.every(item => record(item) && Object.keys(item).length === 3 && typeof item.id === "string"
+    && uuid.test(item.id) && typeof item.text === "string" && item.text.length >= 1 && item.text.length <= 500 && typeof item.checked === "boolean")
+  && new Set(value.items.map(item => (item as Fields).id)).size === value.items.length;
+/** The fingerprint of what a request saves, as the Host's receipts keep it: a repeated request with other data is another's. */
+async function notesPrint(data: Fields) {
+  const items = (data.items as Fields[]).map(({ id, text, checked }) => ({ id, text, checked }));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ notes: data.notes, items })));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+const unchanged = new Error("Unchanged");
+/** Decision 0107 (2d-3): a kept page's save (`ox.space.data.write`), only while the Host can't be reached, and only where it could go: a slot its page reads
+ * from the copy, granted readWrite, its writes not blocked when last read (`writable`); otherwise as the Host would answer (it needs the Host, or isn't
+ * allowed). Checked as the Host checks a save: on the revision the slot has here (the Host's, then each save's token), a request repeated with the same data
+ * answered the same, with other data refused. One change per Space and slot, made on the Host's revision before the first save (`base`), with what it was
+ * made for; a save replaces its data until it may have gone, and after that (until the Host answers it) a save on that slot needs the Host. */
+async function keptSave(space: string, args: unknown): Promise<KeptResult> {
+  if (reachable()) return needsHost();
+  const input: Fields = record(args) ? args : {}, { slot, data, sourceRevision: base, requestId: request } = input;
+  if (typeof input.purpose !== "string" || !input.purpose || input.purpose.length > 240 || typeof slot !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/.test(slot)
+    || typeof base !== "string" || !base || base.length > 200 || typeof request !== "string" || !uuid.test(request) || !spaceNotes(data)) {
+    return pageError("invalid_argument", "Send the slot, the revision last read, a new request id, and the notes and checklist to save.");
+  }
+  const workspace = copyWorkspace(), read = await keptSpaceRead(space).catch(() => undefined) as Fields | undefined, kept = await keptSlot(space, slot);
+  if (workspace === undefined || !read || !kept || typeof kept.sourceRevision !== "string" || !Array.isArray(read.readable) || !read.readable.includes(slot)
+    || !Array.isArray(read.writable)) return needsHost();
+  const grant = (Array.isArray(read.dataGrants) ? read.dataGrants : []).find(item => record(item) && item.slot === slot) as Fields | undefined;
+  if (!read.writable.includes(slot) || grant?.access !== "readWrite") return pageError("permission_denied", t("keptWriteRefused"));
+  if (typeof grant.id !== "string" || typeof grant.fileId !== "string" || typeof grant.entrySha256 !== "string") return needsHost();
+  const provenance = { page: grant.entrySha256, grant: grant.id, file: grant.fileId }, revision = kept.sourceRevision, name = text(read.name) || t("librarySpaceKind");
+  const print = await notesPrint(data as Fields), at = Date.now() + (offset ?? 0);
+  let answer = needsHost();
+  try {
+    await save(list => {
+      const index = list.findIndex(edit => edit.kind === "space.write" && edit.item === space && edit.fields.slot === slot && edit.workspace === workspace);
+      const edit = index < 0 ? undefined : list[index]!, repeat = edit?.requests?.find(earlier => earlier.id === request);
+      if (edit && repeat) {
+        answer = repeat.data === print && repeat.base === base ? { ok: true, value: { inputApplied: repeat.version === (edit.version ?? 1), historical: true, snapshot: spaceShown(kept, edit) } }
+          : pageError("conflict", "This request belongs to different Space input. It was not replayed.");
+        throw unchanged;
+      }
+      if (edit?.sent || edit?.asks) { answer = needsHost(spacedLatin(t("keptEarlierWaits", { machine: machineName() }))); throw unchanged; }
+      if (base !== (edit ? spaceToken(edit) : revision)) { answer = pageError("conflict", "The original Space data changed. Read the current source before saving again."); throw unchanged; }
+      const version = (edit?.version ?? 0) + 1, requests = [...edit?.requests ?? [], { id: request, data: print, base, version }].slice(-100);
+      const next: Edit = edit ? { ...edit, at, fields: { ...edit.fields, data }, version, requests }
+        : { id: crypto.randomUUID(), kind: "space.write", item: space, at, fields: { slot, data, base, ...provenance }, name, workspace, version, requests };
+      answer = { ok: true, value: { inputApplied: true, historical: false, snapshot: spaceShown(kept, next) } };
+      return edit ? list.map((other, place) => place === index ? next : other) : [...list, next];
+    });
+  } catch (error) { return error === unchanged ? answer : needsHost(); }
+  changed();
+  return answer;
+}
+/** Decision 0107 (2d-3): a kept page's read of a slot whose change waits here (`ox.space.data.read`): what it saved, over the slot as kept. Undefined for any
+ * other read (answered from the copy as before). */
+async function keptSaved(space: string, args: unknown): Promise<KeptResult | undefined> {
+  const edit = spaceWrite(space, record(args) ? args.slot : undefined), kept = edit && await keptSlot(space, String(edit.fields.slot));
+  return edit && kept ? { ok: true, value: spaceShown(kept, edit) } : undefined;
+}
+/** Decision 0107 (2d-3): the person's answer to the Host's question about a kept page's save. Allow: it goes again with the Host's digest, for this change
+ * only; Use this change: it goes again on the revision the Host has now, with the person's Allow if they gave one (it isn't bound to the revision). Don't,
+ * or Keep my Mac's: it goes from here (keeping the Mac's, the slot as the Host had it when it asked is kept first, as it was then: this isn't the Host
+ * answering now). */
+export async function answerSpaceWrite(id: string, yes: boolean) {
+  const edit = on ? current().find(other => other.id === id && other.kind === "space.write" && other.asks) : undefined;
+  if (!edit) return;
+  const asks = edit.asks as SpaceAsks;
+  if (yes) {
+    const next = asks.reason === "changed" ? { ...edit.fields, base: asks.revision } : { ...edit.fields, allow: asks.digest };
+    await save(list => list.map(other => other.id === id ? (({ asks: _asks, ...rest }) => ({ ...rest, fields: next }))(other) : other));
+  } else {
+    if (asks.reason === "changed" && asks.snapshot) await keepSlotRead(String(edit.item), String(edit.fields.slot), asks.snapshot, true).catch(() => false);
+    await save(list => list.filter(other => other.id !== id));
+  }
+  changed();
+  if (yes && reachable()) void flushEdits();
+}
+/** Decision 0107 (2d-3): the Host's questions about a Space's kept saves, above its page in its Space (each drawn again as what waits changes; let go once it
+ * has left the page). */
+const askViews = new Set<{ element: HTMLElement; space: string; seen: boolean }>();
+function spaceAsksView(space: string) {
+  if (!spacesOffered) return null;
+  const view = { element: h("div", { className: "space-asks", "data-testid": "space-asks", hidden: true }), space, seen: false };
+  askViews.add(view);
+  drawAsks(view);
+  return view.element;
+}
+function drawAsks(view: { element: HTMLElement; space: string }) {
+  const asking = on ? current().filter(edit => edit.kind === "space.write" && edit.item === view.space && edit.asks) : [];
+  view.element.hidden = !asking.length;
+  view.element.replaceChildren(...asking.map(edit => {
+    const changedThere = (edit.asks as SpaceAsks).reason === "changed", slot = String(edit.fields.slot);
+    const line = spacedLatin(t(changedThere ? "keptAsksChanged" : "keptAsksAllow", { title: "\u0000", machine: machineName() })).replace("\u0000", () => edit.name);
+    return h("div", { className: "delete-asks", role: "group", "data-testid": `space-asks-${slot}` }, h("span", { className: "delete-asks-line" }, line),
+      h("div", { className: "delete-asks-actions" },
+        h("button", { type: "button", className: "button primary small", "data-testid": changedThere ? "space-asks-use" : "space-asks-allow",
+          onclick: () => void answerSpaceWrite(edit.id, true) }, t(changedThere ? "keptAsksUse" : "keptAsksAllowYes")),
+        h("button", { type: "button", className: "button secondary small", "data-testid": changedThere ? "space-asks-keep" : "space-asks-deny",
+          onclick: () => void answerSpaceWrite(edit.id, false) }, changedThere ? spacedLatin(t("keptAsksKeep", { machine: machineName() })) : t("keptAsksDeny"))));
+  }));
+}
+keptWrites({
+  on: spacesOn,
+  call: async (space, name, args) => {
+    if (!spacesOn()) return undefined;
+    await loading;
+    return name === "ox.space.data.write" ? await keptSave(space, args) : name === "ox.space.data.read" ? await keptSaved(space, args) : undefined;
+  },
+  waiting: space => spacesOn() ? current().filter(edit => edit.kind === "space.write" && edit.item === space && !edit.asks).length : 0,
+  asks: spaceAsksView,
+  closed: () => { if (spacesOn() && reachable()) void flushEdits(); },
+});
+listeners.add(() => {
+  keptWritesChanged();
+  for (const view of askViews) {
+    if (view.element.isConnected) view.seen = true;
+    else if (view.seen) { askViews.delete(view); continue; }
+    drawAsks(view);
+  }
+});
 
 useEdits({ capture, queued, shown, clock });

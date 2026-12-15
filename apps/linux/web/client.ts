@@ -793,9 +793,11 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
 export type KeptViewerOpening = { name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
   sources: { arguments: Record<string, unknown>; value: unknown }[]; text: { done: string; showLive: string; line: string; back: string; needsHost: string; startupError: string } };
 /** Decision 0107 (2d-2): the page goes in parts (`index` 0 to `count` - 1), then `open`, answered as the viewer closes: "done", "live" (Show live), or "closed"
- * (the copy gone, or another page opened); refused, it rejects. `back` says the Host is back (the line then offers Show live) or away again; `close` closes it. */
+ * (the copy gone, or another page opened); refused, it rejects. `back` says the Host is back (the line then offers Show live) or away again; `close` closes it.
+ * Decision 0107 (2d-3; iPhone build 25, Mac build 28): `line`, the line it shows now (how many of its Space's changes wait for the Host); and the viewer's
+ * page's data reads and saves come to the page that opened it (`window.openoxKeptCall`). */
 export type NativeKeptViewer = { part(id: string, index: number, count: number, text: string): Promise<unknown>; open(id: string, opening: KeptViewerOpening): Promise<string>;
-  back(on: boolean): Promise<unknown>; close(): Promise<unknown> };
+  back(on: boolean): Promise<unknown>; close(): Promise<unknown>; line?(id: string, text: string): Promise<unknown> };
 /** Decision 0085: what a computer's page tells the app: its connection, whether the computer is a Mac, and the agent's name (for the away chat). */
 export type AwayReport = { phase: string; cause: string | null; machine: "mac" | "computer"; agent: string };
 /** Decision 0085: the app's answer: the computer's name, the switch, a model on this iPhone, whether messages go to the away chat now, Wait pressed during

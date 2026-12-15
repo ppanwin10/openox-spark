@@ -9,7 +9,8 @@ import AppKit
 
 /// Decision 0107 (0105, step 2, 2d-2; iPhone build 24, Mac build 27): a Space page kept on this device, shown in the app's own viewer while its Host is away.
 /// The Host's page hands it over (`openoxNativeKept`): the page in parts, then the policy kept with it, what the viewer answers the page's calls with and the
-/// viewer's words. Nothing of it is written to the app's storage; it's let go as the viewer closes.
+/// viewer's words. Nothing of it is written to the app's storage; it's let go as the viewer closes. Decision 0107 (2d-3; iPhone build 25, Mac build 28): the
+/// page's data reads and saves go to the Host's page that opened it, which answers from its copy and what waits there, and tells the viewer its line.
 @Observable
 final class KeptViewer: Identifiable {
     enum Ending: String { case done, live, closed }
@@ -24,8 +25,14 @@ final class KeptViewer: Identifiable {
 
     let id = UUID()
     let hostID: UUID
+    /// The id the Host's page gave this viewer, sent back with each of its page's calls it answers.
+    let pageID: String
+    /// The Host's page that opened it, which answers its page's data reads and saves.
+    @ObservationIgnored weak var workspace: WKWebView?
     let name: String
     let words: Words
+    /// What the line says while the Host is away (how many of its Space's changes wait for it), as the Host's page tells it.
+    var line: String
     /// The Host is back: the line says so, with Show live.
     var back: Bool
     /// The page said its start failed (a script stopped): the viewer says so above it.
@@ -48,7 +55,7 @@ final class KeptViewer: Identifiable {
         return parts.url == address
     }
 
-    init?(hostID: UUID, page: Data, opening: [String: Any], rules: WKContentRuleList, ended: @escaping (Ending) -> Void) {
+    init?(hostID: UUID, pageID: String, workspace: WKWebView?, page: Data, opening: [String: Any], rules: WKContentRuleList, ended: @escaping (Ending) -> Void) {
         guard let name = opening["name"] as? String, let policy = opening["policy"] as? String, KeptScheme.sandboxes(policy),
               let text = opening["text"] as? [String: Any], let words = KeptViewer.words(text),
               let reads = opening["reads"] as? [[String: Any]], let sources = opening["sources"] as? [[String: Any]],
@@ -63,8 +70,11 @@ final class KeptViewer: Identifiable {
             answers[key] = value
         }
         self.hostID = hostID
+        self.pageID = pageID
+        self.workspace = workspace
         self.name = String(name.prefix(200))
         self.words = words
+        self.line = words.line
         self.back = opening["back"] as? Bool == true
         self.page = page
         self.policy = policy
@@ -90,6 +100,9 @@ final class KeptViewer: Identifiable {
         guard JSONSerialization.isValidJSONObject(rest), let data = try? JSONSerialization.data(withJSONObject: rest, options: [.sortedKeys]) else { return nil }
         return String(data: data, encoding: .utf8)
     }
+
+    /// Decision 0107 (2d-3): the page's calls the Host's page answers: its data reads and saves.
+    static let throughPage: Set<String> = ["ox.space.data.read", "ox.space.data.write"]
 
     /// What the page's call is answered with from what was handed over: a slot its page reads, as last read, or its own answer to the same arguments of
     /// `ox.space.source.read`; nil for anything else (a write, a proof, a service, a slot not kept), which needs the Host.
@@ -137,9 +150,14 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         switch action {
         case "part":
             if take(body) { replyHandler(true, nil) } else { replyHandler(nil, "refused") }
-        case "open": open(body, replyHandler: replyHandler)
+        case "open": open(body, from: message.webView, replyHandler: replyHandler)
         case "back":
             if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id { viewer.back = body["on"] as? Bool == true }
+            replyHandler(true, nil)
+        case "line":
+            if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id, viewer.pageID == body["id"] as? String, let text = body["text"] as? String {
+                viewer.line = String(text.prefix(500))
+            }
             replyHandler(true, nil)
         case "close":
             if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
@@ -161,7 +179,7 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         return true
     }
 
-    private func open(_ body: [String: Any], replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+    private func open(_ body: [String: Any], from workspace: WKWebView?, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
         guard let id = body["id"] as? String, let now = incoming, now.id == id, now.parts.count == now.count, let opening = body["opening"] as? [String: Any] else {
             incoming = nil
             replyHandler(nil, "refused")
@@ -171,7 +189,8 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         let page = Data(now.parts.joined().utf8), host = self.host
         Task {
             guard let rules = await KeptRules.list(),
-                  let viewer = KeptViewer(hostID: host.id, page: page, opening: opening, rules: rules, ended: { replyHandler(["closed": $0.rawValue], nil) }) else {
+                  let viewer = KeptViewer(hostID: host.id, pageID: id, workspace: workspace, page: page, opening: opening, rules: rules,
+                                          ended: { replyHandler(["closed": $0.rawValue], nil) }) else {
                 Log.workspace.warning("kept viewer refused host=\(host.address, privacy: .public)")
                 replyHandler(nil, "refused")
                 return
@@ -237,6 +256,9 @@ final class KeptScheme: NSObject, WKURLSchemeHandler {
 
 /// The page's own bridge at the top of the viewer (`oxKept`, in the page world): its calls answered from what was handed over, by reply (never
 /// `evaluateJavaScript`, whose answer would count as a tap); anything else `needs_host`. Its own messages: Escape closes the viewer; a failed start is shown.
+/// Decision 0107 (2d-3): its data reads and saves are answered by the Host's page that opened it (`openoxKeptCall`, with the viewer's id), from its copy and
+/// what waits there, so a read after a save sees it; a save once the Host is back needs the Host. A page that doesn't answer them (one from before) leaves
+/// them to what was handed over, as before.
 final class KeptBridge: NSObject, WKScriptMessageHandlerWithReply {
     static let name = "oxKept"
     private weak var viewer: KeptViewer?
@@ -255,7 +277,25 @@ final class KeptBridge: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
         let function = body["function"] as? String ?? ""
-        if let value = viewer.answer(function, body["arguments"]) {
+        guard KeptViewer.throughPage.contains(function), let workspace = viewer.workspace, !(function == "ox.space.data.write" && viewer.back) else {
+            Self.answer(viewer, function, body["arguments"], replyHandler: replyHandler)
+            return
+        }
+        let call: [String: Any] = ["viewer": viewer.pageID, "function": function, "arguments": body["arguments"] ?? [String: Any]()]
+        workspace.callAsyncJavaScript("return window.openoxKeptCall ? await window.openoxKeptCall(call) : null", arguments: ["call": call], in: nil, in: .page) { [weak viewer] result in
+            guard let viewer else { replyHandler(nil, "refused"); return }
+            if case .success(let value) = result, let answer = value as? [String: Any], answer["ok"] as? Bool != nil {
+                Log.workspace.info("kept call function=\(function, privacy: .public) answered=page ok=\(answer["ok"] as? Bool == true)")
+                replyHandler(answer, nil)
+            } else {
+                Self.answer(viewer, function, body["arguments"], replyHandler: replyHandler)
+            }
+        }
+    }
+
+    /// The call answered from what was handed over, or `needs_host`.
+    private static func answer(_ viewer: KeptViewer, _ function: String, _ arguments: Any?, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        if let value = viewer.answer(function, arguments) {
             Log.workspace.info("kept call function=\(function, privacy: .public) answered=true")
             replyHandler(["ok": true, "value": value], nil)
         } else {
@@ -405,7 +445,7 @@ struct KeptViewerView: View {
                     .accessibilityIdentifier("kept.done")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: viewer.name).font(.headline).foregroundStyle(Theme.text).lineLimit(1).accessibilityIdentifier("kept.name")
-                    Text(verbatim: viewer.back ? viewer.words.back : viewer.words.line).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                    Text(verbatim: viewer.back ? viewer.words.back : viewer.line).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
                         .accessibilityIdentifier("kept.line")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

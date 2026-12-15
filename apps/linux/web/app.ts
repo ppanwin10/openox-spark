@@ -764,10 +764,10 @@ async function loadSettings() {
   // Decision 0107 (2d-1): with the Host's full copy, Space pages are kept too, and a browser's worker holds them to run without the Host.
   const keptPages = keepCopy && state.settings.features?.fullCopy === true && state.settings.features?.keptPages === true;
   keepSpacePages(keptPages);
-  // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy.
+  // Decision 0105 (step 3, 3a): to-dos and goals changed without the Host wait as operations, with the copy. Decision 0107 (2d-3): and a kept page's saves.
   setEditsEnabled(keepCopy && state.settings.features?.offlineEdits === true, { memory: state.settings.features?.offlineMemory === true,
     cards: state.settings.features?.offlineCards === true, chats: state.settings.features?.offlineChats === true, deletes: state.settings.features?.offlineDeletes === true,
-    machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
+    spaces: keptPages && state.settings.features?.keptWrites === true, machine: state.settings.host.platform === "darwin" ? "mac" : "computer" });
   // Decision 0105: chat views come without the messages list the page never reads; and the next start may open from the copy.
   setLighterViews(state.settings.features?.fastOpen === true);
   setFastOpenHint(keepCopy && state.settings.features?.fastOpen === true);

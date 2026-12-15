@@ -544,19 +544,29 @@ export class Approvals {
       return revision;
     });
   }
-  ownerDecision(context: VMContext, action: string, fallback: Policy, requestId: string, confirmed: boolean, sourceURL: string | null) {
+  /** The owner's own decision on an action, recorded in Approval history; then a Block, or an Ask the owner didn't confirm, throws. Decision 0107 (2d-3):
+   * `label`, its words there (an action with a target of its own, a Space's bridge, is recorded as a live call records it: as a service action); `asked`,
+   * other actions decided in the same step under the lock, each recorded only when its own rule asks (as a live call records the rule that asked); and
+   * `strict`, every one checked before anything is recorded, so a Block or an unconfirmed Ask on any of them throws with nothing recorded. */
+  ownerDecision(context: VMContext, action: string, fallback: Policy, requestId: string, confirmed: boolean, sourceURL: string | null,
+    options: { label?: string; strict?: boolean; asked?: { action: string; fallback: Policy; label?: string }[] } = {}) {
     return this.serial.run(async () => {
       await this.verifyOwnerPolicy();
-      const { policy, scope } = this.resolution(action, fallback);
-      const decision = policy === "block" ? "blockedByPolicy" : policy === "allow" ? "allowedByPolicy" : confirmed ? "approved" : "denied";
-      const safeAction = action.startsWith("ox.") ? action : "serviceAction";
+      const decided = [{ action, fallback, label: options.label }, ...options.asked ?? []].map((item, index) => ({ ...item, index, ...this.resolution(item.action, item.fallback) }));
+      const refused = decided.map(item => item.policy === "block"
+        ? new HTTPError(403, item.action === "ox.space.data.write" ? "The original action policy blocks Space data writes." : "The original action policy blocks this connector operation.")
+        : item.policy === "ask" && !confirmed ? new HTTPError(400, "Confirm this connector operation before continuing.") : undefined).find(error => error !== undefined);
+      if (options.strict && refused) throw refused;
       let source: string | null = null;
       try { source = sourceURL ? new URL(sourceURL).origin : null; } catch {}
-      await context.profile().approvalHistory.record({ action: safeAction, label: action === "ox.space.data.write" ? "Write Space data"
-        : action === "ox.service.checkAccess" ? "Verify connector" : action === "ox.service.detach" ? "Disconnect connector" : "Set up connector",
-        source, decision, scope, conversationId: null, origin: "page" }, `${requestId}:${action}:${source ?? ""}:${decision}:${scope}`);
-      if (policy === "block") throw new HTTPError(403, action === "ox.space.data.write" ? "The original action policy blocks Space data writes." : "The original action policy blocks this connector operation.");
-      if (policy === "ask" && !confirmed) throw new HTTPError(400, "Confirm this connector operation before continuing.");
+      for (const item of decided.filter(item => item.index === 0 || item.policy === "ask")) {
+        const decision = item.policy === "block" ? "blockedByPolicy" : item.policy === "allow" ? "allowedByPolicy" : confirmed ? "approved" : "denied";
+        const safeAction = /^ox\.[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$/.test(item.action) ? item.action : "serviceAction";
+        await context.profile().approvalHistory.record({ action: safeAction, label: item.label ?? (item.action === "ox.space.data.write" ? "Write Space data"
+          : item.action === "ox.service.checkAccess" ? "Verify connector" : item.action === "ox.service.detach" ? "Disconnect connector" : "Set up connector"),
+          source, decision, scope: item.scope, conversationId: null, origin: "page" }, `${requestId}:${item.action}:${source ?? ""}:${decision}:${item.scope}`);
+      }
+      if (refused) throw refused;
     });
   }
 

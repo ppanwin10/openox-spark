@@ -117,7 +117,7 @@ extension AppModel {
             }
             record("kept-click: \(value)")
         case "kept-info":
-            record("kept-info: open=\(keptViewer != nil) name=\(keptViewer?.name ?? "") back=\(keptViewer?.back ?? false) startupError=\(keptViewer?.startupError ?? false) url=\(KeptCoordinator.shown?.url?.absoluteString ?? "nil") title=\(KeptCoordinator.shown?.title ?? "")")
+            record("kept-info: open=\(keptViewer != nil) name=\(keptViewer?.name ?? "") back=\(keptViewer?.back ?? false) startupError=\(keptViewer?.startupError ?? false) line=\(keptViewer?.line ?? "") url=\(KeptCoordinator.shown?.url?.absoluteString ?? "nil") title=\(KeptCoordinator.shown?.title ?? "")")
         case "kept-done", "kept-live":
             // The viewer's Done, or Show live (shown once the Host is back).
             if action == "kept-live", keptViewer?.back != true { record("kept-live: not offered"); break }

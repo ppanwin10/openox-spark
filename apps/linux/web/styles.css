@@ -416,6 +416,16 @@ textarea.field { resize: vertical; }
 :root[data-app-shell][data-conn-pill] .muse-space-page.rich .kept-line { margin-top: calc(var(--app-top) + 54px); }
 :root[data-app-shell][data-conn-pill="2"] .muse-space-page.rich .kept-line { margin-top: calc(var(--app-top) + 72px); }
 .file-page.kept .kept-line { margin: 8px 16px; }
+/* Decision 0107 (2d-3): the Host's questions about the page's changes that waited on this device, above it in its Space until the person answers. */
+.space-asks { display: grid; gap: 8px; margin: 0 0 8px; }
+.space-asks[hidden] { display: none; }
+.space-asks > .delete-asks { padding: 8px 8px 8px 12px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-secondary); color: var(--text); }
+.muse-space-page.rich .space-asks { margin: 8px 12px; }
+:root[data-app-shell] .muse-space-page.rich .space-asks { margin: calc(var(--app-top) + 6px) 16px 8px; }
+:root[data-app-shell][data-conn-pill] .muse-space-page.rich .space-asks { margin-top: calc(var(--app-top) + 54px); }
+:root[data-app-shell][data-conn-pill="2"] .muse-space-page.rich .space-asks { margin-top: calc(var(--app-top) + 72px); }
+.muse-space-page.rich .space-asks:not([hidden]) + .kept-line, :root[data-app-shell] .muse-space-page.rich .space-asks:not([hidden]) + .kept-line,
+:root[data-app-shell][data-conn-pill] .muse-space-page.rich .space-asks:not([hidden]) + .kept-line { margin-top: 0; }
 .kept-tile { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px 24px;
   background: var(--surface-secondary); color: var(--text-secondary); font-size: 14px; line-height: 20px; text-align: center; }
 .kept-tile-mark { display: grid; place-items: center; width: 48px; height: 48px; overflow: hidden; border-radius: 12px; background: var(--bg); color: var(--text-secondary); }

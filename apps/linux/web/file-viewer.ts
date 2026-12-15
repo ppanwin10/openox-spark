@@ -3,9 +3,9 @@ import { highlight } from "./code";
 import { h, icon, type IconName } from "./dom";
 import { hostText, spacedLatin, t } from "./i18n";
 import { markdown, type Resolve } from "./markdown";
-import { copiedFile, copyFile, fullCopyOffered, keepAnswer, keptAnswer, keptPageData, keptPagesOffered, keptPageTile, keptSpacePage, keptSpaceRead, offlineStart, onCopyWiped,
+import { copiedFile, copyFile, fullCopyOffered, keepAnswer, keptPageData, keptPagesOffered, keptPageTile, keptSpacePage, keptSpaceRead, offlineStart, onCopyWiped,
   pageShown } from "./offline-copy";
-import { appTile, holdKeptPage, keptBackInApp, keptInApp, keptLine, keptNeedsHost, keptNow, keptRunsInApp, keptTile, openInApp } from "./kept-pages";
+import { appTile, holdKeptPage, keptAsks, keptBackInApp, keptCall, keptInApp, keptLine, keptNow, keptRunsInApp, keptTile, openInApp } from "./kept-pages";
 import { approvalCard, formCard, pageHandoffCard, type Field, type PageCard } from "./prompts";
 import { closeViewerIn, openViewer, viewerOpenIn } from "./viewer";
 import { zoomable } from "./mermaid";
@@ -337,10 +337,11 @@ const placeholder = (message: string, loading: boolean) => h("div", { className:
  * name and the mark kept with it), when it's kept but can't run here; null when it isn't kept. Decision 0107 (2d-2): `app`, in an app with its own viewer, which
  * `open` shows the page in (answered as the viewer closes). */
 type AppKept = { name: string; at: number; mark: Blob | null; open(back: boolean): Promise<string> };
-type Kept = { frame: HTMLIFrameElement; at: number; spaceName: () => Promise<string> } | { tile: string; mark: Blob | null } | { app: AppKept };
+type Kept = { frame: HTMLIFrameElement; at: number; space: string; spaceName: () => Promise<string> } | { tile: string; mark: Blob | null } | { app: AppKept };
 /** The kept page goes to the worker under a one-time /kept/ address, and its frame is made there (with no sandbox attribute: the policy kept with it sandboxes
  * the page, with an opaque origin) only once the worker holds it; nothing here holds its text after that. Its calls are answered from the copy: a readable
- * slot as last read, a source's answer as last given; anything else needs the Host. Its height, a failed start and Escape work as in its frame from the Host. */
+ * slot as last read, a source's answer as last given (decision 0107, 2d-3: with kept writes, one at a time, and a save waits with this device's changes,
+ * which reads show); anything else needs the Host. Its height, a failed start and Escape work as in its frame from the Host. */
 async function keptPageFrame(path: string, title: string, events: PageEvents): Promise<Kept | null> {
   if (keptInApp()) {
     const tile = await keptPageTile(path);
@@ -350,7 +351,7 @@ async function keptPageFrame(path: string, title: string, events: PageEvents): P
     return { app: { name, at: tile.at, mark: tile.mark, open: async back => {
       const page = await keptSpacePage(path);
       if (!page) throw new Error("The page isn't kept here any more.");
-      return openInApp(page, await keptPageData(path, page.space), name, back);
+      return openInApp(path, page, await keptPageData(path, page.space), name, back);
     } } };
   }
   const found = await keptSpacePage(path);
@@ -368,15 +369,11 @@ async function keptPageFrame(path: string, title: string, events: PageEvents): P
   const call: FrameEvents["call"] = request => {
     const { doc, id, function: name } = request;
     if (typeof id !== "number" || typeof name !== "string" || typeof doc !== "string") return;
-    void keptAnswer(path, space, name, request.arguments).catch(() => undefined).then(kept => {
-      if (!shown.has(frame)) return;
-      frame.contentWindow?.postMessage({ type: "ox-result", doc, id, ...kept ? { ok: true, value: kept.value }
-        : { ok: false, error: { code: "needs_host", message: keptNeedsHost(), recovery: "" } } }, "*");
-    });
+    void keptCall(path, space, name, request.arguments).then(kept => { if (shown.has(frame)) frame.contentWindow?.postMessage({ type: "ox-result", doc, id, ...kept }, "*"); });
   };
   handlers.set(frame, { ...events, pong: value => { answered = Math.max(answered, value); }, call });
   shown.add(frame);
-  return { frame, at, spaceName };
+  return { frame, at, space, spaceName };
 }
 
 const cards = new Set<Embed>();
@@ -486,7 +483,7 @@ class CanvasCard extends Embed {
       this.awaitingHost = false;
       this.frame = kept.frame;
       this.keptName = kept.spaceName;
-      this.kept = keptLine(kept.at, () => this.showLive());
+      this.kept = keptLine(kept.at, () => this.showLive(), kept.space);
       this.surface.className = "canvas-surface loading";
       this.surface.style.height = "";
       this.surface.replaceChildren(kept.frame, placeholder(t("loadingHTML"), true));
@@ -576,7 +573,9 @@ class CanvasCard extends Embed {
     this.gone = false;
     this.surface = h("div", { className: "canvas-surface loading", "data-testid": "canvas-surface" }, placeholder(t("loadingHTML"), true));
     if (this.hasAttribute("data-space-entry")) this.warning = h("p", { className: "form-error", role: "alert", hidden: true }, t("spaceStartupError"));
-    this.replaceChildren(...(this.warning ? [this.warning] : []), this.surface, this.questions.element,
+    // Decision 0107 (2d-3): in its Space, the Host's questions about the page's changes that waited on this device.
+    const asks = this.dataset.space ? keptAsks(this.dataset.space) : null;
+    this.replaceChildren(...(this.warning ? [this.warning] : []), ...(asks ? [asks] : []), this.surface, this.questions.element,
       h("button", { type: "button", className: "canvas-name", "data-testid": "canvas-name", onclick: () => openFile(this.path) }, this.name));
   }
   protected load(version: string) {
@@ -699,13 +698,14 @@ export function fileIcon(path: string): IconName {
   return pages.test(path) ? "globe" : "file";
 }
 
-export function fileEmbed(path: string, title: string, spaceEntry = false) {
+/** `space`: a Space's own page, in its Space (its id). */
+export function fileEmbed(path: string, title: string, space: string | false = false) {
   const page = pages.test(path);
   const card = document.createElement(page ? "ox-canvas" : "ox-file-card");
   card.className = page ? "canvas-card" : "file-embed-card";
   card.dataset.live = `${page ? "canvas" : "file"}:${path}`;
   card.dataset.path = path;
-  if (spaceEntry) card.dataset.spaceEntry = "";
+  if (space !== false) { card.dataset.spaceEntry = ""; card.dataset.space = space; }
   if (title) card.dataset.title = title;
   return card;
 }
@@ -866,7 +866,7 @@ export function openFile(path: string) {
       if (!active(request) || !hostAway()) { if (kept && "frame" in kept) dropFrame(kept.frame); if (active(request)) void load(); return; }
       if (kept && "frame" in kept) {
         page = kept.frame;
-        keptShown = keptLine(kept.at, () => { keptShown = undefined; void load(); });
+        keptShown = keptLine(kept.at, () => { keptShown = undefined; void load(); }, kept.space);
         actions.replaceChildren();
         body.replaceChildren(h("div", { className: "file-page kept" }, keptShown.element, kept.frame));
         return;

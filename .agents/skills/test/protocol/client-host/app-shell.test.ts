@@ -50,7 +50,7 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
   network?: { fill: boolean; network?: string };
   /** Decision 0107 (2d-2, with `native` or `mac`): the app's viewer of a kept Space page (iPhone build 24, Mac build 27), as a stand-in keeping what the page
    * hands it (`window.__kept`: the parts, each opening, what the Host's coming and going told it, the closings; `finish(reason)` closes it as Done or Show
-   * live would; `refuse` makes the next opening refused). */
+   * live would; `refuse` makes the next opening refused). Decision 0107 (2d-3): and each line the page tells it (`lines`). */
   keptViewer?: boolean;
   /** Decision 0107 (2b-2b): what this browser has answered whether to keep a full copy (other pages: no). */
   answer?: "yes" };
@@ -232,7 +232,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         type Opened = { id: string; page: string; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
           sources: { arguments: Record<string, unknown>; value: unknown }[]; text: Record<string, string> };
         const kept = { parts: [] as { id: string; index: number; count: number; length: number }[], building: "", opens: [] as Opened[], backs: [] as boolean[], closes: 0,
-          refuse: false, pending: null as ((reason: string) => void) | null,
+          lines: [] as string[], refuse: false, pending: null as ((reason: string) => void) | null,
           finish(reason: string) { const pending = kept.pending; kept.pending = null; pending?.(reason); } };
         Object.defineProperty(window, "__kept", { value: kept });
         Object.defineProperty(window, "__keptViewer", { value: Object.freeze({
@@ -248,7 +248,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
             return new Promise<string>(resolve => { kept.pending = resolve; });
           },
           back(on: boolean) { kept.backs.push(on); return Promise.resolve(true); },
-          close() { kept.closes++; kept.finish("closed"); return Promise.resolve(true); } }) });
+          close() { kept.closes++; kept.finish("closed"); return Promise.resolve(true); },
+          line(id: string, text: string) { if (kept.opens.at(-1)?.id === id) kept.lines.push(text); return Promise.resolve(true); } }) });
       });
       // The iPhone app's bridge (build 7): record what the page asks of it.
       if (options.native) await context.addInitScript(({ files, withAway, network }) => {
@@ -9864,6 +9865,9 @@ async function keptPagesFixture(work: (fixture: Fixture) => Promise<void>, { pag
   finally { if (prior === undefined) delete process.env.OPENOX_KEPT_PAGES; else process.env.OPENOX_KEPT_PAGES = prior; }
 }
 const noRequest = "00000000-0000-4000-8000-000000000000";
+/** What the probe page's write (on a revision the slot never had) is told without the Host: that it needs the Host; decision 0107 (2d-3): with kept writes
+ * (and step 3's changes), the Host's conflict, as a save made here is checked as the Host would check it. */
+const awayWrite = () => process.env.OPENOX_KEPT_WRITES === "1" && process.env.OPENOX_OFFLINE_EDITS === "1" ? "conflict" : "needs_host";
 /** A Space page that reads its slot `notes` and shows it, and says what it can reach: its origin, storage and a fetch; Try writes the slot and asks for a proof. */
 const probePage = (title: string, extra = "") => `<!doctype html><html><head><title>${title}</title><style>body{margin:8px;font:16px system-ui}main{min-height:240px}</style></head>
 <body><main><h1>${title}</h1><p id="notes">waiting</p><p id="origin"></p><p id="storage"></p><p id="fetch"></p><p id="write"></p><p id="proof"></p>
@@ -9951,9 +9955,9 @@ const seedKept = (page: Page, path: string, change: { policy?: string; bridge?: 
 /** Kept here: the Space's page, and (`slot`) the slot its page reads. */
 const keptHere = async (page: Page, space: KeptSpace, slot = true) => { await background(page); return !!(await storedPage(page, space.entry)) && (!slot || keeps(await storedCopy(page), space.slot)); };
 /** A browser (a paired device, not the Host's own computer) that said yes to a full copy, with its worker (the offline page's, which holds kept pages too): on a
- * computer (1280, a mouse), or on a phone (390, touch). */
-async function keepingBrowser(open: Fixture["open"], hash: string, width = 1280) {
-  const page = await open(width, { phone: true, answer: "yes", serviceWorkers: true, hash });
+ * computer (1280, a mouse), or on a phone (390, touch); `options`, its language and theme. */
+async function keepingBrowser(open: Fixture["open"], hash: string, width = 1280, options: OpenOptions = {}) {
+  const page = await open(width, { phone: true, answer: "yes", serviceWorkers: true, hash, ...options });
   await until(async () => await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL.includes("kept=1") === true).catch(() => false), "the worker that holds kept pages", 20_000);
   return page;
 }
@@ -9997,7 +10001,7 @@ const workerHolds = (page: Page, bodies: string[], policy: string) => page.evalu
 /** A request's frame's address, or "" (a worker's own request has none). */
 const frameOf = (request: { frame(): { url(): string } }) => { try { return request.frame().url(); } catch { return ""; } };
 
-test("App shell CF-34 (decision 0107, 2d-1) a browser that keeps everything shows a Space's page without the Host, in place, running from the copy with its slot as last read and the line above it: its frame has no sandbox attribute and a /kept/ address, its origin is opaque with no storage, a fetch fails and nothing reaches the network, a write and a proof get needs_host; so does a chat showing the same page, at its height, and the viewer it opens, which Escape in the page closes", async () => {
+test("App shell CF-34 (decision 0107, 2d-1) a browser that keeps everything shows a Space's page without the Host, in place, running from the copy with its slot as last read and the line above it: its frame has no sandbox attribute and a /kept/ address, its origin is opaque with no storage, a fetch fails and nothing reaches the network, a write and a proof get needs_host (with kept writes, the write the Host's conflict for its revision); so does a chat showing the same page, at its height, and the viewer it opens, which Escape in the page closes", async () => {
   await keptPagesFixture(async ({ host, open, api, say, stopHost }) => {
     const notes = `CF-34 notes ${crypto.randomUUID().slice(0, 8)}`, space = await readingSpace(host, api, "CF-34 planner", notes);
     const chat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
@@ -10027,7 +10031,7 @@ test("App shell CF-34 (decision 0107, 2d-1) a browser that keeps everything show
     expect([await probed(page, keptFrame, "origin"), await probed(page, keptFrame, "storage")]).toEqual(["null", "blocked"]);
     await until(async () => await probed(page, keptFrame, "fetch") === "failed", "the fetch refused");
     await page.frameLocator(keptFrame).locator("#try").click();
-    await until(async () => await probed(page, keptFrame, "write") === "needs_host" && await probed(page, keptFrame, "proof") === "needs_host", "a write and a proof need the Host");
+    await until(async () => await probed(page, keptFrame, "write") === awayWrite() && await probed(page, keptFrame, "proof") === "needs_host", "a write and a proof need the Host");
     // The chat showing the same page: from the copy too, at the same height.
     await visit(page, [`#/c/${chat}`], 500);
     await until(async () => await probed(page, keptFrame, "notes") === notes, "the chat's page from the copy", 15_000);
@@ -10089,12 +10093,12 @@ test("App shell CF-35 (decision 0107, 2d-1) the Host back while a kept page show
       await visit(page, ["#/main", where], 500);
       await until(async () => await probed(page, keptFrame, "notes") === notes, `${where} from the copy`, 20_000);
       await page.frameLocator(keptFrame).locator("#try").click();
-      await until(async () => await probed(page, keptFrame, "write") === "needs_host", `${where}: the page used`);
+      await until(async () => await probed(page, keptFrame, "write") === awayWrite(), `${where}: the page used`);
       await startHost();
       await until(async () => (await page.getByTestId("kept-line").innerText().catch(() => "")).startsWith("Your Mac is back"), `${where}: the line says the Mac is back`, 30_000);
       await page.getByTestId("kept-show-live").waitFor();
       await Bun.sleep(3_000);
-      expect([where, await page.locator(keptFrame).count(), await probed(page, keptFrame, "write")]).toEqual([where, 1, "needs_host"]);
+      expect([where, await page.locator(keptFrame).count(), await probed(page, keptFrame, "write")]).toEqual([where, 1, awayWrite()]);
       await page.getByTestId("kept-show-live").click();
       const liveFrame = page.locator(`${anyFrame}:not([data-kept])`);
       await liveFrame.waitFor({ timeout: 15_000 });
@@ -10517,9 +10521,9 @@ type KeptOpened = { id: string; page: { length: number; sha256: string }; name: 
 /** What the page handed the app's viewer (each opening's page as its length and hash), and what it told it since. */
 const keptCalls = (page: Page) => page.evaluate(async () => {
   const kept = (window as unknown as { __kept: { parts: { id: string; index: number; count: number; length: number }[]; opens: (Omit<KeptOpened, "page"> & { page: string })[];
-    backs: boolean[]; closes: number } }).__kept;
+    backs: boolean[]; closes: number; lines: string[] } }).__kept;
   const hash = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, "0")).join("");
-  return { parts: kept.parts, backs: kept.backs, closes: kept.closes,
+  return { parts: kept.parts, backs: kept.backs, closes: kept.closes, lines: kept.lines,
     opens: await Promise.all(kept.opens.map(async opened => ({ ...opened, page: { length: opened.page.length, sha256: await hash(opened.page) } }))) as KeptOpened[] };
 });
 /** Closes the app's viewer as Done ("done") or Show live ("live") would. */
@@ -10650,6 +10654,304 @@ test("App shell CF-41b (decision 0107, 2d-2) while the app's viewer (a stand-in)
     await app.context().close();
   });
 }, 360_000);
+
+// Decision 0107 (0105, step 2, 2d-3): a kept Space page's save made while the Host can't be reached waits with this device's changes (OPENOX_KEPT_WRITES, with
+// OPENOX_OFFLINE_EDITS) and goes when it's back, one change per slot; the Host may ask about it, and the person answers in the workspace, at the Space.
+async function keptWritesFixture(work: (fixture: Fixture) => Promise<void>, { writes = true } = {}) {
+  const prior = ["OPENOX_OFFLINE_EDITS", "OPENOX_KEPT_WRITES"].map(key => [key, process.env[key]] as const);
+  process.env.OPENOX_OFFLINE_EDITS = "1";
+  if (writes) process.env.OPENOX_KEPT_WRITES = "1"; else delete process.env.OPENOX_KEPT_WRITES;
+  try { await keptPagesFixture(work); }
+  finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+}
+/** A Space page that reads its slot `notes` and shows it, and saves it: on the revision it read last (Save), on the first it read (Stale), as its last save
+ * again (Again), or that request with other notes (Other); Read reads it again. Each call's answer is `#result`, after a count. */
+const writerPage = (title: string) => `<!doctype html><html><head><title>${title}</title><style>body{margin:8px;font:16px system-ui}main{min-height:240px}</style></head>
+<body><main><h1>${title}</h1><p id="notes">waiting</p><p id="result">0</p><input id="text" aria-label="Notes">
+<button id="save" type="button">Save</button><button id="stale" type="button">Stale</button><button id="again" type="button">Again</button><button id="other" type="button">Other</button>
+<button id="read" type="button">Read</button></main><script>
+const show = (id, text) => { document.getElementById(id).textContent = text; };
+const uuid = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
+let results = 0, first = "", revision = "", last = null;
+const result = text => show("result", ++results + " " + text);
+const failed = error => result("error " + error.code + " " + error.message);
+const read = asked => ox.space.data.read({ purpose: "Show the notes", slot: "notes" }).then(snapshot => {
+  first = first || snapshot.sourceRevision; revision = snapshot.sourceRevision; show("notes", snapshot.data.notes);
+  if (asked) result(JSON.stringify({ notes: snapshot.data.notes, revision: snapshot.sourceRevision, pending: snapshot.pending === true }));
+}, error => { show("notes", "error " + error.code); if (asked) failed(error); });
+const save = (sourceRevision, requestId, notes) => {
+  last = { sourceRevision, requestId, notes };
+  return ox.space.data.write({ purpose: "Save the notes", slot: "notes", sourceRevision, requestId, data: { notes, items: [] } }).then(answer => {
+    revision = answer.snapshot.sourceRevision;
+    result(JSON.stringify({ keys: Object.keys(answer).sort(), inputApplied: answer.inputApplied, historical: answer.historical, pending: answer.snapshot.pending === true,
+      revision: answer.snapshot.sourceRevision, notes: answer.snapshot.data.notes }));
+  }, failed);
+};
+const typed = () => document.getElementById("text").value;
+read(false);
+document.getElementById("save").addEventListener("click", () => save(revision, uuid(), typed()));
+document.getElementById("stale").addEventListener("click", () => save(first, uuid(), typed()));
+document.getElementById("again").addEventListener("click", () => { if (last) save(last.sourceRevision, last.requestId, last.notes); });
+document.getElementById("other").addEventListener("click", () => { if (last) save(last.sourceRevision, last.requestId, typed()); });
+document.getElementById("read").addEventListener("click", () => read(true));
+</script></body></html>`;
+type WriterAnswer = { keys?: string[]; inputApplied?: boolean; historical?: boolean; pending?: boolean; revision?: string; notes?: string; error?: string };
+/** Presses one of the writer page's buttons in this frame (after typing `notes`), and what its call answered (`error`: its code and message). */
+async function pressWriter(page: Page, frame: string, button: "save" | "stale" | "again" | "other" | "read", notes?: string): Promise<WriterAnswer> {
+  const inside = page.frameLocator(frame).first(), count = (text: string) => Number(text.split(" ")[0] || 0);
+  const before = count(await inside.locator("#result").innerText({ timeout: 10_000 }));
+  if (notes !== undefined) await inside.locator("#text").fill(notes);
+  await inside.locator(`#${button}`).click();
+  let text = "";
+  await until(async () => count(text = await inside.locator("#result").innerText({ timeout: 2_000 }).catch(() => "")) > before, `${button} answered`, 15_000);
+  const answer = text.slice(text.indexOf(" ") + 1);
+  return answer.startsWith("error ") ? { error: answer.slice("error ".length) } : JSON.parse(answer) as WriterAnswer;
+}
+/** The Space's slot written at the computer while this device can't reach it (its server stopped), as the Space's settings write it. */
+async function writeAtComputer(host: Host, space: KeptSpace, notes: string) {
+  const binding = await host.profile.spaceBinding(space.id, "notes"), now = (await host.profile.spaceData(binding)).snapshot;
+  await host.profile.spaceData(binding, { sourceRevision: now.sourceRevision, requestId: crypto.randomUUID(), data: { notes, items: [] } }, async () => {},
+    { kind: "owner", submissionId: crypto.randomUUID() });
+  host.emit({ type: "library", space: space.id });
+}
+/** The slot as the Host has it. */
+const slotThere = async (host: Host, space: KeptSpace) => (await host.profile.spaceData(await host.profile.spaceBinding(space.id, "notes"))).snapshot.data.notes;
+/** This device's kept pages' changes waiting, as stored (decrypted with the page's own key). */
+const keptWaiting = async (page: Page) => ((await storedPlainly(page)).waiting ?? []).filter(edit => edit.kind === "space.write") as
+  { id: string; item: string; sent?: boolean; asks?: Record<string, unknown>; fields: { slot: string; base: string; data: { notes: string }; allow?: string } }[];
+/** The rule for the kept page's saves on the Host. */
+const writeRule = (api: Fixture["api"], policy: "allow" | "ask" | "block" | null) => api("/api/permissions", "PUT", { scope: "action", id: "ox.space.data.write", policy });
+/** The app's viewer calls the page that opened it, as the app does for its page's data reads and saves (`openoxKeptCall`, with the viewer's id). */
+const viewerCall = (page: Page, viewer: string, name: string, args: Record<string, unknown>) => page.evaluate(async ({ viewer, name, args }) =>
+  await (window as unknown as { openoxKeptCall?(call: unknown): Promise<unknown> }).openoxKeptCall?.({ viewer, function: name, arguments: args }) ?? null, { viewer, name, args }) as
+  Promise<{ ok: true; value: Record<string, unknown> & { sourceRevision: string; data: { notes: string }; pending?: boolean; snapshot?: { sourceRevision: string; pending?: boolean; data: { notes: string } } } }
+    | { ok: false; error: { code: string; message: string } } | null>;
+
+test("App shell CF-46 (decision 0107, 2d-3) a browser that keeps everything: a kept Space page saves twice without the Host, answered in the Host's shape with its own revisions and pending, the last save's request repeated answered the same and with other data refused; a second tab of it saving on the revision it read is refused as the Host would; one change waits, made on the Host's revision before the first save, the line and the pill saying so, across a reload; the Host back, it goes once and the slot is kept before the change goes, so a read right after shows the new data, as does the page after a reload; and a save in the kept page then needs the Host", async () => {
+  await keptWritesFixture(async ({ host, open, api, stopHost, startHost }) => {
+    const space = await readingSpace(host, api, "CF-46 planner", "CF-46 notes", writerPage("CF-46 planner"));
+    expect((await writeRule(api, "allow")).status).toBe(200);
+    const page = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await until(async () => await probed(page, anyFrame, "notes") === "CF-46 notes", "the slot shown with the Host", 20_000);
+    await until(() => keptHere(page, space), "the page and its slot kept", 30_000);
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await until(async () => await probed(other, anyFrame, "notes") === "CF-46 notes", "the second tab shown with the Host", 20_000);
+    const sent = changesSent(page);
+    stopHost();
+    for (const tab of [page, other]) {
+      await until(() => hostAwayNow(tab), "the Host away", 20_000);
+      await visit(tab, ["#/main", `#/spaces/${space.id}`], 500);
+      await until(async () => await probed(tab, keptFrame, "notes") === "CF-46 notes", "the slot as last read, from the copy", 15_000);
+    }
+    const first = await pressWriter(page, keptFrame, "read");
+    expect([first.notes, first.pending, /^[a-f0-9]{64}$/.test(first.revision ?? "")]).toEqual(["CF-46 notes", false, true]);
+    // Two saves: the Host's shape, each with a revision of this device's, pending.
+    const one = await pressWriter(page, keptFrame, "save", "CF-46 first away"), two = await pressWriter(page, keptFrame, "save", "CF-46 second away");
+    expect([one.keys, one.inputApplied, one.historical, one.pending, one.notes]).toEqual([["historical", "inputApplied", "snapshot"], true, false, true, "CF-46 first away"]);
+    expect([two.inputApplied, two.pending, two.notes, /^pending:/.test(one.revision ?? ""), /^pending:/.test(two.revision ?? ""), one.revision === two.revision])
+      .toEqual([true, true, "CF-46 second away", true, true, false]);
+    // The last save's request again: the same; with other notes: refused, as the Host refuses another input for a request.
+    const again = await pressWriter(page, keptFrame, "again");
+    expect([again.inputApplied, again.historical, again.revision, again.notes]).toEqual([true, true, two.revision, "CF-46 second away"]);
+    expect((await pressWriter(page, keptFrame, "other", "CF-46 other input")).error).toMatch(/^conflict /);
+    // The second tab saves on the revision it read: the Host's conflict.
+    expect((await pressWriter(other, keptFrame, "save", "CF-46 stale")).error).toMatch(/^conflict The original Space data changed/);
+    // One change waits, on the Host's revision before the first save; the page reads what it saved; the line and the pill say it waits.
+    const waiting = await keptWaiting(page);
+    expect(waiting.map(edit => [edit.item, edit.fields.slot, edit.fields.base, edit.fields.data.notes])).toEqual([[space.id, "notes", first.revision!, "CF-46 second away"]]);
+    const shown = await pressWriter(page, keptFrame, "read");
+    expect([shown.notes, shown.pending, shown.revision]).toEqual(["CF-46 second away", true, two.revision]);
+    expect([await page.getByTestId("kept-line").innerText(), await waitingLine(page)]).toEqual(["Kept on this device · 1 change waits for your Mac", "1 change waits for your Mac"]);
+    await shot(page, "cf46-waiting-1280");
+    // Across a reload (the page from the worker, the Host still away).
+    await other.reload();
+    await visit(other, ["#/main", `#/spaces/${space.id}`], 500);
+    await until(async () => await probed(other, keptFrame, "notes") === "CF-46 second away", "what it saved, after a reload", 30_000);
+    expect(await other.getByTestId("kept-line").innerText()).toBe("Kept on this device · 1 change waits for your Mac");
+    await other.close();
+    expect(sent).toEqual([]);
+    // The Host back: it goes once; the slot is kept before the change and what it showed go.
+    await startHost();
+    await until(async () => (await page.getByTestId("kept-line").innerText().catch(() => "")).startsWith("Your Mac is back"), "the line says the Mac is back", 30_000);
+    await until(async () => !(await keptWaiting(page)).length, "the change answered", 60_000);
+    expect((await storedCopy(page, "CF-46 second away"))?.found).toContain(space.slot);
+    const after = await pressWriter(page, keptFrame, "read");
+    expect([after.notes, after.pending, /^[a-f0-9]{64}$/.test(after.revision ?? "")]).toEqual(["CF-46 second away", false, true]);
+    const went = [...new Map(sent.filter(change => change.kind === "space.write").map(change => [change.id, change])).values()];
+    expect([await slotThere(host, space), went.map(change => [change.item, change.fields.base, (change.fields.data as { notes: string }).notes])])
+      .toEqual(["CF-46 second away", [[space.id, first.revision, "CF-46 second away"]]]);
+    // With the Host back, the kept page's save needs it (the live page saves directly).
+    expect((await pressWriter(page, keptFrame, "save", "CF-46 after")).error).toMatch(/^needs_host /);
+    await page.reload();
+    await until(async () => await probed(page, anyFrame, "notes") === "CF-46 second away", "the page after a reload", 30_000);
+    await page.context().close();
+  });
+}, 300_000);
+
+test("App shell CF-47 (decision 0107, 2d-3) the Host's questions about a kept page's save, in the Space (390 English light, 1280 Chinese dark): the slot changed at the computer meanwhile, Use this change saves it on the Mac's data and Keep my Mac's drops it (the slot kept as the Mac had it, tapped with the Mac away again, which isn't reaching it); the rules asking, Allow saves only that change (the next asks again) and Don't drops it; both, Allow then Use this change saves it, asking nothing more; the Host gone again while a sent change waits for its answer, a save on that slot needs the Host, across a reload; that change's answer lost and the slot written at the computer before it's sent again, it settles with the Mac's data, asking nothing; with OPENOX_KEPT_WRITES off, a save needs the Host as before", async () => {
+  await keptWritesFixture(async ({ host, open, api, stopHost, startHost }) => {
+    const space = await readingSpace(host, api, "CF-47 planner", "CF-47 notes", writerPage("CF-47 planner"));
+    expect((await writeRule(api, "allow")).status).toBe(200);
+    const asks = (page: Page) => page.getByTestId("space-asks-notes");
+    const away = async (page: Page) => {
+      stopHost();
+      await until(() => hostAwayNow(page), "the Host away", 20_000);
+      if (!await page.locator(keptFrame).count()) await visit(page, ["#/main", `#/spaces/${space.id}`], 500);
+      await page.locator(keptFrame).waitFor({ timeout: 15_000 });
+      await pressWriter(page, keptFrame, "read");
+    };
+    const back = async (page: Page) => { await startHost(); await until(async () => !await hostAwayNow(page), "the Host back", 30_000); };
+    // The slot changed at the computer meanwhile (390, English light).
+    const phone = await keepingBrowser(open, `#/spaces/${space.id}`, 390);
+    await until(async () => await probed(phone, anyFrame, "notes") === "CF-47 notes", "shown with the Host", 20_000);
+    await until(() => keptHere(phone, space), "kept", 30_000);
+    for (const [round, choice] of [[1, "use"], [2, "keep"]] as const) {
+      await away(phone);
+      expect(await pressWriter(phone, keptFrame, "save", `CF-47 away ${round}`)).toMatchObject({ pending: true });
+      await writeAtComputer(host, space, `CF-47 at the Mac ${round}`);
+      await back(phone);
+      await asks(phone).waitFor({ timeout: 60_000 });
+      expect(await asks(phone).innerText()).toContain("“CF-47 planner” changed on your Mac since. Use this change, or keep your Mac's?");
+      if (round === 1) await shot(phone, "cf47-changed-390-en-light");
+      // Keep my Mac's is tapped once the Mac is away again: the slot as the Mac had it when it asked is kept, which isn't reaching it (the copy's 30 days
+      // without it go on from when it last answered).
+      if (choice === "keep") { stopHost(); await until(() => hostAwayNow(phone), "the Host away again", 20_000); }
+      const tapped = Date.now();
+      await asks(phone).getByTestId(choice === "use" ? "space-asks-use" : "space-asks-keep").click();
+      await until(async () => !(await keptWaiting(phone)).length, `${choice}: settled`, 60_000);
+      expect([choice, await slotThere(host, space), await asks(phone).count()]).toEqual([choice, choice === "use" ? "CF-47 away 1" : "CF-47 at the Mac 2", 0]);
+      if (choice === "keep") {
+        const kept = await storedCopy(phone, "CF-47 at the Mac 2");
+        expect([kept?.found.includes(space.slot), (kept?.reached ?? Infinity) < tapped]).toEqual([true, true]);
+        expect((await pressWriter(phone, keptFrame, "read")).notes).toBe("CF-47 at the Mac 2");
+        await back(phone);
+      }
+    }
+    await phone.context().close();
+    // The rules ask before the page saves (1280, Chinese dark): Allow saves that change only; the next asks again, and Don't drops it.
+    expect((await writeRule(api, null)).status).toBe(200);
+    const desk = await keepingBrowser(open, `#/spaces/${space.id}`, 1280, { language: "zh", dark: true });
+    await until(async () => await probed(desk, anyFrame, "notes") === "CF-47 at the Mac 2", "shown with the Host", 20_000);
+    await until(() => keptHere(desk, space), "kept", 30_000);
+    for (const [round, choice] of [[1, "allow"], [2, "deny"]] as const) {
+      await away(desk);
+      expect(await pressWriter(desk, keptFrame, "save", `CF-47 离开时 ${round}`)).toMatchObject({ pending: true });
+      await back(desk);
+      await asks(desk).waitFor({ timeout: 60_000 });
+      expect(await asks(desk).innerText()).toContain("要让“CF-47 planner”保存你在 Mac 连不上时做的改动吗？");
+      if (round === 1) await shot(desk, "cf47-permission-1280-zh-dark");
+      await asks(desk).getByTestId(choice === "allow" ? "space-asks-allow" : "space-asks-deny").click();
+      await until(async () => !(await keptWaiting(desk)).length, `${choice}: settled`, 60_000);
+      expect([choice, await slotThere(host, space)]).toEqual([choice, "CF-47 离开时 1"]);
+    }
+    // Both: the rules ask and the slot changed at the computer meanwhile. Allow, then Use this change: saved on the Mac's data, nothing asked again.
+    await away(desk);
+    expect(await pressWriter(desk, keptFrame, "save", "CF-47 离开时 3")).toMatchObject({ pending: true });
+    await writeAtComputer(host, space, "CF-47 在 Mac 上 3");
+    await back(desk);
+    await asks(desk).getByTestId("space-asks-allow").click({ timeout: 60_000 });
+    await asks(desk).getByTestId("space-asks-use").waitFor({ timeout: 60_000 });
+    expect(await asks(desk).innerText()).toContain("“CF-47 planner”在你的 Mac 上已经改过了。用这次的改动，还是保留 Mac 上的？");
+    await asks(desk).getByTestId("space-asks-use").click();
+    await until(async () => !(await keptWaiting(desk)).length, "allowed, then used: settled", 60_000);
+    expect([await slotThere(host, space), await asks(desk).count()]).toEqual(["CF-47 离开时 3", 0]);
+    // The Host gone again while a sent change waits for its answer (taken, its answer lost): a save on that slot needs the Host, across a reload.
+    expect((await writeRule(api, "allow")).status).toBe(200);
+    await away(desk);
+    expect(await pressWriter(desk, keptFrame, "save", "CF-47 answer lost")).toMatchObject({ pending: true });
+    let lose = true;
+    await desk.route("**/api/changes/apply", async route => {
+      if (!lose) { await route.continue(); return; }
+      lose = false;
+      await route.fetch().catch(() => undefined);
+      stopHost();
+      await route.abort("failed");
+    });
+    await startHost();
+    await until(async () => !lose && await hostAwayNow(desk) && (await keptWaiting(desk)).some(edit => edit.sent === true), "taken, its answer lost, and the Host away again", 60_000);
+    expect(await slotThere(host, space)).toBe("CF-47 answer lost");
+    const earlier = /^needs_host 这里之前的更改还在等你的 Mac$/;
+    await pressWriter(desk, keptFrame, "read");
+    expect((await pressWriter(desk, keptFrame, "save", "CF-47 a later save")).error).toMatch(earlier);
+    await desk.reload();
+    await visit(desk, ["#/main", `#/spaces/${space.id}`], 500);
+    await until(async () => await probed(desk, keptFrame, "notes") === "CF-47 answer lost", "what waits, after a reload", 30_000);
+    expect((await pressWriter(desk, keptFrame, "save", "CF-47 a later save")).error).toMatch(earlier);
+    // The slot written at the computer before the change is sent again: its receipt answers it, with the Mac's data now, asking nothing.
+    await writeAtComputer(host, space, "CF-47 at the Mac after it was taken");
+    await desk.unroute("**/api/changes/apply");
+    await startHost();
+    await until(async () => !(await keptWaiting(desk).catch(() => [{}])).length, "settled", 90_000);
+    expect([await slotThere(host, space), (await storedCopy(desk, "CF-47 at the Mac after it was taken"))?.found.includes(space.slot), await asks(desk).count()])
+      .toEqual(["CF-47 at the Mac after it was taken", true, 0]);
+    await desk.context().close();
+  });
+  // With OPENOX_KEPT_WRITES off: a save in the kept page needs the Host, as before, and nothing waits.
+  await keptWritesFixture(async ({ host, open, api, stopHost }) => {
+    const space = await readingSpace(host, api, "CF-47 off", "CF-47 off notes", writerPage("CF-47 off"));
+    expect((await writeRule(api, "allow")).status).toBe(200);
+    const page = await keepingBrowser(open, `#/spaces/${space.id}`);
+    await until(async () => await probed(page, anyFrame, "notes") === "CF-47 off notes", "shown with the Host", 20_000);
+    await until(() => keptHere(page, space), "kept", 30_000);
+    stopHost();
+    await until(() => hostAwayNow(page), "the Host away", 20_000);
+    await visit(page, ["#/main", `#/spaces/${space.id}`], 500);
+    await until(async () => await probed(page, keptFrame, "notes") === "CF-47 off notes", "from the copy", 15_000);
+    await pressWriter(page, keptFrame, "read");
+    expect((await pressWriter(page, keptFrame, "save", "CF-47 off away")).error).toBe("needs_host This needs your Mac. It isn't reachable now.");
+    // Nothing of kept writes in the Space: no place for the Host's questions.
+    expect(await page.getByTestId("space-asks").count()).toBe(0);
+    expect([await keptWaiting(page), await page.getByTestId("kept-line").innerText()]).toEqual([[], expect.stringMatching(/^Kept on this device · updated .+ · Changes need your Mac$/)]);
+    await page.context().close();
+  }, { writes: false });
+}, 600_000);
+
+test("App shell CF-48 (decision 0107, 2d-3) in the apps' viewer (a stand-in): its page's data reads and saves come through the app to the page that opened it, which answers from its copy and what waits (a read after a save sees it), and tells the viewer its line; the Host back while it's open, nothing is sent and a save in it needs the Host; after Show live the change goes, and the Host's question shows in the workspace, at the Space", async () => {
+  await keptWritesFixture(async ({ host, open, api, stopHost, startHost }) => {
+    const space = await readingSpace(host, api, "CF-48 planner", "CF-48 notes", writerPage("CF-48 planner"));
+    const app = await open(390, { native: true, phone: true, network: { fill: true }, keptViewer: true, hash: `#/spaces/${space.id}` });
+    await until(async () => await probed(app, anyFrame, "notes") === "CF-48 notes", "shown with the Host", 20_000);
+    await until(() => keptHere(app, space), "kept", 60_000);
+    const sent = changesSent(app);
+    stopHost();
+    await until(() => hostAwayNow(app), "the Host away", 20_000);
+    await visit(app, ["#/main", `#/spaces/${space.id}`], 1_000);
+    await appTile(app).getByTestId("kept-open").click({ timeout: 15_000 });
+    await until(async () => (await keptCalls(app)).opens.length === 1, "given to the viewer");
+    const viewer = (await keptCalls(app)).opens[0]!.id, slot = { purpose: "Show the notes", slot: "notes" };
+    const read = await viewerCall(app, viewer, "ox.space.data.read", slot);
+    expect(read?.ok && read.value.data.notes).toBe("CF-48 notes");
+    if (!read?.ok) return;
+    const wrote = await viewerCall(app, viewer, "ox.space.data.write", { purpose: "Save the notes", slot: "notes", sourceRevision: read.value.sourceRevision,
+      requestId: crypto.randomUUID(), data: { notes: "CF-48 saved in the viewer", items: [] } });
+    expect(wrote?.ok).toBe(true);
+    if (!wrote?.ok) return;
+    expect([wrote.value.inputApplied, wrote.value.historical, wrote.value.snapshot?.pending, /^pending:/.test(wrote.value.snapshot?.sourceRevision ?? ""), wrote.value.snapshot?.data.notes])
+      .toEqual([true, false, true, true, "CF-48 saved in the viewer"]);
+    const after = await viewerCall(app, viewer, "ox.space.data.read", slot);
+    expect(after?.ok && [after.value.data.notes, after.value.pending, after.value.sourceRevision]).toEqual(["CF-48 saved in the viewer", true, wrote.value.snapshot?.sourceRevision]);
+    // Another viewer's call isn't answered here (the app answers it from what it was handed).
+    expect(await viewerCall(app, crypto.randomUUID(), "ox.space.data.read", slot)).toBeNull();
+    await until(async () => (await keptCalls(app)).lines.at(-1) === "Kept on this iPhone · 1 change waits for your Mac", "the viewer's line");
+    // The Host back with the viewer open: it's told, nothing is sent, and a save in it needs the Host.
+    await startHost();
+    await until(async () => (await keptCalls(app)).backs.join() === "true", "the viewer told the Host is back", 30_000);
+    await Bun.sleep(5_000);
+    expect(sent.filter(change => change.kind === "space.write")).toEqual([]);
+    const late = await viewerCall(app, viewer, "ox.space.data.write", { purpose: "Save the notes", slot: "notes", sourceRevision: wrote.value.snapshot?.sourceRevision,
+      requestId: crypto.randomUUID(), data: { notes: "CF-48 saved with the Host back", items: [] } });
+    expect(late?.ok === false && late.error.code).toBe("needs_host");
+    // Show live: it goes; the rules ask before a page saves, so the Host's question shows at the Space.
+    await finishViewer(app, "live");
+    await until(async () => sent.some(change => change.kind === "space.write"), "sent once the viewer closed", 30_000);
+    await app.getByTestId("space-asks-notes").waitFor({ timeout: 30_000 });
+    expect(await app.getByTestId("space-asks-notes").innerText()).toContain("Let “CF-48 planner” save the change you made while your Mac was away?");
+    await shot(app, "cf48-asks-after-show-live-390");
+    expect(await slotThere(host, space)).toBe("CF-48 notes");
+    await app.context().close();
+  });
+}, 300_000);
 
 // Decision 0105 (step 3, 3a): changes made without the Host go back as operations (OPENOX_OFFLINE_EDITS): to-dos and goals, here with a full copy.
 async function editsFixture(work: (fixture: Fixture) => Promise<void>) {

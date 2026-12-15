@@ -1,19 +1,24 @@
-import { answerableOffline, chatFields, contentRevision, FileError, memoryDifference, memoryParts, offlineApprovalAnswers, OxError, suggestionText, type CardAnswer,
-  type MemoryAnswer, type OfflineCard, type PromptResponse } from "@openox/agent/linux";
-import { offlineEditsEnabled } from "../config";
+import { answerableOffline, chatFields, contentRevision, FileError, libraryInput, memoryDifference, memoryParts, offlineApprovalAnswers, OxError, spaceDataWriteSchema,
+  suggestionText, type CardAnswer, type MemoryAnswer, type OfflineCard, type PromptResponse } from "@openox/agent/linux";
+import { keptWritesEnabled, offlineEditsEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { ChatSeen, VMFactory, VMRoute } from "./context";
+import { applyKeptWrite, type KeptWrite } from "./library";
 
 /** Decision 0105 (step 3, 3a): what each kind of change a device makes without the Host may set: a to-do's title, done, due date and reminder; a goal's
  * title, outcome and done; and a new one's notes. 3b: memory, as the text the device started from and its own. 3c: a card's answer, in its chat: an
  * option, a form's values, or Cancel. 3d: a chat's title, pin, archive and recall (not its model, which names one of the Host's providers). 3e: a to-do's,
  * a goal's or a side chat's delete, with what the Host's question showed once the person says delete it anyway (`confirmed`), and for a chat what the device
- * saw of it (`seen`). Anything else (security settings, keys, sign-ins, permissions, other deletes) waits for the Host itself. */
+ * saw of it (`seen`). Anything else (security settings, keys, sign-ins, permissions, other deletes) waits for the Host itself. Decision 0107 (2d-3): with
+ * kept writes, a kept Space page's save (its Space is the item): its slot and data, the Host's revision it was made on, what it was made for (the page's
+ * entry hash, the grant and the data file) and, once the person allowed it on the device, the digest the Host asked with. */
 const takes: Record<string, readonly string[]> = {
   "todo.create": ["title", "notes", "dueAt", "timeZone"], "todo.update": ["title", "completed", "dueAt", "timeZone"], "todo.delete": ["confirmed"],
   "goal.create": ["title", "outcome", "notes"], "goal.update": ["title", "outcome", "completed"], "goal.delete": ["confirmed"], "memory.text": ["base", "text"],
   "card.answer": ["chat", "card", "answer", "values", "cancel"], "chat.update": chatFields, "chat.delete": ["seen", "confirmed"],
+  "space.write": ["slot", "data", "base", "page", "grant", "file", "allow"],
 };
+const taken = (kind: string) => Object.hasOwn(takes, kind) && (kind !== "space.write" || keptWritesEnabled()) ? takes[kind] : undefined;
 /** Decision 0105 (step 3, 3e): a chat as a device saw it (`ChatSeen`): its last activity (none: null), title, pin, archive and recall. */
 const seenChat = (value: unknown): value is ChatSeen => record(value) && Object.keys(value).length === 5 && (value.lastActivity === null || typeof value.lastActivity === "number"
   && Number.isFinite(value.lastActivity)) && typeof value.title === "string" && value.title.length <= 1_000 && [value.favorite, value.archived, value.recall].every(flag => typeof flag === "boolean");
@@ -28,9 +33,11 @@ const memoryLimit = 512 * 1024, bytes = (text: string) => new TextEncoder().enco
 type Change = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-/** An update (and 3e, a delete) names its item and the revision it was made on; 3d: a chat's, its id and no revision (a chat has none). */
+/** An update (and 3e, a delete) names its item and the revision it was made on; 3d: a chat's, its id and no revision (a chat has none); 2d-3: a kept page's
+ * save, its Space and no revision. */
 const named = (value: Record<string, unknown>) => value.kind === "chat.update" || value.kind === "chat.delete"
   ? typeof value.item === "string" && /^(?:0|[1-9][0-9]{0,15})$/.test(value.item) && value.revision === undefined
+  : value.kind === "space.write" && keptWritesEnabled() ? typeof value.item === "string" && uuid.test(value.item) && value.revision === undefined
   : !/\.(?:update|delete)$/.test(String(value.kind)) || typeof value.item === "string" && uuid.test(value.item) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1;
 function read(value: unknown): Change {
   if (!record(value) || typeof value.id !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(value.id) || typeof value.kind !== "string" || value.kind.length > 40
@@ -152,16 +159,24 @@ export const offlineEditsModule: VMFactory = context => {
     await profile.offlineCards.keep(key, done);
     return done;
   };
+  /** Decision 0107 (2d-3): a kept Space page's save, as the library takes it (`applyKeptWrite`). One at a time. */
+  let spaceChain: Promise<unknown> = Promise.resolve();
+  const keptWrite = (change: KeptWrite) => {
+    const next = spaceChain.then(() => applyKeptWrite(context, change));
+    spaceChain = next.catch(() => {});
+    return next;
+  };
   const route: VMRoute = async (request, _url, parts, owner) => {
     if (parts.length !== 1 || parts[0] !== "apply" || request.method !== "POST") throw new HTTPError(404, "Not found");
     // Own keys only: a kind named like an object's property (constructor, __proto__) is no kind. Memory, the text it started from and its own, may be long.
-    const change = read(await payload(request, 4 * 1024 * 1024)), allowed = Object.hasOwn(takes, change.kind) ? takes[change.kind] : undefined;
+    const change = read(await payload(request, 4 * 1024 * 1024)), allowed = taken(change.kind);
     const refused = (reason: string) => json({ id: change.id, result: "refused", reason });
     if (!allowed) return refused("This change waits for the Host itself.");
     const others = Object.keys(change.fields).filter(field => !allowed.includes(field));
     if (others.length) return refused(`Only ${allowed.join(", ")} can change without the Host, not ${others.join(", ")}.`);
     const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now());
-    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" || change.kind.startsWith("chat.") ? "conversation" : "goals";
+    const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" || change.kind.startsWith("chat.") ? "conversation"
+      : change.kind === "space.write" ? "library" : "goals";
     if (change.kind === "memory.text") {
       const { base, text } = change.fields;
       if (change.item !== undefined || change.revision !== undefined) return refused("A change to memory names no item.");
@@ -193,7 +208,23 @@ export const offlineEditsModule: VMFactory = context => {
     }
     if ((change.kind === "todo.delete" || change.kind === "goal.delete") && change.fields.confirmed !== undefined
       && (!Number.isSafeInteger(change.fields.confirmed) || (change.fields.confirmed as number) < 1)) return refused("Confirm with the revision the question showed.");
+    let kept: KeptWrite | undefined;
+    if (change.kind === "space.write") {
+      const { slot, data, base, page, grant, file, allow } = change.fields, hash = /^[a-f0-9]{64}$/;
+      if (typeof slot !== "string" || !/^[a-z][a-z0-9_-]{0,39}$/.test(slot) || typeof page !== "string" || !hash.test(page) || typeof grant !== "string" || !uuid.test(grant)
+        || typeof file !== "string" || !file || file.length > 512 || allow !== undefined && (typeof allow !== "string" || !hash.test(allow))) {
+        return refused("Send the Space's slot, and the page's entry, grant and data file it was made for.");
+      }
+      try { libraryInput(spaceDataWriteSchema, { sourceRevision: base, requestId: change.id, data }); }
+      catch (error) { return refused(error instanceof Error ? error.message : String(error)); }
+      kept = { id: change.id, space: change.item!, slot, data: data as KeptWrite["data"], base: base as string, page, grant, file, ...typeof allow === "string" ? { allow } : {} };
+    }
     try {
+      if (kept) {
+        const answer = await keptWrite(kept);
+        context.logs.info(area, `change space.write ${answer.result}${answer.result === "asks" ? ` reason=${answer.reason}` : ""} space=${kept.space} slot=${kept.slot} by=device`);
+        return json({ id: change.id, ...answer });
+      }
       if (response !== undefined) {
         const answer = await cardAnswer(change, request, response);
         context.logs.info(area, `change card.answer ${answer.result} conversation=${String(change.fields.chat)} by=device`);
@@ -226,8 +257,8 @@ export const offlineEditsModule: VMFactory = context => {
       return json({ id: change.id, result: done.result, ...done.item ? { item: done.item } : {} });
     } catch (error) {
       if (error instanceof OxError) {
-        // The Host's own store can't be read now: the device keeps the change and sends it again later.
-        if (error.code === "unavailable") throw new HTTPError(503, error.message);
+        // The Host's own store can't be read now, or (2d-3) a Space's data written uncertainly: the device keeps the change and sends it again later, as it is.
+        if (error.code === "unavailable" || error.code === "write_unverified") throw new HTTPError(503, error.message);
         return refused(error.message);
       }
       // Anything else isn't about the change (the disk full, the store failing): the device keeps it and sends it again later. Logged without what it sets.

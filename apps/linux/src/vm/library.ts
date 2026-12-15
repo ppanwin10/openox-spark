@@ -1,13 +1,14 @@
-import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
+import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceDataSnapshot, type SpaceNotes, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
 import { Type } from "typebox";
-import { keptPagesEnabled, museParityEnabled, publicLookupEnabled } from "../config";
+import { keptPagesEnabled, keptWritesEnabled, museParityEnabled, publicLookupEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
-import type { VMFactory, VMRoute } from "./context";
+import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
 import { metadataPage as page, type MetadataQuery as Query } from "./metadata-page";
 import { parseISODate, validVisibility, visibleAt } from "./schedules-recurrence";
 import { Approvals } from "./approvals";
 import { readSpaceSource } from "./space-source";
+import { canonicalJSON, sha256 } from "./services/support";
 import { mimeTypeFor } from "./web/media";
 
 const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavailable: 503, write_unverified: 503, limit_exceeded: 409, permission_denied: 403 };
@@ -25,20 +26,72 @@ const navigationInput = (value: { visibility?: SpaceVisibility }) => {
   if (value.visibility && !validVisibility(value.visibility)) throw new OxError("invalid_argument", "Choose valid local dates and an IANA visibility time zone.");
   return value;
 };
+/** Decision 0107 (2d-1): with kept pages, a Space's data written names its Space and each other Space granted a slot on the same data file (one change
+ * each), so a device reads again only theirs; when the Spaces can't be listed, it's a change of the whole Library. */
+async function spaceDataWritten(context: VMContext, id: string, dataFileId: string) {
+  if (!keptPagesEnabled()) { context.emit({ type: "library" }); return; }
+  const sharing = await context.profile().library.listSpaces().then(spaces => spaces.filter(space => space.id !== id
+    && space.dataGrants?.some(grant => grant.fileId === dataFileId)).map(space => space.id), () => null);
+  if (!sharing) { context.emit({ type: "library" }); return; }
+  for (const space of [id, ...sharing]) context.emit({ type: "library", space });
+}
+/** Decision 0107 (2d-3): a kept Space page's save that a device made while the Host couldn't be reached: its Space, slot and data, the Host's revision it was
+ * made on (`base`), what it was made for (the page's entry hash, the grant and the data file, as the device last read them; they authorize nothing) and,
+ * once the person allowed it on the device, the digest the Host asked with. */
+export type KeptWrite = { id: string; space: string; slot: string; data: SpaceNotes; base: string; page: string; grant: string; file: string; allow?: string };
+export type KeptWriteAnswer = { result: "applied"; snapshot: SpaceDataSnapshot } | { result: "asks"; reason: "permission"; digest: string }
+  | { result: "asks"; reason: "changed"; revision: string; snapshot: SpaceDataSnapshot } | { result: "gone" } | { result: "refused"; reason: string; blocked: true };
+const provenanceChanged = (error: unknown) => error instanceof OxError && ["not_found", "permission_denied", "conflict"].includes(error.code);
+/** What the person's Allow on the device is bound to: this change (its id) with this data, for its Space and slot. Not its base, so the person's own Use
+ * this change (the slot changed on the Host since) keeps it. */
+export const keptWriteDigest = (change: KeptWrite) => sha256(canonicalJSON({ id: change.id, space: change.space, slot: change.slot, data: change.data }));
+/** Decision 0107 (2d-3): a kept page's save taken as the owner's route takes one, in order: its receipt in the data file first (taken already: the file as it
+ * is now, whatever its revision, and devices hear of it again, as a write that couldn't be verified wasn't heard of); then its provenance (otherwise gone);
+ * the Space's bridge and Space data writes, as a live call checks both (a Block refuses it; an Ask asks, and the device's Allow sends it again with the
+ * digest, for this change only, with no rule stored); then changed since its base (asks, with the revision now); then written, with the change's id as its
+ * request, so one sent twice is written once. Under the data file's lock, right before it's written, both rules are checked again and the owner's
+ * decisions recorded, in one step under the approvals' lock: a Block, or an Ask this change wasn't allowed for, records nothing, and it's decided again
+ * (refused, or asked about); otherwise Space data writes are recorded (approved when the person allowed it), and the Space's bridge when it's the one
+ * that asks. */
+export async function applyKeptWrite(context: VMContext, change: KeptWrite): Promise<KeptWriteAnswer> {
+  const profile = context.profile(), policy = Approvals.for(context.paths.state), bridge = `ox.space.bridge:${change.space}`, digest = keptWriteDigest(change);
+  const rules = async () => { await policy.current(); return { bridge: policy.policy(bridge, "ask"), write: policy.policy("ox.space.data.write", "ask") }; };
+  /** What the rules say of this change: blocked, or asking (unless the person allowed this change); undefined, it may be written. */
+  const held = (now: Awaited<ReturnType<typeof rules>>) => now.bridge === "block" || now.write === "block" ? "block" as const
+    : (now.bridge === "ask" || now.write === "ask") && change.allow !== digest ? "ask" as const : undefined;
+  const changedMeanwhile = () => new OxError("permission_denied", "The original action policy changed before this Space data was written.");
+  for (let attempt = 0; ; attempt++) {
+    const taken = await profile.spaceDataTaken(change.file, change.id);
+    if (taken) { await spaceDataWritten(context, change.space, change.file); return { result: "applied", snapshot: taken }; }
+    const binding = await profile.spaceBinding(change.space, change.slot, undefined, change.page).catch(error => { if (provenanceChanged(error)) return undefined; throw error; });
+    if (!binding || binding.grantId !== change.grant || binding.dataFileId !== change.file
+      || !await profile.validateSpaceBinding(binding, true).then(() => true, error => { if (provenanceChanged(error)) return false; throw error; })) return { result: "gone" };
+    const now = held(await rules());
+    if (now === "block") return { result: "refused", reason: "The original action policy blocks this Space's data writes.", blocked: true };
+    if (now === "ask") return { result: "asks", reason: "permission", digest };
+    const current = (await profile.spaceData(binding)).snapshot;
+    if (current.sourceRevision !== change.base) return { result: "asks", reason: "changed", revision: current.sourceRevision, snapshot: current };
+    try {
+      const written = await profile.spaceData(binding, { sourceRevision: change.base, requestId: change.id, data: change.data }, async () => {
+        // The Space's bridge, when it asks, is recorded as the live bridge's approval is (the person allowed it on their device).
+        await policy.ownerDecision(context, "ox.space.data.write", "ask", change.id, change.allow === digest, null,
+          { strict: true, asked: [{ action: bridge, fallback: "ask", label: "Service action" }] }).catch(error => { throw error instanceof HTTPError ? changedMeanwhile() : error; });
+      }, { kind: "owner", submissionId: change.id });
+      await spaceDataWritten(context, binding.id, binding.dataFileId);
+      return { result: "applied", snapshot: written.snapshot };
+    } catch (error) {
+      if (!(error instanceof OxError) || error.code !== "conflict" && error.code !== "permission_denied") throw error;
+      // Its data, grant or rules changed between the checks and the write: decided again on what they are now (and, should they keep changing, later).
+      if (attempt >= 3) throw new OxError("unavailable", "This Space's data kept changing while the change was saved. It'll be sent again.");
+    }
+  }
+}
 export const libraryModule: VMFactory = context => {
   const enabled = museParityEnabled(), store = () => context.profile().library, approvals = FunctionApprovals.for(context.paths.state);
   const policy = Approvals.for(context.paths.state);
   const sync = () => context.profile().syncLibrary();
   const changed = () => context.emit({ type: "library" });
-  /** Decision 0107 (2d-1): with kept pages, a Space's data written names its Space and each other Space granted a slot on the same data file (one change
-   * each), so a device reads again only theirs; when the Spaces can't be listed, it's a change of the whole Library. */
-  const written = async (binding: SpaceScheduleBinding) => {
-    if (!keptPagesEnabled()) { changed(); return; }
-    const sharing = await store().listSpaces().then(spaces => spaces.filter(space => space.id !== binding.id
-      && space.dataGrants?.some(grant => grant.fileId === binding.dataFileId)).map(space => space.id), () => null);
-    if (!sharing) { changed(); return; }
-    for (const space of [binding.id, ...sharing]) context.emit({ type: "library", space });
-  };
+  const written = (binding: SpaceScheduleBinding) => spaceDataWritten(context, binding.id, binding.dataFileId);
   /** Decision 0107 (2d-1): the slots a Space's page reads now without a card: each with a current grant on a readable data file, while the page's reads are
    * allowed (the Space's bridge and Space data reads) and its page is no other Space's (the Host refuses an ambiguous page's data). */
   const readable = async (space: Space) => {
@@ -50,11 +103,17 @@ export const libraryModule: VMFactory = context => {
     for (const grant of space.dataGrants) if (await context.profile().spaceBinding(space.id, grant.slot).then(() => true, () => false)) slots.push(grant.slot);
     return slots;
   };
+  /** Decision 0107 (2d-3): of those, the slots whose saves in a kept page may wait on a device: granted readWrite, while neither Space data writes nor the
+   * Space's bridge is blocked (read with them). */
+  const writable = (space: Space, slots: string[]) => !slots.length || policy.policy("ox.space.data.write", "ask") === "block"
+    || policy.policy(`ox.space.bridge:${space.id}`, "ask") === "block" ? []
+    : slots.filter(slot => space.dataGrants?.some(grant => grant.slot === slot && grant.access === "readWrite"));
   /** Decision 0107 (2d-1): the rules that decide which slots pages read without a card: the default, the Host's own source, Space data reads and each Space's
-   * bridge. One changed is a Library change (naming the Space when only its bridge changed), so a device keeping Space pages reads their Spaces again. */
+   * bridge. One changed is a Library change (naming the Space when only its bridge changed), so a device keeping Space pages reads their Spaces again.
+   * Decision 0107 (2d-3): with kept writes, Space data writes too, which decide what a kept page's saves may wait for. */
   const readRules = () => {
     const { defaultPolicy, sources, actions } = policy.stored();
-    return { all: JSON.stringify([defaultPolicy, sources.ox ?? null, actions["ox.space.data.read"] ?? null]),
+    return { all: JSON.stringify([defaultPolicy, sources.ox ?? null, actions["ox.space.data.read"] ?? null, ...keptWritesEnabled() ? [actions["ox.space.data.write"] ?? null] : []]),
       bridges: new Map(Object.entries(actions).filter(([key]) => key.startsWith("ox.space.bridge:"))) };
   };
   let rules: ReturnType<typeof readRules> | undefined, release: (() => void) | undefined;
@@ -232,7 +291,9 @@ export const libraryModule: VMFactory = context => {
         }
         if (parts.length === 1 && request.method === "GET") {
           const space = await store().getSpace(id);
-          return json(keptPagesEnabled() ? { ...space, readable: await readable(space) } : space);
+          if (!keptPagesEnabled()) return json(space);
+          const slots = await readable(space);
+          return json({ ...space, readable: slots, ...keptWritesEnabled() ? { writable: writable(space, slots) } : {} });
         }
         if (parts.length === 1 && request.method === "PATCH") {
           const patch = libraryInput(spacePatchSchema, await payload(request)); navigationInput(patch);

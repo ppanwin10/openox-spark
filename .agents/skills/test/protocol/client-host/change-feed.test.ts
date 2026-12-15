@@ -7,6 +7,7 @@ import { ChangeLog } from "../../../../../apps/linux/src/change-log";
 import { framePolicy, unavailablePage } from "../../../../../apps/linux/src/file-page";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
+import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 
 // Decision 0105, step 2, slice 2a (CF-01…CF-05): with OPENOX_CHANGE_FEED the Host numbers every change in the workspace as its event is sent, keeps the
 // number of each thing's latest change for 30 days across restarts, and tells a stream that connects with a number what changed since (or to read
@@ -559,6 +560,198 @@ test("Change feed CF-33 (decision 0107, 2d-1) with OPENOX_KEPT_PAGES every /kept
       expect(libraries().slice(before)).toEqual([{ type: "library", space: space.id }, { type: "library" }, { type: "library" }, { type: "library" }]);
     });
   } finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+});
+
+// Decision 0107 (2d-3): a kept Space page's save that waited on a device (OPENOX_KEPT_WRITES) reaches the Host as a change, `space.write`, and is taken as the
+// owner's route takes a save: its receipt first, then what it was made for, both permissions, changed since, then written once.
+type KeptChange = { id: string; kind: "space.write"; item: string; at: number; fields: Record<string, unknown> };
+type KeptAnswer = { id: string; result: string; reason?: string; digest?: string; revision?: string; blocked?: boolean;
+  snapshot?: { sourceRevision: string; revision: number; data: { notes: string } } };
+/** The slot as the Host has it. */
+const slotNow = async (api: Fixture["api"], space: Seeded) => await (await api(`/api/spaces/${space.id}/data/notes/read`)).json() as { sourceRevision: string; revision: number; data: { notes: string } };
+/** A save a device's copy makes of the slot: on the revision the Host has now, for the page, grant and data file the Space's read names. */
+async function keptChange(api: Fixture["api"], space: Seeded, notes: string): Promise<KeptChange> {
+  const read = await (await api(`/api/spaces/${space.id}`)).json() as { dataGrants: { id: string; slot: string; fileId: string; entrySha256: string }[] };
+  const grant = read.dataGrants.find(item => item.slot === "notes")!;
+  return { id: crypto.randomUUID(), kind: "space.write", item: space.id, at: Date.now(), fields: { slot: "notes", data: { notes, items: [] },
+    base: (await slotNow(api, space)).sourceRevision, page: grant.entrySha256, grant: grant.id, file: grant.fileId } };
+}
+const applyKept = async (api: Fixture["api"], change: KeptChange) => await (await api("/api/changes/apply", "POST", change)).json() as KeptAnswer;
+/** The slot written at the computer, as the Space's settings write it. */
+const ownerWrite = async (api: Fixture["api"], space: Seeded, notes: string) => (await api(`/api/spaces/${space.id}/data/notes/write`, "POST",
+  { sourceRevision: (await slotNow(api, space)).sourceRevision, requestId: crypto.randomUUID(), data: { notes, items: [] }, confirm: true })).status;
+const libraryFile = async (api: Fixture["api"], path: string) => (await (await api(`/api/library?category=documents&q=${encodeURIComponent(path.split("/").at(-1)!.replace(/\.json$/, ""))}`)).json() as
+  { items: { id: string; path: string; sha256: string }[] }).items.find(item => item.path === path)!;
+/** The slot granted again (a new grant), on this data file, with this access. */
+async function grantAgain(api: Fixture["api"], space: Seeded, path: string, access: "read" | "readWrite") {
+  const now = await (await api(`/api/spaces/${space.id}`)).json() as { revision: number };
+  const code = (await (await api(`/api/spaces/${space.id}/resources`)).json() as { entry: { sha256: string } }).entry.sha256, file = await libraryFile(api, path);
+  return (await api(`/api/spaces/${space.id}/data/notes`, "PUT", { expectedRevision: now.revision, fileId: file.id, sourceRevision: file.sha256, entrySha256: code, access, confirm: true })).status;
+}
+test("Change feed CF-45 (decision 0107, 2d-3) with OPENOX_KEPT_WRITES a kept page's save that waited on a device (`space.write`) is taken as the owner's route takes one: written once (sent again, the same answer); its rules asking (Space data writes, or the Space's bridge), it asks with a digest that only that change's Allow carries (through the person's Use this change too), nothing is stored as a rule and the owner's decisions are recorded; a rule changed between the checks and the write is read again under the data file's lock, and one changed as the decisions are recorded leaves none recorded; a Block refuses it; the slot changed since, it asks with the revision now and is written on it once used; made for another grant, file or page, or a Space gone, it's gone; its answer lost and the slot written again after a restart, its receipt answers it with the slot as it is now; a write that can't be verified is sent again, and taken once; its change names each Space granted the data file. Off, it's refused as before", async () => {
+  const gates = ["OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_OFFLINE_COPY", "OPENOX_FULL_COPY", "OPENOX_KEPT_PAGES", "OPENOX_OFFLINE_EDITS", "OPENOX_KEPT_WRITES"];
+  const prior = gates.map(key => [key, process.env[key]] as const), data = await mkdtemp(join(tmpdir(), "ox-change-feed-"));
+  const rules = async (host: Host) => (await Approvals.for(join(host.paths.profiles, host.settings.profile.id, "vm/state")).current()).actions;
+  try {
+    for (const key of gates) process.env[key] = "1";
+    delete process.env.OPENOX_KEPT_WRITES;
+    await fixture(true, async ({ host, origin, token, api }) => {
+      const space = await keptSpace(host, origin, token, api, "cf45-off");
+      for (const id of [`ox.space.bridge:${space.id}`, "ox.space.data.read", "ox.space.data.write"]) expect((await allow(api, id)).status).toBe(200);
+      const settings = await (await api("/api/settings")).json() as { features: Record<string, unknown> };
+      const read = await (await api(`/api/spaces/${space.id}`)).json() as { readable?: string[]; writable?: string[] };
+      const answer = await applyKept(api, await keptChange(api, space, "CF-45 with the gate off"));
+      expect([settings.features.keptWrites, read.readable, read.writable, answer.result, (await slotNow(api, space)).data.notes])
+        .toEqual([undefined, ["notes"], undefined, "refused", "CF-33 cf45-off notes"]);
+    });
+    process.env.OPENOX_KEPT_WRITES = "1";
+    let space!: Seeded, lost!: KeptChange;
+    await fixture(true, async ({ host, origin, token, api, stream }) => {
+      expect(((await (await api("/api/settings")).json()) as { features: Record<string, unknown> }).features.keptWrites).toBe(true);
+      space = await keptSpace(host, origin, token, api, "cf45");
+      // A Space with its own page granted the same data file.
+      await host.profile.writeFile("artifacts/cf45-sharing.html", "<!doctype html><title>CF-45 sharing</title>");
+      const made = await fetch(`${origin}/api/spaces`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({ name: "CF-45 sharing", entryPath: "artifacts/cf45-sharing.html" }) });
+      expect(made.status).toBe(201);
+      const sharing = (await made.json() as { space: Seeded }).space;
+      const sharingCode = (await (await api(`/api/spaces/${sharing.id}/resources`)).json() as { entry: { sha256: string } }).entry.sha256;
+      const notesFile = await libraryFile(api, "artifacts/cf33-cf45-notes.json");
+      expect((await api(`/api/spaces/${sharing.id}/data/notes`, "PUT", { expectedRevision: sharing.revision, fileId: notesFile.id, sourceRevision: notesFile.sha256,
+        entrySha256: sharingCode, access: "read", confirm: true })).status).toBe(200);
+      for (const id of [`ox.space.bridge:${space.id}`, "ox.space.data.read", "ox.space.data.write"]) expect((await allow(api, id)).status).toBe(200);
+      const writable = async () => ((await (await api(`/api/spaces/${space.id}`)).json()) as { writable?: string[] }).writable;
+      expect(await writable()).toEqual(["notes"]);
+      expect((await allow(api, "ox.space.data.write", "block")).status).toBe(200);
+      expect(await writable()).toEqual([]);
+      expect((await allow(api, "ox.space.data.write")).status).toBe(200);
+      // Both allowed: written once; sent again (its answer lost), the same answer; the change names each Space granted the data file.
+      const opened = await stream();
+      await opened.ready();
+      const first = await keptChange(api, space, "CF-45 first"), applied = await applyKept(api, first);
+      expect([applied.id, applied.result, applied.snapshot?.data.notes]).toEqual([first.id, "applied", "CF-45 first"]);
+      await opened.until(sent => sent.filter(item => item.event === "library").length >= 2, "the write's changes");
+      expect(opened.sent.filter(item => item.event === "library").map(item => item.data)).toEqual([{ type: "library", space: space.id }, { type: "library", space: sharing.id }]);
+      const again = await applyKept(api, first);
+      expect([again.result, again.snapshot?.revision, (await slotNow(api, space)).revision]).toEqual(["applied", applied.snapshot!.revision, applied.snapshot!.revision]);
+      // Space data writes asking, then the Space's bridge: it asks, with a digest; another change carrying that digest, or this one another digest, asks again;
+      // this one with it is written; no rule is stored.
+      let written = "CF-45 first";
+      for (const asking of ["ox.space.data.write", `ox.space.bridge:${space.id}`]) {
+        expect((await allow(api, asking, "ask")).status).toBe(200);
+        const change = await keptChange(api, space, `CF-45 asked: ${asking}`), other = await keptChange(api, space, `CF-45 another: ${asking}`);
+        const asked = await applyKept(api, change);
+        expect([asking, asked.result, asked.reason, /^[a-f0-9]{64}$/.test(asked.digest ?? "")]).toEqual([asking, "asks", "permission", true]);
+        // Another change carrying the digest (with other data, or this one's data as another change), or this one with another digest.
+        for (const attempt of [{ ...other, fields: { ...other.fields, allow: asked.digest } }, { ...change, id: crypto.randomUUID(), fields: { ...change.fields, allow: asked.digest } },
+          { ...change, fields: { ...change.fields, allow: "0".repeat(64) } }]) {
+          expect([asking, (await applyKept(api, attempt)).result]).toEqual([asking, "asks"]);
+        }
+        expect([asking, (await slotNow(api, space)).data.notes]).toEqual([asking, written]);
+        const known = new Set((await host.profile.approvalHistory.list()).map(row => row.id));
+        const allowed = await applyKept(api, { ...change, fields: { ...change.fields, allow: asked.digest } });
+        written = `CF-45 asked: ${asking}`;
+        expect([asking, allowed.result, (await slotNow(api, space)).data.notes, (await rules(host))[asking]]).toEqual([asking, "applied", written, "ask"]);
+        // Recorded as the owner's decisions: Space data writes (approved when they asked), and the Space's bridge when it was the one that asked.
+        const decisions = (await host.profile.approvalHistory.list()).filter(row => !known.has(row.id)).map(row => `${row.action} ${row.decision} ${row.origin}`).sort();
+        expect([asking, decisions]).toEqual([asking, asking === "ox.space.data.write" ? ["ox.space.data.write approved page"]
+          : ["ox.space.data.write allowedByPolicy page", "serviceAction approved page"]]);
+        expect((await allow(api, asking)).status).toBe(200);
+      }
+      // Space data writes asking and the slot written at the computer since: the person's Allow, then their Use this change on the Mac's revision, and it's
+      // written without asking again (the Allow isn't bound to the revision).
+      expect((await allow(api, "ox.space.data.write", "ask")).status).toBe(200);
+      const both = await keptChange(api, space, "CF-45 allowed, then used");
+      expect(await ownerWrite(api, space, "CF-45 written at the computer first")).toBe(200);
+      const permission = await applyKept(api, both);
+      const since = await applyKept(api, { ...both, fields: { ...both.fields, allow: permission.digest } });
+      const usedAllowed = await applyKept(api, { ...both, fields: { ...both.fields, allow: permission.digest, base: since.revision } });
+      written = "CF-45 allowed, then used";
+      expect([permission.result, permission.reason, since.result, since.reason, usedAllowed.result, (await slotNow(api, space)).data.notes])
+        .toEqual(["asks", "permission", "asks", "changed", "applied", written]);
+      // A rule changed between the checks and the write (Space data writes, from Allow to Ask): read again under the data file's lock, so the change is asked
+      // about, and nothing is written; allowed, it's written.
+      expect((await allow(api, "ox.space.data.write")).status).toBe(200);
+      const flipped = await keptChange(api, space, "CF-45 a rule changed before its write"), spaceData = host.profile.spaceData.bind(host.profile);
+      let flip = true;
+      host.profile.spaceData = async (...args: Parameters<typeof spaceData>) => {
+        if (args[1] !== undefined && flip) { flip = false; expect((await allow(api, "ox.space.data.write", "ask")).status).toBe(200); }
+        return await spaceData(...args);
+      };
+      const flippedAnswer = await applyKept(api, flipped).finally(() => { host.profile.spaceData = spaceData; });
+      expect([flip, flippedAnswer.result, flippedAnswer.reason, (await slotNow(api, space)).data.notes]).toEqual([false, "asks", "permission", written]);
+      const flippedAllowed = await applyKept(api, { ...flipped, fields: { ...flipped.fields, allow: flippedAnswer.digest } });
+      written = "CF-45 a rule changed before its write";
+      expect([flippedAllowed.result, (await slotNow(api, space)).data.notes]).toEqual(["applied", written]);
+      expect((await allow(api, "ox.space.data.write")).status).toBe(200);
+      // A rule changed as the decisions are recorded, right before (Space data writes to Ask; the Space's bridge to Block): both rules are checked before
+      // anything is recorded, so nothing is recorded or written, and it's decided again (asked about, or refused).
+      const approvals = Approvals.for(join(host.paths.profiles, host.settings.profile.id, "vm/state")), ownerDecision = approvals.ownerDecision.bind(approvals);
+      for (const [rule, policy, result] of [["ox.space.data.write", "ask", "asks"], [`ox.space.bridge:${space.id}`, "block", "refused"]] as const) {
+        const raced = await keptChange(api, space, `CF-45 raced: ${rule}`), recordedBefore = new Set((await host.profile.approvalHistory.list()).map(row => row.id));
+        let racing = true;
+        approvals.ownerDecision = async (...args: Parameters<typeof ownerDecision>) => {
+          if (racing) { racing = false; await approvals.set(rule, policy); }
+          return await ownerDecision(...args);
+        };
+        const racedAnswer = await applyKept(api, raced).finally(() => { approvals.ownerDecision = ownerDecision; });
+        const recordedNow = (await host.profile.approvalHistory.list()).filter(row => !recordedBefore.has(row.id)).map(row => `${row.action} ${row.decision}`);
+        expect([rule, racing, racedAnswer.result, (await slotNow(api, space)).data.notes, recordedNow]).toEqual([rule, false, result, written, []]);
+        expect((await allow(api, rule)).status).toBe(200);
+      }
+      // A Block on either: refused, and said to be the rules'; nothing written.
+      for (const blocking of ["ox.space.data.write", `ox.space.bridge:${space.id}`]) {
+        expect((await allow(api, blocking, "block")).status).toBe(200);
+        const blocked = await applyKept(api, await keptChange(api, space, "CF-45 blocked"));
+        expect([blocking, blocked.result, blocked.blocked, (await slotNow(api, space)).data.notes]).toEqual([blocking, "refused", true, written]);
+        expect((await allow(api, blocking)).status).toBe(200);
+      }
+      // The slot written at the computer since: it asks, with the revision now and the slot as it is; sent again on that revision, written.
+      const late = await keptChange(api, space, "CF-45 made before the computer's");
+      expect(await ownerWrite(api, space, "CF-45 written at the computer")).toBe(200);
+      const changed = await applyKept(api, late), there = await slotNow(api, space);
+      expect([changed.result, changed.reason, changed.revision, changed.snapshot?.data.notes]).toEqual(["asks", "changed", there.sourceRevision, "CF-45 written at the computer"]);
+      const used = await applyKept(api, { ...late, fields: { ...late.fields, base: changed.revision } });
+      expect([used.result, (await slotNow(api, space)).data.notes, (await slotNow(api, space)).revision]).toEqual(["applied", "CF-45 made before the computer's", there.revision + 1]);
+      // Made for another grant (now read-only), another file with the same bytes, another page, or a Space gone: gone, nothing written.
+      const readOnly = await keptSpace(host, origin, token, api, "cf45-read"), copied = await keptSpace(host, origin, token, api, "cf45-copied");
+      const rewritten = await keptSpace(host, origin, token, api, "cf45-page"), removed = await keptSpace(host, origin, token, api, "cf45-removed");
+      for (const each of [readOnly, copied, rewritten, removed]) expect((await allow(api, `ox.space.bridge:${each.id}`)).status).toBe(200);
+      const orphans = await Promise.all([readOnly, copied, rewritten, removed].map(each => keptChange(api, each, "CF-45 made for what's no longer there")));
+      expect(await grantAgain(api, readOnly, "artifacts/cf33-cf45-read-notes.json", "read")).toBe(200);
+      await host.profile.writeFile("artifacts/cf45-copy-notes.json", (await host.profile.textSnapshot("artifacts/cf33-cf45-copied-notes.json")).text);
+      expect(await grantAgain(api, copied, "artifacts/cf45-copy-notes.json", "readWrite")).toBe(200);
+      await host.profile.writeFile(rewritten.entry, "<!doctype html><title>CF-45 another page</title>", (await host.profile.textSnapshot(rewritten.entry)).text);
+      const current = await (await api(`/api/spaces/${removed.id}`)).json() as { revision: number };
+      expect((await api(`/api/spaces/${removed.id}`, "DELETE", { expectedRevision: current.revision })).status).toBe(200);
+      for (const [index, change] of orphans.entries()) expect([index, (await applyKept(api, change)).result]).toEqual([index, "gone"]);
+      for (const label of ["cf45-read", "cf45-copied", "cf45-page", "cf45-removed"]) {
+        expect(JSON.parse((await host.profile.textSnapshot(`artifacts/cf33-${label}-notes.json`)).text).data.notes).toBe(`CF-33 ${label} notes`);
+      }
+      // A write the Host can't verify (written, then the disk says it failed): the device keeps it (503) and sends it again; it's answered by its receipt, once.
+      const files = (host.profile as unknown as { runtime: { files: { write: (...args: unknown[]) => Promise<unknown> } } }).runtime.files, write = files.write;
+      const uncertain = await keptChange(api, space, "CF-45 not verified"), before = (await slotNow(api, space)).revision;
+      files.write = async (...args: unknown[]) => { await write.apply(files, args); throw new Error("EIO: the write wasn't confirmed"); };
+      try {
+        const answer = await api("/api/changes/apply", "POST", uncertain);
+        expect([answer.status, ((await answer.json()) as { result?: string }).result]).toEqual([503, undefined]);
+      } finally { files.write = write; }
+      const verified = await applyKept(api, uncertain);
+      expect([verified.result, verified.snapshot?.data.notes, (await slotNow(api, space)).revision]).toEqual(["applied", "CF-45 not verified", before + 1]);
+      // Written, its answer lost: the Host stops here.
+      lost = await keptChange(api, space, "CF-45 answer lost");
+      expect((await applyKept(api, lost)).result).toBe("applied");
+    }, data);
+    await fixture(true, async ({ api }) => {
+      // Started again, and the slot written at the computer before the device sends its change again: its receipt answers, with the slot as it is now.
+      expect(await ownerWrite(api, space, "CF-45 written after the restart")).toBe(200);
+      const recovered = await applyKept(api, lost);
+      expect([recovered.result, recovered.snapshot?.data.notes, (await slotNow(api, space)).data.notes]).toEqual(["applied", "CF-45 written after the restart", "CF-45 written after the restart"]);
+    }, data);
+  } finally {
+    for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(data, { recursive: true, force: true });
+  }
 });
 
 test("Change feed CF-05 (decision 0105, 2a) what changed more than 30 days ago is dropped and the floor rises past it, so a number from then reads everything and one from today hears today's changes", async () => {

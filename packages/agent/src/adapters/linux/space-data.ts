@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
-import { spaceDataSourceSchema, spaceNotesSchema, type SpaceNotes, type SpaceDataSource } from "./library-contracts";
+import { spaceDataSourceSchema, spaceNotesSchema, type SpaceNotes, type SpaceDataSnapshot, type SpaceDataSource } from "./library-contracts";
 
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const schema = Type.Object({
@@ -15,6 +15,11 @@ const schema = Type.Object({
 export type SpaceDataDocument = Static<typeof schema>;
 export const spaceDataHash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 export const spaceDataFingerprint = (value: SpaceNotes) => spaceDataHash(JSON.stringify({ notes: value.notes, items: value.items.map(({ id, text, checked }) => ({ id, text, checked })) }));
+export function spaceDataSnapshot(fileId: string, path: string, sourceRevision: string, document: SpaceDataDocument): SpaceDataSnapshot {
+  const fingerprint = spaceDataFingerprint(document.data);
+  const receipt = document.receipts.find(item => item.revision === document.revision && item.fingerprint === fingerprint);
+  return { fileId, path, sourceRevision, revision: document.revision, data: document.data, updatedAt: receipt?.at ?? null, source: receipt?.source ?? null };
+}
 export function parseSpaceData(text: string): SpaceDataDocument {
   if (Buffer.byteLength(text) > 65_536) throw new OxError("limit_exceeded", "A Space data file is limited to 64 KiB.");
   let value: unknown;

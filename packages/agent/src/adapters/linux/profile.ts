@@ -48,8 +48,8 @@ import { ChatEditsStore } from "./chat-edits";
 import { LibraryStore, publicLibraryFile } from "./library";
 import { verifyExtraction, type Extraction } from "./learned";
 import { libraryInput } from "./library";
-import { fileRemovalRequestSchema, spaceDataWriteSchema, type SpaceDataSource, type SpaceDataSnapshot, type SpaceScheduleBinding, type SpaceConnectionGrant } from "./library-contracts";
-import { parseSpaceData, spaceDataCommit, spaceDataFingerprint, spaceDataHash } from "./space-data";
+import { fileRemovalRequestSchema, spaceDataWriteSchema, type SpaceDataSource, type SpaceScheduleBinding, type SpaceConnectionGrant } from "./library-contracts";
+import { parseSpaceData, spaceDataCommit, spaceDataFingerprint, spaceDataHash, spaceDataSnapshot } from "./space-data";
 import { DiscoveryStore } from "./discovery";
 import { QuietDiscoveryStore } from "./quiet-discovery";
 import { IdentityStore } from "./identity";
@@ -707,16 +707,27 @@ export class LinuxProfile {
           document = committed.document; sourceRevision = spaceDataHash(text);
         }
       }
-      const currentFingerprint = spaceDataFingerprint(document.data);
-      const currentReceipt = document.receipts.find(receipt => receipt.revision === document.revision && receipt.fingerprint === currentFingerprint);
-      const snapshot: SpaceDataSnapshot = { fileId: binding.dataFileId, path: file.path, sourceRevision, revision: document.revision,
-        data: document.data, updatedAt: currentReceipt?.at ?? null, source: currentReceipt?.source ?? null };
+      const snapshot = spaceDataSnapshot(binding.dataFileId, file.path, sourceRevision, document);
       return { snapshot, document, historical, inputApplied };
     })).catch(error => {
       if (error instanceof OxError) throw error;
       this.options.onReport?.(error);
       throw new OxError("unavailable", "The original Space data file cannot be read. Restore its access and retry. No empty replacement was created.");
     });
+  }
+  /** Decision 0107 (2d-3): a data file's snapshot as it is now when it holds a receipt for this request (a device's kept change taken already), whatever Space
+   * or grant names the file now; undefined when it holds none, or isn't such a file. */
+  async spaceDataTaken(fileId: string, requestId: string) {
+    return this.fileSerial(() => this.library.serial(async () => {
+      const file = await this.runtime.files.record(fileId), state = await this.runtime.files.state();
+      if (!file || !publicLibraryFile(file, state.deletedConversations) || publicDocument(file.path) || !file.path.endsWith(".json") || file.binary || file.size > 65_536) return undefined;
+      const raw = await this.runtime.files.readReference(file.id);
+      if (typeof raw !== "string") return undefined;
+      // A file that isn't Space data (any more) holds no receipt: what the change was made for decides it.
+      let document: ReturnType<typeof parseSpaceData>;
+      try { document = parseSpaceData(raw); } catch { return undefined; }
+      return document.receipts.some(receipt => receipt.id === requestId) ? spaceDataSnapshot(file.id, file.path, spaceDataHash(raw), document) : undefined;
+    }));
   }
   async spaceDataProof(binding: SpaceScheduleBinding, requestId: string) {
     const { document } = await this.spaceData(binding), receipt = document.receipts.find(receipt => receipt.id === requestId);

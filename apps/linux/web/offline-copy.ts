@@ -232,10 +232,11 @@ export const copyOn = () => gate === true && possible();
 /** The agent's identity keeps its name and picture only, not its identity document (0081 point 1). */
 const reduced = (path: string, body: unknown) => path === "/api/identity" && body && typeof body === "object"
   ? { ...body as object, soul: { path: "SOUL.md", exists: false, text: null, revision: "missing" } } : body;
-function record(path: string, body: unknown, at?: ChangeNumber, background = false) {
+/** `replayed` (decision 0107, 2d-3): an answer the Host gave before, kept again now: it doesn't say the Host was reached. */
+function record(path: string, body: unknown, at?: ChangeNumber, background = false, replayed = false) {
   if (offline || gate === false) return;
   // Decision 0107 (2b-4): the Host answered.
-  reachedAt = Date.now();
+  if (!replayed) reachedAt = Date.now();
   if (neverKept.some(pattern => pattern.test(path))) return;
   // The session carries its own number (2b-3a), and says which log numbers are from: what was read after it is at least that current.
   const own = path === "/api/session" ? (body as { changes?: ChangeNumber } | null)?.changes : undefined;
@@ -1563,6 +1564,21 @@ export function keepAnswer(path: string, args: unknown, value: unknown) {
   schedule();
   const prefix = `answer:${path}:`, mine = [...entries.keys()].filter(other => other.startsWith(prefix));
   for (const other of mine.slice(0, Math.max(0, mine.length - 20))) forget(other);
+}
+/** Decision 0107 (2d-3): a Space's slot as the Host answered a change its kept page made here: kept (unless what's kept is newer), and stored before that
+ * change and what it showed go, so neither a read nor a reload in between shows older data. Whether it's stored (true when there's nothing to store: the
+ * copy doesn't keep the slot, or keeps a newer read of it). It counts as old at the next change it's covered by, as a read with no number does.
+ * `replayed`: the slot as the Host had it when it asked about the change, kept as the person keeps their Mac's (perhaps while it's away), which doesn't
+ * count as reaching the Host (the copy's 30 days without it go on). */
+export async function keepSlotRead(space: string, slot: string, snapshot: unknown, replayed = false) {
+  const path = `/api/spaces/${space}/data/${slot}/read`, next = snapshot as { fileId?: unknown; revision?: unknown };
+  const kept = entries.has(path) ? await bodyOf(path) as { fileId?: unknown; revision?: unknown } | undefined : undefined;
+  if (kept && kept.fileId === next.fileId && Number(kept.revision) > Number(next.revision)) return true;
+  record(path, snapshot, undefined, false, replayed);
+  if (!changed.has(path)) return true;
+  dirty = true;
+  await persist();
+  return !changed.has(path);
 }
 
 /** Decision 0081 point 4: photos and files added to a waiting message (in a browser; the apps keep theirs), encrypted with the copy's key until sent. */
