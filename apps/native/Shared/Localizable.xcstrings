@@ -81,6 +81,16 @@
         }
       }
     },
+    "%@ in %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@中的 %1$@"
+          }
+        }
+      }
+    },
     "%@ is back. Your chat from while it was away is here now.": {
       "localizations": {
         "zh-Hans": {
@@ -353,6 +363,34 @@
         }
       }
     },
+    "%lld new messages": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld new message"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld new messages"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条新消息"
+          }
+        }
+      }
+    },
     "%lld reminders": {
       "localizations": {
         "en": {
@@ -453,6 +491,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "API 密钥"
+          }
+        }
+      }
+    },
+    "About %@ in %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@中大约 %1$@"
           }
         }
       }
@@ -672,7 +720,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这些在这台 iPhone 上改过，但已在%@上删除，所以不会再加回去。"
+            "value": "这些在这台 iPhone 上改过，但已在 %@ 上删除，所以不会再加回去。"
           }
         }
       }
@@ -1027,6 +1075,16 @@
         }
       }
     },
+    "Comes back": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将放回"
+          }
+        }
+      }
+    },
     "Connect this %@ to the same Wi-Fi as your computer.": {
       "localizations": {
         "zh-Hans": {
@@ -1093,6 +1151,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "“继续”只发送还缺的内容；“取消”会移除已经发到%@上的内容。"
+          }
+        }
+      }
+    },
+    "Continued on this iPhone since, so they come back with all their messages.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后在这台 iPhone 上接着聊过，所以会连同全部消息放回去。"
           }
         }
       }
@@ -1182,7 +1250,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已在%@上删除"
+            "value": "已在 %@ 上删除"
           }
         }
       }
@@ -4133,6 +4201,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "macOS 需要你确认：打开“系统设置 › 通用 › 登录项”，然后打开 OpenOx。"
+          }
+        }
+      }
+    },
+    "“%@” continued on %@ too, so this iPhone's new messages will go in a branch there.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%1$@”在 %2$@ 上也接着聊了，所以这台 iPhone 上的新消息会放进那边的一个分支。"
+          }
+        }
+      }
+    },
+    "“%@”, deleted on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%1$@”已在 %2$@ 上删除"
           }
         }
       }

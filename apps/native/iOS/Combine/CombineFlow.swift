@@ -3,7 +3,9 @@
 // and This iPhone put away afterwards (the backup for 7 days, or the archive), with Use it again after Undo on the computer.
 // Decision 0105 (step 4, 4a-2; builds with OX_COMBINE_DIFFERENCE): with a computer that takes it, This iPhone merges back by difference: only what changed
 // since it last combined there goes ("Since you last combined on …"), nothing new makes no import, and what an Undo there took back is listed, with Add
-// them again.
+// them again. 4b-2: with a computer that merges chats by difference too, a chat sends only the part its import asks for (its new messages), one whose
+// place the core lost is named so the computer brings it whole next time, and the preview says how many new messages go, which chats go as a branch there
+// and which come back.
 import Foundation
 import Observation
 import OSLog
@@ -29,15 +31,20 @@ enum PhonePackage {
     static var difference: Bool { PhoneCore.combineDifference }
 
     /// `difference`: by difference (with the build setting, for a computer that takes it): read right before each preview, as its time is how the computer
-    /// tells this iPhone's clock from its own.
-    static func manifest(core: PhoneCore? = nil, difference: Bool = false) async throws -> [String: Any] {
-        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)\(difference ? "&difference=1" : "")", core: core)
+    /// tells this iPhone's clock from its own. Decision 0105 (step 4, 4b-2): `chats`, with where each chat is, only for a computer that lists `chats`.
+    static func manifest(core: PhoneCore? = nil, difference: Bool = false, chats: Bool = false) async throws -> [String: Any] {
+        let asked = "\(difference ? "&difference=1" : "")\(difference && chats ? "&chats=1" : "")"
+        let data = try await call("GET", "/api/combine/package?name=\(ComputerAPI.segment(deviceName))&kind=\(deviceKind)\(asked)", core: core)
         guard let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw PhoneCoreError.failed("the package") }
         return manifest
     }
 
-    static func chat(_ item: String, core: PhoneCore? = nil) async throws -> Data {
-        try await call("GET", "/api/combine/package/chats/\(ComputerAPI.segment(item))", core: core)
+    /// Decision 0105 (step 4, 4b-2): `part`, what the import asks of a chat merged by difference: its turns after the entry `after` (from its start
+    /// without one) up to the entry `upTo`.
+    static func chat(_ item: String, part: [String: Any]? = nil, core: PhoneCore? = nil) async throws -> Data {
+        var range = ""
+        if let upTo = part?["upTo"] as? Int { range = "?" + ((part?["after"] as? Int).map { "after=\($0)&" } ?? "") + "upTo=\(upTo)" }
+        return try await call("GET", "/api/combine/package/chats/\(ComputerAPI.segment(item))\(range)", core: core)
     }
     static func skill(_ name: String, core: PhoneCore? = nil) async throws -> Data {
         try await call("GET", "/api/combine/package/skills/\(ComputerAPI.segment(name))", core: core)
@@ -84,10 +91,14 @@ struct CombineCounts: Equatable {
             }
         }
     }
-    /// Decision 0105 (step 4, 4a-2): what's new or changed since this iPhone last combined into the computer, as its preview counts it.
+    /// Decision 0105 (step 4, 4a-2): what's new or changed since this iPhone last combined into the computer, as its preview counts it. 4b-2: the chats it
+    /// adds, updates, branches there and brings back.
     init(preview: [String: Any]) {
         let add = preview["add"] as? [String: Any] ?? [:], update = (preview["difference"] as? [String: Any])?["update"] as? [String: Any] ?? [:]
-        chats = add["chats"] as? Int ?? 0
+        let changed = (preview["difference"] as? [String: Any])?["chats"] as? [String: Any] ?? [:]
+        let updated = (changed["items"] as? [Any] ?? []).count, branched = (changed["branches"] as? [Any] ?? []).count
+        let back = (changed["back"] as? [String: Any])?["count"] as? Int ?? 0
+        chats = (add["chats"] as? Int ?? 0) + updated + branched + back
         memories = (preview["review"] as? [String: Any])?["memories"] as? Int ?? 0
         goals = (add["goals"] as? Int ?? 0) + (update["goals"] as? Int ?? 0)
         todos = (add["todos"] as? Int ?? 0) + (update["todos"] as? Int ?? 0)
@@ -188,6 +199,8 @@ final class CombineFlow {
     var doneSince: Date?
     /// A quiet merge under way: nothing new to show, made only so the computer marks what it found (Done on the Nothing new screen).
     @ObservationIgnored private var quietRun = false
+    /// Decision 0105 (step 4, 4b-2): the computer merges chats by difference too (it lists `chats`), so the package says where each chat is.
+    @ObservationIgnored private var chatsByDifference = false
     @ObservationIgnored private var manifest: [String: Any] = [:]
     @ObservationIgnored private var cancelled = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -209,6 +222,31 @@ final class CombineFlow {
     var deletedThere: [[String: Any]] { (changes?["gone"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
     var takenBack: [[String: Any]] { (changes?["takenBack"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
     var takenBackAt: Date? { Self.date((changes?["takenBack"] as? [String: Any])?["at"]) }
+    /// Decision 0105 (step 4, 4b-2): this iPhone's chats by difference: their new messages for chats there and how many chats get them (`estimated`: some
+    /// counted from what a combine from before brought), each chat updated, each whose part goes as a branch there (it went on there too), and each that
+    /// comes back (deleted there, continued here).
+    private var chatChanges: [String: Any] { changes?["chats"] as? [String: Any] ?? [:] }
+    var newMessages: Int { chatChanges["messages"] as? Int ?? 0 }
+    var messageChats: Int { chatChanges["chats"] as? Int ?? 0 }
+    var estimated: Bool { updatedChats.contains { $0["estimated"] as? Bool == true && ($0["messages"] as? Int ?? 0) > 0 } }
+    var updatedChats: [[String: Any]] { chatChanges["items"] as? [[String: Any]] ?? [] }
+    var branches: [[String: Any]] { chatChanges["branches"] as? [[String: Any]] ?? [] }
+    var comesBack: [[String: Any]] { (chatChanges["back"] as? [String: Any])?["items"] as? [[String: Any]] ?? [] }
+    var updating: Bool { !updated.isEmpty || !updatedChats.isEmpty || !branches.isEmpty }
+    /// An item as the sheet names it. With Move, the phone's Main chat becomes the computer's; otherwise it's labelled as the computer will show it.
+    func title(_ item: [String: Any]) -> String {
+        let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Untitled")
+        if item["mainChat"] as? Bool == true || isMainChat(item) {
+            return preview["mode"] as? String == "move" ? String(localized: "Main chat") : String(localized: "Main chat (from \(PhonePackage.deviceName))")
+        }
+        if let renamed = item["as"] as? String { return String(localized: "\(title), as \(renamed)") }
+        return title
+    }
+    /// Decision 0105 (step 4, 4b-2): the lists by difference don't say which chat is Main chat; the manifest does.
+    private func isMainChat(_ item: [String: Any]) -> Bool {
+        guard item["kind"] as? String == "chat", let id = item["id"] as? String else { return false }
+        return (manifest["items"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == id && $0["mainChat"] as? Bool == true }
+    }
     /// Nothing to show (`quiet`); and nothing to do at all (`nothing`): no import is made. Quiet but not nothing: Done makes one, so the computer marks what it
     /// found here for the first time.
     var nothingToShow: Bool { changes?["quiet"] as? Bool == true }
@@ -246,6 +284,7 @@ final class CombineFlow {
             computer = CombineCounts(computer: available)
             computerEmpty = available["empty"] as? Bool == true
             difference = install != nil && !(available["difference"] as? [String] ?? []).isEmpty
+            chatsByDifference = difference && (available["difference"] as? [String] ?? []).contains("chats")
             since = difference ? Self.date((available["last"] as? [String: Any])?["at"]) : nil
             if since != nil, !computerEmpty {
                 // Combined there before: the counts are what's new or changed since, as the computer works it out.
@@ -275,7 +314,7 @@ final class CombineFlow {
     /// The computer's working-out of this iPhone's package. Decision 0105 (step 4, 4a-2): by difference, the package is read again right before each preview:
     /// its time is how the computer tells this iPhone's clock from its own.
     private func previewNow() async throws {
-        if difference { manifest = try await PhonePackage.manifest(difference: true) }
+        if difference { manifest = try await PhonePackage.manifest(difference: true, chats: chatsByDifference) }
         preview = try await (await api()).object("POST", "/api/combine/preview", json: ["manifest": manifest])
         if difference { since = Self.date(changes?["since"]) }
     }
@@ -469,17 +508,22 @@ final class CombineFlow {
             if state["state"] as? String == "staging" {
                 let missing = state["missing"] as? [String: Any] ?? [:]
                 let chats = missing["chats"] as? [String] ?? [], skills = missing["skills"] as? [String] ?? [], keys = missing["keys"] as? [String] ?? []
+                let parts = state["parts"] as? [String: [String: Any]] ?? [:]
                 total = chats.count + skills.count
                 done = 0
                 phase = .chats
                 phaseDone = 0
                 phaseTotal = chats.count
-                var skipChats: [String] = [], skipSkills: [String] = []
+                var skipChats: [String] = [], skipSkills: [String] = [], lostChats: [String] = []
                 for item in chats {
                     try check()
-                    if let bytes = await phoneBytes({ try await PhonePackage.chat(item) }) {
+                    let part = asked(item, parts[item])
+                    switch await phoneBytes({ try await PhonePackage.chat(item, part: part) }) {
+                    case .package(let bytes):
                         _ = try await reach { try await $0.request("PUT", "/api/combine/imports/\(job.importID)/chats/\(ComputerAPI.segment(item))", body: bytes, timeout: 120) }
-                    } else { skipChats.append(item) }
+                    case .lost: lostChats.append(item)
+                    case .unreadable: skipChats.append(item)
+                    }
                     done += 1
                     phaseDone += 1
                 }
@@ -488,7 +532,7 @@ final class CombineFlow {
                 phaseTotal = skills.count
                 for item in skills {
                     try check()
-                    if let bytes = await phoneBytes({ try await PhonePackage.skill(String(item.dropFirst("skill:".count))) }) {
+                    if case .package(let bytes) = await phoneBytes({ try await PhonePackage.skill(String(item.dropFirst("skill:".count))) }) {
                         _ = try await reach { try await $0.request("PUT", "/api/combine/imports/\(job.importID)/skills/\(ComputerAPI.segment(item))", body: bytes,
                                                                    contentType: "application/zip") }
                     } else { skipSkills.append(item) }
@@ -503,9 +547,12 @@ final class CombineFlow {
                     skipKeys = keys.filter { !found.contains($0) }
                     if !read.isEmpty { _ = try await reach { try await $0.object("PUT", "/api/combine/imports/\(job.importID)/keys", json: ["keys": read]) } }
                 }
-                Log.workspace.info("combine sent import=\(job.importID, privacy: .public) chats=\(chats.count - skipChats.count) skills=\(skills.count - skipSkills.count) keys=\(keys.count - skipKeys.count) skipped=\(skipChats.count + skipSkills.count + skipKeys.count)")
-                if !skipChats.isEmpty || !skipSkills.isEmpty || !skipKeys.isEmpty {
-                    _ = try await reach { try await $0.object("POST", "/api/combine/imports/\(job.importID)/skip", json: ["chats": skipChats, "skills": skipSkills, "keys": skipKeys]) }
+                Log.workspace.info("combine sent import=\(job.importID, privacy: .public) chats=\(chats.count - skipChats.count - lostChats.count) skills=\(skills.count - skipSkills.count) keys=\(keys.count - skipKeys.count) skipped=\(skipChats.count + skipSkills.count + skipKeys.count) lost=\(lostChats.count)")
+                if !skipChats.isEmpty || !skipSkills.isEmpty || !skipKeys.isEmpty || !lostChats.isEmpty {
+                    // Decision 0105 (step 4, 4b-2): a chat whose place the core lost is named apart (`lost`): the computer brings it whole next time.
+                    var skipped: [String: Any] = ["chats": skipChats, "skills": skipSkills, "keys": skipKeys]
+                    if !lostChats.isEmpty { skipped["lost"] = lostChats }
+                    _ = try await reach { try await $0.object("POST", "/api/combine/imports/\(job.importID)/skip", json: skipped) }
                 }
             }
             phase = .finishing
@@ -775,14 +822,33 @@ final class CombineFlow {
         }
     }
 
-    /// A chat or skill from this iPhone; a chat still working is waited for (up to a minute), and one that can't be read is left out.
-    private func phoneBytes(_ read: () async throws -> Data) async -> Data? {
+    /// What This iPhone's core gives of a chat or skill: its package, or nothing (it can't be read, or a chat is still working after a minute). Decision 0105
+    /// (step 4, 4b-2): or a chat whose place the core lost (409 `mark_missing`).
+    private enum PhoneRead { case package(Data), unreadable, lost }
+
+    /// A chat or skill from this iPhone; a chat still working is waited for (up to a minute), and one that can't be read is left out. Decision 0105 (step 4,
+    /// 4b-2): a chat whose place the core lost isn't one still working: it's told at once, never asked again.
+    private func phoneBytes(_ read: () async throws -> Data) async -> PhoneRead {
         for _ in 0..<20 {
-            do { return try await read() }
+            do { return .package(try await read()) }
+            catch let failure as ComputerAPI.Failure where failure.code == "mark_missing" { return .lost }
             catch let failure as ComputerAPI.Failure where failure.status == 409 { try? await Task.sleep(for: .seconds(3)) }
-            catch { return nil }
+            catch { return .unreadable }
         }
-        return nil
+        return .unreadable
+    }
+
+    /// Decision 0105 (step 4, 4b-2): what's asked of This iPhone's core for a chat. A test build's switch (`-OXMarkMissing <a chat's title or item>`, OA-28)
+    /// asks for that chat after an entry no chat has, so the core answers `mark_missing` for it, as for a chat whose place it lost; never in a release build.
+    private func asked(_ item: String, _ part: [String: Any]?) -> [String: Any]? {
+        #if DEBUG
+        if var lost = part, let chat = UserDefaults.standard.string(forKey: "OXMarkMissing"),
+           chat == item || (manifest["items"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == item && $0["title"] as? String == chat }) {
+            lost["after"] = 0
+            return lost
+        }
+        #endif
+        return part
     }
 
     private func pauseReason(_ code: URLError.Code?) -> String {

@@ -1,6 +1,7 @@
 // Decision 0083 (part 2): the screens of This iPhone joining a computer (0068's 5.3–5.9), one sheet that follows the flow's step.
 // Decision 0105 (step 4, 4a-2): merging by difference, the choice and the preview say what's new or changed since this iPhone last combined into the
-// computer, Nothing new has a screen of its own, and Done says whose changes went.
+// computer, Nothing new has a screen of its own, and Done says whose changes went. 4b-2: the preview says how many new messages go into chats there, which
+// chats go as a branch there, and which come back.
 import SwiftUI
 
 /// Decision 0105 (step 4, 4a-2): when this iPhone last combined into the computer, as the sheet says it: its time if that was today, else its date.
@@ -327,37 +328,59 @@ struct CombinePreviewView: View {
                     }
                 }
             }
-            // Decision 0105 (step 4, 4a-2): by difference, nothing to add isn't said when something's updated.
-            if !(flow.difference && addedParts.isEmpty && !flow.updated.isEmpty) {
+            // Decision 0105 (step 4, 4a-2): by difference, nothing to add isn't said when something's updated (4b-2: or comes back).
+            if !(flow.difference && addedParts.isEmpty && (flow.updating || !flow.comesBack.isEmpty)) {
                 Section(String(localized: "Will be added")) {
                     let items = add["items"] as? [[String: Any]] ?? []
                     Text(addedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.added")
                     if !items.isEmpty {
                         DisclosureGroup(String(localized: "Show them")) {
                             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                                Text(verbatim: itemTitle(item)).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                                Text(verbatim: flow.title(item)).font(.subheadline).foregroundStyle(Theme.secondaryText)
                             }
                         }
                         .accessibilityIdentifier("combine.preview.items")
                     }
                 }
             }
-            if !flow.updated.isEmpty {
-                // Decision 0105 (step 4, 4a-2): what changed on this iPhone since on what it brought before.
+            if flow.updating {
+                // Decision 0105 (step 4, 4a-2): what changed on this iPhone since on what it brought before. 4b-2: the new messages in chats there, and each
+                // chat whose part goes as a branch there, as it went on there too.
                 Section(String(localized: "Will be updated")) {
-                    Text(updatedLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.updated")
-                    DisclosureGroup(String(localized: "Show them")) {
-                        ForEach(Array(flow.updated.enumerated()), id: \.offset) { _, item in
-                            Text(verbatim: itemTitle(item)).font(.subheadline).foregroundStyle(Theme.secondaryText)
-                        }
+                    if flow.newMessages > 0 { Text(messagesLine).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.messages") }
+                    if !updatedParts.isEmpty { Text(Self.list(updatedParts)).foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.updated") }
+                    ForEach(Array(flow.branches.enumerated()), id: \.offset) { _, item in
+                        Text(String(localized: "“\(flow.title(item))” continued on \(flow.computerName) too, so this iPhone's new messages will go in a branch there."))
+                            .foregroundStyle(Theme.text).accessibilityIdentifier("combine.preview.branch")
                     }
-                    .accessibilityIdentifier("combine.preview.updated-items")
+                    let items = flow.updatedChats + flow.updated
+                    if !items.isEmpty {
+                        DisclosureGroup(String(localized: "Show them")) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                Text(verbatim: flow.title(item)).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        .accessibilityIdentifier("combine.preview.updated-items")
+                    }
+                }
+            }
+            if !flow.comesBack.isEmpty {
+                // Decision 0105 (step 4, 4b-2): a chat deleted on the computer that went on here comes back whole (a goal or to-do stays deleted, below).
+                Section {
+                    ForEach(Array(flow.comesBack.enumerated()), id: \.offset) { _, item in
+                        Text(String(localized: "“\(flow.title(item))”, deleted on \(flow.computerName)")).foregroundStyle(Theme.text)
+                            .accessibilityIdentifier("combine.preview.back")
+                    }
+                } header: {
+                    Text(String(localized: "Comes back"))
+                } footer: {
+                    Text(String(localized: "Continued on this iPhone since, so they come back with all their messages."))
                 }
             }
             if !flow.deletedThere.isEmpty {
                 Section {
                     ForEach(Array(flow.deletedThere.enumerated()), id: \.offset) { _, item in
-                        Text(verbatim: itemTitle(item)).foregroundStyle(Theme.text)
+                        Text(verbatim: flow.title(item)).foregroundStyle(Theme.text)
                     }
                 } header: {
                     Text(String(localized: "Deleted on \(flow.computerName)"))
@@ -430,10 +453,24 @@ struct CombinePreviewView: View {
         return parts
     }
 
-    /// Decision 0105 (step 4, 4a-2): "1 goal and 2 to-dos", as the computer's card says what it updated.
-    private var updatedLine: String {
+    /// Decision 0105 (step 4, 4a-2): "1 goal and 2 to-dos", as the computer's card says what it updated. 4b-2: and the chats with no new messages to add
+    /// (only their title, pin, archive or recall changed).
+    private var updatedParts: [String] {
         let update = flow.changes?["update"] as? [String: Any] ?? [:], goals = update["goals"] as? Int ?? 0, todos = update["todos"] as? Int ?? 0
-        return Self.list([goals > 0 ? String(localized: "\(goals) goals") : nil, todos > 0 ? String(localized: "\(todos) to-dos") : nil].compactMap { $0 })
+        let chats = flow.updatedChats.filter { ($0["messages"] as? Int ?? 0) == 0 }.count
+        var parts: [String] = []
+        if goals > 0 { parts.append(String(localized: "\(goals) goals")) }
+        if todos > 0 { parts.append(String(localized: "\(todos) to-dos")) }
+        if chats > 0 { parts.append(String(localized: "\(chats) chats")) }
+        return parts
+    }
+
+    /// Decision 0105 (step 4, 4b-2): "9 new messages in 2 chats", as the computer's card says what it brought; "About …" when some are counted from what a
+    /// combine from before brought (the computer counts them exactly as it adds them).
+    private var messagesLine: String {
+        let messages = String(localized: "\(flow.newMessages) new messages"), chats = String(localized: "\(flow.messageChats) chats")
+        return flow.estimated ? String(localized: "About \(messages) in \(chats)", comment: "New messages in chats, some estimated, as in: About 9 new messages in 2 chats")
+            : String(localized: "\(messages) in \(chats)", comment: "New messages in chats, as in: 9 new messages in 2 chats")
     }
 
     /// As the computer's card writes its counts: "1 goal, 2 to-dos and 1 skill", with no serial comma; in Chinese "1 个目标、2 个待办和 1 个技能".
@@ -441,14 +478,6 @@ struct CombinePreviewView: View {
         guard parts.count > 1, let last = parts.last else { return parts.first ?? "" }
         let head = parts.dropLast().joined(separator: String(localized: ", ", comment: "Between counts in a list, as in: 2 chats, 1 goal and 1 skill"))
         return String(localized: "\(head) and \(last)", comment: "The last of a list of counts, as in: 2 chats, 1 goal and 1 skill")
-    }
-
-    private func itemTitle(_ item: [String: Any]) -> String {
-        let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Untitled")
-        // With Move, the phone's Main chat becomes the computer's; otherwise it's labelled as the computer will show it.
-        if item["mainChat"] as? Bool == true { return move ? String(localized: "Main chat") : String(localized: "Main chat (from \(PhonePackage.deviceName))") }
-        if let renamed = item["as"] as? String { return String(localized: "\(title), as \(renamed)") }
-        return title
     }
 
     @ViewBuilder private var agentSection: some View {
@@ -519,7 +548,7 @@ struct CombineTakenBack: View {
     var body: some View {
         Section {
             ForEach(Array(flow.takenBack.enumerated()), id: \.offset) { _, item in
-                Text(verbatim: (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Untitled")).foregroundStyle(Theme.text)
+                Text(verbatim: flow.title(item)).foregroundStyle(Theme.text)
             }
             Toggle(String(localized: "Add them again"), isOn: $flow.addAgain).accessibilityIdentifier("combine.add-again")
         } header: {
