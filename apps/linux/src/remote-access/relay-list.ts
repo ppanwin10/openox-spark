@@ -24,6 +24,9 @@ export const relayRefused: ReadonlySet<string> = new Set([
 
 export type Decision = "allow" | 403 | 404;
 
+/** Decision 0119: the functions of a page's call that add, change or remove a service. The services are not served through the relay (they give the Host new reach), and a page's call of these is the same thing by another route, so it is refused there too. */
+export const relayRefusedPageFunctions: ReadonlySet<string> = new Set(["ox.service.create", "ox.service.update", "ox.service.delete"]);
+
 /** What the relay does with a request: serve it, say it is not available from here (403), or know nothing of it (404). */
 export function relayDecision(method: string, pathname: string, upgrade: boolean): Decision {
   if (upgrade || pathname === "/rpc" || pathname.startsWith("/oauth/")) return 404;

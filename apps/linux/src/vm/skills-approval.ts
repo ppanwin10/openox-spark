@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall } from "@openox/agent/linux";
-import { Approvals, approvalAnswer, recordApproval, type ChatScope } from "./approvals";
+import { Approvals, alwaysApproveAnswer, approvalAnswer, recordApproval, type ChatScope } from "./approvals";
 import { museParityEnabled, proactiveAgentEnabled, startWithoutCardEnabled } from "../config";
 
 export interface ApprovalRequest { action: string; title: string; disclosure?: string; args?: Record<string, unknown>; detailLimit?: 4_000 | 32_768;
@@ -58,7 +58,7 @@ export class FunctionApprovals {
       await recordApproval(call, request.action, "cancelled", scope);
       throw new OxError("cancelled", `${request.action}: the user stopped before answering.`, "Stop. Do not reopen the request unless the user asks.");
     }
-    if (answer.text === "Always approve") { await this.approvals.set(request.action, "allow"); await recordApproval(call, request.action, "alwaysApproved", scope); return; }
+    if (answer.text === alwaysApproveAnswer) { await this.approvals.set(request.action, "allow"); await recordApproval(call, request.action, "alwaysApproved", scope); return; }
     if (answer.text !== "Approve") {
       await recordApproval(call, request.action, "denied", scope);
       throw new OxError("permission_denied", `${request.action}: the user declined.`, "Stop. Do not repeat the action unless the user asks.");

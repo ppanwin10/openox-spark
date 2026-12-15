@@ -17,7 +17,8 @@ import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
 import { remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
-import { chatApprovalAnswer } from "./vm/approvals";
+import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
+import { relayRefusedPageFunctions } from "./remote-access/relay-list";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
 import { fastOpenEnabled, offlineEditsEnabled } from "./config";
@@ -314,6 +315,9 @@ async function settingsBody(host: Host) {
       hasKey: host.providers.hasKey(machine.id) })) };
 }
 
+/** The text the respond route gives a card as the person's answer, as the card reads it (`Profile.respond` trims it). A number or a list becomes text here, so the relay's refusals compare this and not the raw value in the request (decision 0119). */
+const answerText = (answer: unknown) => String(answer ?? "").trim();
+
 async function conversations(host: Host, request: Request, url: URL, parts: string[], owner: string) {
   const method = request.method;
   if (parts.length === 1 && parts[0] === "main" && museParityEnabled()) {
@@ -371,10 +375,14 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   const id = conversationID(parts[0]!);
   const action = parts[1];
   const relayed = requestChannels.has(request);
-  // Decision 0118: "Approve for this chat" is given at home or at the computer, as a permission is changed, and not through the relay, which cannot run commands. It is refused before the chat is marked as
-  // relay work, as nothing was answered: the card goes on waiting for an answer at home.
-  if (relayed && method === "POST" && action === "respond" && chatApprovalEnabled() && ((await payload<{ answer?: unknown }>(request.clone()).catch(() => undefined))?.answer === chatApprovalAnswer)) {
-    throw new HTTPError(403, "Approve for this chat can't be given from this connection. Answer at home or at the computer.");
+  // Decisions 0118 and 0119: "Approve for this chat" and "Always approve" are given at home or at the computer, as a permission is changed (the relay refuses that too), and not through the relay. They are refused before the chat is marked as
+  // relay work, as nothing was answered: the card goes on waiting for an answer at home. What is compared is what the card will read, as the respond route below gives it to the card, so a list or a space around the text does not get past.
+  // The body is read once and kept for the route below, not cloned: a cloned stream cannot be cancelled until both copies are, so an answer that is too large and arrives in chunks would keep the request waiting.
+  let relayedAnswer: { promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown } | undefined;
+  if (relayed && method === "POST" && action === "respond") {
+    relayedAnswer = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
+    const answer = answerText(relayedAnswer?.answer);
+    if (answer === alwaysApproveAnswer || chatApprovalEnabled() && answer === chatApprovalAnswer) throw new HTTPError(403, `${answer} can't be given from this connection. Answer at home or at the computer.`);
   }
   // Decision 0084: what the person sends through the relay (a message, an answered card, an edited message run again) makes this chat's work relay work, which cannot use the computer;
   // a message they send at home or at the computer makes it their own again once it is accepted (below). Opening, reading, renaming or stopping a chat does neither. Only a chat that
@@ -613,10 +621,10 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     return json({ wasRunning });
   }
   if (method === "POST" && action === "respond") {
-    const body = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
+    const body = relayedAnswer !== undefined ? relayedAnswer : await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)
       ? Object.fromEntries(Object.entries(body.values as Record<string, unknown>).map(([key, value]) => [key, String(value ?? "")])) : undefined;
-    host.answerCard(request, id, String(body.promptId ?? ""), body.cancel === true ? { cancel: true } : values ? { values } : String(body.answer ?? ""));
+    host.answerCard(request, id, String(body.promptId ?? ""), body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer));
     return json({ answered: true });
   }
   if (method === "POST" && action === "skill-undo" && skillsFromHistoryEnabled()) {
@@ -954,8 +962,12 @@ async function canvas(host: Host, request: Request, parts: string[], device: Dev
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values) ? body.values as Record<string, string> : undefined;
     const reply: PageReply | undefined = body.cancel === true ? null : typeof body.answer === "string" ? body.answer : values ? { values } : undefined;
     if (reply === undefined) throw new HTTPError(400, "Send an answer or cancel");
+    // Decision 0119: a page's own approval card writes the same rule as a chat's, and the relay serves this route too: "Always approve" is refused here as it is for a chat's card, and the card goes on waiting.
+    if (requestChannels.has(request) && typeof reply === "string" && answerText(reply) === alwaysApproveAnswer) throw new HTTPError(403, `${alwaysApproveAnswer} can't be given from this connection. Answer at home or at the computer.`);
     return outcomes(host, host.pageCalls.answer(device.id, id, String(body.interaction ?? ""), reply));
   }
+  // Decision 0119: the services are not served through the relay, so a page's call that adds, changes or removes one is refused there too.
+  if (requestChannels.has(request) && relayRefusedPageFunctions.has(String(body.function ?? ""))) throw new HTTPError(403, `${body.function} can't be done from this connection. Do it at home or at the computer.`);
   const session = host.pageCalls.open(device.id, id, String(body.path ?? ""), typeof body.source === "string" ? body.source : undefined);
   return outcomes(host, host.pageCalls.call(session, String(body.function ?? ""), body.arguments ?? {}));
 }

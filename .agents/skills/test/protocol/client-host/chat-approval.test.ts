@@ -50,6 +50,9 @@ type World = { f: Fixture; home: string;
 const five = ["Approve", "Approve for this task", "Approve for this chat", "Always approve", "Deny"];
 const four = five.filter(answer => answer !== "Approve for this chat");
 const chat = "Approve for this chat";
+const always = "Always approve";
+/** The stored rule for an action (commands unless said): null while none is written (the card asks), "allow" once Always approve has written it. */
+const rule = async (world: World, id = "ox.code.run") => ((await world.f.json<any>("/api/permissions")).builtIn.actions as { id: string; policy: string | null }[]).find(action => action.id === id)?.policy ?? null;
 
 async function chatting(work: (world: World) => Promise<void>, options: { extra?: Record<string, string> } = {}) {
   // A home folder outside the temporary folders, as the other command tests use (the sandbox hides those).
@@ -561,7 +564,7 @@ mac("CA-10 the commands route lists the approved folder, when it was given and w
 /** As the relay's listener hands a request to the Host: the answer to the card goes to the same route, with the channel it came by recorded. */
 async function throughRelay(world: World, id: number, promptId: string) {
   const { token } = await world.f.host.devices.add("Relay phone", "cli");
-  return (answer: string) => {
+  return (answer: unknown) => {
     const request = new Request(`${world.f.origin}/api/conversations/${id}/respond`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin: world.f.origin },
       body: JSON.stringify({ promptId, answer }) });
     requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
@@ -601,3 +604,148 @@ mac("CA-13 the fifth answer is refused when it comes through the relay, the card
     await world.ended(id, 1);
   }, { extra: { OPENOX_APPROVE_CHAT: "0" } });
 }, 120_000);
+
+/** Decision 0119: through the relay no answer writes a permission, and what is compared is what the card reads. */
+mac("AA-01 Always approve is refused when it comes through the relay, with the gate off and on: the card goes on waiting, the chat is not marked as relay work, no rule is written; Deny through the relay is taken as before", async () => {
+  for (const gate of ["0", "1"]) {
+    await chatting(async world => {
+      world.script([{ command: "echo one" }]);
+      const id = await world.send();
+      const card = await world.asked(id);
+      expect(card.options).toEqual(gate === "1" ? five : four);
+      const through = await throughRelay(world, id, card.id);
+      const refused = await through(always);
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain("can't be given from this connection");
+      // Nothing was answered: the card waits, the chat is not relay work, and no rule was written.
+      expect((await world.f.json<any>(`/api/conversations/${id}`)).pendingPrompt?.id).toBe(card.id);
+      expect(world.f.host.relayChats.has(id)).toBe(false);
+      expect(await rule(world)).toBeNull();
+      // Deny, through the relay, is taken as it always was.
+      expect((await through("Deny")).status).toBe(200);
+      await world.ended(id, 1);
+      expect(world.outcomes(0)).toEqual(["permission_denied"]);
+      expect(await rule(world)).toBeNull();
+    }, { extra: { OPENOX_APPROVE_CHAT: gate } });
+  }
+}, 240_000);
+
+mac("AA-02 the spellings that the route and the card read as the same answer are refused through the relay too: with a space or a line break around it, as a list, as a list in a list, for Always approve and for Approve for this chat", async () => {
+  await chatting(async world => {
+    world.script([{ command: "echo one" }]);
+    const id = await world.send();
+    const card = await world.asked(id);
+    const through = await throughRelay(world, id, card.id);
+    const spellings = (text: string) => [` ${text}`, `${text} `, `${text}\n`, `\t${text}\r\n`, `\u00a0${text}\u2003`, `\ufeff${text}`, `${text}\u2028`, [text], [[text]], [` ${text}\n`]];
+    for (const text of [always, chat]) {
+      for (const spelled of spellings(text)) {
+        const refused = await through(spelled);
+        expect([JSON.stringify(spelled), refused.status]).toEqual([JSON.stringify(spelled), 403]);
+        expect(await refused.text()).toContain("can't be given from this connection");
+      }
+    }
+    expect((await world.f.json<any>(`/api/conversations/${id}`)).pendingPrompt?.id).toBe(card.id);
+    expect(world.f.host.relayChats.has(id)).toBe(false);
+    expect((await world.commands(id)).approved).toEqual([]);
+    expect(await rule(world)).toBeNull();
+    // The card still takes an answer at home.
+    expect((await world.reply(id, card.id, "Deny")).status).toBe(200);
+    await world.ended(id, 1);
+  });
+}, 180_000);
+
+mac("AA-03 at the computer Always approve still writes the rule: the command runs, and a command in another chat asks no card", async () => {
+  await chatting(async world => {
+    world.script([{ command: "echo one" }]);
+    const id = await world.send();
+    const card = await world.asked(id);
+    expect((await world.reply(id, card.id, always)).status).toBe(200);
+    await world.ended(id, 1);
+    expect(world.outcomes(0)).toEqual([0]);
+    expect(await rule(world)).toBe("allow");
+    world.script([{ command: "echo two" }]);
+    const other = await world.send();
+    await world.unasked(other, 2);
+    expect(world.outcomes(1)).toEqual([0]);
+  });
+}, 120_000);
+
+/** A page of a chat, and a paired device's calls of it: through the relay, or not, as at the computer. */
+async function pageCalls(world: World) {
+  const { f } = world;
+  const id = (await f.json<any>("/api/conversations", "POST", {})).id as number;
+  const page = `conversations/${id}/panel.html`;
+  expect((await f.api(`/api/files/content?path=${encodeURIComponent(page)}&overwrite=1`, "PUT", "<p>Panel</p>")).status).toBe(201);
+  const { token } = await f.host.devices.add("Relay phone", "cli");
+  const canvas = (action: "call" | "answer", body: object, relayed: boolean) => {
+    const request = new Request(`${f.origin}/api/canvas/${action}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin: f.origin }, body: JSON.stringify(body) });
+    if (relayed) requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
+    return handleAPI(f.host, request, new URL(request.url));
+  };
+  const last = async (response: Response) => { expect(response.status).toBe(200); return JSON.parse((await response.text()).trim().split("\n").at(-1)!); };
+  return { page, canvas, last };
+}
+
+/** A page's own approval card (the canvas route) is a second way to answer "Always approve", and the relay serves it: it is refused there as a chat's is. */
+mac("AA-04 a page's approval card is answered through the relay as a chat's is: Always approve is refused, the card goes on waiting and no rule is written; Approve is taken; at the computer Always approve still writes the rule", async () => {
+  await chatting(async world => {
+    expect((await world.f.api("/api/permissions", "PUT", { scope: "default", policy: "ask" })).status).toBe(200);
+    const { page, canvas, last } = await pageCalls(world);
+    const session = crypto.randomUUID();
+    const ask = async () => (await last(await canvas("call", { session, path: page, function: "ox.service.list", arguments: { purpose: "Show services" } }, true))).interaction;
+    const card = await ask();
+    expect(card.options).toEqual(["Approve", "Always approve", "Deny"]);
+    const refused = await canvas("answer", { session, interaction: card.id, answer: always }, true);
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain("can't be given from this connection");
+    // The card is still the one the page waits on: Approve, through the relay, is taken as it always was, and no rule is written.
+    expect((await last(await canvas("answer", { session, interaction: card.id, answer: "Approve" }, true))).ok).toBe(true);
+    expect(await rule(world, "ox.service.list")).toBeNull();
+    // The next call asks again, and at the computer Always approve writes the rule.
+    const again = await ask();
+    expect(again.options).toEqual(["Approve", "Always approve", "Deny"]);
+    expect((await last(await canvas("answer", { session, interaction: again.id, answer: always }, false))).ok).toBe(true);
+    expect(await rule(world, "ox.service.list")).toBe("allow");
+    const next = await last(await canvas("call", { session, path: page, function: "ox.service.list", arguments: { purpose: "Show services again" } }, true));
+    expect(next.ok).toBe(true);
+    expect(next.interaction).toBeUndefined();
+  });
+}, 120_000);
+
+/** The services are not served through the relay (they give the Host new reach), and a page's call that adds, changes or removes one is the same thing by another route. */
+mac("AA-05 a page's call that saves, changes or removes a service is refused through the relay and saves nothing; the reads are served there, and at the computer the same call is served", async () => {
+  await chatting(async world => {
+    const { page, canvas, last } = await pageCalls(world);
+    const saved = () => world.f.host.logs.snapshot().filter(row => row.category === "services" && row.message.startsWith("mcp saved")).length;
+    const writes: [string, object][] = [
+      ["ox.service.create", { purpose: "Add", kind: "mcp", endpoint: "https://mcp.example.test/mcp", name: "Probe" }],
+      ["ox.service.update", { purpose: "Change", domain: "mcp.example.test", name: "Other" }],
+      ["ox.service.delete", { purpose: "Remove", domain: "mcp.example.test" }],
+    ];
+    for (const [name, args] of writes) {
+      const refused = await canvas("call", { session: crypto.randomUUID(), path: page, function: name, arguments: args }, true);
+      expect([name, refused.status]).toEqual([name, 403]);
+      expect(await refused.text()).toContain("can't be done from this connection");
+    }
+    expect(saved()).toBe(0);
+    // A read is served through the relay as it always was; the same write at the computer is served too.
+    expect((await last(await canvas("call", { session: crypto.randomUUID(), path: page, function: "ox.service.list", arguments: { purpose: "Show services" } }, true))).ok).toBe(true);
+    await canvas("call", { session: crypto.randomUUID(), path: page, function: "ox.service.create", arguments: writes[0]![1] }, false).then(response => response.text());
+    expect(saved()).toBe(1);
+  });
+}, 120_000);
+
+/** The refusal of a relayed answer reads the body itself, so that an answer that is too large is refused at once, as it is at home. */
+mac("AA-06 an answer that is too large and arrives in chunks through the relay is refused at once (413) and the chat is not marked as relay work", async () => {
+  await chatting(async world => {
+    const id = (await world.f.json<any>("/api/conversations", "POST", {})).id as number;
+    const { token } = await world.f.host.devices.add("Relay phone", "cli");
+    // Three chunks of half a megabyte, and the connection is left open: the stream is never closed.
+    const chunks = new ReadableStream<Uint8Array>({ start(controller) { for (let n = 0; n < 3; n++) controller.enqueue(new Uint8Array(512 * 1024)); } });
+    const request = new Request(`${world.f.origin}/api/conversations/${id}/respond`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin: world.f.origin }, body: chunks, duplex: "half" } as RequestInit);
+    requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
+    const outcome = await Promise.race([handleAPI(world.f.host, request, new URL(request.url)).then(response => response.status), Bun.sleep(5_000).then(() => "stuck")]);
+    expect(outcome).toBe(413);
+    expect(world.f.host.relayChats.has(id)).toBe(false);
+  });
+}, 60_000);

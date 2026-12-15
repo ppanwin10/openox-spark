@@ -44,6 +44,8 @@ type Clock = { mono: number; wall: number };
 type ChatGrant = ChatScope & { given: Clock; last: Clock };
 /** The fifth answer on a command's card (decision 0118); the Host refuses it when it comes through the relay. */
 export const chatApprovalAnswer = "Approve for this chat";
+/** The answer that writes a permanent rule (decision 0119); the Host refuses it when it comes through the relay, as it refuses a change of the rule. */
+export const alwaysApproveAnswer = "Always approve";
 /** The label the history keeps for what an approval for the chat lets through: free text, so that the document's shape is the one an older Host reads. */
 const chatLabel = () => `${actionLabel("ox.code.run") ?? "Run a command"} · this chat`;
 /** Decision 0118: two hours without a command under it, and eight in all. A test may shorten them (never lengthen them). */
@@ -700,7 +702,7 @@ export class Approvals {
     }
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
-    const offered = chat ? ["Approve", "Approve for this task", chatApprovalAnswer, "Always approve", "Deny"] : ["Approve", "Approve for this task", "Always approve", "Deny"];
+    const offered = chat ? ["Approve", "Approve for this task", chatApprovalAnswer, alwaysApproveAnswer, "Deny"] : ["Approve", "Approve for this task", alwaysApproveAnswer, "Deny"];
     const accepted = options.connection || options.standing ? ["Approve"] : offered.filter(option => option !== "Deny");
     const answer = await approvalAnswer(call, action, snapshot.scope,
       { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}), action,
@@ -720,12 +722,12 @@ export class Approvals {
         throw permissionDenied();
       }
       const forChat = answer.text === chatApprovalAnswer;
-      const selected = options.standing ? "action" : answer.text === "Approve for this task" || forChat ? "task" : answer.text === "Always approve" ? "action" : "once";
-      await record(answer.text === "Always approve" ? "alwaysApproved" : "approved", selected, forChat ? chatLabel() : undefined);
+      const selected = options.standing ? "action" : answer.text === "Approve for this task" || forChat ? "task" : answer.text === alwaysApproveAnswer ? "action" : "once";
+      await record(answer.text === alwaysApproveAnswer ? "alwaysApproved" : "approved", selected, forChat ? chatLabel() : undefined);
       await this.serial.run(async () => {
         await this.verifyOwnerPolicy();
         if (snapshot.revision !== this.revision || call.signal.aborted || !this.validTask(call, snapshot.task)) throw permissionDenied();
-        if (answer.text === "Always approve" || options.standing) {
+        if (answer.text === alwaysApproveAnswer || options.standing) {
           const next = clone(this.file); next.actions[action] = "allow"; await this.publish(next);
         } else if (answer.text === "Approve for this task") {
           if (!snapshot.task || snapshot.task.grants.size >= 256) throw permissionDenied();
@@ -775,7 +777,7 @@ export class Approvals {
       ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4_000);
     const answer = await approvalAnswer(call, action, scope, { kind: "approval", title: options.title ?? actionLabel(action) ?? action, action,
       body: options.body ?? call.step.purpose ?? "", ...(args ? { detail: args } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}) }, options.sourceURL);
-    if (answer.kind === "answer" && answer.text === "Always approve") { await this.set(action, "allow"); await record("alwaysApproved"); return; }
+    if (answer.kind === "answer" && answer.text === alwaysApproveAnswer) { await this.set(action, "allow"); await record("alwaysApproved"); return; }
     if (answer.kind === "answer" && answer.text === "Approve") { await record("approved"); return; }
     if (answer.kind === "cancelled") {
       await record("cancelled");
