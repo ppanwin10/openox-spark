@@ -892,8 +892,70 @@ test("App shell AS-12 in Chinese and dark the labels follow the language; Connec
   });
 }, 240_000);
 
-// Not a check: OPENOX_APP_SHELL_CAPTURE=review walks every page, sheet, dialog and menu with the app shell at phone (touch) and wide sizes and saves numbered screens
-// for design review. Steps that fail are logged and the walk goes on.
+test("PUX-01 stalled workspace reads show recovery until the requested chat renders", async () => {
+  const previous = process.env.OPENOX_PHONE_RECOVERY;
+  process.env.OPENOX_PHONE_RECOVERY = "1";
+  try {
+    await fixture(true, async ({ open, ids }) => {
+      for (const [width, language, dark] of [[390, "zh", true], [1280, "en", false]] as const) {
+        const page = await open(width, { language, dark, phone: width === 390, hash: `#/c/${ids.main}` });
+        await page.getByTestId("composer-input").waitFor();
+        const sent: string[] = [];
+        page.on("request", request => { if (request.method() === "POST" && /\/messages$/.test(request.url())) sent.push(request.url()); });
+        for (const path of ["session", "settings", "conversations", "conversations/main"]) {
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          const request = page.waitForRequest(`**/api/${path}`, { timeout: 5_000 });
+          await page.route(`**/api/${path}`, async route => { await held; await route.continue(); }, { times: 1 });
+          try {
+            await page.reload();
+            await request;
+            const opening = page.getByTestId("workspace-opening");
+            await opening.waitFor({ timeout: 500 });
+            expect(await opening.innerText()).toContain(language === "zh" ? "正在打开工作区" : "Opening your workspace");
+            if (path === "session") {
+              await page.getByTestId("workspace-opening-retry").waitFor({ timeout: 5_000 });
+              expect(await page.evaluate(() => [document.documentElement.scrollWidth <= innerWidth, document.documentElement.scrollHeight <= innerHeight])).toEqual([true, true]);
+              await shot(page, `pux01-stalled-${width}`);
+            }
+          } finally { release(); }
+          await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
+          expect(await page.getByTestId("workspace-opening").count()).toBe(0);
+          expect(new URL(page.url()).hash).toBe(`#/c/${ids.main}`);
+        }
+        expect(sent).toEqual([]);
+        await shot(page, `pux01-ready-${width}`);
+        await page.context().close();
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.OPENOX_PHONE_RECOVERY; else process.env.OPENOX_PHONE_RECOVERY = previous;
+  }
+}, 90_000);
+
+test("PUX-01 a missing module leaves a working same-page retry; recovery is opt-in", async () => {
+  const previous = process.env.OPENOX_PHONE_RECOVERY;
+  try {
+    for (const on of [false, true]) {
+      process.env.OPENOX_PHONE_RECOVERY = on ? "1" : "0";
+      await fixture(true, async ({ open, ids }) => {
+        const page = await open(390, { phone: true, hash: `#/c/${ids.main}` });
+        await page.getByTestId("composer-input").waitFor();
+        await page.route("**/*.js", route => route.abort(), { times: 1 });
+        await page.reload();
+        if (on) {
+          await page.getByTestId("workspace-opening-retry").click({ timeout: 5_000 });
+          await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
+          expect(new URL(page.url()).hash).toBe(`#/c/${ids.main}`);
+        } else expect(await page.getByTestId("workspace-opening").count()).toBe(0);
+        await page.context().close();
+      });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OPENOX_PHONE_RECOVERY; else process.env.OPENOX_PHONE_RECOVERY = previous;
+  }
+}, 60_000);
+
 test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App shell capture: a review of every page, sheet, dialog and menu", async () => {
   await fixture(true, async ({ ids, open }) => {
     const problems: string[] = [];
@@ -988,7 +1050,7 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
       for (const [hash, name] of [["#/todos", "tasks"], ["#/activity", "activity"], ["#/memory", "memory"], ["#/files", "files"]] as const) await step(name, async () => { await go(hash); await snap(name); });
       await page.context().close();
     }
-    console.log(problems.length ? `REVIEW PROBLEMS:\n${problems.join("\n")}` : "REVIEW: every step ran");
+    expect(problems).toEqual([]);
   });
 }, 600_000);
 
