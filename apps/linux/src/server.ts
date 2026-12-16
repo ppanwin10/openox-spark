@@ -6,7 +6,7 @@ import { handleAPI, json, noteSettings, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { builtJSON } from "./http";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, keptPagesEnabled, museParityEnabled, offlineCopyEnabled } from "./config";
+import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, keptPagesEnabled, museParityEnabled, offlineCopyEnabled, phoneRecoveryEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 import { admitRelay, type RelayPolicy } from "./remote-access/relay-policy";
 import { framePolicy, keptPage } from "./file-page";
@@ -24,7 +24,8 @@ const appPolicy = `default-src 'self'; script-src 'self'; style-src 'self' 'unsa
   + "font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'";
 
 export async function webAssets(entrypoint = join(import.meta.dir, "../web/index.html"),
-  extra: readonly (readonly [string, string])[] = [["manifest.webmanifest", "application/manifest+json"], ["icon.svg", "image/svg+xml"]]) {
+  extra: readonly (readonly [string, string])[] = [["manifest.webmanifest", "application/manifest+json"], ["icon.svg", "image/svg+xml"]],
+  recovery = phoneRecoveryEnabled()) {
   const result = await Bun.build({ entrypoints: [entrypoint], target: "browser", minify: true, naming: { asset: "[name]-[hash].[ext]" } });
   if (!result.success) throw new AggregateError(result.logs, "Web client build failed");
   const assets = new Map<string, { body: Blob; type: string }>();
@@ -34,6 +35,15 @@ export async function webAssets(entrypoint = join(import.meta.dir, "../web/index
   }
   const index = assets.get(`/${basename(entrypoint)}`);
   if (!index) throw new Error("Web client build produced no index.html");
+  if (recovery) {
+    const html = await index.body.text();
+    const opening = `<div id="app" data-workspace-ready="pending">
+      <main class="workspace-opening" data-testid="workspace-opening">
+        <p role="status">Opening your workspace…</p>
+        <form method="get"><button type="submit" class="button secondary large" data-testid="workspace-opening-retry">Try again · 重试</button></form>
+      </main></div>`;
+    index.body = new Blob([html.replace('<div id="app"></div>', opening)], { type: index.type });
+  }
   assets.set("/", index);
   for (const [name, type] of extra) {
     assets.set(`/${name}`, { body: Bun.file(join(dirname(entrypoint), name)), type });

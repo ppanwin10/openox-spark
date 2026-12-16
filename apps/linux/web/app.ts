@@ -144,6 +144,7 @@ const audioExtensions = /\.(wav|mp3|m4a|aac|ogg|opus|flac)$/i;
 const videoExtensions = /\.(mp4|mov|webm)$/i;
 const thumbnailLimit = 2 * 1024 * 1024;
 const app = document.getElementById("app")!;
+const openingPanel = app.querySelector<HTMLElement>(".workspace-opening");
 const wide = window.matchMedia("(min-width: 900px)");
 const spaciousChat = window.matchMedia("(min-width: 1280px)");
 let automaticAgentPanel = false;
@@ -5906,6 +5907,11 @@ onUnauthorized(() => { if (state.paired) {
 async function start() {
   canonicalHash();
   applyTheme();
+  if (openingPanel?.isConnected) {
+    openingPanel.querySelector("p")!.textContent = t("localWorkspaceOpening");
+    openingPanel.querySelector("button")!.textContent = t("museRetry");
+    openingPanel.querySelector("form")!.onsubmit = event => { event.preventDefault(); location.reload(); };
+  }
   // Decision 0081: the Host's one-file page opens this device's copy, read-only, while the Host can't be reached. Decision 0105 (1c): the apps open it at
   // once instead, and it goes live in place as any page opening from the copy does; only a page that knows its build, so a newer Host's is noticed (0060).
   savedOpening = offlineShell() && nativeShell()?.opening === true;
@@ -6235,7 +6241,11 @@ function startFailed(error: unknown) {
     ...(local && museMode() ? { tabIndex: -1 } : {}) }, error instanceof Error ? error.message : String(error));
   app.replaceChildren(h("main", { className: "pair-page" }, h("div", { className: "pair-card" },
     h("h1", {}, t(local ? "localWorkspaceFailedTitle" : "error")),
-    message)));
+    message, openingPanel ? h("button", { type: "button", className: "button secondary large", "data-testid": "workspace-retry", onclick: () => location.reload() }, t("museRetry")) : null)));
   if (local && museMode()) message.focus({ preventScroll: true });
 }
-void start().catch(startFailed);
+void start().catch(startFailed).then(() => {
+  if (openingPanel) requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!openingPanel.isConnected && app.firstElementChild) app.dataset.workspaceReady = "1";
+  }));
+});

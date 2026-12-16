@@ -71,6 +71,10 @@ html, body { height: 100%; margin: 0; }
 [hidden] { display: none !important; }
 body { font: 400 17px/1.5 var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
 #app { height: 100dvh; }
+.workspace-opening { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 20px; color: var(--text-secondary); background: var(--bg); }
+.workspace-opening p { margin: 0; font-size: 15px; text-align: center; }
+.workspace-opening form { animation: opening-retry 4s step-end; }
+@keyframes opening-retry { from { visibility: hidden; } to { visibility: visible; } }
 a { color: inherit; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }

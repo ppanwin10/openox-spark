@@ -234,6 +234,7 @@ export const nativeAppsEnabled = () => museParityEnabled() && process.env.OPENOX
 export const pairPageEnabled = () => nativeAppsEnabled() && process.env.OPENOX_PAIR_PAGE === "1";
 /** Decision 0056: the Muse app shell on every client: a floating tab bar, one sidebar with Tabs, Spaces, Connectors and Side chats, glass and motion. */
 export const appShellEnabled = () => richAnswersEnabled() && process.env.OPENOX_MUSE_APP_SHELL === "1";
+export const phoneRecoveryEnabled = () => appShellEnabled() && process.env.OPENOX_PHONE_RECOVERY === "1";
 /** Decision 0080: every device says where OpenOx runs and whether it keeps working while the person is away, as the Mac app measures it. */
 export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALWAYS_ON === "1";
 /** Decision 0081: each device keeps an encrypted copy of what it has read, opens it when the Host can't be reached, and keeps queued messages (with files) across restarts. */

@@ -38,7 +38,7 @@ await esbuild.build({
 });
 const unexpected = [...unavailable].filter(name => !allowedUnavailable.has(name));
 if (unexpected.length) throw new Error(`The phone core reaches Node modules it can't have: ${unexpected.join(", ")}`);
-const assets = await webAssets(), types: Record<string, string> = {};
+const assets = await webAssets(undefined, undefined, process.env.OX_PHONE_RECOVERY === "YES"), types: Record<string, string> = {};
 for (const [path, asset] of assets) {
   const file = path === "/" ? "/index.html" : path;
   types[file] = asset.type;

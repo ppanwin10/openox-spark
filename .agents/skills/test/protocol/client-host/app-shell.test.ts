@@ -966,7 +966,7 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
       let index = 0;
       const snap = async (name: string) => { await page.waitForTimeout(450); await page.screenshot({ path: join(shots!, "review", `${prefix}-${String(++index).padStart(2, "0")}-${name}.png`) }); };
       const step = async (name: string, run: () => Promise<void>) => {
-        try { await closed(); await run(); } catch (error) { problems.push(`${prefix} ${name}: ${String(error).split("\n")[0]}`); await snap(`${name}-FAILED`).catch(() => {}); }
+        try { await closed(); await run(); } catch (error) { problems.push(`${prefix} ${name}: ${String(error).split("\n")[0]}`); await snap(`${name}-FAILED`); }
       };
       const go = async (hash: string) => { await page.evaluate(next => { location.hash = next; }, hash); await page.waitForTimeout(700); };
       const tap = async (testID: string) => { const target = page.getByTestId(testID).first(); if (phone) await target.tap({ timeout: 5_000 }); else await target.click({ timeout: 5_000 }); };
@@ -991,12 +991,15 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
         await sidebar(); await tap("nav-settings"); await page.getByTestId("settings").waitFor(); await snap("settings");
         if (phone) { await tap("settings-tab-general"); await snap("settings-general"); await tap("settings-back"); await snap("settings-back"); }
         await tap("settings-tab-services"); await page.waitForTimeout(800); await snap("settings-connectors");
+        if (phone) await tap("settings-back");
         await tap("settings-tab-help"); await snap("settings-help");
         if (phone) { await tap("settings-back"); await tap("muse-settings-list-close"); } else await escape();
         await page.getByTestId("settings").waitFor({ state: "hidden", timeout: 5_000 }); await snap("settings-closed");
       });
       await step("search", async () => { await sidebar(); await tap("app-search"); await page.getByTestId("muse-search").waitFor(); await snap("search");
-        await page.getByTestId("muse-search-input").fill("golf"); await page.waitForTimeout(900); await snap("search-results"); await escape(); });
+        await page.getByTestId("muse-search-input").fill("golf");
+        await page.getByTestId("muse-search").getByRole("option").filter({ hasText: /golf/i }).first().waitFor({ timeout: 5_000 });
+        await snap("search-results"); await escape(); });
       await step("agent", async () => {
         await go("#/main"); await tap("agent-presence-avatar"); await page.getByTestId("muse-agent").waitFor(); await snap("agent-activity");
         for (const tab of ["approvals", "desktop", "identity"]) if (await page.getByTestId(`muse-agent-${tab}`).count()) { await tap(`muse-agent-${tab}`); await snap(`agent-${tab}`); }
@@ -1028,7 +1031,8 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
       await step("library", async () => {
         await go("#/library/spaces"); await snap("library");
         if (phone) { await tap("library-phone-title"); await snap("library-sections"); await escape(); }
-        await page.locator('[data-testid^="library-item-menu-"]').first().click(); await snap("library-card-menu"); await escape();
+        await tap(`library-space-menu-${ids.spaces["Finance tracker"]}`);
+        await page.getByTestId("menu").waitFor({ timeout: 5_000 }); await snap("library-card-menu"); await escape();
       });
       await step("space", async () => {
         await go(`#/spaces/${ids.spaces["Finance tracker"]}`); await page.waitForTimeout(800); await snap("space");
@@ -1045,7 +1049,12 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
           await page.waitForTimeout(650); await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: row.x + 60, y: row.y + row.height / 2 + 30 }] });
           await page.waitForTimeout(300); await snap("row-lift");
           await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] }); await escape();
-        } else { await page.getByTestId("app-row-ideas").hover(); await tap("app-row-more-ideas"); await page.getByTestId("menu").waitFor(); await snap("row-menu"); await escape(); }
+        } else {
+          const row = page.getByTestId("app-row-ideas");
+          if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) { await row.hover(); await tap("app-row-more-ideas"); }
+          else await row.click({ button: "right" });
+          await page.getByTestId("menu").waitFor({ timeout: 5_000 }); await snap("row-menu"); await escape();
+        }
       });
       for (const [hash, name] of [["#/todos", "tasks"], ["#/activity", "activity"], ["#/memory", "memory"], ["#/files", "files"]] as const) await step(name, async () => { await go(hash); await snap(name); });
       await page.context().close();
