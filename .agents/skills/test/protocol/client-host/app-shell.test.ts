@@ -11009,9 +11009,19 @@ test("App shell PUX-15b / CF-47: a conflicting save stays reviewable across relo
       expect(sent.map(change => change.kind)).toEqual(["space.write", "todo.update"]);
       await until(async () => (await host.profile.todos.get(todo.id)).completed && (await storedPlainly(page)).waiting?.length === 1, "only the conflict left");
       expect((await storedPlainly(page)).stored.join(" ")).not.toContain(draft);
-      await visit(page, [route]);
+      const notice = page.getByTestId("toast-info").filter({ hasText: "Weekend" });
       const review = page.getByTestId("space-asks-review"), dialog = page.getByTestId("space-draft");
+      await notice.waitFor();
+      if (retry) {
+        expect((await writeRule(api, "ask")).status).toBe(200);
+        await notice.getByTestId("toast-action").click();
+        await dialog.getByTestId("dialog-action-resend").click();
+        await until(async () => sent.length >= 3, "user-initiated save");
+        expect(new URL(page.url()).hash).toBe(route);
+        await page.getByTestId("space-asks-deny").click();
+      } else await visit(page, [route]);
       await review.waitFor();
+      expect(await notice.count()).toBe(0);
       await shot(page, `pux15b-conflict-${width}`);
       await review.click();
       expect(await dialog.getByTestId("space-draft-text").inputValue()).toContain(draft);
@@ -11020,10 +11030,9 @@ test("App shell PUX-15b / CF-47: a conflicting save stays reviewable across relo
       await review.click();
       expect(await dialog.getByTestId("space-draft-text").inputValue()).toContain("[x] Bring tickets");
       expect((await keptWaiting(page))[0]?.fields.data.notes).toBe(draft);
-      expect([await slotThere(host, space), sent.length]).toEqual([other, 2]);
+      expect([await slotThere(host, space), sent.length]).toEqual([other, retry ? 3 : 2]);
       await shot(page, `pux15b-review-${width}`);
       if (retry) {
-        expect((await writeRule(api, "ask")).status).toBe(200);
         await dialog.getByTestId("dialog-action-resend").click();
         await page.getByTestId("space-asks-allow").click();
         await page.getByTestId("space-asks-use").click();
@@ -11035,7 +11044,7 @@ test("App shell PUX-15b / CF-47: a conflicting save stays reviewable across relo
       const saved = await host.profile.spaceData(await host.profile.spaceBinding(space.id, "notes"));
       expect(saved.snapshot.data).toEqual(retry ? { notes: draft, items } : { notes: other, items: [] });
       expect(sent.filter(change => change.id === pending!.id)).toHaveLength(1);
-      expect(new Set(sent.slice(2).map(change => change.id)).size).toBe(retry ? 1 : 0);
+      expect(new Set(sent.slice(2).map(change => change.id)).size).toBe(retry ? 2 : 0);
       await page.context().close();
     }
   });
