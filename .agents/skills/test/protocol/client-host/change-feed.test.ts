@@ -747,6 +747,14 @@ test("Change feed CF-45 (decision 0107, 2d-3) with OPENOX_KEPT_WRITES a kept pag
       expect(await ownerWrite(api, space, "CF-45 written after the restart")).toBe(200);
       const recovered = await applyKept(api, lost);
       expect([recovered.result, recovered.snapshot?.data.notes, (await slotNow(api, space)).data.notes]).toEqual(["applied", "CF-45 written after the restart", "CF-45 written after the restart"]);
+      const current = await slotNow(api, space), mismatches = [];
+      for (const fields of [{ ...lost.fields, data: { notes: "Different input", items: [] } }, { ...lost.fields, base: current.sourceRevision }]) {
+        const response = await api("/api/changes/apply", "POST", { ...lost, fields });
+        mismatches.push([response.status, (await response.json() as KeptAnswer).result]);
+      }
+      expect(mismatches).toEqual([[409, undefined], [409, undefined]]);
+      expect(await slotNow(api, space)).toEqual(current);
+      expect(await applyKept(api, lost)).toEqual(recovered);
     }, data);
   } finally {
     for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

@@ -332,6 +332,33 @@ test("Merge by difference OA-H5 (decision 0105, step 4, 4a) a field changed on b
   } finally { await closeComputer(computer); }
 }, 120_000);
 
+test("Merge by difference OA-H5 / PUX-15: without offline edits an unrelated Host update cannot outdate a newer device rename", async () => {
+  const prior = process.env.OPENOX_OFFLINE_EDITS;
+  const computer = await computerWith({ ...differenceGates, OPENOX_OFFLINE_EDITS: "0" });
+  try {
+    const outcome = "Plan a visit", items = [own.goal("g", { title: "Trip", outcome }), own.todo("t", { title: "Tickets" })];
+    await mergeBack(computer, ownManifest(items));
+    const goal = await goalNamed(computer, "Trip"), todo = await todoNamed(computer, "Tickets");
+    await changeGoal(computer, goal.id, { title: "Paris" });
+    await changeTodo(computer, todo.id, { title: "Train" });
+    const skew = 600_000, times = { title: Date.now() + 1 + skew };
+    await Bun.sleep(500);
+    await changeGoal(computer, goal.id, { notes: "In May" });
+    await changeTodo(computer, todo.id, { notes: "For two" });
+    const manifest = ownManifest([own.goal("g", { title: "Rome", outcome }, times), own.todo("t", { title: "Flight" }, times)], { skew });
+    const run = await mergeBack(computer, manifest);
+    expect([await goalsOf(computer), await todosOf(computer)]).toMatchObject([[
+      { id: goal.id, title: "Rome", notes: "In May" }], [{ id: todo.id, title: "Flight", notes: "For two" }]]);
+    await nothingNew(computer, manifest);
+    await read(computer, `/api/combine/imports/${run.started.import}/undo`, "POST", { confirm: true });
+    expect([await goalsOf(computer), await todosOf(computer)]).toMatchObject([[
+      { id: goal.id, title: "Paris", notes: "In May" }], [{ id: todo.id, title: "Train", notes: "For two" }]]);
+  } finally {
+    if (prior === undefined) delete process.env.OPENOX_OFFLINE_EDITS; else process.env.OPENOX_OFFLINE_EDITS = prior;
+    await closeComputer(computer);
+  }
+}, 60_000);
+
 test("Merge by difference OA-H6 (decision 0105, step 4, 4a) a goal and a to-do deleted here and changed on the device since are neither brought back nor made again; the card says so once; one deleted here and unchanged there isn't mentioned", async () => {
   gate(true);
   const computer = await computerWith();

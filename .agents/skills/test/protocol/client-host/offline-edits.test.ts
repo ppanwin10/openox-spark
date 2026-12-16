@@ -498,7 +498,7 @@ test("Offline edits OE-H13 (decision 0105, 3b) memory changed on a device withou
   });
 });
 
-test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwhile: kept both. The Host's text stays; each line the device added or changed becomes an ordinary memory suggestion naming the device; a line the Host has already, or one the device removed, isn't; a long line is cut at a word; sent again, nothing more", async () => {
+test("Offline edits OE-H14 / PUX-15 (decision 0105, 3b) memory changed on the Host meanwhile: keep both texts when Review shortens a line, including after restart and retry", async () => {
   await fixture(true, async live => {
     const { host, apply, restart, stored } = live;
     // The Host removed a line and added one.
@@ -510,7 +510,7 @@ test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwh
     const writes = memoryWrites(host), change = memoryChange(base, text);
     live.events.length = 0;
     const answer = await apply(change);
-    expect([answer, await memory(host), writes]).toEqual([{ id: change.id, result: "kept", review: 4, removed: 2, cut: 1 }, atHost, []]);
+    expect([answer, await memory(host), writes]).toEqual([{ id: change.id, result: "kept", review: 4, removed: 2, cut: 1, file: expect.any(String) }, atHost, []]);
     // Devices hear of its suggestions.
     expect(live.events).toContain("review");
     const candidates = (await host.profile.review.list()).candidates, texts = candidates.map(candidate => candidate.data.type === "memory" ? candidate.data.text : "").toSorted();
@@ -525,6 +525,7 @@ test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwh
     expect([await apply(change), (await host.profile.review.list()).candidates.length]).toEqual([answer, 4]);
     await restart();
     expect([await apply(change), (await live.host.profile.review.list()).candidates.length, await memory(live.host)]).toEqual([answer, 4, atHost]);
+    expect((await live.host.profile.textSnapshot(answer.file!)).text).toBe(text);
     expect(stored(["ox.memory.offline"]).length).toBeGreaterThan(0);
     // Accepting a suggestion adds its line, as for any other (after a blank line, as Accept does).
     const walk = (await live.host.profile.review.list()).candidates.find(candidate => candidate.data.type === "memory" && candidate.data.text === "Walks to work")!;
@@ -1037,6 +1038,25 @@ test("Offline edits OE-H21 (decision 0105, 3d) each of a chat's fields takes the
     expect([first.result, (await chatOf(api, fresh)).title]).toEqual(["applied", "Dentist"]);
   });
 }, 60_000);
+
+test("Offline edits PUX-15 / OE-H5 / OE-H21: two devices choose the same value; an intervening edit arriving last wins only its independent fields", async () => {
+  await fixture(true, async ({ api, apply, create, read, restart }) => {
+    const goal = await create("goals", { title: "Trip", outcome: "Plan a visit" }), todo = await create("todos", { title: "Tickets" }), chat = await cardChat(api);
+    const latest = await later(), dueAt = new Date(latest + 86_400_000).toISOString();
+    const edits = (at: number, title: string, due: string, other = false) => [
+      { id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at, fields: { title, ...other ? { completed: true } : {} } },
+      { id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at, fields: { dueAt: due, timeZone: "UTC", ...other ? { title } : {} } },
+      chatChange(chat, { title, ...other ? { favorite: true } : {} }, at),
+    ];
+    const newest = edits(latest, "Rome", dueAt), middle = edits(latest - 1, "Paris", new Date(latest + 172_800_000).toISOString(), true);
+    for (const edit of [...edits(latest - 2, "Rome", dueAt), ...newest]) await apply(edit);
+    await restart();
+    for (const edit of [...middle, ...newest, ...middle]) await apply(edit);
+    expect([await read("goals", goal.id), await read("todos", todo.id), await chatOf(api, chat)]).toMatchObject([
+      { title: "Rome", completed: true }, { title: "Paris", dueAt, reminder: "pending" }, { title: "Rome", favorite: true },
+    ]);
+  });
+});
 
 test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwhile, or replaced at the Mac by a message edited and run again, says it's gone (the chat that replaced it isn't changed); Main chat's archive, unarchiving, a temporary chat, a title blank or over 200 characters, a chat's model, and an archive whose daily task has no Main chat to move to (and no model to start one) are refused, and nothing changes; with the gate off there's no apply route, the settings don't offer it, and the chat menus' changes are dated nowhere", async () => {
   await fixture(true, async ({ host, api, apply }) => {
