@@ -63,10 +63,13 @@ final class WorkspacePaint {
                       const app = document.getElementById("app");
                       if (!app) return document.readyState === "complete" && !!document.body?.innerText.trim();
                       if (app.hasAttribute("data-workspace-ready") && app.dataset.workspaceReady !== "1") return false;
-                      const page = app.firstElementChild;
-                      if (!page || !page.querySelector("button, input, textarea, a[href], [role=alert]")) return false;
-                      const rect = page.getBoundingClientRect();
-                      return rect.right > 0 && rect.bottom > 0 && rect.top < innerHeight && rect.left < innerWidth;
+                      for (const page of app.children) {
+                        if (!page.querySelector("button, input, textarea, a[href], [role=alert]")) continue;
+                        const rect = page.getBoundingClientRect();
+                        if (rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+                            rect.top < innerHeight && rect.left < innerWidth) return true;
+                      }
+                      return false;
                     })()
                     """)
                     guard !Task.isCancelled, self?.page === view else { return }
