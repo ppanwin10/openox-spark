@@ -44,6 +44,7 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | MCA-06a | `OPENOX_MODEL_ROUTE_PIN`: interrupt a waiting message, restore its record with a different account, reasoning setting or gate, and repeat without a change. | A message with a different or unverifiable route is held for its author, never delivered to a replacement. The original route can deliver once. No routing inference. |
 | MCA-07 | Expire one of two connections. | No fallback to the other account. Explain affected context before any explicit move. |
 | MCA-08 | Switch between paired and independent devices while the Mac is away. | No sign-in transfer, hidden change of Host, replay or inaccurate readiness claim. |
+| MCA-08a | `OX_PHONE_MODEL_CHOICE`: on the standalone iPhone sheet choose an API provider, search the bundled catalog, select the exact model and reasoning, then change provider or cancel. Check the local core with a synthetic choice, unavailable model and unsupported level. | No connection or charge merely for browsing. Only supported levels. Start requires a successful check of this input or the phone's already configured key. No silent switch to the first model. The away sheet and gate-off setup retain their old flow. |
 
 ## Desktop workspace and interaction packet
 
