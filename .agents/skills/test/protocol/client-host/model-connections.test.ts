@@ -142,6 +142,92 @@ test("MCA-03/04 two explicit OpenRouter keys with identical suffixes keep separa
 }, 30_000);
 
 const pin = { ...on, OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1", OPENOX_QUEUE_SWEEP_MS: "100" };
+const continuity = { ...pin, OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+type OfflineChoice = { provider: string; connectionId: string; modelId: string };
+async function offlineChat(test: (f: Fixture, id: number, route: OfflineChoice, sent: string[]) => Promise<void>) {
+  const sent: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (request.method === "GET") return Response.json({ data: [{ id: "first" }, { id: "second" }] });
+    sent.push((await request.json() as { model: string }).model);
+    return completions("Fixture reply");
+  } });
+  try {
+    await fixture(async f => {
+      const data = await f.json("/api/settings/providers/custom", "PUT", { baseUrl: `http://127.0.0.1:${server.port}/v1`, models: ["first", "second"] });
+      const route = { provider: "custom", connectionId: rows(data, "custom")[0].connectionId, modelId: "first" };
+      await test(f, await chat(f, route), route, sent);
+    }, continuity, alone);
+  } finally { server.stop(true); }
+}
+const routeRefused = async (response: Response) => {
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "model_route_changed" });
+};
+
+test("PUX-14a the offline sender needs a complete, verified exact choice and request identity", () => offlineChat(async (f, id, route, sent) => {
+  const path = `/api/conversations/${id}`, text = "private draft", requestId = crypto.randomUUID();
+  expect((await settings(f)).features.deviceContinuity).toBe(true);
+  for (const expectedModel of [null, {}, { provider: "custom", modelId: "first" }, { ...route, connectionId: crypto.randomUUID() },
+    { ...route, provider: "other" }, { ...route, modelId: "second" }, { ...route, thinkingLevel: "high" }, { ...route, thinkingLevel: null }, { ...route, extra: true }]) {
+    await routeRefused(await f.api(`${path}/messages`, "POST", { text, requestId, expectedModel }));
+  }
+  expect((await f.api(`${path}/messages`, "POST", { text, expectedModel: route })).ok).toBe(false);
+  expect((await f.api(`${path}/submissions/${requestId}`)).status).toBe(404);
+  expect((await view(f, id)).messages).toEqual([]);
+  expect(sent).toEqual([]);
+}), 30_000);
+
+test("PUX-14a a lost acknowledgement replays the original receipt before a route change or rollback, never a second effect", () => offlineChat(async (f, id, route, sent) => {
+  const path = `/api/conversations/${id}`, body = { text: "send once", requestId: crypto.randomUUID(), expectedModel: route };
+  const admitted = await f.api(`${path}/messages`, "POST", body);
+  expect(admitted.status).toBe(202);
+  expect(await admitted.json()).toMatchObject({ accepted: true, inputApplied: true, requestId: body.requestId });
+  await f.until(() => view(f, id), value => !value.busy);
+  const changed = { ...route, modelId: "second" };
+  await f.json(path, "PATCH", { model: changed });
+  f.host.relayChats.add(id);
+  const replay = async () => expect(await f.json(`${path}/messages`, "POST", body)).toMatchObject({
+    requestId: body.requestId, accepted: true, replayed: true, inputApplied: false, status: "done",
+  });
+  await replay();
+  expect(f.host.relayChats.has(id)).toBe(true);
+  expect((await f.api(`${path}/messages`, "POST", { ...body, text: "changed" })).status).toBe(409);
+  await routeRefused(await f.api(`${path}/messages`, "POST", { ...body, requestId: crypto.randomUUID() }));
+  for (const gate of ["OPENOX_DEVICE_CONTINUITY", "OPENOX_FULL_COPY", "OPENOX_OFFLINE_EDITS", "OPENOX_MODEL_ROUTE_PIN", "OPENOX_MODEL_CONNECTIONS"]) {
+    process.env[gate] = "0";
+    await f.restart();
+    expect((await settings(f)).features.deviceContinuity).toBeUndefined();
+    await replay();
+    await routeRefused(await f.api(`${path}/messages`, "POST", { ...body, expectedModel: changed, requestId: crypto.randomUUID() }));
+    process.env[gate] = "1";
+  }
+  expect(sent).toEqual(["first"]);
+  expect((await view(f, id)).messages.filter((message: any) => message.role === "user")).toHaveLength(1);
+}), 30_000);
+
+test("PUX-14a a changed selection at readiness or removal at final admission leaves no input or receipt", () => offlineChat(async (f, id, route, sent) => {
+  const path = `/api/conversations/${id}`, body = { text: "late draft", requestId: crypto.randomUUID(), expectedModel: route };
+  const profile = f.host.profile, ready = profile.ready.bind(profile);
+  f.host.relayChats.add(id);
+  profile.ready = async (...args) => { await ready(...args); await profile.setModel(id, { ...route, modelId: "second" }); };
+  await routeRefused(await f.api(`${path}/messages`, "POST", body));
+  profile.ready = ready;
+  expect((await profile.modelChoice(id))?.modelId).toBe("second");
+  await profile.setModel(id, route);
+  const actions = profile.messageActionsOwner(), admit = actions.admit.bind(actions);
+  profile.messageActionsOwner = () => actions;
+  actions.admit = async (...args) => {
+    await f.host.removeMachine(route.provider, route.connectionId);
+    return admit(...args);
+  };
+  await routeRefused(await f.api(`${path}/messages`, "POST", body));
+  expect(rows(await settings(f), "custom")).toHaveLength(0);
+  expect(f.host.relayChats.has(id)).toBe(true);
+  expect((await f.api(`${path}/submissions/${body.requestId}`)).status).toBe(404);
+  expect((await view(f, id)).messages).toEqual([]);
+  expect(sent).toEqual([]);
+}), 30_000);
+
 test("MCA-06 an in-flight correction uses the original account and reasoning; the new default takes effect in a new chat", async () => {
   await fixture(async f => {
     const first = rows(await key(f, routed.provider, work), routed.provider)[0].connectionId;

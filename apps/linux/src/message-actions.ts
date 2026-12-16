@@ -1,14 +1,15 @@
 import { OxError } from "@openox/agent/linux";
 import { Value } from "typebox/value";
-import { messageRefSchema } from "../../../packages/agent/src/adapters/linux/message-actions";
+import { messageRefSchema, type MessageSubmission } from "../../../packages/agent/src/adapters/linux/message-actions";
 import { messageActionLimits as limits, type MessageRef, type SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 import type { Host } from "./host";
 import { sameOrigin } from "./auth";
-import { museParityEnabled } from "./config";
+import { deviceContinuityEnabled, museParityEnabled } from "./config";
 import { HTTPError, json, payload } from "./http";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export function messageActionError(error: OxError) {
+  if (error.code === "model_route_changed") return new HTTPError(409, error.message, error.code);
   const status = error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "invalid_argument" ? 400
     : error.code === "limit_exceeded" ? error.message.includes("source budget") ? 413 : 507 : 503;
   return new HTTPError(status, error.message);
@@ -42,9 +43,24 @@ export async function messageActionRoute(host: Host, request: Request, url: URL,
   throw new HTTPError(404, "Not found");
 }
 
+const routeChanged = () => new OxError("model_route_changed", "The original model connection could not be confirmed. Choose a model before sending.");
+function offlineRoute(host: Host, expected: unknown): MessageSubmission["verifyModel"] {
+  if (expected === undefined) return undefined;
+  if (!deviceContinuityEnabled() || !expected || typeof expected !== "object" || Array.isArray(expected)
+    || Object.keys(expected).some(key => !["provider", "connectionId", "modelId", "thinkingLevel"].includes(key))) throw routeChanged();
+  const choice = expected as Record<string, unknown>;
+  if (typeof choice.connectionId !== "string" || !choice.connectionId || choice.thinkingLevel !== undefined && typeof choice.thinkingLevel !== "string") throw routeChanged();
+  return (model, thinkingLevel) => {
+    const source = model && host.providers.profileConnections?.source(model.provider);
+    if (!deviceContinuityEnabled() || !source?.connectionId || source.provider !== choice.provider || source.connectionId !== choice.connectionId
+      || model?.modelId !== choice.modelId || (thinkingLevel ?? "off") !== (choice.thinkingLevel ?? "off")) throw routeChanged();
+    try { host.providers.validChoice(choice); } catch { throw routeChanged(); }
+  };
+}
+
 export async function messageSubmission(host: Host, request: Request, id: number, body: Record<string, unknown>, owner: string, timeZone?: string, onAdmitted?: () => void) {
   admission(request);
-  if (Object.keys(body).some(key => !["text", "attachments", "reply", "requestId"].includes(key))
+  if (Object.keys(body).some(key => !["text", "attachments", "reply", "requestId", "expectedModel"].includes(key))
     || typeof body.requestId !== "string" || !uuid.test(body.requestId)
     || body.reply !== undefined && !Value.Check(messageRefSchema, body.reply)
     || body.text !== undefined && typeof body.text !== "string" || body.attachments !== undefined && (!Array.isArray(body.attachments)
@@ -57,12 +73,13 @@ export async function messageSubmission(host: Host, request: Request, id: number
   const requestId = body.requestId, reply = body.reply as MessageRef | undefined, content = text || "Please review the attached files.";
   const previous = await host.profile.messageActionsOwner().replayedSubmission(id, content, files, requestId, reply, owner);
   if (previous) return json({ accepted: true, ...previous });
+  const verifyModel = offlineRoute(host, body.expectedModel);
   if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working. Read the original submission receipt; do not resend.");
-  await host.profile.ready(id);
+  await host.profile.ready(id, verifyModel);
   const proof = await new Promise<SubmissionProof>((resolve, reject) => {
     let confirmed = false;
-    host.submit(id, content, files, undefined, requestId, undefined, { owner, epoch: host.contentEpoch, reply,
-      admitted: value => { confirmed = true; onAdmitted?.(); resolve(value); }, refused: reject }, timeZone).then(outcome => {
+    host.submit(id, content, files, undefined, requestId, undefined, { owner, epoch: host.contentEpoch, reply, verifyModel,
+      admitted: value => { confirmed = true; if (value.inputApplied) onAdmitted?.(); resolve(value); }, refused: reject }, timeZone).then(outcome => {
       if (!confirmed) reject(new HTTPError(503, "Original submission admission is unconfirmed. Read its receipt before another send."));
       if (outcome.outcome === "failed") host.logs.warning("conversation", `message run failed conversation=${id} request=${requestId}`);
     }, reject);

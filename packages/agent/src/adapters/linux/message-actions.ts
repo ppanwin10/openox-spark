@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Conversation, ConversationId, EntryId, EntryRecord, JsonObject, Tx } from "@earendil-works/pi-durable";
+import { AgentDoc, type Conversation, type ConversationId, type EntryId, type EntryRecord, type JsonObject, type Tx } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ProfileRuntime } from "../../profile/runtime";
@@ -33,6 +33,8 @@ type ActionState = { version: 1; revision: number; reactions: Record<string, Rea
   requests: Record<string, { owner: string; proof: string; source: string; sourceRevision: string; revision: number }> };
 type Admission = SubmissionProof & { submission: number };
 export type MessageSubmission = { owner: string; epoch: number; reply?: MessageRef;
+  verifyModel?(model: { provider: string; modelId: string } | undefined, thinkingLevel?: string): void;
+  begin?(): void | Promise<void>;
   admitted(proof: SubmissionProof): void; refused(error: unknown): void };
 const digest = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const canonicalRef = (ref: MessageRef): MessageRef => ({ profileId: ref.profileId, conversationId: ref.conversationId,
@@ -235,10 +237,13 @@ export class ProfileMessageActions {
       const openoxInput = { version: 1, owner: submission.owner, proof, ...(previousEntry === undefined ? {} : { previousEntry }),
         ...(submission.reply ? { reply: canonicalRef(submission.reply) } : {}) };
       const local = localAnswer && localLookupEntry(text, localAnswer);
+      const agent = submission.verifyModel ? await tx.doc(AgentDoc, id as ConversationId) : undefined;
+      submission.verifyModel?.(agent?.model, agent?.thinkingLevel);
       const admitted = await conversation.submit(tx, local ? { type: "write", requestId, entry: { ...local, data: { ...local.data, openoxInput } } } : { type: "input", requestId, whenBusy: "reject",
         content: quote ? [{ type: "text", text: content }, { type: "text", text: quote }] : content,
         entry: { kind: quote ? "ox.user.reply" : "ox.user.input",
           data: { openoxInput } } });
+      submission.verifyModel?.(agent?.model, agent?.thinkingLevel);
       target.metadata.fields.turnState = turnState;
       if (!target.presentation.title) target.presentation.title = Array.from(text.split("\n")[0] ?? "").slice(0, 60).join("");
       return { requestId, submission: admitted, status: local ? "done" : "placed", replayed: false, inputApplied: true };

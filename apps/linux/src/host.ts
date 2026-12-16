@@ -1102,7 +1102,6 @@ export class Host {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     // Decision 0099: a follow-through's own final step is a scheduled run that tells of its own failure; the turn an answer to a waiting card starts is the person's.
     const theirs = !schedule && (foreground || !!follow?.trusted && !!origin && "handoff" in origin);
-    if (theirs && (runSignalsEnabled() || runLimitsEnabled())) this.personal.add(requestID);
     // Decision 0100: such a request has an allowance, and a record of it is kept while it works.
     const limit = theirs && runLimitsEnabled() ? this.runLimit() : undefined;
     const lookup = foreground && !schedule && !origin && !attachments.length && !submission?.reply ? requestedPublicLookup(text) : undefined;
@@ -1110,17 +1109,24 @@ export class Host {
     const chatOnly = ordinary && requestsChatOnly(text);
     const namedSources = ordinary && !chatOnly && quietDiscoveryEnabled(this.settings) ? discoveryLinks(text) : undefined;
     const task = approvals.withTask(id, requestID, schedule, async () => {
-      // Decision 0076: the turn an answer to a card starts isn't the person's own request, so a stop at the Mac stays.
-      this.computer?.turnStarted(id, (foreground || !!follow?.trusted) && !(origin && "handoff" in origin));
-      if (chatOnly && quietDiscoveryAvailable()) {
-        await this.profile.quietDiscovery.excludeChat(id);
-        if (quietDiscoveryEnabled(this.settings)) this.emit({type:"discovery"});
-      }
-      if (limit) this.runs.begin(id, requestID, Date.now());
-      let result: Awaited<ReturnType<LinuxProfile["send"]>>;
       // Decision 0120: the run a steer may be sent to is the one a message the person typed has started (not a schedule's, and not a public lookup, which is a short fixed task).
       const steerable = foreground && !schedule && !lookup && steerRunEnabled();
-      if (steerable) this.ownRuns.set(id, { request: requestID, relay: this.relayChats.has(id) });
+      const record = () => {
+        if (theirs && (runSignalsEnabled() || runLimitsEnabled())) this.personal.add(requestID);
+        if (limit) this.runs.begin(id, requestID, Date.now());
+        if (steerable) this.ownRuns.set(id, { request: requestID, relay: this.relayChats.has(id) });
+      };
+      const begin = () => {
+        this.computer?.turnStarted(id, (foreground || !!follow?.trusted) && !(origin && "handoff" in origin));
+        if (chatOnly && quietDiscoveryAvailable()) return this.profile.quietDiscovery.excludeChat(id).then(() => {
+          if (quietDiscoveryEnabled(this.settings)) this.emit({ type: "discovery" });
+          record();
+        });
+        record();
+      };
+      if (submission?.verifyModel) submission = { ...submission, begin };
+      else { const preparing = begin(); if (preparing) await preparing; }
+      let result: Awaited<ReturnType<LinuxProfile["send"]>>;
       // A start that is refused never reaches `finished`, which is where the record goes.
       try { result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined, limit); }
       catch (error) { if (limit) this.runs.end(requestID); throw error; }
