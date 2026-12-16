@@ -5,6 +5,7 @@ OX_COMPUTER_PLANS = NO
 // Decision 0082: This iPhone (a Host inside the iPhone app); YES only for internal builds.
 OX_PHONE_HOST = NO
 OX_PHONE_MODEL_CHOICE = NO
+OX_PHONE_WORKSPACE_REVIEW = NO
 OX_SAFE_SPACE = NO
 // Decision 0085: keep chatting on this iPhone while a computer is away (needs OX_PHONE_HOST). Off unless a build sets it.
 OX_PHONE_FALLBACK = NO

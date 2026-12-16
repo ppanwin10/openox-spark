@@ -67,6 +67,7 @@ final class PhoneCore {
                         "OPENOX_SHOPPING", "OPENOX_SOURCE_LABELS", "OPENOX_GOAL_SOFT_BUDGET", "OPENOX_CHECKED_SPACES",
                         // Decision 0083 (part 2): its package, which the app sends to a computer it joins.
                         "OPENOX_COMBINE"]
+    static let reviewGates = ["OPENOX_UI_POLISH", "OPENOX_PROMPT_CLARITY", "OPENOX_FEWER_TURNS", "OPENOX_DEVICE_CONTINUITY"]
 
     /// An app's own JavaScriptCore never gets a JIT on an iPhone, so in the Simulator the core runs without one too. With the Simulator's JIT, the core
     /// crashed in JavaScriptCore (a long string's part was gone when it was read), and it would hide how fast the core runs on a phone. Call at launch,
@@ -114,6 +115,9 @@ final class PhoneCore {
         if Self.combineDifference { environment["OPENOX_COMBINE_DIFFERENCE"] = "1" }
         if Self.modelChoice, case .thisIPhone = space { environment["OPENOX_MODEL_CHOICE"] = "1" }
         if (Bundle.main.object(forInfoDictionaryKey: "OXSafeSpace") as? String)?.uppercased() == "YES" { environment["OPENOX_SAFE_SPACE"] = "1" }
+        if (Bundle.main.object(forInfoDictionaryKey: "OXPhoneWorkspaceReview") as? String)?.uppercased() == "YES" {
+            for gate in Self.reviewGates { environment[gate] = "1" }
+        }
         // File paths, not URL paths: `path()` would turn "Application Support" into "Application%20Support", a folder of its own.
         let path = self.folder.path(percentEncoded: false), hostID = self.hostID, tokenName = self.tokenName, space = self.space
         environment["HOME"] = path; environment["TMPDIR"] = NSTemporaryDirectory(); environment["OX_PHONE_DATA"] = path

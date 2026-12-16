@@ -35,6 +35,8 @@
 	<string>$(OX_PHONE_HOST)</string>
 	<key>OXPhoneModelChoice</key>
 	<string>$(OX_PHONE_MODEL_CHOICE)</string>
+	<key>OXPhoneWorkspaceReview</key>
+	<string>$(OX_PHONE_WORKSPACE_REVIEW)</string>
 	<key>OXSafeSpace</key>
 	<string>$(OX_SAFE_SPACE)</string>
 	<key>OXPhoneRecovery</key>
