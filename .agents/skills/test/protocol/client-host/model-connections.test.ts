@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import { fixture, type Fixture } from "./fixtures/model-browser";
+import { callTool } from "./fixtures/held-model";
 import { chunk, completions, copilotAccess, copilotModels, copilotToken, deviceCode, github, google, granted, modelServer, openai, openrouter, responses } from "./fixtures/provider-fakes";
 
 const on = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_USAGE: "1", OPENOX_COPILOT_SIGNIN: "0" };
@@ -139,6 +140,85 @@ test("MCA-03/04 two explicit OpenRouter keys with identical suffixes keep separa
     expect((await usage(f)).connections.find((item: any) => item.connectionId === a).models[0].replies).toBe(1);
   }, on, alone);
 }, 30_000);
+
+const pin = { ...on, OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1", OPENOX_QUEUE_SWEEP_MS: "100" };
+test("MCA-06 an in-flight correction uses the original account and reasoning; the new default takes effect in a new chat", async () => {
+  await fixture(async f => {
+    const first = rows(await key(f, routed.provider, work), routed.provider)[0].connectionId;
+    const both = rows(await key(f, routed.provider, personal, { action: "add" }), routed.provider);
+    const second = both.find((item: { connectionId: string }) => item.connectionId !== first).connectionId;
+    const one = { ...routed, connectionId: first, thinkingLevel: "high" }, two = { ...routed, connectionId: second, thinkingLevel: "low" };
+    await f.json("/api/settings/default-model", "PUT", one);
+    const id = await chat(f), started = Promise.withResolvers<void>(), release = Promise.withResolvers<Response>();
+    const replies: { account: string; level: string; corrected: boolean }[] = [];
+    f.on(openrouter.chat, hit => {
+      const body = JSON.parse(hit.body);
+      replies.push({ account: hit.headers.get("authorization") === `Bearer ${work}` ? "work" : hit.headers.get("authorization") === `Bearer ${personal}` ? "personal" : "unknown",
+        level: body.reasoning?.effort ?? body.reasoning_effort, corrected: hit.body.includes("use the blue cover") });
+      if (replies.length === 1) { started.resolve(); return release.promise; }
+      return completions("Finished");
+    });
+    const path = `/api/conversations/${id}/messages`;
+    await f.json(path, "POST", { text: "Check the plan" });
+    try {
+      await started.promise;
+      await f.json("/api/settings/default-model", "PUT", two);
+      expect((await f.json(path, "POST", { queue: crypto.randomUUID(), steer: true, text: "use the blue cover" })).steer).toBe(true);
+    } finally { release.resolve(callTool("execute", { purpose: "Read plan", source: "return 1" })); }
+    const finished = await f.until(() => view(f, id), data => !data.busy && !data.queued.length);
+    expect(finished).toMatchObject({ busy: false, queued: [], summary: { model: one } });
+    expect((await send(f, await chat(f, one))).summary.model).toEqual(one);
+    expect((await send(f, await chat(f))).summary.model).toEqual(two);
+    expect(replies).toEqual([{ account: "work", level: "high", corrected: false }, { account: "work", level: "high", corrected: true },
+      { account: "work", level: "high", corrected: true }, { account: "personal", level: "low", corrected: false }]);
+  }, pin, alone);
+}, 45_000);
+
+test("MCA-06a a recovered queued message cannot follow a changed model route or an ungated client", async () => {
+  await fixture(async f => {
+    const first = rows(await key(f, routed.provider, work), routed.provider)[0].connectionId;
+    const both = rows(await key(f, routed.provider, personal, { action: "add" }), routed.provider);
+    const second = both.find((item: { connectionId: string }) => item.connectionId !== first).connectionId;
+    const route = { ...routed, connectionId: first, thinkingLevel: "high" };
+    const id = await chat(f, route), file = join(f.host.paths.data, "queued-messages.json"), path = `/api/conversations/${id}`;
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<Response>(), received: string[] = [];
+    f.on(openrouter.chat, hit => {
+      if (hit.body.includes("waiting draft")) received.push(hit.headers.get("authorization") === `Bearer ${work}` ? "work" : "other");
+      started.resolve();
+      return release.promise.then(() => completions("Done"));
+    });
+    const queue = crypto.randomUUID();
+    await f.json(`${path}/messages`, "POST", { text: "first" });
+    let saved: string;
+    try {
+      await started.promise;
+      await f.json(`${path}/messages`, "POST", { text: "waiting draft", queue });
+      await f.host.queue.flush();
+      saved = await readFile(file, "utf8");
+      expect(saved).not.toContain(work);
+      await f.json(`${path}/queued/${queue}`, "DELETE");
+    } finally { release.resolve(completions("Done")); }
+    expect((await f.until(() => view(f, id), data => !data.busy)).busy).toBe(false);
+    for (const [choice, enabled] of [[{ ...route, connectionId: second }, true], [{ ...route, thinkingLevel: "low" }, true], [route, false]] as const) {
+      await f.json(path, "PATCH", { model: choice });
+      await f.host.queue.flush();
+      await writeFile(file, saved);
+      process.env.OPENOX_MODEL_ROUTE_PIN = enabled ? "1" : "0";
+      await f.restart();
+      const after = await f.until(() => view(f, id), data => data.queued[0]?.held || !data.queued.length);
+      expect(after.queued).toMatchObject([{ id: queue, held: true, text: "waiting draft" }]);
+      expect(received).toEqual([]);
+      expect((await f.json(`${path}/queued/take`, "POST")).items).toEqual([{ text: "waiting draft", files: [] }]);
+    }
+    await f.host.queue.flush();
+    await writeFile(file, saved);
+    process.env.OPENOX_MODEL_ROUTE_PIN = "1";
+    await f.restart();
+    const done = await f.until(() => view(f, id), data => !data.busy && !data.queued.length && received.length > 0);
+    expect(done).toMatchObject({ busy: false, queued: [] });
+    expect(received).toEqual(["work"]);
+  }, pin, alone);
+}, 60_000);
 
 test("MCA-05 a single-account key needs an exact reconnect or confirmed replacement; stale choices cannot use a replacement, even on rollback", async () => {
   await fixture(async f => {

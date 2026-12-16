@@ -40,7 +40,8 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | MCA-03 | Choose the same model through two connections in separate chats. Restart. | The displayed choice, actual destination and usage agree per connection. |
 | MCA-04 | Add, cancel, reconnect, rename and remove independent connections to a supported provider. | No other connection is overwritten or signed out. An unsupported second account is not offered. |
 | MCA-05 | Use legacy and ambiguous records and clients without connection identity. | Existing choices work when unambiguous; never guess or charge a replacement connection. |
-| MCA-06 | Change the default during a request; send a correction, retry and start a new chat. | Only the new chat uses the new default. Existing jobs stay pinned. |
+| MCA-06 | Change the default during a request; send a correction, retry and start a new chat. Compare automatic recent-chat context in a fresh chat on each account. | Only the new chat uses the new default. Existing jobs stay pinned. With route pinning, recent-chat excerpts stay on the same known connection. |
+| MCA-06a | `OPENOX_MODEL_ROUTE_PIN`: interrupt a waiting message, restore its record with a different account, reasoning setting or gate, and repeat without a change. | A message with a different or unverifiable route is held for its author, never delivered to a replacement. The original route can deliver once. No routing inference. |
 | MCA-07 | Expire one of two connections. | No fallback to the other account. Explain affected context before any explicit move. |
 | MCA-08 | Switch between paired and independent devices while the Mac is away. | No sign-in transfer, hidden change of Host, replay or inaccurate readiness claim. |
 
@@ -51,7 +52,7 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | Case | Journey | Required outcome |
 | --- | --- | --- |
 | MW-01 | Open chat, Settings and Search with the new gates off. | Existing 288 px desktop sidebar, header, navigation and controls. |
-| MW-02–03 | Change appearance, enter and leave full screen and switch Hosts in the native Mac window. | Matching title area, system buttons unobstructed, selected external Host identifiable. |
+| MW-02–03 | `OX_MAC_WORKSPACE_CHROME`: change appearance through Settings, enter and leave full screen and switch Hosts in the native Mac window. Reopen a saved theme; repeat on an older bridge and iPhone. | Match the selected or system appearance without changing other app windows. Preserve system buttons and identify any selected external Host. Distinguish a bridge check from native window evidence. |
 | MW-04–07 | Enable `OPENOX_DESKTOP_SHELL`; resize through 1024, 768 and 767 px and try a wide touch device. | Fine pointer gets a 78 px rail and 238 px list, then an accessible list toggle. Compact and touch navigation still works. Draft, scroll, Space and selected chat survive. |
 | MW-08–09 | Compare pointer rows and composer at 1280 with touch at 390, then type, send and stop. | Compact pointer controls, centered composer up to 768 px wide, touch actions at least 44 px. |
 | MW-10–11 | Enable `OPENOX_UI_POLISH`, hover/press and release outside, then switch pages. | Fill rather than scale on pointer, restrained touch presses, no desktop entrance from blank or lost focus. |

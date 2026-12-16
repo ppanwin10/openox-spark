@@ -348,10 +348,11 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       });
       // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
       if (options.mac) await context.addInitScript(() => {
-        const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[] };
+        const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[], themes: [] as string[] };
         Object.defineProperty(window, "__native", { value: calls });
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "macos", version: "0.1.0", showHosts() {}, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, appZoom(on: boolean) { calls.zoom.push(on); },
+          workspaceTheme(theme: string) { calls.themes.push(theme); },
           ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
           writable: false, configurable: false });
       });
@@ -3414,6 +3415,31 @@ test("App shell AS-69 a Host arranged before Connectors puts it at the top of th
     await bare.context().close();
   });
 }, 120_000);
+
+test("MW-02 the selected theme follows the Mac workspace through changes and reload, without changing older clients", async () => {
+  await fixture(true, async ({ open }) => {
+    const page = await open(1280, { mac: true });
+    const last = () => page.evaluate(() => Reflect.get(window, "__native").themes.at(-1));
+    await page.getByTestId("nav-settings").click();
+    await page.getByTestId("muse-theme-dark").click();
+    expect(await last()).toBe("dark");
+    await page.reload();
+    await page.getByTestId("muse-theme-light").waitFor();
+    expect(await last()).toBe("dark");
+    await shot(page, "mw02-dark");
+    for (const value of ["light", "system"]) {
+      await page.getByTestId(`muse-theme-${value}`).click();
+      expect(await last()).toBe(value);
+    }
+    await shot(page, "mw02-system");
+    await page.context().close();
+    const phone = await open(390, { native: true, hash: "#/settings/general" });
+    await phone.getByTestId("muse-theme-dark").tap();
+    expect(await phone.locator("html").getAttribute("data-theme")).toBe("dark");
+    expect(await phone.pageErrors()).toEqual([]);
+    await phone.context().close();
+  });
+}, 90_000);
 
 test("App shell AS-71 each load asks the Mac app not to zoom the app itself; with the gate off it's never asked, and the iPhone app's bridge (no such call) is left alone", async () => {
   const zoom = (page: Page) => page.evaluate(() => (window as unknown as { __native: { zoom: boolean[] } }).__native.zoom);
