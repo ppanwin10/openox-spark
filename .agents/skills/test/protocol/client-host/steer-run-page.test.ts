@@ -5,7 +5,7 @@ import { callTool, newChat, useModel, view, working, type Model } from "./fixtur
 
 // Decision 0120 (SR-P1): the chat's composer while the run is the person's own, on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark, with a fake provider as
 // the scripted model: Send goes to the run, "Send after it finishes" waits as in 0098, the bubble reads "Sent to the run" with Cancel and turns into the person's message when the run reads it.
-const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" };
+const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1", OPENOX_PROMPT_CLARITY: "0" };
 const box = (page: Page) => page.getByTestId("composer-input");
 const button = (page: Page, state: "send" | "stop") => page.locator(`[data-testid="send"][data-state="${state}"]`);
 const messages = (chat: number) => `/api/conversations/${chat}/messages`;
@@ -17,6 +17,74 @@ const fits = (page: Page) => page.evaluate(() => {
   const composer = document.querySelector<HTMLElement>('[data-testid="composer"]')!.getBoundingClientRect();
   const after = document.querySelector<HTMLElement>(".composer-after")!.getBoundingClientRect();
   return { inside: after.left >= composer.left - 1 && after.right <= composer.right + 1 && after.bottom <= composer.bottom + 1, scroll: document.documentElement.scrollWidth <= innerWidth };
+});
+
+test("PUX-05 a correction sent during approval stays with the original request through a second tool and reload", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const phone of [false, true]) {
+      const start = model.requests.length;
+      model.plan = () => {
+        const step = model.requests.length - start;
+        if (step === 1) return callTool("execute", { purpose: "Inspect Spaces", source: 'return await ox.space.list({purpose:"Inspect Spaces"});' });
+        if (step === 2) return callTool("execute", { purpose: "Use correction", source: 'return "updated";' });
+        return undefined;
+      };
+      const chat = await working(f, model);
+      const page = await open(f, phone ? f.phone : f.mac, phone ? 390 : 1280, chat, { language: phone ? "zh" : "en", dark: phone, touch: phone });
+      model.release();
+      const approval = page.getByTestId("pending-approval");
+      await approval.waitFor({ timeout: 10_000 });
+      await box(page).fill("keep the bars");
+      await button(page, "send").click();
+      await page.getByTestId("queued-cancel").click();
+      await page.getByTestId("queued-message").waitFor({ state: "detached" });
+      expect(await box(page).inputValue()).toBe("keep the bars");
+      await button(page, "send").click();
+      const waiting = page.getByTestId("queued-status");
+      await waiting.waitFor();
+      expect(await approval.isVisible()).toBe(true);
+      const pendingText = await waiting.innerText();
+      await shot(page, `pux05-${phone ? "phone" : "desktop"}-waiting`);
+      await approval.getByTestId("approval-approve").click();
+      await page.getByTestId("agent-message").filter({ hasText: `Answer ${start + 3}` }).waitFor({ timeout: 10_000 });
+      expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBe(false);
+      expect(JSON.stringify(model.requests[start + 1]!.messages).split("keep the bars")).toHaveLength(2);
+      for (const reload of [false, true]) {
+        if (reload) await page.reload();
+        await page.getByTestId("activity-toggle").first().waitFor();
+        expect(await page.getByTestId("activity-toggle").count()).toBe(1);
+        expect(await said(page)).toEqual(["first", "keep the bars"]);
+        expect(await page.getByTestId("steer-received").innerText()).toBe(phone ? "智能体已读取" : "Read by agent");
+        await page.getByTestId("activity-toggle").click();
+        expect(await page.getByTestId("activity-step").count()).toBe(2);
+        expect(await page.getByTestId("activity-card").count()).toBe(1);
+        await shot(page, `pux05-${phone ? "phone" : "desktop"}-${reload ? "reloaded" : "done"}`);
+      }
+      expect(pendingText).toContain(phone ? "等待下一步" : "Waiting for next step");
+      await box(page).fill("another request");
+      await button(page, "send").click();
+      await page.getByTestId("agent-message").filter({ hasText: `Answer ${start + 4}` }).waitFor();
+      expect(await said(page)).toEqual(["first", "keep the bars", "another request"]);
+      expect(await page.getByTestId("steer-received").count()).toBe(1);
+      await page.context().close();
+    }
+  }, { ...on, OPENOX_PROMPT_CLARITY: "1" }, { name: "steer-approval" });
+}, 120_000);
+
+test("PUX-06/07 the model receives the question, Space receipt and test scope rules only when enabled", async () => {
+  for (const enabled of [false, true]) {
+    await fixture(async f => {
+      const model = await useModel(f);
+      const chat = await working(f, model);
+      model.release();
+      expect((await f.until(() => view(f, chat), item => !item.busy)).busy).toBe(false);
+      const system = JSON.stringify(model.requests[0]!.messages.filter(message => message.role === "system"));
+      for (const rule of ["never test a tool by asking the person", "ox.space.create returns the registered Space", "a narrow retry is not a full rerun", "simulation is not an end-to-end test"]) {
+        expect(system.toLowerCase().includes(rule.toLowerCase())).toBe(enabled);
+      }
+    }, { ...on, OPENOX_PROMPT_CLARITY: enabled ? "1" : "0" }, { browser: false, name: "honest-outcomes" });
+  }
 });
 
 test("SR-P1 while the run is the person's own, Send goes to the run and Send after it finishes waits: the bubble says Sent to the run, Cancel takes it back, and a run that reads it shows the person's message; Mac 1280 English, phone 390 Chinese dark", async () => {
