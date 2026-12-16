@@ -962,7 +962,7 @@ async function removeCopy(stop: boolean, off = false, held: string[] = []) {
     });
   } catch {}
   if (named) for (const file of await native()?.kept?.().catch(() => []) ?? []) if (!named.has(file.id)) void native()?.discard?.(file.id);
-  if (files) return;
+  if (files || Object.keys(localStorage).some(key => key.startsWith("ox.queue.bound."))) return;
   localStorage.removeItem(marker);
   if (off) await deleteDatabase();
 }
@@ -1654,6 +1654,31 @@ const editsRecord = "edits";
 export function onCopyWiped(run: (stop: boolean) => void) { wipeHooks.add(run); }
 /** The copy's workspace (see `workspaceOf`), from the settings the page has. */
 export const copyWorkspace = () => workspace;
+export const waitingStore = () => workspace ? `ox.queue.bound.${workspace}` : undefined;
+export async function readWaiting(store: string): Promise<unknown> {
+  const raw = localStorage.getItem(store);
+  if (!raw) return [];
+  const [box] = JSON.parse(raw);
+  const key = await withDatabase(db => cryptoKey(db, false));
+  if (!key || store !== waitingStore()) throw new Error("The waiting messages cannot be opened on this device.");
+  const bytes = Uint8Array.from(atob(box.data), char => char.charCodeAt(0));
+  const entry = JSON.parse(await unseal(key, { iv: new Uint8Array(box.iv), data: bytes.buffer }));
+  if (entry.store !== store || !Array.isArray(entry.items)) throw new Error("The waiting messages belong to a different workspace.");
+  return entry.items;
+}
+export async function writeWaiting(store: string, items: { files: string[] }[]) {
+  if (store !== waitingStore()) throw new Error("Workspace changed");
+  if (!items.length) { localStorage.removeItem(store); return; }
+  if (!copyOn()) throw new Error("This device cannot keep messages.");
+  const run = generation, key = await withDatabase(db => cryptoKey(db, true));
+  if (!key) throw new Error("This device cannot protect messages.");
+  const box = await seal(key, JSON.stringify({ store, items }));
+  if (run !== generation || store !== waitingStore()) throw new Error("Workspace changed");
+  const files = items.flatMap(item => item.files.flatMap(path => /^(?:native|kept):[^/]+\//.exec(path)?.[0] ?? []));
+  const data = btoa(Array.from(new Uint8Array(box.data), byte => String.fromCharCode(byte)).join(""));
+  localStorage.setItem(marker, "1");
+  localStorage.setItem(store, JSON.stringify([{ iv: Array.from(box.iv), data, files }]));
+}
 /** The copy holds this read now: a change made without the Host is checked against it as it's kept (after Clear, nothing is, until it's read again). */
 export const copyHolds = (path: string) => entries.has(path);
 export async function readEdits(): Promise<unknown> {

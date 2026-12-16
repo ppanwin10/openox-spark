@@ -20,6 +20,8 @@ import { removeMacPassword, saveMacPassword, setComputerUse, setRemoteControl, t
 import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls, type ArchivedChats } from "./data-controls";
+import { copyInfo, copyOn } from "./offline-copy";
+import { editsPending } from "./offline-edits";
 import { shortDate } from "./combine";
 import { mountConnectors } from "./connectors";
 import { mountPermissions } from "./permissions";
@@ -55,6 +57,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     uiPolish?: boolean;
     desktopShell?: boolean;
     safeSpace?: boolean;
+    deviceContinuity?: boolean;
     /** Decision 0105 (step 3, 3b): memory changed without the Host waits too. */ offlineMemory?: boolean;
     /** Decision 0105 (step 3, 3c): a card answered without the Host waits too. */ offlineCards?: boolean;
     /** Decision 0105 (step 3, 3d): a chat's title, pin, archive and recall changed without the Host wait too. */ offlineChats?: boolean;
@@ -553,7 +556,7 @@ function longRuns(minutes: number, live: () => boolean) {
   return result;
 }
 
-async function museDevices(target: HTMLElement, _settings: Settings, live: () => boolean) {
+async function museDevices(target: HTMLElement, settings: Settings, live: () => boolean) {
   const listed = await api<{ devices: Device[]; current: string }>("/api/devices"), devices = listed.devices.map(named), me = listed.current;
   if (!live()) return;
   if (deviceView) {
@@ -594,8 +597,12 @@ async function museDevices(target: HTMLElement, _settings: Settings, live: () =>
     device.id === me || device.kind === "local" ? null : group(null, row(richSettings() ? { title: t("revokeAccess"), description: t("revokeBody"), control: revoke } : { title: t("revoke"), control: revoke })));
     return;
   }
+  const info = settings.features?.deviceContinuity && copyOn() ? await copyInfo() : null;
+  if (!live()) return;
   heading(t("devices"), false);
-  swap(target, group(t("musePhonesComputers"), ...devices.map(device => {
+  swap(target, settings.features?.deviceContinuity ? group(null, row({ title: t("thisDevice"), testID: "device-copy-readiness",
+    description: t("deviceCopyStatus", { saved: info ? relativeTime(info.at) : t("dataCopyNone"), count: editsPending() }) })) : null,
+  group(t("musePhonesComputers"), ...devices.map(device => {
     // The Host's own computer is always on while you can see this page: "Running", never "never".
     const entry = drill(device.name, device.id === me ? t("thisDevice") : device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never"),
       () => { deviceView = device.id; renderBody(); }, `muse-device-${device.id}`);
@@ -1021,7 +1028,7 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
           testID: "native-leave-row",
           control: button(t("connLeave"), "native-leave", () => nativeShell()?.leave?.()) }) : null,
         // Decision 0085: in the iPhone app with the away chat.
-        awayAvailable() ? awayRow(() => { if (valid()) renderBody(); }) : null]
+        awayAvailable() && !settings.features?.deviceContinuity ? awayRow(() => { if (valid()) renderBody(); }) : null]
       : [row({ title: t("connSwitchTitle"), description: t("connSwitchBody"), control: button(t("connOpen"), "host-switch", () => {
         let destination = "";
         void formDialog({ title: t("hostSwitch"), message: t("hostSwitchBody"), testID: "host-switch-dialog", confirm: t("hostSwitch"),
@@ -1413,7 +1420,9 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
     ? host.modelSelect(settings.defaultModel, choice => {
       if (valid()) void saved(api("/api/settings/default-model", { method: "PUT", json: choice }), true, valid).then(applied => { if (applied) toast(t("saved")); }, error => { if (valid()) failed(error); });
     }, "default-model")
-    : h("span", { className: "muted small" }, t(rich ? "modelsNoneYet" : "noDefault")) }));
+    : h("span", { className: "muted small" }, t(rich ? "modelsNoneYet" : "noDefault")) }),
+    settings.features?.deviceContinuity && settings.defaultModel ? row({ title: t("deviceModelTitle"),
+      testID: "device-model-readiness", description: t("deviceModelStatus", { name: modelLabel(settings, settings.defaultModel, t("noModels"), true), host: settings.host.id }) }) : null);
   // Nothing set up yet: one first step at the top that takes you to the list of AI services.
   const start = rich && !configured ? group(null, row({ title: t("modelsStartTitle"), description: t("modelsStartBody"), testID: "models-start",
     control: button(t("modelsStartAdd"), "models-start-add", () => {

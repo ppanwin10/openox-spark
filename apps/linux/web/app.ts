@@ -6,7 +6,7 @@ import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
 import { modelLabel, openModelPicker } from "./model-picker";
 import { connectionIssue, connectionName, offered, providerFor, recentChoices, sameConnection, selectable, unavailableName } from "./model-selection";
-import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
+import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awayOpen, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
 import { hostText, locale, spacedLatin, t } from "./i18n";
@@ -83,6 +83,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
+import { onCopyWiped, readWaiting, waitingStore, writeWaiting } from "./offline-copy";
 import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
   editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
@@ -222,6 +223,7 @@ const codingAskOn = () => state.settings?.features?.codingAsk === true;
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 const uiPolish = () => appShell() && state.settings?.features?.uiPolish === true;
 const safeSpace = () => appShell() && state.settings?.features?.safeSpace === true;
+const continuity = () => appShell() && state.settings?.features?.deviceContinuity === true;
 const desktopShell = () => appShell() && state.settings?.features?.desktopShell === true && finePointer.matches && railWidth.matches && !awaySpace() && !contextRoute();
 const sidebarColumn = () => desktopShell() ? listWidth.matches && (state.route.name === "chat" || state.route.name === "library") : wide.matches;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
@@ -824,6 +826,7 @@ async function loadSettings() {
   // Decision 0107 (0105, 2b-2): with the Host's full copy, everything a person can open is kept, in the apps, and in a browser that said yes when asked.
   offerFullCopy(keepCopy && state.settings.features?.fullCopy === true, !!nativeShell(), state.settings);
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
+  if (keepCopy && waitingStore() && localStorage.getItem(waitingStore()!)) await loadWaiting();
   // Decision 0107 (2d-1): with the Host's full copy, Space pages are kept too, and a browser's worker holds them to run without the Host.
   const keptPages = keepCopy && state.settings.features?.fullCopy === true && state.settings.features?.keptPages === true;
   keepSpacePages(keptPages);
@@ -1408,7 +1411,7 @@ function connectionEnv(): ConnectionEnv {
     ...editsWaiting() ? { waiting: editsWaiting() } : {},
     ...editsAsking() ? { asking: editsAsking() } : {},
     ...native?.showHosts ? { switchHost: () => native.showHosts() } : {},
-    ...awayAvailable() && !awaySpace() ? { away: () => awayCardBlock() } : {},
+    ...awayAvailable() && !awaySpace() && !continuity() ? { away: () => awayCardBlock() } : {},
     open: openConnection };
 }
 /** C3: the pill opens the Computer tab, whose first card is the Connection card; without a Computer tab, a sheet with the same card. */
@@ -1550,10 +1553,14 @@ function drawAwaySlot() {
   if (!awaySlot) return;
   const space = awaySpace(), snapshot = monitor.snapshot();
   // The same state keeps the same nodes, so a tap that has begun isn't lost to a redraw.
-  const key = JSON.stringify(space ?? [awayState(), snapshot.phase, connectionEnv().machine]);
+  const key = JSON.stringify(space ?? [awayState(), snapshot.phase, connectionEnv().machine, continuity()]);
   if (key === awaySlotKey && awaySlot.isConnected) return;
   awaySlotKey = key;
-  const banner = space ? awaySpaceBanner(space) : awayBanner(connectionEnv().machine);
+  const banner = space ? awaySpaceBanner(space) : !continuity() ? awayBanner(connectionEnv().machine)
+    : snapshot.phase === "unreachable" ? h("div", { className: "away-banner", role: "status", "data-testid": "device-wait-banner" },
+      h("p", { className: "away-banner-text" }, icon("clock", 16), h("span", {}, t("deviceRouteWait"))),
+      awayState()?.chat ? h("button", { type: "button", className: "button secondary", "data-testid": "device-separate-chat",
+        onclick: () => void awayOpen() }, t("deviceSeparateChat")) : null) : null;
   awaySlot.replaceChildren(...banner ? [banner] : []);
   awaySlot.hidden = !banner;
 }
@@ -1618,36 +1625,64 @@ setInterval(() => {
  * carries its own request id, so a send the Host already took isn't taken twice. */
 type Queued = { id: string; chat: number; text: string; files: string[]; at: number; state: "waiting" | "busy" | "failed";
   /** Decision 0081: why it failed, when that's something to say: one of its kept files is gone from this device. */
-  reason?: "fileGone";
+  reason?: "fileGone" | "model";
+  expectedModel?: ModelChoice;
   /** The workspace's content epoch when it was written: after a reset (Data controls) its chat is gone, so it's dropped, never sent into the new workspace. */
   epoch: number | null };
 const queueKey = () => state.settings ? `ox.queue.${state.settings.host.id}.${state.settings.profile.id}` : null;
 let queueMemo: { key: string; items: Queued[] } | undefined;
-addEventListener("storage", () => { queueMemo = undefined; });
+let protectedQueue: { store: string; items: Queued[] } | undefined;
+onCopyWiped(stop => { if (stop) { protectedQueue = undefined; queueMemo = undefined; } });
+window.addEventListener("storage", event => {
+  queueMemo = undefined;
+  const store = waitingStore();
+  if (store && (event.key === store || event.key === null && protectedQueue)) void loadWaiting().then(redrawQueue);
+});
 function readQueue(): Queued[] {
   const key = queueKey();
   if (!key) return [];
-  if (queueMemo?.key === key) return queueMemo.items;
-  queueMemo = { key, items: parseQueue(key) };
-  return queueMemo.items;
+  if (queueMemo?.key !== key) queueMemo = { key, items: parseQueue(key) };
+  if (!protectedQueue || protectedQueue.store !== waitingStore()) return queueMemo.items;
+  return [...queueMemo.items, ...protectedQueue.items].sort((a, b) => a.at - b.at);
 }
-function parseQueue(key: string): Queued[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
-    return Array.isArray(parsed) ? parsed.filter((item): item is Queued => !!item && typeof item === "object" && typeof item.id === "string"
+function queueItems(parsed: unknown): Queued[] {
+  return Array.isArray(parsed) ? parsed.filter((item): item is Queued => !!item && typeof item === "object" && typeof item.id === "string"
       && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(item.id) && Number.isSafeInteger(item.chat) && item.chat >= 0
       && typeof item.text === "string" && item.text.length <= 100_000 && Array.isArray(item.files) && item.files.length <= 10 && item.files.every((path: unknown) => typeof path === "string")
       && typeof item.at === "number" && ["waiting", "busy", "failed"].includes(item.state) && (item.epoch === null || Number.isSafeInteger(item.epoch))) : [];
-  } catch { return []; }
+}
+function parseQueue(key: string): Queued[] {
+  try { return queueItems(JSON.parse(localStorage.getItem(key) ?? "[]")).filter(item => !item.expectedModel); }
+  catch { return []; }
+}
+async function changeWaiting(change?: (items: Queued[]) => Queued[]) {
+  const store = waitingStore();
+  if (!store || !navigator.locks) throw new Error(t("deviceQueueFailed"));
+  await navigator.locks.request(store, async () => {
+    const stored = await readWaiting(store), current = queueItems(stored);
+    if (!Array.isArray(stored) || current.length !== stored.length || current.some(item => !item.expectedModel?.connectionId)) throw new Error(t("deviceReadFailed"));
+    if (store !== waitingStore() || !state.paired) throw new Error(t("settingsCallerChanged"));
+    const items = change ? change(current) : current;
+    if (change) await writeWaiting(store, items);
+    protectedQueue = { store, items };
+  });
+}
+async function loadWaiting() {
+  try { await changeWaiting(); }
+  catch { toast(t("deviceReadFailed"), "error"); }
 }
 function writeQueue(items: Queued[]) {
   const key = queueKey();
   if (!key) return;
+  items = items.filter(item => !item.expectedModel);
   queueMemo = { key, items };
   try { if (items.length) localStorage.setItem(key, JSON.stringify(items)); else localStorage.removeItem(key); } catch {}
 }
-const updateQueued = (id: string, change: Partial<Queued> | null) =>
-  writeQueue(readQueue().flatMap(item => item.id !== id ? [item] : change ? [{ ...item, ...change }] : []));
+async function updateQueued(id: string, change: Partial<Queued> | null) {
+  const update = (list: Queued[]) => list.flatMap(item => item.id !== id ? [item] : change ? [{ ...item, ...change }] : []);
+  if (protectedQueue?.items.some(item => item.id === id)) await changeWaiting(update);
+  else writeQueue(update(readQueue()));
+}
 // Decision 0105 (step 3, 3e): a chat with messages waiting to be sent from here waits for the Host to be deleted.
 chatsQueued(chat => readQueue().some(item => item.chat === chat));
 /** The queue of this workspace as it is now; anything written before a reset is dropped. */
@@ -1672,14 +1707,17 @@ function queuedBubble(item: Queued, resolve: Resolve) {
   element.querySelector(".queued-status")?.remove();
   if (sending) element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" }, h("span", {}, t("connQueueSending"))));
   else if (!sentQueued.has(item.id)) {
-    const busy = item.state === "busy" && !hostAway(), gone = item.state === "failed" && item.reason === "fileGone";
+    const busy = item.state === "busy" && !hostAway(), gone = item.state === "failed" && item.reason === "fileGone", changed = item.reason === "model";
     element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
-      h("span", {}, t(gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
+      h("span", {}, t(changed ? "deviceRouteChanged" : gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
       // Trying again can't bring a file back.
-      item.state === "failed" && !gone ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
-        onclick: () => { updateQueued(item.id, { state: "waiting" }); renderConversation(); void flushQueue(); } }, t("connQueuedRetry")) : null,
-      h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => {
-        updateQueued(item.id, null); queuedElements.delete(item.id); haptic("selection");
+      item.state === "failed" && !gone && !changed ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
+        onclick: () => void updateQueued(item.id, { state: "waiting" }).then(() => { renderConversation(); void flushQueue(); }, failed) }, t("connQueuedRetry")) : null,
+      h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: async () => {
+        if (changed && (composerRefs?.textarea.value.trim() || state.attachments.length)) { toast(t("deviceDraftBusy"), "info"); return; }
+        try { await updateQueued(item.id, null); }
+        catch { toast(t("deviceQueueFailed"), "error"); return; }
+        queuedElements.delete(item.id); haptic("selection");
         // The words come back to the message box, unless something else is being written there. Decision 0081: so do files kept for it (or they go).
         const kept = item.files.filter(path => keptPath.test(path));
         if (composerRefs && shownId() === item.chat && !composerRefs.textarea.value.trim()) {
@@ -1692,7 +1730,7 @@ function queuedBubble(item: Queued, resolve: Resolve) {
           });
         } else for (const path of kept) dropKept(path);
         renderConversation();
-      } }, t("connQueuedCancel"))));
+      } }, t(changed ? "deviceRouteReview" : "connQueuedCancel"))));
   }
   queuedElements.set(item.id, { signature, element });
   return element;
@@ -1716,6 +1754,10 @@ async function flushQueue() {
 }
 async function flushQueueNow() {
   if (flushing || !appShell() || !state.paired || monitor.troubled) return;
+  if (protectedQueue?.items.length) {
+    try { await changeWaiting(); }
+    catch { toast(t("deviceReadFailed"), "error"); return; }
+  }
   const waiting = liveQueue().filter(item => item.state !== "failed");
   if (!waiting.length) return;
   flushing = true;
@@ -1731,17 +1773,30 @@ async function flushQueueNow() {
       sendingQueued = item.id;
       redrawQueue();
       try {
+        if (!!item.expectedModel !== continuity()) throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
+        if (item.expectedModel && item.files.some(path => keptPath.test(path))) {
+          const live = await api<View>(`/api/conversations/${item.chat}`, { live: true });
+          const current = live.summary.model;
+          if (!current || !sameConnection(current, item.expectedModel) || current.modelId !== item.expectedModel.modelId ||
+            (current.thinkingLevel ?? "off") !== (item.expectedModel.thinkingLevel ?? "off")) throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
+        }
         const files: string[] = [];
         for (const path of item.files) files.push(keptPath.test(path) ? await sendKept(item, path) : path);
-        await api(`/api/conversations/${item.chat}/messages`, { method: "POST", json: { text: item.text, attachments: files, requestId: item.id } });
+        const proof = await api<SubmissionProof>(`/api/conversations/${item.chat}/messages`, { method: "POST",
+          json: { text: item.text, attachments: files, requestId: item.id, expectedModel: item.expectedModel } });
+        if (item.expectedModel && proof.requestId !== item.id) { retry = true; break; }
         sentQueued.set(item.id, { item, after: viewRequests });
-        updateQueued(item.id, null);
+        await updateQueued(item.id, null);
         if (shownId() === item.chat) scheduleView(120);
         scheduleList();
       } catch (error) {
-        if (error instanceof FileGoneError) { updateQueued(item.id, { state: "failed", reason: "fileGone" }); continue; }
-        if (error instanceof APIError && error.status === 409) { held.add(item.chat); updateQueued(item.id, { state: "busy" }); continue; }
-        if (error instanceof APIError && error.status >= 400 && error.status < 500 && error.status !== 408) { updateQueued(item.id, { state: "failed" }); continue; }
+        if (error instanceof FileGoneError) { await updateQueued(item.id, { state: "failed", reason: "fileGone" }); continue; }
+        if (error instanceof APIError && error.code === "model_route_changed") {
+          await updateQueued(item.id, { state: "failed", reason: "model" });
+          continue;
+        }
+        if (error instanceof APIError && error.status === 409) { held.add(item.chat); await updateQueued(item.id, { state: "busy" }); continue; }
+        if (error instanceof APIError && error.status >= 400 && error.status < 500 && error.status !== 408) { await updateQueued(item.id, { state: "failed" }); continue; }
         // Not the message's own failure (the connection, or the Host busy for a moment): its request id makes trying again safe.
         retry = true;
         if (isNetworkError(error) && !(error instanceof APIError)) void checkHost().then(check => heardBack(check));
@@ -1864,7 +1919,7 @@ function dropKept(path: string) {
 async function sendKept(item: Queued, path: string) {
   const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
   const stored = await uploadKept(item.chat, path);
-  updateQueued(item.id, { files: (readQueue().find(entry => entry.id === item.id)?.files ?? item.files).map(file => file === path ? stored.path : file) });
+  await updateQueued(item.id, { files: (readQueue().find(entry => entry.id === item.id)?.files ?? item.files).map(file => file === path ? stored.path : file) });
   if (kind === "kept") void dropFile(id);
   return stored.path;
 }
@@ -1910,13 +1965,26 @@ async function uploadKeptAttachments(chat: number) {
   } finally { state.sending = false; updateComposer(); }
 }
 /** C7: a message sent while the Host is away joins the queue; a new chat, a skill or a reply needs the Host itself. */
-function queueMessage(text: string, attachments: { path: string; name: string }[], retryKey: string, needsHost: boolean) {
+async function queueMessage(text: string, attachments: { path: string; name: string }[], retryKey: string, needsHost: boolean) {
   const chat = state.route.name === "chat" ? state.route.id : null;
   if (!composerRefs) return;
   if (chat === null || needsHost || !queueKey()) { cantNow(chat === null ? "connNewChatLater" : "connCantNow"); return; }
+  const item: Queued = { id: crypto.randomUUID(), chat, text, files: attachments.map(file => file.path), at: Date.now(), state: "waiting",
+    epoch: state.settings?.contentEpoch ?? null };
+  if (continuity()) {
+    const choice = chatModel().current;
+    if (!choice?.connectionId) { toast(t("deviceRouteChanged"), "error"); return; }
+    item.expectedModel = choice;
+    const editor = composerRefs.textarea, draft = editor.value;
+    state.sending = true;
+    updateComposer();
+    try { await changeWaiting(list => [...list, item]); }
+    catch { toast(t("deviceQueueFailed"), "error"); return; }
+    finally { state.sending = false; updateComposer(); }
+    if (!hostAway() && !offlineStart()) void flushQueue();
+    if (composerRefs?.textarea !== editor || editor.value !== draft) { redrawQueue(); return; }
+  } else writeQueue([...liveQueue(), item]);
   const motion = composerMotion();
-  writeQueue([...liveQueue(), { id: crypto.randomUUID(), chat, text, files: attachments.map(file => file.path), at: Date.now(), state: "waiting",
-    epoch: state.settings?.contentEpoch ?? null }]);
   haptic("light");
   state.unconfirmedSends.delete(retryKey);
   state.attachments = [];
@@ -4434,7 +4502,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   const editing = direct ? null : editingHere();
   // Decision 0085: while the computer can't be reached and the switch is on, a text message goes to the chat on this iPhone (the app opens it with the
   // message); one with files waits in the queue below.
-  if (!editing && !direct && text && !attachments.length && !slashInvocation(text) && awayActive() && !awaySpace()) {
+  if (!editing && !direct && text && !attachments.length && !slashInvocation(text) && !continuity() && awayActive() && !awaySpace()) {
     state.sending = true;
     updateComposer();
     reportAwayNow();
@@ -4456,7 +4524,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
     && liveQueue().some(item => item.chat === (state.route as { id: number }).id && item.state !== "failed");
   // Decision 0081: one written in an offline start goes through the queue too.
   if (!editing && (hostAway() || offlineStart() || queueBehind || attachments.some(file => keptPath.test(file.path)))) {
-    queueMessage(text, attachments, retryKey, !!direct || !!slashInvocation(text));
+    await queueMessage(text, attachments, retryKey, !!direct || !!slashInvocation(text));
     return;
   }
   if (editing) {
