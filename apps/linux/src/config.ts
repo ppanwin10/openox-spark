@@ -73,6 +73,7 @@ export const copilotSignInEnabled = () => providerSignInEnabled() && process.env
 /** Decision 0090: one model picker that groups by connection and maker, with a Reasoning control that offers only the levels each model supports. */
 export const modelChoiceEnabled = () => process.env.OPENOX_MODEL_CHOICE === "1";
 export const modelConnectionsEnabled = () => providerSignInEnabled() && modelChoiceEnabled() && !phoneHostEnabled() && process.env.OPENOX_MODEL_CONNECTIONS === "1";
+export const modelRoutePinEnabled = () => modelConnectionsEnabled() && process.env.OPENOX_MODEL_ROUTE_PIN === "1";
 /** Decision 0090: this computer counts the tokens each connection and model reports, and a Usage page shows them. */
 export const modelUsageEnabled = () => process.env.OPENOX_MODEL_USAGE === "1";
 /** Decision 0090 (slice C): the shortest time between two Check now requests for one connection. */

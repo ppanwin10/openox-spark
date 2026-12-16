@@ -21,6 +21,7 @@ export interface QueuedMessage {
   zone?: string;
   /** It came through the relay (decision 0084). */
   relayed: boolean;
+  route?: string;
   /** A stop came first: it is not sent, and a device puts it back in the box. */
   held?: true;
   /** Decision 0120: it is meant for the run of this request, which reads it at its next step. It is handed over only while that run works; otherwise it waits like any message (the mark is not kept across a restart: no run survives one). */
@@ -68,7 +69,10 @@ export class MessageQueue {
           && Array.isArray(item.files) && item.files.length <= 10 && item.files.every((path: unknown) => typeof path === "string" && path.length <= 1_000)
           && typeof item.at === "number" && Number.isFinite(item.at) && typeof item.relayed === "boolean" && (item.zone === undefined || typeof item.zone === "string" && item.zone.length <= 100);
         if (valid && !queue.items.some(known => known.id === item.id) && queue.list(item.chat).length < waitingLimit) {
-          queue.items.push({ id: item.id, chat: item.chat, text: item.text, files: [...item.files], at: item.at, ...item.zone ? { zone: item.zone } : {}, relayed: item.relayed, ...item.held === true ? { held: true as const } : {} });
+          const invalidRoute = item.route !== undefined && (typeof item.route !== "string" || !item.route);
+          const held = invalidRoute || item.held === true && !(item.route && item.resumeOnRoute === true);
+          queue.items.push({ id: item.id, chat: item.chat, text: item.text, files: [...item.files], at: item.at, ...item.zone ? { zone: item.zone } : {}, relayed: item.relayed,
+            ...item.route && !invalidRoute ? { route: item.route } : {}, ...held ? { held: true as const } : {} });
         }
       }
     }
@@ -181,7 +185,8 @@ export class MessageQueue {
 
   private persist() {
     if (!this.file || this.damaged) return;
-    const file = this.file, body = JSON.stringify({ format: 1, profile: this.profile, items: this.items });
+    const items = this.items.map(item => item.route && !item.held ? { ...item, held: true, resumeOnRoute: true } : item);
+    const file = this.file, body = JSON.stringify({ format: 1, profile: this.profile, items });
     this.saving = this.saving.then(async () => {
       const temporary = `${file}.${process.pid}.tmp`;
       await writeFile(temporary, body, { mode: 0o600 });

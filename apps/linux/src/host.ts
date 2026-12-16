@@ -6,7 +6,7 @@ import { Providers, customProviderID, failureState, httpState, isLocalProvider, 
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
+import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -380,6 +380,7 @@ export class Host {
       identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled() || combineDifferenceEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models, providers.profileConnections ? (ref, id) => providers.profileModel(ref, id) : undefined),
       modelConnections: providers.profileConnections, onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
+      ...modelRoutePinEnabled() ? { routePinned: (id: number) => host.draining.has(id) } : {},
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
       ...(steerRunEnabled() ? { afterTools: (id: number) => host.handOverSteers(id) } : {}),
@@ -844,6 +845,25 @@ export class Host {
   /** Decision 0120: the request of the run of a message the person typed, while it works in this chat. */
   ownRun(chat: number) { return this.ownRuns.get(chat)?.request; }
 
+  async queueRoute(chat: number) {
+    const choice = await this.profile.modelChoice(chat);
+    if (!choice?.connectionId || !this.providers.connections) throw connectionUnavailable();
+    const route = this.providers.validChoice(choice);
+    return JSON.stringify([1, route.provider, route.connectionId, route.modelId, route.thinkingLevel ?? "off"]);
+  }
+
+  private async sameQueueRoute(item: QueuedMessage) {
+    if (item.route && modelRoutePinEnabled()) {
+      try { if (item.route === await this.queueRoute(item.chat)) return true; }
+      catch (error) { this.logs.warning("queue", `route unavailable conversation=${item.chat}: ${describe(error)}`); }
+    }
+    if (this.queue.get(item.id) === item) {
+      this.logs.warning("queue", `holding waiting messages: the model route cannot be confirmed conversation=${item.chat}`);
+      this.holdQueue(item.chat);
+    }
+    return false;
+  }
+
   /** Decision 0084: a message from home that has been accepted makes the chat the person's own again. Decision 0120: a run recorded as relay work before that moment (a reply or an offline replay is accepted only after its run is recorded) is the person's own too, so words from away no longer join it. */
   ownChat(chat: number) {
     this.relayChats.delete(chat);
@@ -863,6 +883,8 @@ export class Host {
     const run = this.ownRuns.get(chat);
     if (!run || !steerRunEnabled()) return;
     for (let item = this.queue.steers(chat, run.request)[0]; item; item = this.queue.steers(chat, run.request)[0]) {
+      if ((item.route || modelRoutePinEnabled()) && !await this.sameQueueRoute(item)) return;
+      if (this.ownRuns.get(chat) !== run || this.queue.get(item.id) !== item || item.held) return;
       if (item.relayed && !(run.relay && this.relayChats.has(chat))) return;
       try { if (!await this.profile.steer(chat, item.text || "Please review the attached files.", item.files, item.id)) return; }
       catch (error) { this.logs.warning("queue", `a steer could not be handed to the run conversation=${chat}: ${describe(error)}; it waits and goes next`); return; }
@@ -932,6 +954,9 @@ export class Host {
       for (let waited = 0; waited < 100 && approvals.scopeOpen(chat) && !this.answersClosed; waited += 1) await Bun.sleep(20);
       const next = this.queue.next(chat);
       if (!next || this.profile.busy(chat)) return;
+      if (next.route || modelRoutePinEnabled()) {
+        if (!await this.sameQueueRoute(next) || this.queue.next(chat) !== next || this.profile.busy(chat) || this.answersClosed || this.answersWaiting(chat)) return;
+      }
       // A message from home makes the chat the person's own again; one that came through the relay leaves it the relay's, whatever was sent before it.
       if (next.relayed) this.relayChats.add(chat); else this.relayChats.delete(chat);
       this.logs.info("conversation", `send waiting conversation=${chat} characters=${next.text.length} attachments=${next.files.length}`);

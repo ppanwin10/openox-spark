@@ -117,6 +117,7 @@ export interface LinuxProfileOptions {
   profileID: string;
   hostID: string;
   models: Models;
+  routePinned?(conversationID: number): boolean;
   modelConnections?: {
     reference(choice: ModelChoice): string;
     source(ref: string): Pick<ModelChoice, "provider" | "connectionId">;
@@ -1946,7 +1947,9 @@ export class LinuxProfile {
       const ago = Math.round((Date.parse(day(now)) - Date.parse(day(at))) / 86_400_000);
       return `${new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(at)} (${ago <= 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`})`;
     };
-    const items = (await this.list(40)).items.filter(item => item.id !== current && !item.background && !item.recallOff)
+    const scoped = !!this.options.routePinned, connection = scoped ? (await this.choiceOf(current))?.connectionId : undefined;
+    if (scoped && !connection) return "";
+    const items = (await this.list(40)).items.filter(item => item.id !== current && !item.background && !item.recallOff && (!scoped || item.model?.connectionId === connection))
       .sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)).slice(0, 15);
     const lines: string[] = [];
     for (const item of items) {
@@ -2452,12 +2455,13 @@ export class LinuxProfile {
   }
 
   async setModel(id: number, choice: ModelChoice) {
-    if (this.busy(id)) throw new Error("Stop the running turn before changing models");
+    if (this.busy(id) || this.options.routePinned?.(id)) throw new Error("Stop the running turn before changing models");
     const model = this.modelReference(choice);
     if (!this.options.models.getModel(model.provider, model.modelId)) throw new Error("Choose an available model for this conversation");
     const conversation = await this.handle(id);
     await conversation.commit(async tx => {
       const agent = await tx.doc(AgentDoc, id as ConversationId);
+      if (this.options.routePinned && (this.busy(id) || this.options.routePinned(id))) throw new Error("Stop the running turn before changing models");
       agent.model = model;
       if (choice.thinkingLevel && choice.thinkingLevel !== "off") agent.thinkingLevel = choice.thinkingLevel; else delete agent.thinkingLevel;
     }, context);

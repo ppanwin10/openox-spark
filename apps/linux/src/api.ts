@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
-import { proactiveMessagesEnabled, promptClarityEnabled, uiPolishEnabled } from "./config";
+import { modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, uiPolishEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -560,13 +560,14 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     // Decision 0098: with the gate, a message that names itself (`queue`) to a working chat waits and goes next, as the person's own message; the same request again is the same message.
     if (sendWhileWorkingEnabled() && body.queue !== undefined && !queueID(body.queue)) throw new HTTPError(400, "Choose a valid message id.");
     const queueing = sendWhileWorkingEnabled() && queueID(body.queue) && body.skill === undefined ? body.queue : undefined;
+    const route = queueing && modelRoutePinEnabled() && !host.queue.known(queueing) ? await host.queueRoute(id) : undefined;
     if (queueing && host.queue.known(queueing)) return json({ accepted: true, ...host.queue.get(queueing) ? { queued: { id: queueing } } : {} }, { status: 202 });
     if (host.profile.busy(id)) {
       if (queueing && !host.queue.damaged) {
         if (host.queue.full(id)) throw new HTTPError(409, "Too many messages are waiting for this chat.");
         // Decision 0120: a message that asks to go to the run is marked for it when the run is the person's own and the relay's rule allows it (words from away join only a run that began as relay work); otherwise it waits like any message.
         const run = body.steer === true ? host.steerRun(id, relayed) : undefined;
-        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed, ...run ? { steer: run } : {} });
+        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed, route, ...run ? { steer: run } : {} });
         host.logs.info("conversation", `queue conversation=${id} characters=${text.length} attachments=${attachments.length}${run ? " steer=1" : ""}`);
         return json({ accepted: true, queued: { id: queueing }, ...run ? { steer: true as const } : {} }, { status: 202 });
       }
@@ -592,7 +593,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       if (queueing && /already working/i.test(error instanceof Error ? error.message : String(error)) && !host.queue.damaged && !host.queue.full(id)) {
         host.logs.warning("queue", `a message found conversation=${id} busy as it started; it waits in line`);
         host.queue.forget(queueing);
-        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed });
+        host.queueMessage(id, { id: queueing, text, files: attachments, ...timeZone ? { zone: timeZone } : {}, relayed, route });
       } else {
         if (queueing) host.queue.forget(queueing);
         host.logs.error("conversation", `run error conversation=${id}: ${error instanceof Error ? error.message : String(error)}`);
