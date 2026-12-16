@@ -122,7 +122,7 @@ export class GoalStore {
     }, context);
   }
   /** A checked patch, in the transaction; each field it changes is dated (decision 0105, 3a). */
-  private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number }) {
+  private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number; explicit?: string[] }) {
     if (patch.todoIds !== undefined) await requireTodoLinks(tx, patch.todoIds);
     const before = { values: datedValues(goal), updatedAt: goal.updatedAt, revision: goal.revision };
     const title = (patch.title ?? goal.title).trim(), outcome = (patch.outcome ?? goal.outcome).trim();
@@ -136,7 +136,7 @@ export class GoalStore {
     Object.assign(goal, { title, outcome, notes, todoIds: patch.todoIds ?? goal.todoIds,
       category: patch.category === undefined ? goal.category : patch.category, completed,
       completedAt: completed ? goal.completedAt ?? now : null, revision: goal.revision + 1, updatedAt: now });
-    if (dating) dateFields(dating.edits, goal, datedValues, before, dating.at);
+    if (dating) dateFields(dating.edits, goal, datedValues, before, dating.at, dating.explicit);
   }
   /** Decision 0105 (step 3, 3a): a goal made on a device without the Host, created once (`change`, the change's id, is its key), its fields dated when the
    * device made it (`at`, never later than now). */
@@ -162,9 +162,9 @@ export class GoalStore {
       if (!goal) return { result: "gone", changed: false };
       const moved = goal.revision !== revision;
       const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, goal, field))) as typeof patch : patch;
-      const changed = Object.keys(taken).length > 0;
+      const explicit = Object.keys(taken), changed = explicit.length > 0;
       if (changed && goal.revision >= Number.MAX_SAFE_INTEGER) current(goal, revision);
-      if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at });
+      if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at, explicit });
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
       return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed };
     }, context);

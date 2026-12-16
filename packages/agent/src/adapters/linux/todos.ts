@@ -152,7 +152,7 @@ export class TodoStore {
 
   /** A checked patch, in the transaction: the reminder follows the time and completion, and each field it changes is dated (decision 0105, 3a). `reminderUsed`
    * (decision 0105, step 4, 4a): a new time's reminder already went off on the device that set it, so it doesn't go off here too. */
-  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number },
+  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number; explicit?: string[] },
     options: { reminderUsed?: boolean } = {}) {
     const todo = record.todo, before = { values: datedValues(todo), updatedAt: todo.updatedAt, revision: todo.revision };
     const title = (patch.title ?? todo.title).trim();
@@ -172,7 +172,7 @@ export class TodoStore {
     }
     Object.assign(todo, next, { ...(plannedFor === undefined ? {} : { plannedFor: next.dueAt === null ? plannedFor : null }),
       revision: todo.revision + 1, updatedAt: now });
-    if (dating) dateFields(dating.edits, todo, datedValues, before, dating.at);
+    if (dating) dateFields(dating.edits, todo, datedValues, before, dating.at, dating.explicit);
   }
 
   /** Decision 0105 (step 3, 3a): a to-do made on a device without the Host, created once (`change`, the change's id, is its key), its fields dated when the
@@ -201,9 +201,9 @@ export class TodoStore {
       if (!record) return { result: "gone", changed: false };
       const moved = record.todo.revision !== revision;
       const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, record.todo, datedAs[field] ?? field))) as typeof patch : patch;
-      const changed = Object.keys(taken).length > 0;
+      const explicit = Object.keys(taken).map(field => datedAs[field] ?? field), changed = explicit.length > 0;
       if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
-      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at }, options);
+      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at, explicit }, options);
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
       return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed };
     }, context);

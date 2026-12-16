@@ -38,12 +38,12 @@ export function dateNew(edits: Edits, id: string, fields: readonly string[], at:
 /** Dates at `at` each field whose value (as `values` gives it) differs from `before` (taken before the change, with the item's updatedAt and revision), and
  * keeps the times with the item's new revision. */
 export function dateFields<T extends Dated>(edits: Edits, item: T, values: (item: T) => Record<string, unknown>,
-  before: { values: Record<string, unknown>; updatedAt: string; revision: number }, at: number) {
+  before: { values: Record<string, unknown>; updatedAt: string; revision: number }, at: number, explicit?: readonly string[]) {
   const entry = edits.changed[item.id], known: FieldTimes = entry?.revision === before.revision ? entry.fields : {}, from = Date.parse(before.updatedAt);
   const fields: FieldTimes = {};
   for (const [field, value] of Object.entries(values(item))) {
     const time = known[field] ?? from;
-    fields[field] = JSON.stringify(value) === JSON.stringify(before.values[field]) ? time : Math.max(time, at);
+    fields[field] = explicit?.includes(field) || JSON.stringify(value) !== JSON.stringify(before.values[field]) ? Math.max(time, at) : time;
   }
   edits.changed[item.id] = { revision: item.revision, fields };
 }
