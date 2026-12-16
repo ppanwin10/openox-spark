@@ -4166,10 +4166,18 @@ button.away-banner-text { cursor: pointer; }
   font-size: 14px; font-weight: 600; line-height: 17px; cursor: pointer; }
 .control-agent[data-state="working"] .control-agent-action { background: #0a84ff; color: #fff; }
 .control-agent-action:focus-visible { outline: 3px solid #0a84ff; outline-offset: 2px; }
-.chat-talk, .viewer-talk { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 11px;
+.chat-talk, .viewer-talk, .viewer-guide { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 11px;
   min-height: 36px; border-radius: 20px; border: 0; font: 500 14px/18px var(--font); color: inherit; background: transparent; cursor: pointer; }
 :root[data-voice-steer] .shell.app-shell > .main .muse-chat-header:has(.chat-talk) { right: 68px; }
-.viewer-talk { background: rgb(255 255 255 / .15); }
+.viewer-talk, .viewer-guide { background: rgb(255 255 255 / .15); }
+.guide-query, .guide-result { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; min-width: 0; font-size: 14px; }
+.guide-query input { flex: 1; min-width: 0; background: #222; color: #fff; padding: 8px 12px; border: 1px solid #888; border-radius: 12px; font-size: 16px; }
+.guide-result > span { flex: 1; overflow-wrap: anywhere; }
+.guide-mark { position: absolute; z-index: 6; pointer-events: none; box-sizing: border-box; border: 2px solid #FFF;
+  border-radius: 6px; box-shadow: 0 0 0 3px #2559B8, 0 1px 10px #0009; }
+@media (pointer: coarse) {
+  .viewer-guide, .guide-query > *, .guide-result button { min-height: 44px; }
+}
 .talk-strip { width: min(100%, 560px); margin: 0 auto 8px; padding: 12px 16px; box-sizing: border-box; max-height: min(48dvh, 320px);
   overflow: auto; overscroll-behavior: contain; border-radius: 21px; background: var(--surface); color: var(--text); border: 1px solid var(--outline);
   display: grid; gap: 8px; pointer-events: auto; font: 400 14px/20px var(--font); }

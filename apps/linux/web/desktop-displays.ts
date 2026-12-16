@@ -97,6 +97,7 @@ export class DesktopDisplays {
     this.element.dataset.live = "true";
     if (!item.image.getAttribute("src")) {
       item.frame = { width: frame.width, height: frame.height };
+      if (frame.stamp) item.image.dataset.stamp = frame.stamp; else delete item.image.dataset.stamp;
       item.image.src = `data:image/jpeg;base64,${frame.data}`;
       return;
     }
@@ -106,6 +107,7 @@ export class DesktopDisplays {
 
   private decodeNext(item: Shown, frame: DesktopFrame) {
     const next = h("img", { className: "desktop-frame", alt: "", draggable: "false" }) as HTMLImageElement;
+    if (frame.stamp) next.dataset.stamp = frame.stamp;
     next.src = `data:image/jpeg;base64,${frame.data}`;
     item.decoding = next;
     void next.decode().then(() => true, () => false).then(decoded => {
@@ -162,9 +164,11 @@ export class DesktopDisplays {
   }
 
   /** Where a point of a display (0–1 across and down) shows on the page: the inverse of `point`. Undefined while that display has no picture. */
-  clientPoint(display: number | undefined, x: number, y: number) {
+  clientPoint(display: number | undefined, x: number, y: number, stamp?: string) {
     const item = this.shown.find(entry => entry.id === display);
     if (!item || !item.frame.width) return undefined;
+    if (stamp && (item.image.dataset.stamp !== stamp || !item.image.complete || !item.image.naturalWidth ||
+      item.decoding && item.decoding.dataset.stamp !== stamp || item.waiting && item.waiting.stamp !== stamp)) return undefined;
     const rect = item.image.getBoundingClientRect();
     const scale = Math.min(rect.width / item.frame.width, rect.height / item.frame.height);
     const width = item.frame.width * scale, height = item.frame.height * scale;

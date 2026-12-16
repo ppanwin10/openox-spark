@@ -102,7 +102,14 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       await painter.setContent(`<body style="margin:0;background:${color};color:#fff;font:64px system-ui;display:grid;place-items:center;height:100vh">${label}</body>`);
       return await painter.screenshot({ type: "jpeg", quality: 70 });
     };
-    const pictures = new Map([[1, await picture("Built-in", "#2f7d55", 640, 400)], [monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)]]);
+    const editor = `<main style="font:22px system-ui;position:absolute;inset:0;background:#f4f1eb;color:#22372e;padding:32px">
+      <strong>Quarterly</strong><div style="position:absolute;bottom:20%;right:8%;display:flex;align-items:flex-end;gap:12px">
+      ${[95, 180, 120].map(height => `<div style="background:#227658;width:36px;height:${height}px"></div>`).join("")}</div>
+      <label for="legend" style="position:absolute;left:30%;top:34%">Legend position</label>
+      <input id="legend" value="Right" style="box-sizing:border-box;position:absolute;left:30%;top:45%;width:30%;height:10%;font:22px system-ui">
+      </main>`;
+    const pictures = new Map([[1, await picture(extra.OPENOX_TALK_GUIDE === "1" ? editor : "Built-in", "#2f7d55", 640, 400)],
+      [monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)]]);
     await painter.close();
 
     host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
@@ -1212,6 +1219,12 @@ test("VT-21a/22/23/24 only point at the unique current control in an unchanged w
         await shot(page, "vt21-current-control");
         await page.getByTestId("guide-clear").tap();
         expect(await ring.count()).toBe(0);
+        await guide.tap();
+        await label.fill("Legend position");
+        await page.getByTestId("guide-find").tap();
+        await ring.waitFor({ timeout: 2000 });
+        await page.setViewportSize({ width: 430, height: 852 });
+        await ring.waitFor({ state: "detached", timeout: 1200 });
         await page.getByTestId("viewer-talk").tap();
         await page.getByTestId("talk-start").tap();
         await page.getByTestId("talk-finish").waitFor();
@@ -1219,6 +1232,7 @@ test("VT-21a/22/23/24 only point at the unique current control in an unchanged w
         await page.getByTestId("talk-finish").tap();
         await page.getByTestId("talk-guide").tap();
         await ring.waitFor({ timeout: 3000 });
+        await shot(page, "vt21-spoken-control");
         frames(false); changePicture();
         await ring.waitFor({ state: "detached", timeout: 1500 });
         expect(await modeOf(page)).toBe("watching");

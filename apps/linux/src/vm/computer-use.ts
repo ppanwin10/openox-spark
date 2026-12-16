@@ -1,7 +1,7 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerEventsEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled } from "../config";
+import { computerEventsEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -14,7 +14,7 @@ type Named = { name: string; bundleID?: string };
 type Front = { app: App | null; window: { title: string } | null };
 type Point = { x: number; y: number };
 type Element = Point & { id: string; role: string; label: string; value?: string; secure?: true; enabled?: false; width: number; height: number };
-type PlanControl = Element & { controlID: string; focused: boolean; selected?: boolean };
+type PlanControl = Element & { controlID: string; focused: boolean; selected?: boolean; visible: boolean };
 type PlanEvidence = { run: ComputerRun; bridge: number; person: number; route: string; windowID: string; controls: PlanControl[] };
 type PlanInput = { computer: Computer; task: AgentTask; result?: undefined; windowID: string; controlID: string; stepID: string; prepare(): Promise<void> };
 type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; screenshot?: string; evidence?: PlanEvidence };
@@ -313,9 +313,9 @@ export const computerUseModule: VMFactory = context => {
   if (!computerUseEnabled()) return {};
   const host = context.hostID, approvals = Approvals.for(context.paths.state), announced = new WeakSet<AgentTask>(), follows = FollowThroughRuns.for(context.paths.state);
   const attempted = new WeakSet<ComputerRun>(), unresolved = new WeakSet<ComputerRun>();
-  const eligible = (id: number) => {
+  const eligible = (id: number, readOnly = false) => {
     const run = context.computerRun?.(id);
-    return run && computerPlansEnabled() && !context.relayOrigin?.(id) && !run.correction() && run.epoch === context.contentEpoch?.()
+    return run && (computerPlansEnabled() || readOnly && talkGuideEnabled()) && !context.relayOrigin?.(id) && !run.correction() && run.epoch === context.contentEpoch?.()
       && context.computer?.()?.planEpoch !== undefined ? run : undefined;
   };
   let owner: AgentTask | undefined, latest: Observation | undefined, front = unknownFront(), focused: Element | undefined, cardAnswered = false;
@@ -736,9 +736,10 @@ export const computerUseModule: VMFactory = context => {
     // A look after a step goes without the picture when Screen Recording is off (a plain observe has checked it already).
     const outlineOnly = computerOutlineOnly();
     const images = wanted && !outlineOnly && (!after || computer.desktop.screen) && await acceptsImages(call, context);
-    const run = eligible(call.conversationId), bridge = computer.planEpoch, person = computer.personEpoch;
+    const run = eligible(call.conversationId, true), bridge = computer.planEpoch, person = computer.personEpoch;
+    const frame = run && computer.guideFrame();
     const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements,
-      ...run && outlineOnly ? { checkedPlan: 1 } : {} });
+      ...run && outlineOnly ? { checkedPlan: 1, ...frame ? { checkVisibility: true } : {} } : {} });
     if (result === "stopped") return "stopped" as const;
     if (!result.ok) {
       log(call, "observe", front.app, ` error=${result.error}`);
@@ -768,11 +769,25 @@ export const computerUseModule: VMFactory = context => {
         const item = observation.elements.get(raw.id);
         if (!item || !["AXTextField", "AXTextArea", "AXRow"].includes(item.role)) continue;
         controls.push({ ...item, controlID: typeof raw.controlID === "string" ? raw.controlID : "", focused: raw.focused === true,
+          visible: raw.visible === true && typeof raw.x === "number" && typeof raw.y === "number" && typeof raw.width === "number" && typeof raw.height === "number"
+            && raw.x >= 0 && raw.y >= 0 && raw.width > 0 && raw.height > 0 && raw.x + raw.width <= 1 && raw.y + raw.height <= 1,
           ...typeof raw.selected === "boolean" ? { selected: raw.selected } : {},
           ...raw.enabled !== true || raw.label !== item.label ? { enabled: false as const } : {},
           ...!secret(item) && raw.value === "" ? { value: "" } : {} });
       }
       observation.evidence = { run, bridge, person, route: await run.route(), windowID: data.windowID, controls };
+      const display = displayOf(data.display), main = computer.desktop.displays.find(item => item.main);
+      if (frame && main && display?.width === main.width && display.height === main.height && observation.window && observation.app && verdict(computer, observation.app) === "allow") {
+        const { route } = observation.evidence, id = call.conversationId;
+        computer.offerGuide(task, frame, async label => {
+          if (!await context.ownerActive?.(run.owner) || await run.route() !== route || eligible(id, true) !== run ||
+            computer.personEpoch !== person || computer.planEpoch !== bridge || latest?.id !== observation.id || !latest.evidence ||
+            verdict(computer, observation.app) !== "allow" || [...observation.elements.values()].filter(item => item.label === label).length !== 1) return;
+          const item = controls.find(control => control.label === label);
+          if (!item?.visible || !item.controlID || item.enabled === false || secret(item) || item.width <= 0 || item.height <= 0) return;
+          return { x: item.x, y: item.y, width: item.width, height: item.height };
+        });
+      }
     }
     latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
     binned = false;

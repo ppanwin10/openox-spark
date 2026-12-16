@@ -6,7 +6,7 @@ import { Providers, customProviderID, failureState, httpState, isLocalProvider, 
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
+import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, providerSignInEnabled, talkGuideEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -1136,7 +1136,7 @@ export class Host {
         if (limit) this.runs.begin(id, requestID, Date.now());
         if (steerable) {
           const relay = this.relayChats.has(id);
-          const computer = !relay && directOwner && computerPlansEnabled() ? {
+          const computer = !relay && directOwner && (computerPlansEnabled() || talkGuideEnabled()) ? {
             request: requestID, owner: directOwner, epoch: this.contentEpoch, receipt: join(this.paths.data, "computer-plan.json"),
             route: () => this.queueRoute(id), correction: () => this.queue.steers(id, requestID).length > 0,
           } : undefined;

@@ -15,12 +15,13 @@ import { bindPointer, type PointerInput, type Zoom } from "./stage-input";
  * the page turns it on or off and previews its screens. */
 export type DesktopDisplay = { id: number; name: string; x: number; y: number; width: number; height: number; main: boolean };
 export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean;
+  guide?: string;
   display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
   /** `by` (decision 0092): what a paused agent waits for: a device in control, or someone at the computer itself. */
   agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped"; by?: "control" | "local" } | null;
   /** Decision 0059: a locked Mac can be unlocked from the screen's lock panel. */
   unlock?: boolean };
-export type DesktopFrame = { data: string; width: number; height: number; display?: number };
+export type DesktopFrame = { data: string; width: number; height: number; display?: number; stamp?: string };
 export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean;
   /** Decision 0058: how the Mac gets past its lock screen when the agent needs it. */
   unlock?: { saved: boolean; choice: "saved" | "manual" | null } };
@@ -292,7 +293,7 @@ class DesktopView {
         point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), client: spot => this.screens.clientPoint(spot.display, spot.x, spot.y),
         only: () => this.screens.alone, send: input => this.send(input), zoom, clicked: () => this.controlView.clicked(), haptic });
       // The drawn pointer stays on its place of the Mac's screen through zooms, moves of the view and new sizes.
-      this.screens.onLayout = () => this.reader?.redraw();
+      this.screens.onLayout = () => { this.reader?.redraw(); this.controlView.clearPoint(); };
     }
     if (this.simple) this.bindTap();
     bindPointer(this.stage, { point: (x, y, clamp, display) => this.screens.point(x, y, clamp, display), frameHeight: () => this.screens.frameHeight,
@@ -891,6 +892,7 @@ class DesktopView {
         this.held.delete(frame.display ?? -1);
       }
       const first = !screens.live;
+      if (screens === this.screens) this.controlView.checkPoint(frame.display, frame.stamp);
       screens.show(frame);
       if (locked) { this.lockCopies.set(frame.display ?? -1, frame.data); this.checkLock(); }
       if (first && !local && this.current) this.render(this.current);
@@ -914,6 +916,7 @@ class DesktopView {
   }
 
   private disconnect() {
+    this.controlView.agentLine(null);
     this.events?.close();
     this.events = undefined;
     this.requested = undefined;
@@ -990,7 +993,10 @@ class DesktopView {
       : agent.by === "local" ? { state: "local", text: spacedLatin(t(takeOver.mac ? "takeOverSomeoneMac" : "takeOverSomeoneComputer", { agent: name })), ...handBack }
       : { state: "waiting", text: spacedLatin(t("computerAgentWaiting", { agent: name })), ...handBack };
     this.watchAction = !this.control && line.state === "working" ? line.action : undefined;
-    this.controlView.agentLine({ ...line, talk: this.watchingAgent && line.state === "working" && !!this.current?.bridge && !this.current.locked && this.current.screen });
+    const watching = this.watchingAgent && line.state === "working" && !!this.current?.bridge && !this.current.locked && this.current.screen;
+    this.controlView.agentLine({ ...line, talk: watching, ...watching && this.current?.guide ? {
+      guide: { reference: this.current.guide, point: (display, x, y, stamp) => this.screens.clientPoint(display, x, y, stamp) },
+    } : {} });
   }
 
   /** Decision 0092: gives the computer back to the agent: control ends on every device and the agent goes on (it looks at the screen again first). */

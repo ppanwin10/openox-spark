@@ -2,7 +2,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
-import { encryptedTransport, localDeviceID, requestToken, type DeviceInfo } from "./auth";
+import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
+import { talkGuideEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -14,7 +15,9 @@ type Size = { width: number; height: number };
 /** One of the Host computer's displays, in global points with a top-left origin. */
 type Display = Size & { id: number; name: string; x: number; y: number; main: boolean };
 /** A JPEG; `display` is absent from a bridge that reports no displays. */
-type Frame = Size & { data: string; display?: number };
+type Frame = Size & { data: string; display?: number; stamp?: string };
+type Guide = { reference: string; task: AgentTask; display: number; stamp: string; expires: number;
+  resolve(label: string): Promise<(Point & Size) | undefined> };
 type EndReason = "stopped" | "off" | "revoked" | "bridge";
 type Point = { x: number; y: number };
 export type DesktopInput =
@@ -201,6 +204,7 @@ export class Computer {
   private readonly frameSizes = new Map<number | undefined, Size>();
   /** Each display's newest frame, for a viewer that joins while nothing on the screen changes (the bridge sends frames only on change). */
   private readonly latest = new Map<number | undefined, Frame>();
+  private guide?: Guide;
   private sent = { capture: "", sessions: "", enabled: "", agent: "", held: "", awake: "", keepAwake: "" };
   /** Decision 0057: a follow-through that uses this Mac is waiting, so the Mac app keeps the display awake. */
   private awake = false;
@@ -405,6 +409,27 @@ export class Computer {
   get agentEnabled() { return computerUseEnabled() && this.host.settings.computerUse === true; }
 
   get agentTask(): AgentTask | null { return this.task; }
+  guideFrame() {
+    if (!talkGuideEnabled() || this.planEpoch === undefined) return;
+    const main = this.state.displays.find(display => display.main);
+    const frame = main && this.latest.get(main.id);
+    if (main && frame?.stamp) return { display: main.id, stamp: frame.stamp };
+  }
+  offerGuide(task: AgentTask, frame: { display: number; stamp: string }, resolve: Guide["resolve"]) {
+    if (this.task !== task || this.guideFrame()?.stamp !== frame.stamp) return;
+    this.guide = { ...frame, task, reference: crypto.randomUUID(), expires: performance.now() + 6_000, resolve };
+    this.agentChanged();
+  }
+  private currentGuide(owner: string) {
+    const mark = this.guide;
+    return mark && mark.expires > performance.now() && this.watchedTask(owner) === mark.task &&
+      this.guideFrame()?.stamp === mark.stamp && !this.host.profile.pendingPrompt(mark.task.conversation) ? mark : undefined;
+  }
+  private clearGuide() {
+    if (!this.guide) return;
+    this.guide = undefined;
+    this.broadcast();
+  }
   watchedTask(owner: string) {
     return computerTakeOverEnabled() && this.bridge && this.agentEnabled && this.enabled && !this.state.locked && this.state.screen &&
       this.task?.state.kind === "working" && !this.controllers.length &&
@@ -502,6 +527,7 @@ export class Computer {
 
   private endAgent() {
     clearInterval(this.watching);
+    this.guide = undefined;
     const task = this.task;
     this.task = null;
     if (task) this.host.logs.info("computer", `agent ended conversation=${task.conversation}`);
@@ -516,6 +542,7 @@ export class Computer {
 
   private interrupt(by: "local" | "control", device?: string) {
     this.personEpoch++;
+    this.clearGuide();
     // Someone at the Mac itself is using it, so it's theirs now: OpenOx won't lock it again. A device taking control doesn't count: it may not know the password.
     if (by === "local" && this.unlockedByOx) { this.unlockedByOx = false; clearTimeout(this.relockTimer); this.host.logs.info("computer", "no relock: someone is using the Mac"); }
     const task = this.task;
@@ -543,6 +570,7 @@ export class Computer {
 
   /** Computer use: one request to the bridge and its reply; a lost bridge or no reply in time answers "bridge". */
   command(op: string, args: Record<string, unknown> = {}, timeoutMs = 15_000, signal?: AbortSignal) {
+    this.clearGuide();
     const bridge = this.bridge;
     if (!bridge) return Promise.resolve<CommandResult>({ ok: false, error: "bridge" });
     if (signal?.aborted) return Promise.resolve<CommandResult>({ ok: false, error: "cancelled" });
@@ -696,7 +724,9 @@ export class Computer {
   get keepAwakeOnPower() { return appShellEnabled() && this.host.settings.keepAwakeOnPower === true; }
 
   status(device: DeviceInfo) {
+    const guide = this.currentGuide(device.id);
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
+      ...guide ? { guide: guide.reference } : {},
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
         .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })),
@@ -712,6 +742,16 @@ export class Computer {
     const [action, sub, ...rest] = parts;
     if (action === "agent" && sub === "unlock" && rest.length === 1 && rest[0] === "password" && macUnlockEnabled()) return await this.passwordRoute(request, device);
     if (rest.length) throw new HTTPError(404, "Not found");
+    if (action === "guide" && !sub && request.method === "POST" && talkGuideEnabled()) {
+      if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Use the direct watch-only viewer.");
+      const body = await payload<{ label?: unknown; reference?: unknown }>(request, 2048);
+      if (!body || typeof body.label !== "string" || body.label.length > 160 || !body.label.trim() || typeof body.reference !== "string"
+        || Object.keys(body).length !== 2) throw new HTTPError(400, "Choose a control by its exact name.");
+      const guide = this.currentGuide(device.id);
+      const box = guide && body.reference === guide.reference ? await guide.resolve(body.label.trim()) : undefined;
+      if (!box || !guide || this.currentGuide(device.id) !== guide) throw new HTTPError(409, "No current verified control.", "guide_unavailable");
+      return json({ ...box, display: guide.display, stamp: guide.stamp, remaining: Math.max(0, guide.expires - performance.now()) });
+    }
     if (action === "unlock" && !sub && request.method === "POST" && macUnlockEnabled()) return await this.unlockRoute(request, device);
     if (action === "agent" && computerUseEnabled()) return await this.agentRoute(request, sub, device);
     if (!action && request.method === "GET") return json(this.status(device));
@@ -1080,7 +1120,12 @@ export class Computer {
     if (!size) return;
     this.frameSizes.set(id, size);
     const frame: Frame = { data: Buffer.from(jpeg).toString("base64"), ...size, ...id === undefined ? {} : { display: id } };
+    if (talkGuideEnabled() && id !== undefined && displays.some(item => item.main && item.id === id)) {
+      const previous = this.latest.get(id);
+      frame.stamp = previous?.stamp && previous.data === frame.data ? previous.stamp : crypto.randomUUID();
+    }
     this.latest.set(id, frame);
+    if (this.guide && this.guide.display === id && this.guide.stamp !== frame.stamp) this.clearGuide();
     for (const viewer of this.viewers.values()) viewer.frame(frame);
   }
 

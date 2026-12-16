@@ -1,4 +1,4 @@
-import { actionSheet, menu, nativeShell, sheet } from "./client";
+import { actionSheet, api, menu, nativeShell, sheet } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { t, type StringKey } from "./i18n";
 import { appShellOn, haptic, phoneKit } from "./overlay-kit";
@@ -31,7 +31,9 @@ type Options = {
 };
 
 /** Decision 0092: the line at the top while the agent has a computer task: what's happening, and the one thing to do (Take over, or Hand back). */
-export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; talk?: boolean; run(): void };
+type Guide = { reference: string; point(display: number, x: number, y: number, stamp: string): { x: number; y: number } | undefined };
+type Mark = { stamp: string; display: number; x: number; y: number; width: number; height: number; remaining: number };
+export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; talk?: boolean; guide?: Guide; run(): void };
 
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"]);
 const codeKeys: Record<string, string> = { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`", Backslash: "\\" };
@@ -123,6 +125,10 @@ export class ControlView {
   private readonly agentAction: HTMLButtonElement;
   private readonly agentHint: HTMLElement;
   private agentRun?: () => void;
+  private guide?: Guide;
+  private mark?: { element: HTMLElement; display: number; stamp: string };
+  private pointing = 0;
+  private expiry?: ReturnType<typeof setTimeout>;
   private hintTimer?: ReturnType<typeof setTimeout>;
   private tipTimer?: ReturnType<typeof setTimeout>;
   private readonly locked = new Set<Modifier>();
@@ -245,15 +251,91 @@ export class ControlView {
 
   get open() { return this.opened; }
 
+  checkPoint(display?: number, stamp?: string) {
+    if (this.mark && this.mark.display === display && this.mark.stamp !== stamp) this.clearPoint();
+  }
+
+  clearPoint() {
+    this.pointing++;
+    clearTimeout(this.expiry);
+    this.mark?.element.remove();
+    this.mark = undefined;
+    this.agentElement.querySelector(".guide-result")?.remove();
+  }
+
+  private guideForm() {
+    closeTalk(this.agentElement);
+    this.clearPoint();
+    const prior = this.agentElement.querySelector<HTMLInputElement>(".guide-query input");
+    if (prior) { prior.focus(); return; }
+    const input = h("input", { type: "text", maxLength: 160, autocomplete: "off", "aria-label": t("guideLabel"), placeholder: t("guideLabel"), "data-testid": "guide-label" });
+    const form = h("form", { className: "guide-query", onsubmit: (event: Event) => { event.preventDefault(); void this.point(input.value.trim()); } }, input,
+      h("button", { type: "submit", className: "control-agent-action", "data-testid": "guide-find" }, t("talkGuide")),
+      h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "guide-close",
+        onclick: () => { this.clearPoint(); form.remove(); } }, icon("close", 18)));
+    for (const event of ["keydown", "keyup", "paste"]) form.addEventListener(event, e => e.stopPropagation());
+    this.agentElement.append(form);
+    input.focus({ preventScroll: true });
+  }
+
+  private async point(label: string) {
+    this.clearPoint();
+    const guide = this.guide, request = this.pointing, start = performance.now();
+    if (!guide || !label || !this.open || !this.element.hasAttribute("data-watching")) return;
+    const valid = () => this.open && !document.hidden && this.guide?.reference === guide.reference && this.pointing === request && this.element.hasAttribute("data-watching");
+    const unavailable = () => { if (valid()) this.agentElement.append(h("p", { className: "guide-result", role: "status" }, t("guideMissing"))); };
+    let mark: Mark;
+    try {
+      mark = await api<Mark>("/api/computer/guide", { method: "POST", json: { reference: guide.reference, label }, live: true, signal: AbortSignal.timeout(3000) });
+    } catch { unavailable(); return; }
+    const duration = Math.min(2500, mark.remaining - (performance.now() - start));
+    if (!valid() || !mark.stamp || !Number.isFinite(duration) || duration <= 0) { unavailable(); return; }
+    const a = guide.point(mark.display, mark.x, mark.y, mark.stamp);
+    const b = guide.point(mark.display, mark.x + mark.width, mark.y + mark.height, mark.stamp);
+    if (!a || !b || !(a.x >= 0 && a.y >= 0 && b.x <= innerWidth && b.y <= innerHeight && b.x > a.x && b.y > a.y)) { unavailable(); return; }
+    const parent = this.element.getBoundingClientRect();
+    const ring = h("div", { className: "guide-mark", "data-testid": "guide-mark", "aria-hidden": "true" });
+    Object.assign(ring.style, { left: `${a.x - parent.left}px`, top: `${a.y - parent.top}px`, width: `${b.x - a.x}px`, height: `${b.y - a.y}px` });
+    this.agentElement.querySelector(".guide-query")?.remove();
+    this.agentElement.append(h("div", { className: "guide-result", role: "status" }, h("span", {}, label),
+      h("button", { type: "button", className: "control-agent-action", "data-testid": "guide-clear", onclick: () => this.clearPoint() }, t("guideClear"))));
+    if (a.y <= this.agentElement.getBoundingClientRect().bottom || b.y > this.area.getBoundingClientRect().bottom) {
+      this.agentElement.querySelector(".guide-result")?.remove();
+      unavailable();
+      return;
+    }
+    this.mark = { element: ring, display: mark.display, stamp: mark.stamp };
+    this.element.append(ring);
+    this.expiry = setTimeout(() => this.clearPoint(), duration);
+  }
+
   /** Decision 0092: the line about the agent, or none. Its button keeps its place while only the words change, so a finger on it isn't moved. */
   agentLine(line: AgentLine | null) {
     this.agentElement.hidden = !line;
     this.element.toggleAttribute("data-agent-line", !!line);
+    if (this.guide?.reference !== line?.guide?.reference) {
+      this.clearPoint();
+      this.agentElement.querySelector(".guide-query")?.remove();
+      this.agentElement.querySelector(".viewer-guide")?.remove();
+      this.guide = line?.guide;
+      if (this.guide) {
+        const show = h("button", { type: "button", className: "viewer-guide viewer-talk-style", "data-testid": "viewer-guide", onclick: () => this.guideForm() }, t("talkGuide"));
+        for (const event of ["keydown", "keyup", "paste"]) show.addEventListener(event, e => e.stopPropagation());
+        this.agentAction.before(show);
+      }
+    }
     const talk = this.agentElement.querySelector(".viewer-talk");
     if (line?.talk && this.element.hasAttribute("data-watching") && talkAvailable()) {
       if (!talk) {
         const button = h("button", { type: "button", className: "viewer-talk", "data-testid": "viewer-talk",
-          onclick: () => void openTalk(this.agentElement) }, icon("mic", 16), t("talk"));
+          onclick: () => {
+            this.clearPoint();
+            this.agentElement.querySelector(".guide-query")?.remove();
+            const reference = this.guide?.reference;
+            void openTalk(this.agentElement, undefined, reference ? label => {
+              if (reference === this.guide?.reference) void this.point(label); else this.agentNote(t("guideMissing"));
+            } : undefined);
+          } }, icon("mic", 16), t("talk"));
         for (const event of ["keydown", "keyup", "paste"]) button.addEventListener(event, e => e.stopPropagation());
         this.agentAction.before(button);
       }
@@ -276,7 +358,7 @@ export class ControlView {
 
   /** Decision 0092: watching the agent, the tools that would send something wait for Take over; Done and Zoom stay. */
   watching(on: boolean) {
-    if (!on) closeTalk(this.agentElement);
+    if (!on) { this.clearPoint(); closeTalk(this.agentElement); }
     this.element.toggleAttribute("data-watching", on);
     for (const button of [this.keyboardButton, this.wayButton, this.macButton, this.keysButton, this.screensButton]) if (button) button.disabled = on;
     if (on) { this.typing.blur(); if (this.shell) this.showRow(false); this.hideTip(); }

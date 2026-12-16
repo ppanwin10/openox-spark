@@ -100,6 +100,9 @@ final class DesktopAgent {
                 let id = controlIDs[item.element] ?? UUID().uuidString
                 fresh[item.element] = id
                 entries[index]["controlID"] = id
+                if message["checkVisibility"] as? Bool == true {
+                    entries[index]["visible"] = Self.element(at: CGPoint(x: item.frame.midX, y: item.frame.midY)) == item.element
+                }
                 entries[index]["focused"] = DesktopOutline.attribute(item.element, kAXFocusedAttribute) as? Bool
                 entries[index]["selected"] = DesktopOutline.attribute(item.element, kAXSelectedAttribute) as? Bool
             }

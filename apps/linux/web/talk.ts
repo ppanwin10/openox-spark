@@ -13,7 +13,7 @@ export function closeTalk(within?: HTMLElement) {
 export const talkAvailable = () => document.documentElement.hasAttribute("data-voice-steer")
   && !document.documentElement.hasAttribute("data-host-away") && window.isSecureContext && !document.hidden;
 
-export async function openTalk(parent: HTMLElement, chat?: number) {
+export async function openTalk(parent: HTMLElement, chat?: number, guide?: (label: string) => void) {
   if (!talkAvailable() || !parent.isConnected) return;
   if (current) { current.root.querySelector<HTMLElement>("textarea:not([hidden]),button")?.focus(); return; }
   const before = document.activeElement, lifetime = new AbortController(), options = { signal: lifetime.signal };
@@ -130,7 +130,8 @@ export async function openTalk(parent: HTMLElement, chat?: number) {
     const changed = () => { submit.disabled = !words.value.trim() || words.value.length > 4000; };
     words.oninput = changed;
     changed();
-    state("review", message, button("cancel", t("cancel"), close), submit);
+    state("review", message, button("cancel", t("cancel"), close),
+      ...guide ? [button("guide", t("talkGuide"), () => { const label = words.value.trim(); if (label) { close(); guide(label); } })] : [], submit);
   }
   async function start() {
     if (!turn || !live() || !talkAvailable()) return;
