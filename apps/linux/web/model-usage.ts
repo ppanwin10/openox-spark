@@ -34,7 +34,8 @@ let reportsAsked = false;
 /** Opening the page asks each connection that reports its plan and use (the Host limits how often it really asks); drawing it again for a period or a Refresh does not. */
 export const usageOpened = () => { reportsAsked = false; };
 const askReports = (settings: Settings) => Promise.race([
-  Promise.allSettled(settings.providers.filter(item => item.reports).map(item => api(`/api/settings/connections/${encodeURIComponent(connectionKey(item))}/check`, { method: "POST", json: {} }))),
+  Promise.allSettled(settings.providers.filter(item => item.reports && (!settings.modelConnections || item.connectionId))
+    .map(item => api(`/api/settings/connections/${encodeURIComponent(connectionKey(item))}/check`, { method: "POST", json: {} }))),
   new Promise(resolve => setTimeout(resolve, 4_000))]);
 
 /** The row that opens the page, in Models and in General. */
@@ -65,8 +66,8 @@ export async function usagePage(options: { settings: Settings; live: () => boole
   const counted = usage.connections.length || period === "all" ? usage.connections.length : (await api<Usage>("/api/settings/usage?period=all")).connections.length;
   if (!options.live()) return null;
   const known = new Map(connectionsOf(options.settings).map(item => [connectionKey(item.provider), item]));
-  const source = (entry: UsageSource) => !entry.legacy && !entry.connectionId && options.settings.modelConnections ? undefined
-    : options.settings.providers.find(item => !entry.legacy && item.id === (entry.provider ?? entry.id) && item.connectionId === entry.connectionId);
+  const source = (entry: UsageSource) => entry.legacy || !entry.connectionId && options.settings.modelConnections ? undefined
+    : options.settings.providers.find(item => item.id === (entry.provider ?? entry.id) && item.connectionId === entry.connectionId);
   const nameOf = (entry: UsageSource) => {
     const provider = source(entry);
     if (provider) return connectionName(options.settings, provider);

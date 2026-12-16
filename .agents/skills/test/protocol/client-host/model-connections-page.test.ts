@@ -128,7 +128,7 @@ test("MCA-03 shared narrow picker keeps search, Recent, reasoning, usage and the
       expect(await card.innerText()).toContain(alias);
       expect(await card.getByTestId("usage-reported-month").innerText()).toContain(amount);
     }
-    expect(await noSideScroll(page)).toEqual([]);
+    expect(await noSideScroll(page)).toBe(true);
     await shot(page, "mca-usage-zh-390");
   }, enabled);
 }, 90_000);

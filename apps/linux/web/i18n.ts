@@ -6733,6 +6733,11 @@ export const spacedLatin = (text: string) => locale === "zh-Hans"
   ? text.replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, "$1 $2").replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, "$1 $2") : text;
 
 const hostZh: Record<string, string> = {
+  "Choose the exact connection in Models. No connection was changed.": "请在模型设置中选择具体连接。没有更改任何连接。",
+  "This model connection is unavailable. Reconnect it or choose another in Models.": "这个模型连接不可用。请在模型设置中重新连接，或选择其他连接。",
+  "Enter a connection name of up to 60 characters.": "连接名称最多 60 个字符。",
+  "Enter an address without credentials.": "请输入不含凭据的地址。",
+  "Enter a server endpoint without credentials, query or fragment.": "请输入不含凭据、查询参数或片段的服务器地址。",
   "Undo isn't available for this import any more.": "这次合并已经不能撤销了。",
   "{0} is combining with this computer. Undo when it's done.": "{0} 正在与这台电脑合并，等它完成后再撤销。",
   "That display isn't connected to the Host computer.": "这个显示器已不再连接到主机。",

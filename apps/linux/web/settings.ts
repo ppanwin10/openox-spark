@@ -8,7 +8,7 @@ import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalS
 import { usageLink, usageOpened, usagePage } from "./model-usage";
 import { finishedTasks, routineGroup, routinesNow } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
-import { connectionKey, connectionName, matches, unavailableName } from "./model-selection";
+import { connectionKey, connectionName, matches, selectable, unavailableName } from "./model-selection";
 import { modelLabel } from "./model-picker";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
@@ -245,6 +245,8 @@ export function applyTheme(theme: Theme = (stored("ox.theme") as Theme | null) ?
 
 export const settingsOpen = () => !!dialog?.open;
 export const settingsTab = () => current;
+let requestedConnection: string | undefined;
+export function focusModelConnection(id?: string) { requestedConnection = id; }
 
 export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   disposePermissionPage();
@@ -1083,7 +1085,7 @@ const targetOf = (provider: { connectionId?: string }) => provider.connectionId 
 async function impact(provider: Provider, live: () => boolean) {
   if (!provider.connectionId) return "";
   try {
-    const { items } = await api<{ items: { title: string; model: ModelChoice | null }[] }>("/api/conversations");
+    const { items } = await api<{ items: { title: string; model: ModelChoice | null }[] }>("/api/conversations", { live: true });
     if (!live()) return null;
     const chats = items.filter(item => matches(provider, item.model));
     const names = chats.slice(0, 4).map(item => item.title || t("untitled")).join(locale === "zh-Hans" ? "、" : ", ");
@@ -1323,9 +1325,9 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     if (provider.connectionId) entry.dataset.connectionId = provider.connectionId;
     return entry;
   };
-  const connected = [...settings.providers.filter(provider => !provider.custom && (provider.account || keyHeld(provider))).map(connectedRow),
-    ...served.machines.flatMap(machine => machineRows(machine, settings, valid, today))];
-  const availableDoors = settings.providers.filter(provider => !settings.modelConnections || !provider.connectionId);
+  const connected = [...settings.providers.filter(provider => !provider.custom && (!settings.modelConnections || provider.connectionId) && (provider.account || keyHeld(provider))).map(connectedRow),
+    ...served.machines.filter(machine => !settings.modelConnections || machine.connectionId).flatMap(machine => machineRows(machine, settings, valid, today))];
+  const availableDoors = settings.providers.filter(provider => !settings.modelConnections || !provider.connectionId && !provider.configured && !provider.account);
   const accountRows = availableDoors.filter(provider => provider.signIn && !provider.account).sort((a, b) => accountRank(a) - accountRank(b)).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
     description: doorUses[provider.id] ? t(doorUses[provider.id]!) : null, control: button(t("signIn"), `door-sign-in-${provider.id}`, () => startSignIn(provider)) }));
   const keyRows = keyDoors.map(id => availableDoors.find(provider => provider.id === id)).filter((provider): provider is Provider => !!provider && !keyHeld(provider)).map(provider =>
@@ -1378,6 +1380,12 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     h("h3", { className: "doors-title", "data-testid": "doors-add" }, t("doorsAdd")),
     doorGroup(t("doorAccount"), "door-account", ...accountRows), doorGroup(t("doorKey"), "door-key", ...keyRows, moreRow),
     computer, group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRowsOf(served.media, rich))));
+  if (requestedConnection && settings.modelConnections) {
+    const control = target.querySelector<HTMLElement>(`[data-connection-id="${CSS.escape(requestedConnection)}"] button`);
+    requestedConnection = undefined;
+    control?.focus({ preventScroll: true });
+    control?.scrollIntoView({ block: "center" });
+  }
   look();
 }
 
@@ -1391,7 +1399,7 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
   // Settings design: on rich pages the scope is a short footer line, not an intro paragraph.
   const rich = richSettings();
   const scope = () => h("p", { className: rich ? "settings-footnote" : "settings-intro", "data-testid": "models-scope" }, t(rich ? "modelsScopeShort" : "modelsScope", { host: settings.host.id }));
-  const configured = settings.providers.some(provider => provider.configured && provider.models.length);
+  const configured = settings.providers.some(provider => selectable(settings, provider));
   const missing = settings.modelConnections && settings.unavailableDefault;
   const defaults = group(null, row({ title: t(settings.modelConnections ? "modelDefaultForNew" : "defaultModel"),
     description: missing ? `${unavailableName(missing)} · ${missing.modelId}. ${t("modelUnavailableBody")}` : t("defaultModelBody"), testID: "default-model-row", control: configured

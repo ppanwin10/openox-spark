@@ -2,7 +2,7 @@ import { api, sheet } from "./client";
 import { h, icon } from "./dom";
 import { t, type StringKey } from "./i18n";
 import { accountRank } from "./model-sign-in";
-import { connectionIssue, connectionKey, connectionName, matches, providerFor, selectionFor, unavailableName } from "./model-selection";
+import { connectionIssue, connectionKey, connectionName, matches, providerFor, selectable, selectionFor, unavailableName } from "./model-selection";
 import { makerOf, plainName } from "./model-makers";
 import { haptic, phoneKit, refocus, typingField } from "./overlay-kit";
 import type { ModelChoice, ModelInfo, Provider, Settings } from "./settings";
@@ -31,7 +31,7 @@ const loopback = (address: string) => { try { return ["127.0.0.1", "localhost", 
 
 /** Every connection that offers models: an account signed in to, a key, or a model server on this computer or another. */
 export function connectionsOf(settings: Settings): Connection[] {
-  return settings.providers.filter(provider => provider.configured && provider.models.length).map(provider => {
+  return settings.providers.filter(provider => selectable(settings, provider)).map(provider => {
     const kind: Kind = provider.account ? "account" : provider.custom ? loopback(provider.baseUrl) ? "computer" : "other" : "key";
     const serves = new Set(provider.models.map(model => makerOf(provider.id, model)).filter(Boolean)).size > 1;
     return { provider, kind, name: connectionName(settings, provider), models: provider.models, makers: serves, grouped: serves && provider.models.length > collapseAt,
@@ -64,7 +64,8 @@ export function openModelPicker(options: PickerOptions) {
   const exact = options.settings.modelConnections === true, several = exact && connections.length > 1;
   const title = exact ? t(options.testID === "default-model" ? "modelDefaultForNew" : "modelForThisChat") : t("model");
   let current = options.current, query = "";
-  const down = new Set<string>(), open = new Set<string>();
+  const down = new Set(connections.filter(item => exact && item.provider.status?.state === "serverDown").map(item => connectionKey(item.provider)));
+  const open = new Set<string>();
   const typing = options.field !== undefined ? options.field : typingField();
   const view = sheet({ testID: `${options.testID}-sheet`, className: "model-picker", label: title, ...options.field !== undefined ? { field: options.field } : {} });
   const total = connections.reduce((sum, connection) => sum + connection.models.length, 0);
@@ -75,15 +76,15 @@ export function openModelPicker(options: PickerOptions) {
 
   const look = async () => {
     try {
-      const { machines } = await api<{ machines: { id: string; error: string | null }[] }>("/api/settings/models");
+      const { machines } = await api<{ machines: { id: string; connectionId?: string; error: string | null }[] }>("/api/settings/models");
       down.clear();
-      for (const machine of machines) if (machine.error) down.add(machine.id);
+      for (const machine of machines) if (machine.error) down.add(machine.connectionId ?? machine.id);
     } catch { return; }
     if (view.open()) render();
   };
   const stateOf = (connection: Connection) => {
     const provider = connection.provider;
-    if (down.has(provider.id)) return { text: t("pickerServerDown"), fix: t("doorLookAgain"), run: () => void look() };
+    if (down.has(connectionKey(provider))) return { text: t("pickerServerDown"), fix: t("doorLookAgain"), run: () => void look() };
     const text = exact && !provider.custom ? connectionIssue(provider) : provider.account === "signInAgain" ? t("doorSignInAgain") : null;
     return text ? { text, fix: t(exact ? "errOpenModels" : "signIn"), run: () => { view.close(); options.signIn(provider); } } : null;
   };

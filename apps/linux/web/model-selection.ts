@@ -5,7 +5,10 @@ export const accountName = (provider: { id: string; name: string }) => provider.
 export const connectionKey = (provider: Provider) => provider.connectionId ?? provider.id;
 export const sameConnection = (a: ModelChoice, b: ModelChoice) => a.provider === b.provider && a.connectionId === b.connectionId;
 export const matches = (provider: Provider, choice: ModelChoice | null) => !!choice && provider.id === choice.provider && provider.connectionId === choice.connectionId;
-export const providerFor = (settings: Settings, choice: ModelChoice | null) => settings.providers.find(provider => matches(provider, choice));
+export const providerFor = (settings: Settings, choice: ModelChoice | null) => settings.modelConnections && !choice?.connectionId
+  ? undefined : settings.providers.find(provider => matches(provider, choice));
+export const selectable = (settings: Settings, provider: Provider) =>
+  provider.configured && provider.models.length > 0 && (!settings.modelConnections || !!provider.connectionId);
 export const offered = (settings: Settings, choice: ModelChoice | null) => {
   const provider = providerFor(settings, choice);
   return !!choice && !!provider?.configured && provider.models.some(model => model.id === choice.modelId);

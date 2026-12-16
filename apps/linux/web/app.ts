@@ -4,9 +4,8 @@ import { connectionCard, interruptionLine, renderPill, say, type ConnectionEnv }
 import { h, icon, loader, type IconName } from "./dom";
 import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
-import { accountName } from "./model-sign-in";
 import { modelLabel, openModelPicker } from "./model-picker";
-import { connectionIssue, connectionName, offered, providerFor, recentChoices, sameConnection, unavailableName } from "./model-selection";
+import { connectionIssue, connectionName, offered, providerFor, recentChoices, sameConnection, selectable, unavailableName } from "./model-selection";
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
@@ -16,7 +15,7 @@ import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadO
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
-import { applyMuseAccent, applyTheme, closeSettings, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
+import { applyMuseAccent, applyTheme, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
@@ -623,9 +622,13 @@ function recentModels(current: ModelChoice | null) {
   const recent = [...state.conversations].sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)).slice(0, 5);
   return recentChoices(current, state.settings.defaultModel, recent.map(chat => chat.model));
 }
+function openModelConnection(provider?: Provider) {
+  focusModelConnection(provider?.connectionId);
+  go("#/settings/models");
+}
 function modelPicker(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string, field?: HTMLElement | null) {
   return openModelPicker({ settings: state.settings!, current, recent: recentModels(current), disabled, testID, ...field !== undefined ? { field } : {}, onChoose: onchange,
-    signIn: () => go("#/settings/models") });
+    signIn: openModelConnection });
 }
 /** Decision 0082: on This iPhone, adding a model is the app's sheet, which has Apple's on-device model. */
 const phoneModelSheet = (event?: Event) => {
@@ -636,11 +639,12 @@ const phoneModelSheet = (event?: Event) => {
   return true;
 };
 function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string) {
-  const configured = state.settings?.providers.filter(provider => provider.configured && provider.models.length) ?? [];
+  const configured = state.settings?.providers.filter(provider => selectable(state.settings!, provider)) ?? [];
   if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID, onclick: (event: Event) => { phoneModelSheet(event); } },
     h("span", { className: "model-name" }, t("addModel")));
   if (choiceOn()) {
     return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${chosenName(current)}`, "data-testid": testID,
+      ...(state.settings?.modelConnections ? { title: chosenName(current) } : {}),
       // Keeps the message box's focus, so the keyboard can come back after a choice (K8).
       onmousedown: (event: Event) => event.preventDefault(), onclick: () => modelPicker(current, disabled, onchange, testID) },
     h("span", { className: "model-name" }, chosenName(current)), icon("expand", 16));
@@ -747,7 +751,7 @@ function chatModel() {
 }
 /** Decision 0062 (P1): "+" › Model, naming the current model (or Add a model when there's none). */
 function modelChoice(run: () => void) {
-  const configured = state.settings?.providers.some(provider => provider.configured && provider.models.length) ?? false;
+  const configured = state.settings?.providers.some(provider => selectable(state.settings!, provider)) ?? false;
   return configured ? { label: t("model"), icon: "model" as const, testID: "plus-model", detail: modelDetail(chatModel().current), run }
     : { label: t("addModel"), icon: "model" as const, testID: "plus-model", run: () => { if (!phoneModelSheet()) go("#/settings/models"); } };
 }
@@ -1832,6 +1836,7 @@ async function sweepKept() {
 /** Decision 0081: this device signed out or no longer known: the copy, the messages waiting and what's held for them go (in this page's memory too). */
 function forgetHost() {
   queueMemo = undefined;
+  state.draftModels.clear();
   state.attachments = state.attachments.filter(file => !keptPath.test(file.path));
   for (const [key, files] of state.attachmentDrafts) state.attachmentDrafts.set(key, files.filter(file => !keptPath.test(file.path)));
   return wipeCopy({ stop: true });
@@ -2195,7 +2200,7 @@ function connectEvents() {
     const { epoch } = JSON.parse((event as MessageEvent).data) as { epoch: number };
     if (Number.isSafeInteger(epoch) && epoch >= 0 && epoch !== state.settings?.contentEpoch) reloadContent();
   });
-  events.addEventListener("settings", () => { macUnlock = undefined; void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); refreshComputerPage("status", "agent"); refreshAppShell(); }).catch(() => {}); });
+  events.addEventListener("settings", () => { macUnlock = undefined; void loadSettings().then(() => { refreshSettings(); renderConversationHeader(); if (state.settings?.modelConnections) updateComposer(); refreshComputerPage("status", "agent"); refreshAppShell(); }).catch(() => {}); });
   events.addEventListener("devices", () => { void checkSession(); refreshSettings("security"); refreshComputerPage("devices"); });
   events.addEventListener("skills", () => { refreshSettings("profile"); refreshSkills(); if (state.review?.available) refreshReview(); });
   events.addEventListener("pages", () => {
@@ -3834,7 +3839,7 @@ function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boole
   const { current } = chatModel();
   const provider = providerFor(settings, current);
   const issue = provider && connectionIssue(provider);
-  const canChoose = settings.providers.some(item => item.configured && item.models.length);
+  const canChoose = settings.providers.some(item => selectable(settings, item));
   if (!issue && !missing || !current && !canChoose) { warning.hidden = true; return; }
   const message = missing ? [current ? unavailableName(current) : "", t("modelUnavailableBody")].filter(Boolean).join(". ")
     : `${connectionName(settings, provider!)} · ${issue}`;
@@ -3843,7 +3848,7 @@ function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boole
   if (warning.dataset.key === key) return;
   warning.dataset.key = key;
   warning.replaceChildren(h("span", {}, message), " ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-settings",
-    onclick: () => go("#/settings/models") }, t("errOpenModels")));
+    onclick: () => openModelConnection(provider) }, t("errOpenModels")));
   if (canChoose) warning.append(" ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-choose", onclick: () => {
     const picker = chatModel();
     modelPicker(picker.current, picker.disabled, picker.change, "recovery-model", composerRefs?.textarea);
@@ -5413,7 +5418,8 @@ function runFailure(message: string) {
     h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
     h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody")),
     h("details", { className: "toast-details", "data-testid": "run-error-details" }, h("summary", { "data-testid": "run-error-details-toggle" }, t("technicalDetails")), h("pre", { className: "request-detail" }, message)),
-    model?.fix === "models" ? h("button", { type: "button", className: "button secondary small", "data-testid": "run-error-models", onclick: () => runFix("models") }, t("errOpenModels")) : null);
+    model?.fix === "models" ? h("button", { type: "button", className: "button secondary small", "data-testid": "run-error-models",
+      onclick: () => settings?.modelConnections ? openModelConnection(source) : runFix("models") }, t("errOpenModels")) : null);
 }
 
 function agentContent(block: Block, previous: HTMLElement | undefined, resolve: Resolve, pending: boolean) {
