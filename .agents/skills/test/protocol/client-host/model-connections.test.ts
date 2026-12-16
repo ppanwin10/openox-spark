@@ -28,6 +28,15 @@ const finish = async (f: Fixture, started: any) => {
   await f.browse(started.authUrl);
   return f.until(() => f.json(`/api/settings/providers/sign-in/${started.session}`), data => data.state !== "waiting");
 };
+const execute = (f: Fixture, source: string) => {
+  let called = false;
+  f.on(openrouter.chat, () => {
+    if (called) return completions("Done");
+    called = true;
+    const call = { index: 0, id: "call_fixture", type: "function", function: { name: "execute", arguments: JSON.stringify({ purpose: "Change model", source }) } };
+    return new Response(chunk({ role: "assistant", tool_calls: [call] }) + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  });
+};
 
 test("MCA-05 connections require both existing gates; older Hosts never discard an explicit connection selector", async () => {
   for (const gate of ["OPENOX_PROVIDER_SIGNIN", "OPENOX_MODEL_CHOICE", "OPENOX_MODEL_CONNECTIONS"]) {
@@ -404,14 +413,7 @@ test("MCA-03 a reasoning change keeps one connection and model total with the ac
 
 test("MCA-02 a Host tool selecting an unambiguous model retains the exact key when the pending change applies", async () => {
   await fixture(async f => {
-    const source = `return await ox.conversation.setModel({purpose:"Choose the fixture model",selection:{provider:"openai",model:"gpt-5.2",thinkingLevel:"high"}})`;
-    let called = false;
-    f.on(openrouter.chat, () => {
-      if (called) return completions("Done");
-      called = true;
-      const call = { index: 0, id: "call_fixture", type: "function", function: { name: "execute", arguments: JSON.stringify({ purpose: "Change model", source }) } };
-      return new Response(chunk({ role: "assistant", tool_calls: [call] }) + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
-    });
+    execute(f, `return await ox.conversation.setModel({purpose:"Choose the fixture model",selection:{provider:"openai",model:"gpt-5.2",thinkingLevel:"high"}})`);
     f.on(openai.responses, () => responses("New choice"));
     const a = rows(await key(f, "openrouter", work), "openrouter")[0].connectionId;
     const b = rows(await key(f, "openai", personal), "openai")[0].connectionId;
@@ -423,6 +425,31 @@ test("MCA-02 a Host tool selecting an unambiguous model retains the exact key wh
     await send(f, id);
     expect(f.hits.at(-1)?.headers.get("authorization")).toBe(`Bearer ${personal}`);
   }, on, alone);
+}, 30_000);
+
+test("MCA-05 a pending provider removal cannot delete a new server registered under the same provider", async () => {
+  const first = modelServer(["same"], "first"), second = modelServer(["same"], "second");
+  try {
+    await fixture(async f => {
+      const custom = "/api/settings/providers/custom";
+      const save = async (port: number) => rows(await f.json(custom, "PUT", { baseUrl: `http://127.0.0.1:${port}/v1`, models: ["same"] }), "custom")[0].connectionId;
+      const a = await save(first.port!);
+      const connectionId = rows(await key(f, "openrouter", work), "openrouter")[0].connectionId;
+      const id = await chat(f, { ...routed, connectionId });
+      execute(f, `return await ox.provider.delete({purpose:"Remove the fixture server",id:"custom"})`);
+      await f.json(`/api/conversations/${id}/messages`, "POST", { text: "remove fixture" });
+      const pending = await f.until(() => view(f, id), data => !!data.pendingPrompt);
+      expect(pending.pendingPrompt?.id).toBeTruthy();
+      await f.json(custom, "DELETE", { connectionId: a });
+      const b = await save(second.port!);
+      await f.json(`/api/conversations/${id}/respond`, "POST", { promptId: pending.pendingPrompt.id, answer: "Approve" });
+      await f.until(() => view(f, id), data => !data.busy);
+      expect(row(await settings(f), b)?.configured).toBe(true);
+      expect((await settings(f)).defaultModel).toBeNull();
+      const chosen = await chat(f, { provider: "custom", modelId: "same", connectionId: b });
+      expect(JSON.stringify((await send(f, chosen)).messages)).toContain("second");
+    }, on, alone);
+  } finally { first.stop(true); second.stop(true); }
 }, 30_000);
 
 test("MCA-05 malformed choices never invoke a default and server credentials cannot become a public endpoint label", async () => {
