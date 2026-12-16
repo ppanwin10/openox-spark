@@ -8,6 +8,26 @@ Identify affected features from behavior and shared dependencies, not just filen
 
 Changes to shared authentication, transport, storage or UI helpers also run their dependent feature cases. Failures introduced by the change block delivery; an unavailable required environment must be reported, not silently counted as a pass. Never modify a shared machine's networking, real credentials or other people's work to inject failures. No automated retry of an uncertain mutation.
 
+## Workspace recovery and task continuity (PUX)
+
+Isolated loopback Host, empty profile, scripted provider. Check the existing paths with each gate off. Do not conflate browser, embedded app, Simulator and physical-device results.
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| PUX-Q | Run the optional shell review on phone, touch tablet and desktop. Make a required control unavailable. | Settings returns to the list before Help on phones, Search opens, the Space and navigation row menus open. A missing state fails the walk even if other screenshots succeed. |
+| PUX-01 | `OPENOX_PHONE_RECOVERY`: delay session and initial workspace reads, or withhold the main module. Repeat light/dark, English/Chinese, enabled/disabled. | Loading before the first request finishes, actionable recovery within five seconds, same route on retry or late success. No automatic resubmission. |
+| PUX-02 | `OX_PHONE_RECOVERY`: terminate web content on an open chat and return from background. Stall the next load, then restore it. | Bounded recovery in the selected workspace. Never treat navigation completion alone as content or keep retrying a crashed page. |
+| PUX-03 | Open a saved page with valid, missing and expired copies. Try unpairing or a different Host identity. | Only valid copies open. Trust failures never cause a Host switch or data replay. |
+| PUX-04 | Open and resume the app on a phone and in the Simulator; rotate and zoom. | First visible frame, controls and any recovery fit the viewport. Distinguish physical-device evidence from simulated results. |
+| PUX-05 | `OPENOX_PROMPT_CLARITY`: steer during approval, cancel another correction, answer and reload. | One Activity history in chronological order. Waiting and consumed corrections are distinct. An ordinary next message starts its own history. |
+| PUX-06 | Create a Space in a user chat with one-time permission. Exercise a separate request and a refusal. | Use the creation receipt without a redundant lookup or test question. No lost Ask, Block or final confirmation. |
+| PUX-07 | Simulate a failed check and a narrow retry; review the result. | Distinguish the failed attempt, retry and untested scope; no claim of a full device rerun. |
+| PUX-08 | Answer offline and elsewhere, losing a receipt. | At most one effect, explicit pending, superseded or confirmed state. |
+| PUX-13 | Prepare a paired device with distinct accounts and a chat override, disconnect only the Host. | Report the exact authorized account and model or the unavailable capability, without transferring sign-ins. |
+| PUX-14 | Disconnect the Host, then the network during work. | No duplicate execution or implicit substitute. Distinguish a local result from work needing the Mac. |
+| PUX-15 | Reconcile two writers in reverse arrival order, with skew, conflicts, deletions, Undo and repeated return. | Latest comparable user edits converge by field; retain divergent text and unconfirmed changes. Never duplicate a job or answer. |
+| PUX-16 | Upgrade, roll back, revoke, expire or reset a device copy. | Respect existing gates and legacy records; do not restore revoked access or mix workspaces. |
+
 ## Feature map
 
 J06 / EB-02: in opt-in public evidence chat, allow a model to correct a malformed itinerary query but do not keep invoking it indefinitely on the same rejected trip. Three itinerary mismatches on the same user turn before any source is captured should settle as a clear, saved no-verified-fare result, without a search, invented citation or claim that flights do not exist. A fresh request, or a valid query after one or two refusals, must still work.
