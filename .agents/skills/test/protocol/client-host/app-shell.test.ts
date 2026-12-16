@@ -10737,7 +10737,7 @@ async function keptWritesFixture(work: (fixture: Fixture) => Promise<void>, { wr
 }
 /** A Space page that reads its slot `notes` and shows it, and saves it: on the revision it read last (Save), on the first it read (Stale), as its last save
  * again (Again), or that request with other notes (Other); Read reads it again. Each call's answer is `#result`, after a count. */
-const writerPage = (title: string) => `<!doctype html><html><head><title>${title}</title><style>body{margin:8px;font:16px system-ui}main{min-height:240px}</style></head>
+const writerPage = (title: string, items: { id: string; text: string; checked: boolean }[] = []) => `<!doctype html><html><head><title>${title}</title><style>body{margin:8px;font:16px system-ui}main{min-height:240px}</style></head>
 <body><main><h1>${title}</h1><p id="notes">waiting</p><p id="result">0</p><input id="text" aria-label="Notes">
 <button id="save" type="button">Save</button><button id="stale" type="button">Stale</button><button id="again" type="button">Again</button><button id="other" type="button">Other</button>
 <button id="read" type="button">Read</button></main><script>
@@ -10752,7 +10752,7 @@ const read = asked => ox.space.data.read({ purpose: "Show the notes", slot: "not
 }, error => { show("notes", "error " + error.code); if (asked) failed(error); });
 const save = (sourceRevision, requestId, notes) => {
   last = { sourceRevision, requestId, notes };
-  return ox.space.data.write({ purpose: "Save the notes", slot: "notes", sourceRevision, requestId, data: { notes, items: [] } }).then(answer => {
+  return ox.space.data.write({ purpose: "Save the notes", slot: "notes", sourceRevision, requestId, data: { notes, items: ${JSON.stringify(items)} } }).then(answer => {
     revision = answer.snapshot.sourceRevision;
     result(JSON.stringify({ keys: Object.keys(answer).sort(), inputApplied: answer.inputApplied, historical: answer.historical, pending: answer.snapshot.pending === true,
       revision: answer.snapshot.sourceRevision, notes: answer.snapshot.data.notes }));
@@ -10779,10 +10779,10 @@ async function pressWriter(page: Page, frame: string, button: "save" | "stale" |
   return answer.startsWith("error ") ? { error: answer.slice("error ".length) } : JSON.parse(answer) as WriterAnswer;
 }
 /** The Space's slot written at the computer while this device can't reach it (its server stopped), as the Space's settings write it. */
-async function writeAtComputer(host: Host, space: KeptSpace, notes: string) {
+async function writeAtComputer(host: Host, space: KeptSpace, notes: string, requestId: string = crypto.randomUUID()) {
   const binding = await host.profile.spaceBinding(space.id, "notes"), now = (await host.profile.spaceData(binding)).snapshot;
-  await host.profile.spaceData(binding, { sourceRevision: now.sourceRevision, requestId: crypto.randomUUID(), data: { notes, items: [] } }, async () => {},
-    { kind: "owner", submissionId: crypto.randomUUID() });
+  await host.profile.spaceData(binding, { sourceRevision: now.sourceRevision, requestId, data: { notes, items: [] } }, async () => {},
+    { kind: "owner", submissionId: requestId });
   host.emit({ type: "library", space: space.id });
 }
 /** The slot as the Host has it. */
@@ -10977,6 +10977,69 @@ test("App shell CF-47 (decision 0107, 2d-3) the Host's questions about a kept pa
     await page.context().close();
   }, { writes: false });
 }, 600_000);
+
+test("App shell PUX-15b / CF-47: a conflicting save stays reviewable across reload without retrying or blocking a to-do; only the user can submit a fresh change or discard it", async () => {
+  await keptWritesFixture(async ({ host, api, open, stopHost, startHost }) => {
+    const items = [{ id: crypto.randomUUID(), text: "Bring tickets", checked: true }];
+    const space = await readingSpace(host, api, "Weekend", "Initial plan", writerPage("Weekend", items));
+    const route = `#/spaces/${space.id}`;
+    for (const width of [390, 1280]) {
+      const retry = width === 390, draft = `Visit the museum ${width}`, other = `Different plan ${width}`;
+      const todo = (await host.profile.todos.create({ title: `Confirm train ${width}` }, crypto.randomUUID())).todo;
+      expect((await writeRule(api, "allow")).status).toBe(200);
+      const page = await keepingBrowser(open, "#/todos", width, retry ? {} : { language: "zh", dark: true });
+      const sent = changesSent(page);
+      await todoRow(page, todo.title).waitFor();
+      await visit(page, [route]);
+      await until(() => keptHere(page, space), "the Space and slot kept", 30_000);
+      stopHost();
+      await until(() => hostAwayNow(page), "Host away", 20_000);
+      await visit(page, ["#/main", route], 500);
+      await pressWriter(page, keptFrame, "read");
+      expect((await pressWriter(page, keptFrame, "save", draft)).pending).toBe(true);
+      const [pending] = await keptWaiting(page);
+      await writeAtComputer(host, space, other, pending!.id);
+      await visit(page, ["#/todos"]);
+      await page.getByTestId(`todo-toggle-${todo.id}`).click();
+      await until(async () => (await storedPlainly(page)).waiting?.length === 2, "both edits waiting");
+      const conflict = page.waitForResponse(response => response.url().endsWith("/api/changes/apply") && response.status() === 409, { timeout: 45_000 });
+      await startHost();
+      expect((await (await conflict).json()).code).toBe("conflict");
+      await until(async () => sent.length >= 2, "the next change", 20_000);
+      expect(sent.map(change => change.kind)).toEqual(["space.write", "todo.update"]);
+      await until(async () => (await host.profile.todos.get(todo.id)).completed && (await storedPlainly(page)).waiting?.length === 1, "only the conflict left");
+      expect((await storedPlainly(page)).stored.join(" ")).not.toContain(draft);
+      await visit(page, [route]);
+      const review = page.getByTestId("space-asks-review"), dialog = page.getByTestId("space-draft");
+      await review.waitFor();
+      await shot(page, `pux15b-conflict-${width}`);
+      await review.click();
+      expect(await dialog.getByTestId("space-draft-text").inputValue()).toContain(draft);
+      await dialog.getByTestId("dialog-cancel").click();
+      await page.reload();
+      await review.click();
+      expect(await dialog.getByTestId("space-draft-text").inputValue()).toContain("[x] Bring tickets");
+      expect((await keptWaiting(page))[0]?.fields.data.notes).toBe(draft);
+      expect([await slotThere(host, space), sent.length]).toEqual([other, 2]);
+      await shot(page, `pux15b-review-${width}`);
+      if (retry) {
+        expect((await writeRule(api, "ask")).status).toBe(200);
+        await dialog.getByTestId("dialog-action-resend").click();
+        await page.getByTestId("space-asks-allow").click();
+        await page.getByTestId("space-asks-use").click();
+      } else {
+        await dialog.getByTestId("dialog-action-discard").click();
+        await page.getByTestId("dialog-confirm").click();
+      }
+      await until(async () => !(await keptWaiting(page)).length, "choice settled");
+      const saved = await host.profile.spaceData(await host.profile.spaceBinding(space.id, "notes"));
+      expect(saved.snapshot.data).toEqual(retry ? { notes: draft, items } : { notes: other, items: [] });
+      expect(sent.filter(change => change.id === pending!.id)).toHaveLength(1);
+      expect(new Set(sent.slice(2).map(change => change.id)).size).toBe(retry ? 1 : 0);
+      await page.context().close();
+    }
+  });
+}, 180_000);
 
 test("App shell CF-48 (decision 0107, 2d-3) in the apps' viewer (a stand-in): its page's data reads and saves come through the app to the page that opened it, which answers from its copy and what waits (a read after a save sees it), and tells the viewer its line; the Host back while it's open, nothing is sent and a save in it needs the Host; after Show live the change goes, and the Host's question shows in the workspace, at the Space", async () => {
   await keptWritesFixture(async ({ host, open, api, stopHost, startHost }) => {
@@ -11661,6 +11724,31 @@ test("App shell OE-06b (decision 0105, 3b) with Review full, a memory edit kept 
     await page.context().close();
   });
 }, 300_000);
+
+test("App shell PUX-15b / OE-06: a shortened memory suggestion names the complete file without claiming Review was full", async () => {
+  await editsFixture(async ({ host, open, stopHost, startHost }) => {
+    for (const width of [390, 1280]) {
+      const zh = width === 1280, start = `- Trip ${width}\n`, edited = `${start}- ${"Detailed plan ".repeat(100)}Last stop\n`;
+      await setMemoryText(host, start);
+      const page = await open(width, { phone: true, answer: "yes", language: zh ? "zh" : "en", dark: zh, hash: "#/todos" });
+      await memoryKept(page);
+      stopHost();
+      await until(() => hostAwayNow(page), "Host away", 20_000);
+      expect(await editMemoryText(page, edited)).toBe(start);
+      await setMemoryText(host, `${start}- Other plans\n`);
+      await startHost();
+      const notice = page.getByTestId("toast-info").filter({ hasText: "Memory from QA phone" });
+      await notice.waitFor({ timeout: 45_000 });
+      expect(await notice.innerText()).toContain(zh ? "完整内容" : "The full text");
+      expect(await notice.innerText()).not.toContain(zh ? "已满" : "was full");
+      await shot(page, `pux15b-memory-${width}`);
+      await notice.getByTestId("toast-action").click();
+      const name = await page.getByTestId("file-title").innerText();
+      expect((await host.profile.textSnapshot(name)).text).toBe(edited);
+      await page.context().close();
+    }
+  });
+}, 180_000);
 
 test("App shell OE-06d (decision 0105, 3b) while a memory change waits for its answer, memory saved and cleared with the Host there go the same way: the save follows it, the clear joins the save, nothing is sent with a revision the Host never gave (no 409), and they go once it's answered", async () => {
   await editsFixture(async ({ host, open, stopHost, startHost }) => {
