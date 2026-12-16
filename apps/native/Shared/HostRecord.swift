@@ -75,7 +75,7 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
             var kept: [String]?
 
             enum Phase: String, Codable, Sendable { case sending, tidying }
-            struct Sent: Codable, Hashable, Sendable { var source: String; var version: String }
+            struct Sent: Codable, Hashable, Sendable { var source: String; var version: String; var completed: Bool? }
             struct Items: Codable, Hashable, Sendable { var brought: [String]; var already: [String]; var left: [Left] }
             struct Left: Codable, Hashable, Sendable { var source: String; var why: String }
         }

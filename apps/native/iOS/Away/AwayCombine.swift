@@ -122,14 +122,15 @@ extension AwayCenter {
         let manifest = try await PhonePackage.manifest(core: core)
         guard manifest["away"] is [String: Any] else { throw PhoneCoreError.failed("the away space's package isn't marked away") }
         // Nothing in it (a chat that never got a message): the space just goes.
-        guard !(manifest["items"] as? [[String: Any]] ?? []).isEmpty else {
+        guard let entries = manifest["items"] as? [[String: Any]] else { throw PhoneCoreError.failed("the away package has no item list") }
+        guard !entries.isEmpty else {
             await emptySpace(id, space: space)
             return .done
         }
         // The away chat stops taking messages while it goes (what's written next goes to the computer).
         if shown?.id == id { shown = nil }
         // Decision 0117 (4d): what the package holds, each item with its version, kept with the import before anything of it is staged.
-        let sent = versions.map { snapshot(of: manifest, at: $0) }
+        let sent = versions.map { snapshot(of: entries, at: $0) }
         var started: [String: Any] = [:]
         for again in 0..<3 {
             let preview = try await api.object("POST", "/api/combine/preview", json: ["manifest": manifest], timeout: 60)
@@ -152,7 +153,12 @@ extension AwayCenter {
         }
         guard let importID = started["import"] as? String else { throw PhoneCoreError.failed("the computer didn't start the import") }
         var job = HostRecord.Away.Importing(id: importID)
-        if let sent { job.phase = .sending; job.sent = sent }
+        if let sent {
+            job.phase = .sending
+            job.sent = sent
+            let versioned = Set(sent.map(\.source))
+            job.kept = entries.compactMap { $0["id"] as? String }.filter { !versioned.contains($0) }
+        }
         update(id) { $0.importing = job }
         Log.workspace.info("away combine import=\(importID, privacy: .public)")
         // What the computer still needs: the chat (and any skill), from the away core.
@@ -227,13 +233,18 @@ extension AwayCenter {
     /// Decision 0117 (4d): the space is tidied rather than emptied when the receipt says what became of each item and the job kept what it sent (false: a
     /// build without the setting, a computer before 4d, or an import begun by an older build).
     private func tidies(_ id: UUID, space: UUID, receipt: [String: Any]) async -> Bool {
-        guard Self.keeps, let job = record(id)?.away?.importing, job.phase != nil, job.sent != nil, let items = receipt["items"] as? [String: Any] else { return false }
-        let sources = { (key: String) in items[key] as? [String] ?? [] }
-        let left = (items["left"] as? [[String: Any]] ?? []).compactMap { entry in
+        guard Self.keeps, let job = record(id)?.away?.importing, job.phase != nil, job.sent != nil, let raw = receipt["items"] else { return false }
+        guard let items = raw as? [String: Any], let brought = items["brought"] as? [String], let already = items["already"] as? [String],
+              let remaining = items["left"] as? [[String: Any]], remaining.allSatisfy({ $0["source"] is String }) else {
+            Log.workspace.warning("away receipt incomplete; keeping the space")
+            await keepSpace(id, space: space)
+            return true
+        }
+        let left = remaining.compactMap { entry in
             (entry["source"] as? String).map { HostRecord.Away.Importing.Left(source: $0, why: entry["why"] as? String ?? "") }
         }
         update(id) { away in
-            away.importing?.items = HostRecord.Away.Importing.Items(brought: sources("brought"), already: sources("already"), left: left)
+            away.importing?.items = HostRecord.Away.Importing.Items(brought: brought, already: already, left: left)
             away.importing?.phase = .tidying
         }
         stopHere("tidying")
@@ -261,8 +272,9 @@ extension AwayCenter {
     /// held, and the next return holds it again), and this time away ends: the space emptied if nothing is left in it, else kept.
     private func tidy(_ id: UUID, space: UUID) async {
         guard let job = record(id)?.away?.importing, let items = job.items, let sent = job.sent else { return }
-        let core = awayCore(for: id, space: space), reached = Set(items.brought + items.already), done = Set((job.tidied ?? []) + (job.kept ?? []))
-        let pending = sent.filter { reached.contains($0.source) && !done.contains($0.source) }
+        let core = awayCore(for: id, space: space), done = Set((job.tidied ?? []) + (job.kept ?? []))
+        let reached = Set(items.brought + items.already).subtracting(items.left.map(\.source))
+        let pending = sent.filter { !$0.version.isEmpty && reached.contains($0.source) && !done.contains($0.source) }
         let chats: [[HostRecord.Away.Importing.Sent]] = pending.filter { $0.source.hasPrefix("chat:") }.map { [$0] }
         let lines = pending.filter { $0.source.hasPrefix("memory:") }
         let others: [[HostRecord.Away.Importing.Sent]] = pending.filter { !$0.source.hasPrefix("chat:") && !$0.source.hasPrefix("memory:") }.map { [$0] }
@@ -282,9 +294,15 @@ extension AwayCenter {
         let full = Set(items.left.compactMap { $0.why == "full" && $0.source.hasPrefix("todo:") ? String($0.source.dropFirst("todo:".count)) : nil })
         let back = (job.held ?? []).filter { full.contains($0) }
         if !back.isEmpty, (try? await PhonePackage.reminders("release", back, core: core)) == nil { Log.workspace.warning("away tidying waits: reminders"); return }
-        let kept = record(id)?.away?.importing?.kept ?? []
-        Log.workspace.info("away tidying done left=\(items.left.count) kept=\(kept.count)")
-        if items.left.isEmpty && kept.isEmpty { await emptySpace(id, space: space) } else { await keepSpace(id, space: space) }
+        guard let away = record(id)?.away, away.space == space, let finished = away.importing, finished.id == job.id else { return }
+        let tidied = Set(finished.tidied ?? []), kept = finished.kept ?? []
+        let complete = !sent.isEmpty && reached.isSubset(of: sent.map(\.source)) && sent.allSatisfy { entry in
+            guard !entry.version.isEmpty else { return false }
+            if reached.contains(entry.source) { return tidied.contains(entry.source) }
+            return entry.source.hasPrefix("todo:") && entry.completed == true
+        }
+        Log.workspace.info("away tidying done left=\(items.left.count) kept=\(kept.count) complete=\(complete)")
+        if complete && items.left.isEmpty && kept.isEmpty { await emptySpace(id, space: space) } else { await keepSpace(id, space: space) }
     }
 
     /// One item of the tidying: true when it's gone from the space (or was already), false when it changed since it was sent or isn't one the tidying knows
@@ -348,8 +366,8 @@ extension AwayCenter {
 
     /// Decision 0117 (4d): each item of the package with its version: a chat by its fingerprint there, the memory, goals, to-dos and skills by the versions
     /// read before it. One with no version read (made meanwhile) isn't removed after the return.
-    private func snapshot(of manifest: [String: Any], at versions: Versions) -> [HostRecord.Away.Importing.Sent] {
-        (manifest["items"] as? [[String: Any]] ?? []).compactMap { item in
+    private func snapshot(of entries: [[String: Any]], at versions: Versions) -> [HostRecord.Away.Importing.Sent] {
+        entries.compactMap { item in
             guard let source = item["id"] as? String else { return nil }
             let id = String(source.drop { $0 != ":" }.dropFirst())
             let version: String? = switch item["kind"] as? String {
@@ -360,7 +378,7 @@ extension AwayCenter {
             case "skill": versions.skills[id]
             default: nil
             }
-            return version.map { HostRecord.Away.Importing.Sent(source: source, version: $0) }
+            return version.map { HostRecord.Away.Importing.Sent(source: source, version: $0, completed: item["completed"] as? Bool) }
         }
     }
 
