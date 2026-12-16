@@ -31,6 +31,8 @@ type Fixture = { host: Host; origin: string; browser: Browser; mac: string; phon
   pair(name: string): Promise<Paired>; open(cookie: string | null, width: number, options?: OpenOptions): Promise<Page>; send(message: object): void;
   /** The Mac app's bridge goes away. */ drop(): void;
   /** The Mac app's frames stop (a display asleep), or come again. */ frames(on: boolean): void;
+  changePicture(): void;
+  commands(): string[];
   /** The Mac app holds its answers to an operation until released (the agent stays in the middle of a step). */ hold(op: string): () => void;
   /** The input events the Mac app was sent so far. */ inputs(): { type: string; kind?: string; held?: string[] }[];
   /** The model thinks in the next turn a card's answer starts until released, as a real one takes a while before its first step. */ holdThinking(): () => void;
@@ -77,7 +79,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
     // With OPENOX_NONBLOCKING_HANDOFFS a card left waiting ends the turn, as its note asks; the turn its answer starts goes on with the script.
     const last = body.messages.at(-1);
-    if (thinking && last?.role === "user" && plain(last.content).includes("<user_interaction>")) await thinking;
+    if (thinking && (last?.role === "user" && plain(last.content).includes("<user_interaction>") ||
+      extra.OPENOX_TALK_GUIDE === "1" && results.length === 2)) await thinking;
     if (last?.role === "tool" && plain(last.content).includes('"awaiting_user"'))
       return new Response(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: `WAITING ${script.nonce}` }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
         { headers: { "content-type": "text/event-stream" } });
@@ -134,12 +137,16 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       const message = JSON.parse(String(event.data)) as (typeof messages)[number];
       messages.push(message);
       if (message.type !== "command") return;
-      const reply = () => bridge.send(JSON.stringify({ type: "result", id: message.id, ...answerStep(message as { op: string }) }));
+      const reply = () => {
+        const answer = answerStep({ op: message.op ?? "" });
+        bridge.send(JSON.stringify({ type: "result", id: message.id, ...answer,
+          ...extra.OPENOX_TALK_GUIDE === "1" ? { data: { ...answer.data, windowID: "chart-window" } } : {} }));
+      };
       const held = holds.get(message.op ?? "");
       if (held) held.push(reply); else reply();
     });
     await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
-    bridge.send(JSON.stringify(hello));
+    bridge.send(JSON.stringify({ ...hello, ...extra.OPENOX_TALK_GUIDE === "1" ? { checkedPlan: 1 } : {} }));
     let framing = true;
     streaming = setInterval(() => {
       const capture = messages.filter(message => message.type === "capture").at(-1);
@@ -195,6 +202,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     };
     await work({ host, origin, browser, mac, phone, api, as, pair, open, chat, send: message => bridge.send(JSON.stringify(message)), drop: () => { clearInterval(streaming); bridge.close(); },
       frames: on => { framing = on; }, inputs: () => messages.flatMap(message => message.type === "input" && message.event ? [message.event] : []),
+      changePicture: () => bridge.send(framed(1, pictures.get(monitor)!)),
+      commands: () => messages.flatMap(message => message.type === "command" && message.op ? [message.op] : []),
       holdThinking: () => { let done!: () => void; thinking = new Promise(resolve => { done = resolve; }); return () => { thinking = undefined; done(); }; },
       hold: op => { const queue: (() => void)[] = []; holds.set(op, queue); return () => { holds.delete(op); for (const reply of queue.splice(0)) reply(); }; } });
   } finally {
@@ -1150,6 +1159,76 @@ test("Computer page CP-19 (decision 0088) on the Host computer: one line naming 
 // Decision 0092 (TO-01–TO-11): taking over the computer from the agent, and the chat's computer icon, with the owner's gates.
 // The owner's Host hands cards back without blocking the turn (decision 0076); the blocking way is checked too.
 const takeOverGates = { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1", OPENOX_NONBLOCKING_HANDOFFS: "1" };
+const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1",
+  OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+  OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+
+test("VT-21a/22/23/24 only point at the unique current control in an unchanged watched frame", async () => {
+  const target = { id: "legend", controlID: "a", role: "AXTextField", label: "Legend position", enabled: true, visible: true, x: .3, y: .45, width: .3, height: .1 };
+  stepWindow = { app: { name: "Chart editor", bundleID: "com.example.chart", pid: 131 }, title: "Quarterly",
+    elements: [target, { ...target, id: "secret", label: "Password", secure: true },
+      { ...target, id: "first", label: "Series", controlID: "b" }, { ...target, id: "second", label: "Series", controlID: "c" },
+      { ...target, id: "covered", label: "Covered field", controlID: "d", visible: false }] };
+  try {
+    await fixture(true, async ({ api, phone, hold, chat, holdThinking, open, inputs, changePicture, commands, frames }) => {
+      const id = await titled(api, "Quarterly");
+      expect((await api("/api/voice-input", "PUT", { engine: "browser" })).status).toBe(200);
+      const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, dark: true });
+      await simulatedSpeech(page);
+      const release = hold("observe"), resume = holdThinking();
+      const run = chat(id, [look, look], async () => { throw new Error("No card expected"); });
+      try {
+        await until(async () => (await agentOf(api))?.state === "working", "the chart editor");
+        await page.getByTestId("app-computer").tap();
+        await page.getByTestId("control-view").waitFor();
+        await live(page);
+        await until(async () => (await lineOf(page))?.state === "working", "watching");
+        const before = inputs().length;
+        release();
+        await until(() => commands().length === 2, "second permitted outline");
+        const guide = page.getByTestId("viewer-guide"), ring = page.getByTestId("guide-mark");
+        await until(() => guide.isVisible(), "guide action on the active watch line", 2500);
+        await guide.tap();
+        const label = page.getByTestId("guide-label");
+        for (const name of ["Password", "Covered field", "Series", "Other"]) {
+          await label.fill(name);
+          const response = page.waitForResponse(reply => reply.url().endsWith("/api/computer/guide"));
+          await page.getByTestId("guide-find").tap();
+          expect((await response).status()).toBe(409);
+          expect(await ring.count()).toBe(0);
+        }
+        await label.fill("Legend position");
+        await page.getByTestId("guide-find").tap();
+        await ring.waitFor({ timeout: 3000 });
+        const geometry = await ring.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          const main = [...document.querySelectorAll(".control-view .desktop-frame")].map(frame => frame.getBoundingClientRect()).sort((a, b) => a.left - b.left)[0]!;
+          return { x: Math.abs(box.x + box.width / 2 - (main.x + main.width * .45)), y: Math.abs(box.y + box.height / 2 - (main.y + main.height * .5)),
+            pointer: getComputedStyle(node).pointerEvents };
+        });
+        expect(geometry.x).toBeLessThan(2);
+        expect(geometry.y).toBeLessThan(2);
+        expect(geometry.pointer).toBe("none");
+        await shot(page, "vt21-current-control");
+        await page.getByTestId("guide-clear").tap();
+        expect(await ring.count()).toBe(0);
+        await page.getByTestId("viewer-talk").tap();
+        await page.getByTestId("talk-start").tap();
+        await page.getByTestId("talk-finish").waitFor();
+        await page.evaluate(() => Reflect.get(window, "__speech").heard("Legend position"));
+        await page.getByTestId("talk-finish").tap();
+        await page.getByTestId("talk-guide").tap();
+        await ring.waitFor({ timeout: 3000 });
+        frames(false); changePicture();
+        await ring.waitFor({ state: "detached", timeout: 1500 });
+        expect(await modeOf(page)).toBe("watching");
+        expect(inputs().length).toBe(before);
+        expect(commands()).toEqual(["observe", "observe"]);
+      } finally { release(); resume(); await run; await page.context().close(); }
+    }, true, { ...talkGates, OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_TALK_GUIDE: "1" });
+  } finally { stepWindow = vaultWindow; }
+}, 90_000);
+
 test("VT-11/12/14 watching targets the working chat only; editing the transcript sends no remote keys and Done ends capture", async () => {
   await fixture(true, async ({ host, api, open, phone, inputs, hold, chat }) => {
     expect((await api("/api/voice-input", "PUT", { engine: "browser" })).status).toBe(200);
@@ -1191,9 +1270,7 @@ test("VT-11/12/14 watching targets the working chat only; editing the transcript
       expect(inputs().length).toBe(before);
       expect(host.profile.busy(current)).toBe(true);
     } finally { release(); await run; await page.context().close(); }
-  }, true, { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1",
-    OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
-    OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" });
+  }, true, talkGates);
 }, 135_000);
 const takeOverModes = [["handoffs", takeOverGates], ["blocking", { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1" }]] as const;
 /** The step the card paused: blocking, it waited for the answer and says paused; with handoffs (decision 0076) it handed the card off and the turn ended. */

@@ -88,6 +88,7 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | VT-11–15 | Enter from an authorized watch-only viewer. Change task, control, lock or display. | Identify the actual computer task, not a title. No extra screen access, input or automatic hand-back. Stop and takeover remain reachable. |
 | VT-16–20 | Qualify interruptions, echo, silence, playback cancellation, recognition quality and ordinary typing fallback. | Do not enable continuous listening or automatic sends on an unqualified path. |
 | VT-21–25 | Try guidance with a fresh, ambiguous, sensitive, moved or missing control. | Only proven view geometry can carry a temporary mark. No action, extra picture or grant. |
+| VT-21a | `OPENOX_TALK_GUIDE` in an authorized watcher with an existing outline, two displays and an active request. Match an exact label via typing or reviewed speech, clear, resize, and change frames. | A temporary click-through ring maps to the original control, or vanishes. No input, additional observe call, capture or change of control. Old, ambiguous and sensitive targets stay unmarked. |
 
 ## Feature map
 
