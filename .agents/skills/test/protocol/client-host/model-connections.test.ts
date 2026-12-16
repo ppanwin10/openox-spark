@@ -196,6 +196,7 @@ test("MCA-06a a recovered queued message cannot follow a changed model route or 
       await f.host.queue.flush();
       saved = await readFile(file, "utf8");
       expect(saved).not.toContain(work);
+      expect(JSON.parse(saved).items[0]).toMatchObject({ id: queue, held: true });
       await f.json(`${path}/queued/${queue}`, "DELETE");
     } finally { release.resolve(completions("Done")); }
     expect((await f.until(() => view(f, id), data => !data.busy)).busy).toBe(false);
