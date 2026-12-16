@@ -2840,9 +2840,10 @@ export class LinuxProfile {
    * Decision 0120: the person's words for the run that is working in this chat, admitted to the agent core as a steer, which it places as a user message right after the tool round that has just finished.
    * False when the chat is not working, so nothing was admitted. The request id is the waiting message's own, so a repeat of a hand-over is the same message.
    */
-  async steer(id: number, text: string, attachments: string[], requestId: string): Promise<boolean> {
+  async steer(id: number, text: string, attachments: string[], requestId: string, current?: () => boolean): Promise<boolean> {
     if (!this.busy(id)) return false;
     const conversation = await this.handle(id);
+    if (current && !current()) return false;
     const files = attachments.map(path => canonical(path));
     const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
     try {

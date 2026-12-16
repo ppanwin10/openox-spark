@@ -58,7 +58,8 @@ function offlineRoute(host: Host, expected: unknown): MessageSubmission["verifyM
   };
 }
 
-export async function messageSubmission(host: Host, request: Request, id: number, body: Record<string, unknown>, owner: string, timeZone?: string, onAdmitted?: () => void) {
+export async function messageSubmission(host: Host, request: Request, id: number, body: Record<string, unknown>, owner: string, timeZone?: string,
+  onAdmitted?: () => void, checkTarget?: () => boolean) {
   admission(request);
   if (Object.keys(body).some(key => !["text", "attachments", "reply", "requestId", "expectedModel"].includes(key))
     || typeof body.requestId !== "string" || !uuid.test(body.requestId)
@@ -73,7 +74,11 @@ export async function messageSubmission(host: Host, request: Request, id: number
   const requestId = body.requestId, reply = body.reply as MessageRef | undefined, content = text || "Please review the attached files.";
   const previous = await host.profile.messageActionsOwner().replayedSubmission(id, content, files, requestId, reply, owner);
   if (previous) return json({ accepted: true, ...previous });
-  const verifyModel = offlineRoute(host, body.expectedModel);
+  const route = offlineRoute(host, body.expectedModel);
+  const verifyModel: MessageSubmission["verifyModel"] = checkTarget && route ? (model, level) => {
+    if (!checkTarget()) throw routeChanged();
+    route(model, level);
+  } : route;
   if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working. Read the original submission receipt; do not resend.");
   await host.profile.ready(id, verifyModel);
   const proof = await new Promise<SubmissionProof>((resolve, reject) => {

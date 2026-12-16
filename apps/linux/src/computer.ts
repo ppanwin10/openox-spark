@@ -405,6 +405,11 @@ export class Computer {
   get agentEnabled() { return computerUseEnabled() && this.host.settings.computerUse === true; }
 
   get agentTask(): AgentTask | null { return this.task; }
+  watchedTask(owner: string) {
+    return computerTakeOverEnabled() && this.bridge && this.agentEnabled && this.enabled && !this.state.locked && this.state.screen &&
+      this.task?.state.kind === "working" && !this.controllers.length &&
+      [...this.viewers.values()].some(viewer => viewer.device.id === owner && !viewer.preview && !viewer.control) ? this.task : undefined;
+  }
   private checkedVersion = 0;
   private checkedEpoch = 0;
   private checkedEvents = false;

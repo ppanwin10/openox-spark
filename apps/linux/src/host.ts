@@ -21,6 +21,7 @@ import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwake
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
 import { MessageQueue, type QueuedMessage } from "./message-queue";
+import { TalkTurns } from "./talk";
 import { ActiveRuns } from "./active-runs";
 import { ChangeLog, changeKey } from "./change-log";
 import { CommandLog } from "./command-log";
@@ -177,7 +178,8 @@ export class Host {
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
   /** Decision 0120: the run a message the person typed has started in a chat, while it works: what a steer is sent to, and whether the run began as relay work (the chat was the relay's when it started). */
-  private readonly ownRuns = new Map<number, { request: string; relay: boolean; computer?: ComputerRun }>();
+  private readonly ownRuns = new Map<number, { request: string; relay: boolean; direct?: true; computer?: ComputerRun }>();
+  readonly talk = new TalkTurns(this);
   private queueSweep?: ReturnType<typeof setInterval>;
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
   refreshPublicOrigin: (() => Promise<void>) | null = null;
@@ -688,6 +690,7 @@ export class Host {
   }
 
   finished(id: number, outcome: RunOutcome, requestID?: string, request?: string) {
+    if (requestID) this.talk.ended(id, requestID);
     // Decision 0100: the request has ended, so its record goes. A Host that is closing keeps the record of what its close stopped (the next start says it was cut short); a request that finished or failed
     // on its own in that moment is not cut short.
     if (requestID && !(this.runsClosed && outcome.stopped)) this.runs.end(requestID);
@@ -858,6 +861,10 @@ export class Host {
 
   /** Decision 0120: the request of the run of a message the person typed, while it works in this chat. */
   ownRun(chat: number) { return this.ownRuns.get(chat)?.request; }
+  talkRun(chat: number) {
+    const run = this.ownRuns.get(chat);
+    return run?.direct && !run.relay && !this.relayChats.has(chat) ? this.steerRun(chat, false) : undefined;
+  }
 
   async queueRoute(chat: number) {
     const choice = await this.profile.modelChoice(chat);
@@ -897,6 +904,7 @@ export class Host {
     const run = this.ownRuns.get(chat);
     if (!run || !steerRunEnabled()) return;
     for (let item = this.queue.steers(chat, run.request)[0]; item; item = this.queue.steers(chat, run.request)[0]) {
+      if (item.speech) { await this.talk.deliver(item); continue; }
       if ((item.route || modelRoutePinEnabled()) && !await this.sameQueueRoute(item)) return;
       if (this.ownRuns.get(chat) !== run || this.queue.get(item.id) !== item || item.held) return;
       if (item.relayed && !(run.relay && this.relayChats.has(chat))) return;
@@ -918,6 +926,7 @@ export class Host {
 
   /** Decision 0098: a stop (the person's Stop, or the Mac's) means nothing starts by itself afterwards: what waits is held, and a device puts it back in the box. */
   holdQueue(chat: number) {
+    this.talk.ended(chat);
     if (sendWhileWorkingEnabled() && this.queue.hold(chat)) this.changed(chat);
   }
 
@@ -1116,6 +1125,7 @@ export class Host {
       // Decision 0120: the run a steer may be sent to is the one a message the person typed has started (not a schedule's, and not a public lookup, which is a short fixed task).
       const steerable = foreground && !schedule && !lookup && steerRunEnabled();
       const record = () => {
+        this.talk.started(id, requestID);
         if (theirs && (runSignalsEnabled() || runLimitsEnabled())) this.personal.add(requestID);
         if (limit) this.runs.begin(id, requestID, Date.now());
         if (steerable) {
@@ -1124,7 +1134,7 @@ export class Host {
             request: requestID, owner: directOwner, epoch: this.contentEpoch, receipt: join(this.paths.data, "computer-plan.json"),
             route: () => this.queueRoute(id), correction: () => this.queue.steers(id, requestID).length > 0,
           } : undefined;
-          this.ownRuns.set(id, { request: requestID, relay, computer });
+          this.ownRuns.set(id, { request: requestID, relay, computer, ...directOwner && !relay ? { direct: true as const } : {} });
         }
       };
       const begin = () => {
@@ -1141,7 +1151,10 @@ export class Host {
       // A start that is refused never reaches `finished`, which is where the record goes.
       try { result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined, limit); }
       catch (error) { if (limit) this.runs.end(requestID); throw error; }
-      finally { if (steerable && this.ownRuns.get(id)?.request === requestID) this.ownRuns.delete(id); }
+      finally {
+        this.talk.ended(id, requestID);
+        if (steerable && this.ownRuns.get(id)?.request === requestID) this.ownRuns.delete(id);
+      }
       if ((lookup || namedSources) && quietDiscoveryEnabled(this.settings) && result.outcome === "completed" && result.text) {
         try { await this.vm?.finishDiscoveryTurn(id, requestID, result.text); }
         catch (error) { this.logs.warning("quiet-discovery", describe(error)); }

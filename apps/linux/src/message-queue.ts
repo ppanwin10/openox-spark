@@ -26,6 +26,7 @@ export interface QueuedMessage {
   held?: true;
   /** Decision 0120: it is meant for the run of this request, which reads it at its next step. It is handed over only while that run works; otherwise it waits like any message (the mark is not kept across a restart: no run survives one). */
   steer?: string;
+  speech?: true;
 }
 
 /** Decision 0098: the messages the person sent while a chat was working, in the order sent. Kept in a small file beside host.json, so a restart does not lose them. A file that cannot be read
@@ -95,7 +96,7 @@ export class MessageQueue {
   }
 
   /** The next one to send: the oldest not held. */
-  next(chat: number) { return this.list(chat).find(item => !item.held); }
+  next(chat: number) { return this.list(chat).find(item => !item.held && !item.speech); }
 
   /** Decision 0120: what is waiting for the run of this request, oldest first, not held. */
   steers(chat: number, run: string) { return this.list(chat).filter(item => !item.held && item.steer === run); }
@@ -151,9 +152,9 @@ export class MessageQueue {
 
   /** The held ones, removed, in order. */
   takeHeld(chat: number) {
-    const taken = this.items.filter(item => item.chat === chat && item.held);
+    const taken = this.items.filter(item => item.chat === chat && item.held && !item.speech);
     if (!taken.length) return taken;
-    this.items = this.items.filter(item => !(item.chat === chat && item.held));
+    this.items = this.items.filter(item => !(item.chat === chat && item.held && !item.speech));
     for (const item of taken) this.remember(item.id);
     this.persist();
     return taken;
@@ -185,7 +186,7 @@ export class MessageQueue {
 
   private persist() {
     if (!this.file || this.damaged) return;
-    const items = this.items.map(item => item.route && !item.held ? { ...item, held: true, resumeOnRoute: true } : item);
+    const items = this.items.filter(item => !item.speech).map(item => item.route && !item.held ? { ...item, held: true, resumeOnRoute: true } : item);
     const file = this.file, body = JSON.stringify({ format: 1, profile: this.profile, items });
     this.saving = this.saving.then(async () => {
       const temporary = `${file}.${process.pid}.tmp`;

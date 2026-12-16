@@ -292,6 +292,7 @@ export class DataControls {
     await this.host.usage?.clear();
     // Decision 0098: the messages waiting for chats are gone with the chats.
     this.host.queue.clear();
+    this.host.talk.clear();
     // Decision 0103: and what the Run card knew of their commands.
     this.host.commands?.clear();
     // Decision 0100: so are the records of requests that were working.

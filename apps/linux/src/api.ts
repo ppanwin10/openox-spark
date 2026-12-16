@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
-import { computerPlansEnabled, desktopShellEnabled, modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled } from "./config";
+import { computerPlansEnabled, desktopShellEnabled, modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -96,7 +96,7 @@ async function conversationView(host: Host, id: number, relayed: boolean) {
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
   // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
-  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).map(({ id: message, text, files, at, held, steer }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
+  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech).map(({ id: message, text, files, at, held, steer }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
     ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},
     // Decision 0120: a message can go to this run, which is the person's own and works now, if the device reading the view could join it (one away from home cannot join a run that was started at home).
     ...host.steerRun(id, relayed) !== undefined ? { steerable: true as const } : {} };
@@ -319,6 +319,7 @@ async function settingsBody(host: Host) {
       ...(desktopShellEnabled() ? { desktopShell: true } : {}),
       ...(safeSpaceEnabled() ? { safeSpace: true } : {}),
       ...(deviceContinuityEnabled() ? { deviceContinuity: true } : {}),
+      ...(voiceSteerEnabled() ? { voiceSteer: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
@@ -412,7 +413,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   const markRelay = async () => {
     if (relayed && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) host.relayChats.add(id);
   };
-  if (method === "POST" && (action === "rerun" || action === "respond")) await markRelay();
+  if (method === "POST" && (action === "messages" || action === "rerun" || action === "respond")) await markRelay();
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
   if (method === "GET" && action === "export" && parts.length === 2) {
     if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
@@ -594,7 +595,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (!relayed) host.relayChats.delete(id);
     // Its name is kept only from here: a request that failed before this point can be made again with the same name.
     if (queueing) host.queue.remember(queueing);
-    const run = computerPlansEnabled() && !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner)
+    const run = (computerPlansEnabled() || voiceSteerEnabled()) && !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner)
       : host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone);
     run.then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
@@ -616,7 +617,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (method === "DELETE" && parts.length === 3) {
       // A message that is still waiting, or one taken back a moment ago whose answer may have been lost (the same words again).
       const waiting = host.queue.get(parts[2]!), item = waiting ?? host.queue.cancelledItem(parts[2]!);
-      if (!item || item.chat !== id) throw new HTTPError(404, "This message is no longer waiting.");
+      if (!item || item.speech || item.chat !== id) throw new HTTPError(404, "This message is no longer waiting.");
       if (waiting) { host.queue.cancel(item.id); host.changed(id); }
       return json({ text: item.text, files: item.files });
     }
@@ -1150,8 +1151,13 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     // Decision 0107 (2c): asking about kept files is a read, though it's posted.
     const reading = group === "files" && rest.length === 1 && rest[0] === "stat";
     return await host.withContentRequest(request, request.method !== "GET" && !reading && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
-      "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals"].includes(group ?? "")
+      "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals", "talk"].includes(group ?? "")
       || group === "settings" && rest[0] === "quiet-discovery" || group === "changes" && offlineEditsEnabled()), async () => {
+    if (group === "talk" && voiceSteerEnabled()) {
+      if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");
+      try { return await host.talk.route(request, rest, device.id, clientTimeZone(request)); }
+      catch (error) { if (error instanceof OxError) throw messageActionError(error); throw error; }
+    }
     if (group === "conversations") {
       try { return await conversations(host, request, url, rest, device.id); }
       catch (error) { if (museParityEnabled() && error instanceof OxError) throw messageActionError(error); throw error; }

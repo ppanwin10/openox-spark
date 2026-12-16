@@ -1,0 +1,158 @@
+import { join } from "node:path";
+import type { AgentTask } from "./computer";
+import { readJSON, voiceSteerEnabled } from "./config";
+import type { Host } from "./host";
+import { HTTPError, json, payload } from "./http";
+import { messageSubmission } from "./message-actions";
+import { queueID, type QueuedMessage } from "./message-queue";
+
+type State = "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown";
+type Turn = {
+  id: string; chat: number; title: string; owner: string; profile: string; epoch: number; at: number; state: State;
+  route: string; run?: string; lastActivity: number | null; viewer?: AgentTask; person?: number; digest?: string;
+};
+const stale = () => new HTTPError(409, "The original task or speech setting changed. Review your words.", "talk_changed");
+const missing = () => new HTTPError(404, "This speech receipt is not available.", "talk_unknown");
+const reply = (turn: Turn, status = 200) => json({ id: turn.id, chat: turn.chat, title: turn.title, state: turn.state,
+  target: turn.run ? "task" : "chat", engine: "browser" }, { status });
+
+export class TalkTurns {
+  private readonly turns = new Map<string, Turn>();
+  private readonly host: Host;
+  constructor(host: Host) { this.host = host; }
+
+  clear() { this.turns.clear(); }
+
+  private finish(turn: Turn, state: State) {
+    turn.state = state;
+    if (this.host.queue.get(turn.id)?.speech) {
+      this.host.queue.take(turn.id);
+      this.host.changed(turn.chat);
+    }
+  }
+
+  started(chat: number, request: string) {
+    for (const turn of this.turns.values()) if (turn.chat === chat && turn.id !== request && !turn.run &&
+      (turn.state === "ready" || turn.state === "sending")) this.finish(turn, "review");
+  }
+
+  ended(chat: number, request?: string) {
+    for (const turn of this.turns.values()) if (turn.chat === chat && (!request || turn.run === request) &&
+      (turn.state === "ready" || turn.state === "waiting")) this.finish(turn, "review");
+  }
+
+  private async deviceSpeech() {
+    const path = join(this.host.paths.profiles, this.host.settings.profile.id, "vm/state/voice-input.json");
+    return (await readJSON<{ engine?: string }>(path, {})).engine === "browser";
+  }
+
+  private unchanged(turn: Turn) {
+    const host = this.host, computer = host.computer, task = computer?.agentTask;
+    return voiceSteerEnabled() && this.turns.get(turn.id) === turn && host.settings.profile.id === turn.profile && host.contentEpoch === turn.epoch
+      && !host.relayChats.has(turn.chat) && !host.profile.pendingPrompt(turn.chat) && !host.profile.waitingOnPerson(turn.chat)
+      && (!turn.run || host.talkRun(turn.chat) === turn.run)
+      && (!turn.viewer || computer?.watchedTask(turn.owner) === turn.viewer && computer.personEpoch === turn.person)
+      && (!task || task.conversation !== turn.chat || task.state.kind === "working" && !task.asking && !computer?.desktop.locked);
+  }
+
+  private async valid(turn: Turn) {
+    if (!this.unchanged(turn) || !await this.deviceSpeech() || !(await this.host.devices.list()).some(device => device.id === turn.owner)) return false;
+    const summary = await this.host.profile.summary(turn.chat);
+    return !summary.archived && (turn.run !== undefined || !this.host.profile.busy(turn.chat) && turn.lastActivity === summary.lastActivity)
+      && await this.host.queueRoute(turn.chat) === turn.route && this.unchanged(turn);
+  }
+
+  private async start(body: Record<string, unknown>, owner: string) {
+    if (body.version !== 1 || Object.keys(body).length !== 2 || !(body.watch === true ||
+      typeof body.chat === "number" && Number.isSafeInteger(body.chat) && body.chat > 0)) throw new HTTPError(400, "Choose one speech destination.");
+    const host = this.host, viewer = body.watch === true ? host.computer?.watchedTask(owner) : undefined;
+    const chat = viewer?.conversation ?? body.chat;
+    if (typeof chat !== "number") throw stale();
+    if (!await this.deviceSpeech()) throw new HTTPError(409, "Select this device’s speech recognition in Voice input.", "talk_engine");
+    const run = host.talkRun(chat);
+    if (host.profile.busy(chat) && !run || viewer && !run) throw stale();
+    const summary = await host.profile.summary(chat);
+    const turn: Turn = { id: crypto.randomUUID(), owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
+      title: summary.title, lastActivity: summary.lastActivity, state: "ready", run, at: Date.now(), route: await host.queueRoute(chat),
+      ...viewer ? { viewer, person: host.computer?.personEpoch } : {} };
+    for (const prior of this.turns.values()) {
+      if (prior.chat === chat && prior.state === "ready") throw new HTTPError(409, "Talk is open for this chat.", "talk_busy");
+    }
+    if (this.turns.size >= 256) throw new HTTPError(429, "Too many recent speech requests. Try again shortly.");
+    this.turns.set(turn.id, turn);
+    if (!this.unchanged(turn) || !run && host.profile.busy(chat)) { this.turns.delete(turn.id); throw stale(); }
+    return reply(turn, 201);
+  }
+
+  async deliver(item: QueuedMessage) {
+    const turn = this.turns.get(item.id);
+    if (!turn || turn.state !== "waiting" || turn.chat !== item.chat || turn.run !== item.steer) {
+      this.host.queue.take(item.id);
+      return;
+    }
+    try {
+      const allowed = await this.valid(turn);
+      if (turn.state !== "waiting" || this.host.queue.get(item.id) !== item) return;
+      if (!allowed || item.held) { this.finish(turn, "review"); return; }
+      turn.state = "sending";
+      const applied = await this.host.profile.steer(turn.chat, item.text, [], turn.id, () => this.unchanged(turn) && !item.held);
+      this.finish(turn, applied ? "read" : "review");
+    } catch (error) {
+      this.host.logs.warning("talk", `could not confirm delivery conversation=${turn.chat} state=${turn.state} failure=${error instanceof Error ? error.name : "unknown"}`);
+      this.finish(turn, turn.state === "sending" ? "unknown" : "review");
+    }
+  }
+
+  async route(request: Request, parts: string[], owner: string, timeZone?: string) {
+    const now = Date.now();
+    for (const turn of this.turns.values()) {
+      if (turn.state === "ready" && now - turn.at > 90_000) this.finish(turn, "review");
+      if (turn.state !== "waiting" && turn.state !== "sending" && now - turn.at > 300_000) this.turns.delete(turn.id);
+    }
+    if (!parts.length && request.method === "POST") {
+      const body = await payload<Record<string, unknown>>(request, 1024);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new HTTPError(400, "Choose a speech destination.");
+      return this.start(body, owner);
+    }
+    const turn = parts.length === 1 && queueID(parts[0]) ? this.turns.get(parts[0]) : undefined;
+    if (!turn || turn.owner !== owner || turn.epoch !== this.host.contentEpoch || turn.profile !== this.host.settings.profile.id) throw missing();
+    if (request.method === "DELETE") {
+      if (turn.state === "ready" || turn.state === "waiting") this.finish(turn, "cancelled");
+      return reply(turn);
+    }
+    if (request.method === "GET") {
+      if (turn.state === "ready" && !await this.valid(turn) && turn.state === "ready") this.finish(turn, "review");
+      return reply(turn);
+    }
+    if (request.method !== "POST") throw missing();
+    const body = await payload<{ version?: unknown; text?: unknown }>(request, 20_000);
+    if (body?.version !== 1 || Object.keys(body).length !== 2 || typeof body.text !== "string" || !body.text.trim() || body.text.length > 4_000)
+      throw new HTTPError(400, "Send only the reviewed phrase.");
+    const text = body.text.trim(), digest = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+    if (turn.digest && turn.digest !== digest) throw stale();
+    if (turn.digest) return reply(turn);
+    if (turn.state !== "ready") throw stale();
+    const valid = await this.valid(turn);
+    if (turn.state !== "ready") throw stale();
+    if (!valid) { this.finish(turn, "review"); throw stale(); }
+    if (turn.run) {
+      if (this.host.queue.full(turn.chat) || this.host.queue.damaged) throw new HTTPError(409, "The waiting list is full or unavailable.", "talk_full");
+      this.host.queueMessage(turn.chat, { id: turn.id, text, files: [], steer: turn.run, speech: true, relayed: false, route: turn.route });
+      turn.digest = digest;
+      turn.state = "waiting";
+      return reply(turn, 202);
+    }
+    turn.digest = digest;
+    turn.state = "sending";
+    const [, provider, connectionId, modelId, thinkingLevel] = JSON.parse(turn.route);
+    try {
+      await messageSubmission(this.host, request, turn.chat, { requestId: turn.id, text, expectedModel: { provider, connectionId, modelId, thinkingLevel } },
+        owner, timeZone, () => this.host.ownChat(turn.chat), () => turn.state === "sending" && this.unchanged(turn));
+      turn.state = "sent";
+      return reply(turn, 202);
+    } catch (error) {
+      this.finish(turn, error instanceof HTTPError && error.status < 500 ? "review" : "unknown");
+      throw error;
+    }
+  }
+}

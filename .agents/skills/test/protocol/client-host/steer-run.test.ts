@@ -151,8 +151,8 @@ test("VT-06/07/09 reviewed speech shares the typed boundary once, can be withdra
       model.release();
       expect((await idle(f, chat)).busy).toBe(false);
       expect(model.work).toHaveLength(2);
-      const delivered = afterTool(model.work[1]!).map(message => words(message).split("\n")[0]);
-      expect(delivered).toEqual(["Use the original colors", phrase, "Keep axes", "Keep labels", "Keep dates"]);
+      const delivered = afterTool(model.work[1]!).map(message => words(message));
+      expect(delivered).toEqual(["Use the original colors", phrase, "Keep axes", "Keep labels", "Keep dates"].map(value => value + note));
       expect(await speechState(f, first)).toMatchObject({ state: "read" });
       expect(await (await sendPhrase(f, first, phrase)).json()).toMatchObject({ state: "read" });
       expect(said(await view(f, chat)).filter(value => value === phrase)).toHaveLength(1);
