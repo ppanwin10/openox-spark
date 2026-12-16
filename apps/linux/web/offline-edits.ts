@@ -17,7 +17,7 @@
  * Decision 0107 (2d-3): a kept Space page's save waits too, only while the Host can't be reached (see `keptSave`), one per Space and slot, and its page's
  * reads show it; the Host may ask about it (its rules ask first, or the slot changed there since), and the person answers in the Space. */
 import type { Goal, SpaceNotes, Todo } from "@openox/agent/linux";
-import { api, APIError, ask, failed, keptRead, toast, useEdits } from "./client";
+import { api, APIError, ask, clearInfoToasts, failed, keptRead, toast, useEdits } from "./client";
 import { HostAwayError } from "./connection";
 import { h } from "./dom";
 import { openFile } from "./file-viewer";
@@ -701,7 +701,7 @@ async function send() {
       if (list && edit.item && (deleted || answer?.result === "gone")) heardItem({ path: list, id: edit.item, gone: true });
       else if (list && edit.item && record(answer?.item) && ["applied", "merged", "asks"].includes(answer!.result)) heardItem({ path: list, id: edit.item, item: answer!.item });
       await settle(edit, answer);
-      if (edit.kind === "space.write" && answer?.reason === "conflict" && ![...askViews].some(view => view.space === edit.item && view.element.isConnected)) {
+      if (edit.kind === "space.write" && answer?.reason === "conflict" && ![...askViews].some(view => view.space === item && view.element.isConnected)) {
         const id = edit.id;
         toast(conflictLine(edit), "info", undefined, { icon: "warning", linger: 8_000, action: { label: t("keptReviewDraft"), run: () => void reviewDraft(id).catch(failed) } });
       }
@@ -877,7 +877,7 @@ const conflictLine = (edit: Edit) => t("keptDraftConflict", { title: "\u0000" })
 const draftOf = (id: string) => on ? current().find(edit => edit.id === id && edit.kind === "space.write" && edit.asks?.reason === "conflict") : undefined;
 async function reviewDraft(id: string) {
   const edit = draftOf(id);
-  if (!edit || !spaceNotes(edit.fields.data)) return;
+  if (!edit?.item || !spaceNotes(edit.fields.data)) return;
   const { notes, items } = edit.fields.data;
   const body = h("textarea", { className: "field", rows: 6, readonly: true, "aria-label": t("keptReviewDraft"), "data-testid": "space-draft-text",
     value: [notes, ...items.map(item => `[${item.checked ? "x" : " "}] ${item.text}`)].filter(Boolean).join("\n") });
@@ -896,7 +896,10 @@ async function reviewDraft(id: string) {
     return [{ ...rest, id: crypto.randomUUID(), fields, fromConflict: true as const }];
   }));
   changed();
-  if (choice === "resend" && reachable()) void flushEdits();
+  if (choice === "resend") {
+    location.hash = `#/spaces/${encodeURIComponent(edit.item)}`;
+    if (reachable()) void flushEdits();
+  }
 }
 /** Decision 0107 (2d-3): the Host's questions about a Space's kept saves, above its page in its Space (each drawn again as what waits changes; let go once it
  * has left the page). */
@@ -913,10 +916,14 @@ function drawAsks(view: { element: HTMLElement; space: string }) {
   view.element.hidden = !asking.length;
   view.element.replaceChildren(...asking.map(edit => {
     const changedThere = (edit.asks as SpaceAsks).reason === "changed", slot = String(edit.fields.slot);
-    if (edit.asks?.reason === "conflict") return h("div", { className: "delete-asks", role: "group", "data-testid": `space-asks-${slot}` },
-      h("span", { className: "delete-asks-line" }, conflictLine(edit)),
-      h("button", { type: "button", className: "button large secondary", "data-testid": "space-asks-review",
-        onclick: () => void reviewDraft(edit.id).catch(failed) }, t("keptReviewDraft")));
+    if (edit.asks?.reason === "conflict") {
+      const message = conflictLine(edit);
+      if (location.hash === `#/spaces/${view.space}`) clearInfoToasts(message);
+      return h("div", { className: "delete-asks", role: "group", "data-testid": `space-asks-${slot}` },
+        h("span", { className: "delete-asks-line" }, message),
+        h("button", { type: "button", className: "button large secondary", "data-testid": "space-asks-review",
+          onclick: () => void reviewDraft(edit.id).catch(failed) }, t("keptReviewDraft")));
+    }
     const line = spacedLatin(t(changedThere ? "keptAsksChanged" : "keptAsksAllow", { title: "\u0000", machine: machineName() })).replace("\u0000", () => edit.name);
     return h("div", { className: "delete-asks", role: "group", "data-testid": `space-asks-${slot}` }, h("span", { className: "delete-asks-line" }, line),
       h("div", { className: "delete-asks-actions" },
