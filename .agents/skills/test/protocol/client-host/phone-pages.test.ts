@@ -11,8 +11,13 @@ import type { Browser, Page, Response as PageResponse } from "../../../../../app
 // WebKit are the Simulator journey's.
 const shots = process.env.OPENOX_TEST_ARTIFACTS;
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
-const coreSource = await readFile(join(ROOT, "apps/native/iOS/Phone/PhoneCore.swift"), "utf8"), gatesAt = coreSource.indexOf("static let gates = ");
-const phoneGates = [...coreSource.slice(gatesAt, coreSource.indexOf("]", gatesAt)).matchAll(/"([A-Z_]+)"/g)].map(match => match[1]!);
+const coreSource = await readFile(join(ROOT, "apps/native/iOS/Phone/PhoneCore.swift"), "utf8");
+function coreGates(name: "gates" | "reviewGates") {
+  const start = coreSource.indexOf(`static let ${name} = [`);
+  const list = start < 0 ? "" : coreSource.slice(start, coreSource.indexOf("]", start));
+  return [...list.matchAll(/"(OPENOX_[A-Z_]+)"/g)].map(match => match[1]!);
+}
+const phoneGates = coreGates("gates");
 type Calls = { connect: number; setUp: number; model: number; deleted: number; hosts: number; combine: string[]; away: string[] };
 /** `computers`: the app's paired computers (decision 0083, part 2); without it, the bridge is an app from before part 2. Decision 0105 (step 4, 4a-2):
  * `last`, when This iPhone last combined into it (ms), as an app with OX_COMBINE_DIFFERENCE says. */
@@ -23,8 +28,9 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; onbo
 type Phone = { host: Host; origin: string; browser: Browser; api(path: string, method?: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
   open(options?: OpenOptions): Promise<Page> };
 
-async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>) {
-  const env: Record<string, string> = { ...Object.fromEntries(phoneGates.map(key => [key, "1"])), OPENOX_PHONE_HOST: phone ? "1" : "0", OPENOX_PAIR_PAGE: "0",
+async function fixture(phone: boolean, work: (fixture: Phone) => Promise<void>, review = false) {
+  const gates = review ? [...phoneGates, ...coreGates("reviewGates")] : phoneGates;
+  const env: Record<string, string> = { ...Object.fromEntries(gates.map(key => [key, "1"])), OPENOX_PHONE_HOST: phone ? "1" : "0", OPENOX_PAIR_PAGE: "0",
     OPENOX_VERTEX_ADC: "0", OPENOX_TAILSCALE_CLI: "", OPENOX_MEDIA_URL: "http://local-media.invalid" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -652,6 +658,26 @@ async function deleteFlow(page: Page) {
     expect((await calls(page)).deleted).toBe(1);
     await page.context().close();
 }
+
+test("PUX-17 This iPhone can use the accessible transcript without inheriting the paired computer's capabilities", async () => {
+  for (const review of [false, true]) await fixture(true, async ({ api, open }) => {
+    const page = await open();
+    await page.getByTestId("composer-input").fill("Say done");
+    await page.getByTestId("send").tap();
+    await page.getByText("Done.", { exact: true }).waitFor();
+    expect(await page.locator('#transcript[role="log"]').count()).toBe(review ? 1 : 0);
+    const settings = await (await api("/api/settings")).json() as { features: Record<string, boolean>; modelConnections?: boolean; proactiveMessages?: boolean };
+    expect(settings.features.phone).toBe(true);
+    expect(!!settings.features.promptClarity).toBe(review);
+    expect(settings.modelConnections).toBeUndefined();
+    expect(settings.proactiveMessages).toBeUndefined();
+    for (const name of ["deviceContinuity", "voiceSteer", "computerUse", "remoteControl", "browserJobs", "folders", "connectors"]) {
+      expect(settings.features[name]).toBeUndefined();
+    }
+    await shot(page, `pux17-${review ? "review" : "ordinary"}`);
+    await page.context().close();
+  }, review);
+}, 60_000);
 
 test("MCA-08a the phone core accepts the exact model and reasoning choice and refuses an unavailable replacement", async () => {
   const before = process.env.OPENOX_MODEL_CHOICE;

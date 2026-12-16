@@ -35,6 +35,7 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | PUX-16 | Upgrade, roll back, revoke, expire or reset a device copy. | Respect existing gates and legacy records; do not restore revoked access or mix workspaces. |
 | PUX-15a | Resume a 4d `tidying` job on an isolated Simulator. Omit a version, one or all receipt entries, or mark a source both received and left. Repeat with a changed item, an unchanged completed to-do and previously tidied `brought`/`already` items. | Retain unverified or changed items, even across a second return. Only empty after all acknowledged sources are tidied; a known completed to-do may be omitted by the Mac. |
 | PUX-15b | Submit a kept change with an already-used receipt ID and different content, then make an unrelated edit. | No silent loss, endless retries or blocking the other edit. Preserve the conflicting draft for review. |
+| PUX-17 | In This iPhone, open a chat and send a message with the portable workspace review off and on. Check the native bundle and the merge-by-difference setting separately. | The review gets the accessible transcript, clearer prompts and fewer-turn evidence path. Edit ordering requires merge by difference. Neither mode inherits the computer's account, Talk, tools or execution authority. |
 
 ## Model connection identity (MCA)
 
