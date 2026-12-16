@@ -176,6 +176,8 @@ test("VT-08 a late phrase and an unread correction cannot start or reach a repla
       await f.json(messages(chat), "POST", { text: "Second request" });
       expect(await f.until(async () => model.work.length, count => count === 2)).toBe(2);
       expect((await sendPhrase(f, late, "Do not replace")).status).toBe(409);
+      expect((await f.api(`/api/talk/${early.id}/stop`, "POST", { version: 1 })).status).toBe(409);
+      expect(f.host.profile.busy(chat)).toBe(true);
       expect((await speechState(f, late)).state).toBe("review");
       expect(f.host.queue.list(chat)).toEqual([]);
     } finally { model.release(); }

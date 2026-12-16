@@ -126,6 +126,91 @@ test("VT-03/04/05/19 one capture owner, explicit start, interruption, silence, p
   }, speech);
 }, 120_000);
 
+test("VT-16/17/18/20 unqualified audio stays reviewed; starting cuts playback, interrupting the mic leaves work running, Stop targets that task", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    await f.json("/api/voice-input", "PUT", { engine: "browser" });
+    const id = await newChat(f);
+    await f.json(messages(id), "POST", { text: "Start with horizontal bars" });
+    expect((await f.until(() => view(f, id), value => !value.busy)).busy).toBe(false);
+    const page = await open(f, f.mac, 1280, id);
+    await page.route("**/api/media", route => route.fulfill({ json: { reachable: true, dictation: true, capabilities: [{ id: "speech", state: "installed", model: "fixture" }] } }));
+    await page.route("**/api/media/speech", route => route.fulfill({ contentType: "audio/wav", body: Buffer.from("RIFF") }));
+    await page.reload();
+    await simulatedSpeech(page);
+    await page.evaluate(() => {
+      const audio = { plays: 0, pauses: 0, playing: false };
+      Reflect.set(window, "__audio", audio);
+      Reflect.set(window, "Audio", class {
+        src = "";
+        async play() { audio.plays++; audio.playing = true; }
+        pause() { audio.pauses++; audio.playing = false; }
+        removeAttribute() { this.src = ""; }
+      });
+    });
+    const play = async () => {
+      const reply = page.locator(".message-part").first();
+      await reply.hover();
+      await reply.getByTestId("message-more").click();
+      await page.getByTestId("read-aloud").click();
+    };
+    await play();
+    await page.waitForFunction(() => Reflect.get(window, "__audio").plays > 0);
+    model.hold();
+    try {
+      await f.json(messages(id), "POST", { text: "Now move the legend" });
+      expect(await f.until(async () => f.host.profile.busy(id), Boolean)).toBe(true);
+      await page.getByTestId("chat-talk").click();
+      expect(await page.evaluate(() => Reflect.get(window, "__audio").playing)).toBe(true);
+      await page.getByTestId("talk-start").click();
+      await page.getByTestId("talk-finish").waitFor();
+      expect(await page.evaluate(() => Reflect.get(window, "__audio").pauses)).toBe(1);
+      await play();
+      await page.evaluate(() => window.dispatchEvent(new Event("openox-background")));
+      await page.getByTestId("talk-strip").waitFor({ state: "detached" });
+      expect(await page.evaluate(() => [Reflect.get(window, "__audio").plays, Reflect.get(window, "__speech").aborts])).toEqual([1, 1]);
+      expect(f.host.profile.busy(id)).toBe(true);
+      await page.getByTestId("chat-talk").click();
+      await page.getByTestId("talk-start").click();
+      await page.getByTestId("talk-finish").waitFor();
+      await page.evaluate(() => Reflect.get(window, "__speech").heard("Unreviewed speech"));
+      expect(await page.getByTestId("talk-handsfree").count()).toBe(0);
+      expect(f.host.queue.list(id)).toEqual([]);
+      expect(await page.getByTestId("talk-stop-task").count()).toBe(1);
+      await page.getByTestId("talk-stop-task").click();
+      expect(await f.until(async () => f.host.profile.busy(id), busy => !busy)).toBe(false);
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").aborts)).toBe(2);
+      expect(await said(page)).not.toContain("Unreviewed speech");
+    } finally { model.release(); await page.context().close(); }
+  }, { ...speech, OPENOX_LIVE_TALK: "1" });
+}, 100_000);
+
+test("VT-08/10 an approval suspends speech and a spoken yes cannot authorize it", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    await f.json("/api/voice-input", "PUT", { engine: "browser" });
+    model.plan = () => model.requests.length === 1 ? callTool("execute", { purpose: "Inspect Spaces",
+      source: 'return await ox.space.list({purpose:"Inspect Spaces"});' }) : undefined;
+    const chat = await working(f, model);
+    const page = await open(f, f.phone, 390, chat, { touch: true });
+    await simulatedSpeech(page);
+    await page.getByTestId("attach").tap();
+    await page.getByTestId("plus-talk").tap();
+    await page.getByTestId("talk-start").click();
+    await page.getByTestId("talk-finish").waitFor();
+    model.release();
+    await page.getByTestId("pending-approval").waitFor({ timeout: 10_000 });
+    await page.getByTestId("talk-strip").waitFor({ state: "detached" });
+    await page.evaluate(() => Reflect.get(window, "__speech").heard("yes"));
+    expect(await page.evaluate(() => Reflect.get(window, "__speech").aborts)).toBe(1);
+    expect((await f.api("/api/talk", "POST", { version: 1, chat })).status).toBe(409);
+    expect((await view(f, chat)).pendingPrompt).toBeDefined();
+    expect(f.host.queue.list(chat)).toEqual([]);
+    await f.json(`/api/conversations/${chat}/stop`, "POST", {});
+    await page.context().close();
+  }, speech);
+}, 90_000);
+
 test("PUX-05 a correction sent during approval stays with the original request through a second tool and reload", async () => {
   await fixture(async f => {
     const model = await useModel(f);
