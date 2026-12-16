@@ -82,7 +82,7 @@ test("MCA-02/04/05 upgrade, cancel add, add and rename two independent keys; con
   }, { ...enabled, OPENOX_MODEL_CONNECTIONS: "0" });
 }, 90_000);
 
-test("MCA-03/06 shared narrow picker keeps search, Recent, reasoning, usage and the next chat separate", async () => {
+test("MCA-03 shared narrow picker keeps search, Recent, reasoning, usage and the next chat separate", async () => {
   await fixture(async f => {
     const { a, b } = await pair(f);
     const sent: string[] = [];
@@ -162,6 +162,43 @@ test("MCA-05 a single-account key offers reconnect and an explicit replacement, 
   }, enabled);
 }, 90_000);
 
+test("MCA-06 changing the default on a paired device leaves the active chat and waiting correction on Work", async () => {
+  await fixture(async f => {
+    const { a, b } = await pair(f);
+    const { id } = await f.json("/api/conversations", "POST", {});
+    const sent: string[] = [], held = Promise.withResolvers<Response>();
+    f.on(openrouter.chat, hit => {
+      const body = JSON.parse(hit.body);
+      sent.push(`${hit.headers.get("authorization")} ${body.reasoning?.effort ?? body.reasoning_effort}`);
+      return sent.length === 1 ? held.promise : completions("Reply");
+    });
+    const page = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+    const models = await f.open(f.phone, 390, { hash: "#/settings/models", touch: true });
+    try {
+      await page.getByTestId("composer-input").fill("hold");
+      await page.getByTestId("send").click();
+      expect(await f.until(async () => sent.length, n => n > 0)).toBe(1);
+      await models.getByTestId("default-model").tap();
+      await models.getByTestId("model-search").fill("Personal gpt-5.2");
+      await option(models, b).tap();
+      await models.getByTestId("default-model").filter({ hasText: "Personal" }).tap();
+      await models.getByTestId("model-reasoning-low").tap();
+      expect((await f.until(() => settings(f), value => value.defaultModel?.thinkingLevel === "low")).defaultModel).toEqual(selection(b, "low"));
+      await page.getByTestId("composer-input").fill("correction");
+      await page.locator('[data-testid="send"][data-state="send"]').click();
+      const queued = await f.until(() => f.json(`/api/conversations/${id}`), value => value.queued?.length === 1);
+      expect(queued.summary.model).toEqual(selection(a));
+      expect(queued.queued[0].text).toBe("correction");
+    } finally { held.resolve(completions("First reply")); }
+    expect(await f.until(async () => sent.length, n => n === 2)).toBe(2);
+    const next = await f.open(f.mac, 1280, { hash: "#/side" });
+    await next.getByTestId("composer-input").fill("next chat");
+    await next.getByTestId("send").click();
+    await next.getByTestId("agent-message").last().waitFor();
+    expect(sent).toEqual([`Bearer ${work} high`, `Bearer ${work} high`, `Bearer ${personal} low`]);
+  }, { ...enabled, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "0" });
+}, 90_000);
+
 test("MCA-07 refuse Work, keep the draft and require an explicit context choice before using Personal", async () => {
   await fixture(async f => {
     const { a, b } = await pair(f);
@@ -188,6 +225,16 @@ test("MCA-07 refuse Work, keep the draft and require an explicit context choice 
     expect(await warning.innerText()).toContain("Personal");
     await warning.getByTestId("dialog-cancel").click();
     expect(await chosen(f, id)).toEqual(selection(a));
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("keep my draft");
+    await choose();
+    await warning.getByTestId("dialog-action-fresh").click();
+    await page.waitForURL(url => url.hash.startsWith("#/c/") && url.hash !== `#/c/${id}`);
+    const fresh = Number(new URL(page.url()).hash.split("/").at(-1));
+    const blank = await f.json(`/api/conversations/${fresh}`);
+    expect(blank.summary.model).toEqual(selection(b));
+    expect(blank.messages).toEqual([]);
+    await page.goto(`${f.origin}/#/c/${id}`);
+    await page.getByTestId("run-error-title").first().waitFor();
     expect(await page.getByTestId("composer-input").inputValue()).toBe("keep my draft");
     await choose();
     await warning.getByTestId("dialog-action-continue").click();

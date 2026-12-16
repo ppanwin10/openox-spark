@@ -494,7 +494,7 @@ test("MCA-03/05 shared picker choices survive a Host round trip without matching
     const first = rows(await key(f, "openrouter", work), "openrouter")[0].connectionId;
     const both = await key(f, "openrouter", personal, { action: "add" });
     const second = rows(both, "openrouter").find((item: any) => item.connectionId !== first).connectionId;
-    const { selectionFor, providerFor, connectionName, recentChoices } = await import("../../../../../apps/linux/web/model-selection");
+    const { selectionFor, providerFor, connectionName, offered, recentChoices } = await import("../../../../../apps/linux/web/model-selection");
     const a = row(both, first), b = row(both, second);
     expect(connectionName(both, a)).not.toBe(connectionName(both, b));
     const fromWork = selectionFor(a, routed.modelId, "high"), fromHome = selectionFor(b, routed.modelId, "low");
@@ -504,6 +504,9 @@ test("MCA-03/05 shared picker choices survive a Host round trip without matching
     const kept = (await view(f, id)).summary.model, current = await settings(f);
     expect(providerFor(current, kept)?.connectionId).toBe(second);
     expect(providerFor(current, routed)).toBeUndefined();
+    const mixed = { ...current, providers: [{ ...a, connectionId: undefined }] };
+    expect(offered(mixed, routed)).toBe(false);
+    expect(offered({ ...mixed, modelConnections: false }, routed)).toBe(true);
     expect(recentChoices(kept, current.defaultModel, [fromWork, fromHome])).toEqual([fromHome, fromWork]);
     const removed = await f.json(keyPath("openrouter"), "DELETE", { connectionId: second });
     expect(providerFor(removed, kept)).toBeUndefined();
