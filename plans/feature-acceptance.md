@@ -28,7 +28,7 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | PUX-14 | Disconnect the Host, then the network during work. | No duplicate execution or implicit substitute. Distinguish a local result from work needing the Mac. |
 | PUX-15 | Reconcile two writers in reverse arrival order, with skew, conflicts, deletions, Undo and repeated return. | Latest comparable user edits converge by field; retain divergent text and unconfirmed changes. Never duplicate a job or answer. |
 | PUX-16 | Upgrade, roll back, revoke, expire or reset a device copy. | Respect existing gates and legacy records; do not restore revoked access or mix workspaces. |
-| PUX-15a | Return from the phone with a missing version or incomplete item receipt. | Retain anything the Mac has not proved safe to remove, even across a second return. |
+| PUX-15a | Resume a 4d `tidying` job on an isolated Simulator. Omit a version, one or all receipt entries, or mark a source both received and left. Repeat with a changed item, an unchanged completed to-do and previously tidied `brought`/`already` items. | Retain unverified or changed items, even across a second return. Only empty after all acknowledged sources are tidied; a known completed to-do may be omitted by the Mac. |
 | PUX-15b | Submit a kept change with an already-used receipt ID and different content, then make an unrelated edit. | No silent loss, endless retries or blocking the other edit. Preserve the conflicting draft for review. |
 
 ## Model connection identity (MCA)
