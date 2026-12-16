@@ -179,6 +179,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 }
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
+  splitPlan?: () => Promise<void>;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
@@ -188,6 +189,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
+    ...options.splitPlan ? { OPENOX_COMPUTER_SESSION_REUSE: "1", OPENOX_COMPUTER_PLAN_STREAM: "1" } : {},
     ...options.plans ? { OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
       OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_LIMITS: "1", OPENOX_RUN_LIMIT_STEPS: String(options.steps ?? 300), OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" } : {},
     OPENOX_FAST_COMPUTER_USE: options.fast ? "1" : "0", OPENOX_LEARNED_SKILLS: options.history ? "1" : "0", OPENOX_SKILLS_FROM_HISTORY: options.history ? "1" : "0",
@@ -235,6 +237,18 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
       : { content: script.say ?? `RESULT ${script.nonce} ${JSON.stringify(results)}` };
+    const split = options.splitPlan;
+    if (split && next?.name === "ox_computer_plan") {
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({ async start(controller) {
+        controller.enqueue(encoder.encode(chunk({ role: "assistant", ...delta }, null)));
+        await split();
+        if (!request.signal.aborted) {
+          controller.enqueue(encoder.encode(chunk({}, "tool_calls") + "data: [DONE]\n\n"));
+          controller.close();
+        }
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
     // `drip`: the reply comes word by word, this many milliseconds apart, as a model writes it.
     if (!next && script.say && script.drip) {
       const words = script.say.split(/(?<= )/), drip = script.drip;
@@ -610,6 +624,95 @@ test("LAP-13/16a a stopped or unacknowledged input is not replayed; the durable 
     expect(later.inputs).toEqual([]);
   });
 }, 90_000);
+
+test("LAP-06/09 only capable steps request local notifications; a delayed result still needs a fresh outline", async () => {
+  for (const [gate, support] of [[true, true], [false, true], [true, false]] as const) {
+    await fixture({ ...planGates, events: gate }, async ({ chat, bridge }) => {
+      const desk = workDesk("search");
+      desk.state.delay = 130;
+      const mac = await bridge({ ...planBridge, checkedEvents: support }, command => desk.handle(command));
+      const result = await chat([deskLook, planFor(desk.text, true)], { plain: true });
+      expect(parsed(result.results[1]!)).toMatchObject({ state: "verified", completed: 3 });
+      desk.verify();
+      const steps = mac.commands.filter(cmd => cmd.op === "act");
+      expect(steps.every(cmd => (cmd.waitForChange === true) === (gate && support))).toBe(true);
+      expect(steps.at(-1)!.element).not.toBe("r3");
+      expect(mac.commands.at(-1)?.op).toBe("observe");
+    });
+  }
+}, 90_000);
+
+test("LAP-07a a separate ordinary input invalidates a plan made for the preceding observation", async () => {
+  await fixture(planGates, async ({ chat, bridge }) => {
+    const desk = workDesk("note");
+    await bridge(planBridge, cmd => desk.handle(cmd));
+    const result = await chat([deskLook, call("act", { action: "click", target: { element: "f1" } }), planFor(desk.text)], { plain: true });
+    expect(desk.inputs).toEqual(["focus"]);
+    expect(parsed(result.results[2]!).state).not.toBe("verified");
+  });
+}, 60_000);
+
+test("LAP-05/15/24 the last remaining input, an accepted correction or a gate change each ends the sequence", async () => {
+  for (const reason of ["budget", "steer", "policy", "off", "local"]) {
+    await fixture({ ...planGates, steps: reason === "budget" ? 2 : 300 }, async ({ host, local, bridge, scripted, requests }) => {
+      const desk = workDesk("search");
+      let held: { cmd: Command; result: Exclude<Reply, string | undefined> } | undefined;
+      const mac = await bridge(planBridge, cmd => {
+        const result = desk.handle(cmd);
+        if (cmd.op === "act" && !held && result && result !== "close") { held = { cmd, result }; return; }
+        return result;
+      });
+      const text = `Find the budget ${crypto.randomUUID()}`;
+      scripted.set(text, { calls: [deskLook, planFor(desk.text, true)], say: "Checked." });
+      const chat = await (await local("/api/conversations", "POST", { model: host.defaultModel() })).json() as { id: number };
+      const url = `/api/conversations/${chat.id}/messages`;
+      expect((await local(url, "POST", { text })).status).toBe(202);
+      await until(() => !!held, "the focus action");
+      const correction = `Use May ${crypto.randomUUID()}`;
+      if (reason === "steer") {
+        const response = await local(url, "POST", { text: correction, queue: crypto.randomUUID(), steer: true });
+        expect(await response.json()).toMatchObject({ steer: true });
+      }
+      if (reason === "off") process.env.OPENOX_COMPUTER_PLANS = "0";
+      if (reason === "policy") expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { [notes.bundleID]: "block" } })).status).toBe(200);
+      if (reason === "local") {
+        mac.send({ type: "local-input" });
+        await until(() => host.computer!.personEpoch > 0, "person's input");
+      }
+      mac.reply(held!.cmd, held!.result);
+      await until(() => !host.profile.busy(chat.id), "plan yielded", 12_000);
+      expect(desk.inputs).toEqual(["focus"]);
+      expect(desk.state.selected).toBe("");
+      if (reason === "steer") {
+        expect(JSON.stringify(requests.at(-1).messages).split(correction)).toHaveLength(2);
+        expect(host.queue.list(chat.id)).toEqual([]);
+      }
+    });
+  }
+}, 120_000);
+
+test("LAP-18/19/20 complete-looking streamed arguments are not committed; Stop discards them", async () => {
+  let release!: () => void, waiting = false;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await fixture({ ...planGates, splitPlan: async () => { waiting = true; await hold; } }, async ({ host, bridge, local, scripted, requests }) => {
+    const desk = workDesk("chart");
+    await bridge(planBridge, cmd => desk.handle(cmd));
+    const text = "Move the legend. Keep my bars.";
+    scripted.set(text, { calls: [deskLook, planFor(desk.text)], say: "Done" });
+    const { id } = await (await local("/api/conversations", "POST", { model: host.defaultModel() })).json() as { id: number };
+    try {
+      expect((await local(`/api/conversations/${id}/messages`, "POST", { text })).status).toBe(202);
+      await until(() => waiting, "streamed arguments");
+      expect(offeredPlan(requests.at(-1))).toBe(true);
+      expect(desk.inputs).toEqual([]);
+      expect((await local(`/api/conversations/${id}/stop`, "POST", {})).ok).toBe(true);
+    } finally { release(); }
+    await until(() => !host.profile.busy(id), "the run stopped");
+    expect(desk.inputs).toEqual([]);
+    expect(desk.state.legend).toBe("Bottom");
+    expect(requests.some(request => request.previous_response_id || request.session_id)).toBe(false);
+  });
+}, 60_000);
 
 test("LAP-01 compare the same verified note edit using direct calls, act-and-look and a fixed batch", async () => {
   await fixture({ fast: true, outlineOnly: true }, async ({ bridge, chat, requests }) => {
