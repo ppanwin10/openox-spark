@@ -1,8 +1,8 @@
-import { richDescribe } from "./explain";
+import { readFailure, richDescribe } from "./explain";
 import type { LibraryCategory, LibraryItem, Space } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, menu, relativeTime, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { keepFocus, type PageHost } from "./capabilities";
-import { h, icon, type IconName } from "./dom";
+import { h, icon, pagePreview, type IconName } from "./dom";
 import { fileEmbed, fileIcon, fileURL, hostAwayNow, hostLine, openFile, watchHostAway } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
 import { keptPagesOffered } from "./offline-copy";
@@ -493,7 +493,7 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
   // Decision 0107 (2d-1): Space previews follow the Host going and coming back (a tile without it).
   if (section === "spaces") active.lifetime.signal.addEventListener("abort", watchHostAway(() => { if (here() && loaded && keptPagesOffered()) draw(); }), { once: true });
   const failure = (error: unknown, action = false) => { issue = true; status.replaceChildren(
-    h("p", { className: "form-error", role: "alert", "data-testid": action ? "library-action-error" : "library-read-error" }, describe(error)),
+    h("p", { className: "form-error", role: "alert", "data-testid": action ? "library-action-error" : "library-read-error" }, action ? describe(error) : readFailure(error, describe)),
     h("button", { type: "button", className: "button secondary", "data-testid": "library-retry", onclick: () => void load() }, t("museRetry"))); draw();
     if (!document.querySelector("dialog[open]") && (document.activeElement === document.body || page.contains(document.activeElement))) {
       status.querySelector<HTMLButtonElement>('[data-testid="library-retry"]')?.focus();
@@ -658,13 +658,16 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
     const params = new URLSearchParams({ q: queries.get(section) ?? "", sort: sorts.get(section) ?? "modified", limit: "60" });
     if (section !== "spaces") params.set("category", section);
     if (append && cursor) params.set("cursor", cursor);
-    status.replaceChildren(h("p", { className: "dialog-progress", role: "status", "data-testid": "library-loading" },
+    const preview = !loaded && section === "spaces" ? pagePreview("library", t("previewLoading")) : undefined;
+    status.replaceChildren(preview ? h("div", { "data-testid": "library-loading" }, preview.element)
+      : h("p", { className: "dialog-progress", role: "status", "data-testid": "library-loading" },
       h("span", { className: "spinner", "aria-hidden": "true" }), t("personalLoading")));
     try {
       const [state, removal] = await Promise.all([
         api<Listing>(`${section === "spaces" ? "/api/spaces" : "/api/library"}?${params}`),
         section === "spaces" || section === "system" ? undefined : removalCapability(),
       ]);
+      if (preview) await preview.finish();
       if (!here() || current !== request) return;
       const received = section === "spaces" ? state.spaces : state.items;
       if (state.available !== true || !Array.isArray(received) || !Number.isSafeInteger(state.total) || state.total < 0

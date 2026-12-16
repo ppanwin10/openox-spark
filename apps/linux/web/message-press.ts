@@ -2,7 +2,7 @@ import type { MenuItem } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { haptic } from "./app-shell";
-import { closePressLayer, pressLayer } from "./overlay-kit";
+import { closePressLayer, polished, pressLayer } from "./overlay-kit";
 import { react, type MessageActionHost } from "./message-actions";
 import { reactionEmojis } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
@@ -64,6 +64,16 @@ export function pressMessages(root: Document | HTMLElement, host: PressHost) {
   }, { capture: true, passive: true });
   root.addEventListener("scroll", cancel, { capture: true, passive: true });
   root.addEventListener("click", event => { if (Date.now() < swallowUntil) { swallowUntil = 0; event.preventDefault(); event.stopPropagation(); } }, { capture: true });
+  root.addEventListener("keydown", event => {
+    if (!polished() || !host.on() || !(event instanceof KeyboardEvent) || !(event.target instanceof Element)
+      || !(event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) return;
+    const controls = event.target.closest("[data-message-actions]");
+    const text = controls?.closest(".message-part, .turn.user")?.querySelector(".message-text, .bubble");
+    const pressed = messageAt(text ?? null);
+    if (!pressed || !host.current(pressed.source)) return;
+    event.preventDefault();
+    open(pressed, host);
+  });
   root.addEventListener("contextmenu", event => {
     // A touch's long press also brings the browser's menu on some phones: the one opened already stands.
     if (holding || Date.now() < swallowUntil) { event.preventDefault(); return; }

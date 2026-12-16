@@ -18,6 +18,29 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
   return element;
 }
 
+export function pagePreview(kind: "feed" | "ideas" | "goals" | "library" | "settings" | "activity", label: string) {
+  if (!document.documentElement.hasAttribute("data-ui-polish")) return;
+  const rows = h("div", { className: "preview-rows", "aria-hidden": "true", hidden: true },
+    ...Array.from({ length: kind === "library" ? 2 : 3 }, () => h("div", {}, h("span"), h("span"))));
+  const element = h("div", { className: "read-preview", "data-section": kind, role: "status", "data-testid": `preview-${kind}` },
+    h("span", { className: "visually-hidden" }, label), rows);
+  let shown = 0;
+  const timer = setTimeout(() => {
+    if (!element.isConnected) return;
+    shown = performance.now();
+    rows.hidden = false;
+  }, 180);
+  return { element, async finish() {
+    clearTimeout(timer);
+    if (!shown || !element.isConnected) return;
+    const remaining = 160 - (performance.now() - shown);
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+    if (!element.isConnected || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const fade = rows.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out", fill: "forwards" });
+    await fade.finished.catch(error => { if (error.name !== "AbortError") throw error; });
+  } };
+}
+
 const paths: Record<string, string> = {
   chat: "M20 11.5a8 8 0 01-8 8H5l-3 2 1.5-5A8 8 0 1120 11.5z",
   feed: "M8 3h11a2 2 0 012 2v12a2 2 0 01-2 2H8zM8 7H4v14h12v-2M12 7h5M12 11h3",

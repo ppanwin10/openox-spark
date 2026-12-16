@@ -1,12 +1,13 @@
-import { richDescribe } from "./explain";
+import { readFailure, richDescribe } from "./explain";
 import type { Goal, Todo } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, closeMenu, failed, formDialog, getContentEpoch, menu, returnFocus, sheet, toast, type MenuItem } from "./client";
-import { h, icon } from "./dom";
+import { h, icon, pagePreview } from "./dom";
 import { fromLabel, goalLabels } from "./combine-labels";
 import { scheduleCard, type PageHost, type ScheduleRow } from "./capabilities";
 import { hostText, locale, t } from "./i18n";
 import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from "./scheduled-tasks";
 import { markdown } from "./markdown";
+import { jumpBehavior } from "./overlay-kit";
 import { answerDelete, deleteAsks, deleteAsksLine, editsLater, editsOn, waitingToSync } from "./offline-edits";
 
 let generation = 0, showCompleted = false, expandedGoals = false;
@@ -126,8 +127,9 @@ export async function renderGoals(context: PageHost, id: string | null) {
   activeView = { context, id, busy: () => busy || opening || issue };
   const here = () => version === generation && context.main.isConnected && context.route() === "goals";
   const page = h("div", { className: "muse-goals-page", "aria-busy": "true", "data-testid": "goals-page" });
+  const preview = !id && !retained ? pagePreview("goals", t("previewLoading")) : undefined;
   const content = h("div", { className: "muse-goals-content" }, !id ? h("header", { className: "muse-goals-title" }, h("h1", {}, t("museGoals"))) : null,
-    h("div", { className: "page-loading", role: "status" }, h("span", { className: "spinner", "aria-hidden": "true" }), t("personalLoading")));
+    preview?.element ?? h("div", { className: "page-loading", role: "status" }, h("span", { className: "spinner", "aria-hidden": "true" }), t("personalLoading")));
   const feedback = h("section", { className: "goal-read-feedback", role: "status", "aria-live": "polite", "data-testid": "goals-refresh-feedback" },
     h("div", { className: "goal-read-feedback-content" }, h("p", { className: "muted" }, t("personalLoading"))));
   page.append(content);
@@ -209,6 +211,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
     const planning = document.documentElement.hasAttribute("data-proactive"), rich = document.documentElement.hasAttribute("data-rich-pages");
     const [state, tasks, scopeReads, labels] = await Promise.all([api<{ available: boolean; goals: Goal[] }>("/api/goals"), api<{ todos: Todo[] }>("/api/todos"),
       Promise.allSettled([planning || rich ? api<{ schedules: ScheduleRow[] }>("/api/schedules") : Promise.resolve(undefined)]), goalLabels()]);
+    if (preview) await preview.finish();
     // Decision 0083: "From iPhone" under a goal an import added, while the import can be undone.
     const from = (goal: Goal) => { const label = labels.get(goal.id); return label ? h("small", { className: "goal-from", "data-testid": `goal-from-${goal.id}` }, fromLabel(label)) : null; };
     if (!here()) return;
@@ -280,7 +283,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
           { label: t("goalCompletedGoals"), testID: "goal-show-completed", run: () => {
             showCompleted = !showCompleted;
             // Bring the completed section into view; it sits below the active goals.
-            void renderGoals(context, null).then(() => { if (showCompleted) document.querySelector(".goal-completed-heading")?.scrollIntoView({ block: "start", behavior: "smooth" }); });
+            void renderGoals(context, null).then(() => { if (showCompleted) document.querySelector(".goal-completed-heading")?.scrollIntoView({ block: "start", behavior: jumpBehavior() }); });
           } },
         ]) }, icon("more"));
       const status = (goal: Goal) => goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome;
@@ -402,7 +405,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
     issue = true;
     keepSnapshot = !!retained && !retired && !(failure instanceof APIError && [401, 403, 404].includes(failure.status));
     const message = h("p", { className: "form-error", role: "alert", "data-testid": "goals-error" },
-      keepSnapshot ? `${t("goalReadStale")}\n\n${describe(failure)}` : describe(failure));
+      keepSnapshot ? `${t("goalReadStale")}\n\n${describe(failure)}` : readFailure(failure, describe));
     const retry = h("button", { type: "button", className: "button secondary", "data-testid": "goals-retry", onclick: () => void renderGoals(context, id) }, t("museRetry"));
     if (keepSnapshot) feedback.replaceChildren(h("div", { className: "goal-read-feedback-content" }, message, retry));
     else content.replaceChildren(h("h1", {}, t("museGoals")), message, retry,

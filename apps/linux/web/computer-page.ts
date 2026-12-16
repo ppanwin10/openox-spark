@@ -7,7 +7,7 @@ import { closeDesktopView, refreshDesktopAgent, renderDesktop, setComputerUse, t
 import { h, icon } from "./dom";
 import { explain, sentence } from "./explain";
 import { hostText, spacedLatin, t } from "./i18n";
-import { appShellOn } from "./overlay-kit";
+import { appShellOn, jumpBehavior } from "./overlay-kit";
 import { openTailscaleGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
 import { named, pairingDialog, type Device, type Settings } from "./settings";
 
@@ -141,7 +141,7 @@ class ComputerPage {
     this.advancedBody.hidden = !open;
     this.advancedToggle.setAttribute("aria-expanded", String(open));
     this.advanced.toggleAttribute("data-open", open);
-    if (open && at) setTimeout(() => at.scrollIntoView({ block: "start", behavior: "smooth" }), 0);
+    if (open && at) setTimeout(() => at.scrollIntoView({ block: "start", behavior: jumpBehavior() }), 0);
   }
 
   /** A paired device's page says the agent can't use the computer only while that's so, with what to do there; the switch is the Host's (0049). */

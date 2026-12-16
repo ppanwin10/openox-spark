@@ -1,8 +1,8 @@
-import { explain, richDescribe, runFix } from "./explain";
+import { explain, readFailure, richDescribe, runFix } from "./explain";
 import type { WorkspaceDiscoveryItem as DiscoveryItem, DiscoveryKind, GenerationView } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, formDialog, menu, relativeTime, returnFocus, sheet, toast } from "./client";
 import type { PageHost } from "./capabilities";
-import { h, icon, itemIcon } from "./dom";
+import { h, icon, itemIcon, pagePreview } from "./dom";
 import { fileURL } from "./file-viewer";
 import { zoomable } from "./mermaid";
 import { hostText, locale, t, type StringKey } from "./i18n";
@@ -130,7 +130,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     if (openMenu) closeMenu();
     const retry = h("button", { type: "button", className: "button secondary", "data-testid": "discovery-retry", onclick: () => void load() }, t("museRetry"));
     status.replaceChildren(h("p", { className: "form-error", role: "alert", "data-testid": "discovery-read-error" },
-      stale ? `${t("consoleStale")} ${describe(failure)}` : describe(failure)), retry);
+      stale ? `${t("consoleStale")} ${describe(failure)}` : state ? describe(failure) : readFailure(failure, describe)), retry);
     if (focusRetry) retry.focus({ preventScroll: true });
   };
   const mutate = async (work: () => Promise<unknown>) => {
@@ -346,10 +346,12 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     loading = true;
     const current = ++request, params = new URLSearchParams({ limit: "60", includeHidden: String(hidden.has(kind)) });
     if (append && state?.nextCursor) params.set("cursor", state.nextCursor);
-    if (!state && !issue) status.replaceChildren(h("div", { className: "page-loading", role: "status" }, h("span", { className: "spinner" })));
+    const preview = !state && !issue ? pagePreview(kind, t("previewLoading")) : undefined;
+    if (!state && !issue) status.replaceChildren(preview?.element ?? h("div", { className: "page-loading", role: "status" }, h("span", { className: "spinner" })));
     draw();
     try {
       const result = await api<Listing>(`${prefix}?${params}`);
+      if (preview) await preview.finish();
       if (!here() || current !== request) return;
       if (result.available === false) { state = undefined; throw new Error(t("pageUnavailable")); }
       if (result.available !== true || !Array.isArray(result.items) || kind === "feed" && (!("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));

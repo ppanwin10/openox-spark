@@ -9,7 +9,7 @@ import { connectionIssue, connectionName, offered, providerFor, recentChoices, s
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awayOpen, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
-import { hostText, locale, spacedLatin, t } from "./i18n";
+import { hostText, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
@@ -147,6 +147,7 @@ const audioExtensions = /\.(wav|mp3|m4a|aac|ogg|opus|flac)$/i;
 const videoExtensions = /\.(mp4|mov|webm)$/i;
 const thumbnailLimit = 2 * 1024 * 1024;
 const app = document.getElementById("app")!;
+const originalTitle = document.title;
 const openingPanel = app.querySelector<HTMLElement>(".workspace-opening");
 const wide = window.matchMedia("(min-width: 900px)");
 const spaciousChat = window.matchMedia("(min-width: 1280px)");
@@ -2698,6 +2699,8 @@ function renderShell() {
   shellMode ? h("div", { className: "app-edge", "aria-hidden": "true" }) : null,
   museMode() && state.agent ? museAgent(museHost, state.agent) : null, scrim);
   app.replaceChildren(shell);
+  if (uiPolish()) app.prepend(h("a", { href: "#transcript", className: "skip-transcript", "data-testid": "skip-transcript",
+    onclick: (event: Event) => { event.preventDefault(); transcriptRoot?.focus({ preventScroll: true }); } }, t("skipTranscript")));
   if (shellMode) swipeSidebar(shell, shellHost);
   renderSidebar();
   if (workbench) { renderWorkbench(workbench.element, workbench.route); clearChatView(); renderChat(); }
@@ -2969,6 +2972,7 @@ function scheduleElapsed(startedAt: number | undefined) {
 }
 
 function clearChatView() {
+  if (uiPolish()) document.title = originalTitle;
   unpinAnswer(); pendingIn = undefined; clearTimeout(resyncTimer); endPositions = [];
   chatLayout?.disconnect(); chatLayout = undefined;
   chatChrome?.disconnect(); chatChrome = undefined; openingCard = undefined;
@@ -2980,6 +2984,12 @@ function clearChatView() {
 function renderMain() {
   if (!main) return;
   clearChatView();
+  if (uiPolish()) {
+    const titles: Partial<Record<typeof state.route.name, StringKey>> = { feed: "museFeed", ideas: "museIdeas", goals: "museGoals",
+      library: "museLibrary", computer: "computerTitle", connectors: "museConnectors", files: "files" };
+    const title = titles[state.route.name];
+    if (title) document.title = `${t(title)} · ${originalTitle}`;
+  }
   closePersonalView();
   closeReviewView();
   closeAutomationsView();
@@ -3538,7 +3548,8 @@ function emptyState() {
 function renderChat() {
   const id = state.route.name === "chat" ? state.route.id : null;
   const header = h("div", { className: "conversation-header workspace-header" });
-  transcriptRoot = h("div", { className: "transcript", "data-testid": "transcript" });
+  transcriptRoot = h("div", { className: "transcript", "data-testid": "transcript",
+    ...uiPolish() ? { id: "transcript", role: "log", tabIndex: -1, "aria-labelledby": "chat-title", "aria-live": "polite", "aria-relevant": "additions" } : {} });
   spacer = h("div", { className: "turn-spacer", "aria-hidden": "true" });
   workingDot = clearStatus() ? h("div", { className: "turn agent typing", "data-testid": "working", role: "status", "aria-label": t("statusThinking") },
     h("span", { className: "typing-dots", "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", {})))
@@ -3601,10 +3612,15 @@ function renderConversationHeader() {
     const focused = header.contains(document.activeElement) ? (document.activeElement as HTMLElement)?.dataset.testid : undefined;
     const more = id === null || unavailable || shell ? null : h("button", { type: "button", className: "icon-button", "aria-label": t("moreOptions"), title: t("moreOptions"),
       "data-testid": "conversation-menu", onclick: (event: Event) => conversationMenu(id, event.currentTarget as HTMLElement) }, icon("more"));
+    const title = unavailable ? t("chatUnavailable") : state.route.name === "chat" && state.route.main ? t("museMainChat")
+      : view?.summary.title ? chatTitle(view.summary) : searchAnchor?.id === id ? chatTitle(state.conversations.find(chat => chat.id === id) ?? { title: "" }) : t("museNewSide");
+    if (uiPolish()) {
+      const next = `${title} · ${originalTitle}`;
+      if (document.title !== next) document.title = next;
+    }
     header.replaceChildren(h("header", { className: "topbar chat-bar muse-chat-header" },
       h("div", { className: "topbar-start" }, ...sidebarButtons()),
-      h("span", { className: "muse-chat-title" }, unavailable ? t("chatUnavailable") : state.route.name === "chat" && state.route.main ? t("museMainChat")
-        : view?.summary.title ? chatTitle(view.summary) : searchAnchor?.id === id ? chatTitle(state.conversations.find(chat => chat.id === id) ?? { title: "" }) : t("museNewSide")),
+      h(uiPolish() ? "h1" : "span", { className: "muse-chat-title", id: uiPolish() ? "chat-title" : null }, title),
       h("div", { className: "topbar-actions" }, unavailable ? null : picker, more, contextRoute() ? h("button", { type: "button", className: "icon-button",
         "aria-label": t("spaceBackWorkbench"), "data-testid": "space-context-close", onclick: () => { const background = contextRoute(); if (background) go(routeHash(background)); } }, icon("close")) : null)));
     if (searchAnchor?.id === id) header.append(h("div", { className: "muse-search-anchor-bar", role: "status", "data-testid": "search-anchor-status" }, t(searchAnchor.back ? "mrSource" : "searchAnchor"),
@@ -6195,6 +6211,7 @@ function route() {
 Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
 
 onUnauthorized(() => { if (state.paired) {
+  document.title = originalTitle;
   // Decision 0081: a device the Host no longer knows keeps nothing of it.
   void forgetHost();
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null; storeReplyProofs();

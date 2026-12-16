@@ -1,9 +1,9 @@
 import { copiedAvatar, copyOn, keepAvatar, offlineStart } from "./offline-copy";
-import { richDescribe } from "./explain";
+import { readFailure, richDescribe } from "./explain";
 import { appShellOn } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
-import { h, icon, type IconName } from "./dom";
+import { h, icon, pagePreview, type IconName } from "./dom";
 import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow } from "./capabilities";
 import { fileURL, needsHost } from "./file-viewer";
 import { isNetworkError } from "./connection";
@@ -452,12 +452,14 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
   const restore = keepFocus(body), scroll = body.scrollTop;
   const fromTaskRetry = body.querySelector('[data-testid="muse-task-retry"]:focus') !== null;
   // A refresh of the tab already shown keeps its content until the new content is ready.
-  if (body.dataset.shown !== tab || !body.childElementCount)
-    body.replaceChildren(h("div", { className: "muse-panel-loading", role: "status", "data-testid": "muse-agent-loading" }, h("span", { className: "spinner" }), t("personalLoading")));
+  const cold = body.dataset.shown !== tab || !body.childElementCount;
+  const preview = cold && tab === "activity" ? pagePreview("activity", t("previewLoading")) : undefined;
+  if (cold) body.replaceChildren(preview ? h("div", { "data-testid": "muse-agent-loading" }, preview.element)
+    : h("div", { className: "muse-panel-loading", role: "status", "data-testid": "muse-agent-loading" }, h("span", { className: "spinner" }), t("personalLoading")));
   body.dataset.shown = tab;
   if (tab !== "identity" && host.identityAvailable()) void readIdentity(host).catch(() => {});
   try {
-    if (tab === "activity") await renderActivity(body, host, active);
+    if (tab === "activity") await renderActivity(body, host, active, preview?.finish);
     else if (tab === "identity") await renderIdentity(body, host, active);
     else if (tab === "browsers" && browsersAvailable(host)) await renderBrowsers(body, host, active);
     else if (host.approvalHistoryAvailable()) await renderHistory(body, host, active);
@@ -465,7 +467,7 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
       h("p", { className: "muse-panel-note", "data-testid": "muse-approvals-unavailable" }, t("museApprovalsUnavailable")));
   } catch (error) {
     if (!active()) return;
-    body.replaceChildren(h("p", { className: "form-error", role: "alert", "data-testid": "muse-agent-error" }, describe(error)),
+    body.replaceChildren(h("p", { className: "form-error", role: "alert", "data-testid": "muse-agent-error" }, readFailure(error, describe)),
       h("button", { type: "button", className: "button secondary", "data-testid": "muse-agent-retry",
         onclick: () => void renderAgentBody(element, host, tab) }, t("museRetry")));
   } finally {
@@ -478,7 +480,7 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
     }
   }
 }
-async function renderActivity(body: HTMLElement, host: MuseHost, active: () => boolean) {
+async function renderActivity(body: HTMLElement, host: MuseHost, active: () => boolean, reveal?: () => Promise<void>) {
   // Decision 0105: without the Host, with a copy on this device, what the copy keeps shows (scheduled work; with a full copy, the reminders, watches and
   // updates too), and a part it doesn't keep says it's there when the Mac is back, rather than the whole tab saying it isn't available. A read
   // the Host didn't answer counts as away (as the copy's own reads do), so the tab open as the Host goes shows the same.
@@ -496,6 +498,7 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
       return { rows, warning: result.warning } as { rows: typeof rows; warning: string | null; missing?: true };
     }).catch((error: unknown) => fromCopy(error) ? { rows: [], warning: null, missing: true as const } : { rows: [], warning: describe(error) }) : null,
     host.computerUseAvailable() ? api<ComputerAgent>("/api/computer/agent").catch(() => null) : null]);
+  if (reveal) await reveal();
   if (scheduled && !Array.isArray(scheduled.schedules) || watched && !Array.isArray(watched.watches)) throw new Error(t("personalDataInvalid"));
   const view = panel;
   if (!active() || !view) return;

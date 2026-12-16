@@ -1,8 +1,9 @@
 import { awayAvailable, awayChooseModel, awayNow, awayState, onAwayChange, setAway, type AwaySpace } from "./away";
 import { awayLine, richDescribe, explain, sentence } from "./explain";
 import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, sheet, toast, type MenuItem, placeToasts } from "./client";
-import { h, icon, type IconName } from "./dom";
+import { h, icon, pagePreview, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
+import { polished } from "./overlay-kit";
 import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
@@ -385,7 +386,7 @@ async function usageView(target: HTMLElement, settings: Settings, live: () => bo
 function tabButton(id: SettingsTab) {
   const parent = current && richSettings() ? subPageParents[current] : undefined;
   const selected = id === current || id === parent || museSettings() && id === "general" && advanced(current) && !parent;
-  return h("button", { type: "button", className: "settings-tab", "aria-current": selected ? "page" : null, "aria-selected": String(selected), "data-testid": `settings-tab-${id}`,
+  return h("button", { type: "button", className: "settings-tab", "aria-current": selected ? "page" : null, "aria-selected": polished() ? null : String(selected), "data-testid": `settings-tab-${id}`,
     onclick: () => { permissionAdvanced = false; permissionView = { level: "root" }; serviceView = null; deviceView = null; voiceList = false; usageFrom = null; host.show(id); } }, icon(museSettings() ? museIcons[id] ?? tabs[id].icon : tabs[id].icon, 18), h("span", {}, tabLabel(id)),
     h("span", { className: "settings-tab-value", "data-tab-value": id }, summaries[id] ?? ""), h("span", { className: "chevron" }, icon("chevron", 16)));
 }
@@ -504,11 +505,14 @@ function general(target: HTMLElement) {
 
 async function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
   const phone = settings.features?.phone === true;
+  const preview = !target.childElementCount && (settings.proactiveMessages || settings.features?.runLimits) ? pagePreview("settings", t("previewLoading")) : undefined;
+  if (preview) target.append(preview.element);
   // Decisions 0094 and 0097: the Daily note and the finished-task switch (the routines are asked for only with their gate on, so with it off this runs as it did).
   const proactive = settings.proactiveMessages ? await routinesNow() : null;
   const routines = proactive?.routines ?? null;
   // Decision 0100: the hour after which a request pauses and asks (read only with the gate on).
   const longRun = settings.features?.runLimits ? await api<{ minutes: number }>("/api/run-limit").then(value => value, () => null) : null;
+  if (preview) await preview.finish();
   if (!live()) return;
   const theme = (stored("ox.theme") as Theme | null) ?? "system";
   const mode = h("div", { className: "muse-mode-picker", role: "group", "aria-label": t("appearance") },

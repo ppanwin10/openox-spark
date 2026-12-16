@@ -1,7 +1,7 @@
 import { h, icon, loader, type IconName } from "./dom";
 import { hostText, locale, t } from "./i18n";
 import { awayLine, explain, fixLabel, runFix } from "./explain";
-import { appShellOn, haptic, kitSheet, phoneKit, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
+import { appShellOn, haptic, kitSheet, moveMenuFocus, phoneKit, polished, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
 import { HostAwayError, isNetworkError, NotCopiedError, type ProbeKind } from "./connection";
 
 let unauthorized = () => {};
@@ -690,6 +690,7 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
       return;
     }
     if (muse && event.key === "Tab") { close(); if (inside) returnFocus(anchor); return; }
+    if (polished() && (focus || inside)) { moveMenuFocus(event, element); return; }
     if (muse && inside && (event.key === "Home" || event.key === "End")) {
       event.preventDefault();
       const buttons = [...element.querySelectorAll("button")];

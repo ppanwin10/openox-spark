@@ -122,3 +122,7 @@ export const awayLine = (error: unknown) => document.documentElement.dataset.hos
 /** Rich pages read errors through `explain`; otherwise the caller's original wording stays. */
 export const richDescribe = (error: unknown, fallback: (error: unknown) => string) =>
   document.documentElement.hasAttribute("data-rich-pages") ? sentence(explain(error)) : fallback(error);
+
+export const readFailure = (error: unknown, describe: (error: unknown) => string) =>
+  document.documentElement.hasAttribute("data-ui-polish") && causeOf(error) === "generic" && explain(error).detail
+    ? t("museReadFailed") : describe(error);

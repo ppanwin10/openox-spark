@@ -10,6 +10,19 @@ export const narrow = () => matchMedia("(max-width: 899px)").matches;
 /** A phone in the app shell: overlays follow the kit's phone rules; everywhere else they're unchanged. */
 export const phoneKit = () => appShellOn() && narrow();
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const polished = () => document.documentElement.hasAttribute("data-ui-polish");
+export const jumpBehavior = () => polished() && reducedMotion() ? "auto" : "smooth";
+
+export function moveMenuFocus(event: KeyboardEvent, menu: HTMLElement) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const choices = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  if (!choices.length) return;
+  event.preventDefault();
+  const at = choices.findIndex(choice => choice === document.activeElement);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
+    : event.key === "ArrowDown" ? (at + 1) % choices.length : at <= 0 ? choices.length - 1 : at - 1;
+  choices[next]?.focus();
+}
 
 export type Haptic = "selection" | "light" | "medium" | "success" | "warning" | "error";
 /** The iPhone app (build 7+) turns these into the system's haptics; elsewhere they do nothing. */
@@ -150,6 +163,13 @@ export function pressLayer(options: { pressed: HTMLElement; lift: HTMLElement; p
   const dim = h("div", { className: "press-dim", "data-testid": "press-dim", onclick: () => close() });
   const layer = h("div", { className: "press-layer", role: "dialog", "aria-modal": "true", "aria-label": options.label, tabIndex: -1, "data-testid": "press-layer", "data-kit": "press" },
     dim, options.lift, ...options.parts);
+  if (polished()) {
+    options.lift.inert = true;
+    const menu = layer.querySelector<HTMLElement>('[role="menu"]');
+    if (menu) layer.addEventListener("keydown", event => {
+      if (event.target === layer || menu.contains(document.activeElement)) moveMenuFocus(event, menu);
+    });
+  }
   host.append(layer);
   // Everything else waits while it's open (and keeps any inert it had).
   const quieted = [...host.children].filter((child): child is HTMLElement => child !== layer && child instanceof HTMLElement && !child.inert);
@@ -179,8 +199,8 @@ export function pressLayer(options: { pressed: HTMLElement; lift: HTMLElement; p
   }
   const handle = { layer, close };
   openPress = handle;
-  // The layer itself takes focus (no ring on a tap or a click); Tab goes on to its parts.
-  layer.focus({ preventScroll: true });
+  const first = polished() && !matchMedia("(pointer: coarse)").matches ? layer.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') : null;
+  (first ?? layer).focus({ preventScroll: true });
   return handle;
 }
 
