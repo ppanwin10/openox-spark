@@ -1,6 +1,6 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": { "skipLibCheck": true },
-  "include": ["**/*.ts", "../packages/agent/src/skill-assets.d.ts"],
+  "include": ["**/*.ts", "../packages/agent/src/skill-assets.d.ts", "../apps/linux/web/assets.d.ts"],
   "exclude": ["node_modules", "skills/build/renderers/pele/src"]
 }

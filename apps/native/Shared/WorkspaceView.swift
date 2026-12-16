@@ -183,7 +183,7 @@ struct WorkspaceView: View {
                 attempt += 1
             }
         }
-        .navigationTitle(host.name)
+        .navigationTitle(model.compactTitle ? "" : host.name)
         #endif
     }
 

@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
-import { modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, uiPolishEnabled } from "./config";
+import { desktopShellEnabled, modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -316,6 +316,8 @@ async function settingsBody(host: Host) {
       ...(combineEnabled() ? { combine: true } : {}),
       ...(promptClarityEnabled() ? { promptClarity: true } : {}),
       ...(uiPolishEnabled() ? { uiPolish: true } : {}),
+      ...(desktopShellEnabled() ? { desktopShell: true } : {}),
+      ...(safeSpaceEnabled() ? { safeSpace: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),

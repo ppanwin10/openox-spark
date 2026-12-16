@@ -751,8 +751,10 @@ test("Phone pages WR-71 (decision 0085): the away chat's page is one chat: the l
           expect(await page.locator(".connection-pill").count()).toBe(1);
           expect(await page.evaluate(() => {
             const line = document.querySelector(".away-line")!.getBoundingClientRect();
-            const list = document.querySelector(".transcript")!;
-            return list.getBoundingClientRect().top + parseFloat(getComputedStyle(list).paddingTop) >= line.bottom;
+            const list = document.querySelector(".chat-stage > .scroller")!;
+            const clip = list.getBoundingClientRect();
+            const hit = document.elementFromPoint(line.left + line.width / 2, line.bottom - 2);
+            return clip.top >= line.bottom && clip.height > 100 && !!hit?.closest(".away-line");
           })).toBe(true);
         }
         // It answers here.

@@ -762,6 +762,7 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */
   appZoom?(on: boolean): void;
   workspaceTheme?(theme: "light" | "dark" | "system"): void;
+  desktopLayout?(on: boolean): void;
   /** Round 5 (build 9): the system's pickers (null: not on this device), then an upload from disk to the Host, or the file let go. */
   pick?(kind: "camera" | "photos" | "videos" | "files"): Promise<NativeFile[] | null>;
   upload?(id: string, path: string, headers: Record<string, string>): Promise<{ status: number; body?: string; error?: string }>;
@@ -792,7 +793,7 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   keptViewer?: NativeKeptViewer };
 /** Decision 0107 (2d-2): what the app's viewer of a kept Space page is given with the page: its Space's name, the policy kept with it, whether the Host is back,
  * what it answers the page's calls with (the slots its page reads, as last read; the page's own source answers, by their arguments) and its words. */
-export type KeptViewerOpening = { name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
+export type KeptViewerOpening = { name: string; policy: string; back: boolean; safeSpace?: true; reads: { slot: string; value: unknown }[];
   sources: { arguments: Record<string, unknown>; value: unknown }[]; text: { done: string; showLive: string; line: string; back: string; needsHost: string; startupError: string } };
 /** Decision 0107 (2d-2): the page goes in parts (`index` 0 to `count` - 1), then `open`, answered as the viewer closes: "done", "live" (Show live), or "closed"
  * (the copy gone, or another page opened); refused, it rejects. `back` says the Host is back (the line then offers Show live) or away again; `close` closes it.

@@ -287,7 +287,12 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
         view.navigationDelegate = nil
         view.uiDelegate = nil
-        if model.webView === view { model.webView = nil }
+        if model.webView === view {
+            model.webView = nil
+            #if os(macOS)
+            if model.desktopWorkspace == host.id { model.desktopWorkspace = nil }
+            #endif
+        }
         destinations.removeAll()
     }
 
@@ -357,6 +362,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #if os(iOS)
         FormBar.show(in: webView)
         #else
+        if model.webView === webView { model.desktopWorkspace = nil }
         if !model.appZoom { setAppZoom(true) }
         #endif
     }
@@ -547,6 +553,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         }
         #else
         if action == "app-zoom", !isPopup { setAppZoom(body["on"] as? Bool == true) }
+        if action == "desktop-layout", AppModel.workspaceChrome, !isPopup, let webView, model.webView === webView, model.store.selectedID == host.id {
+            model.desktopWorkspace = body["on"] as? Bool == true ? host.id : nil
+        }
         if action == "workspace-theme", AppModel.workspaceChrome, !isPopup, let webView, model.webView === webView, model.store.selectedID == host.id {
             switch body["theme"] as? String {
             case "system": model.workspaceTheme = nil
@@ -615,7 +624,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #else
         let platform = "macos"
         let platformScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"
-            + (AppModel.workspaceChrome ? "\n            workspaceTheme(theme) { handler.postMessage({ action: \"workspace-theme\", theme }); }," : "")
+            + (AppModel.workspaceChrome ? """
+
+                        workspaceTheme(theme) { handler.postMessage({ action: "workspace-theme", theme }); },
+                        desktopLayout(on) { handler.postMessage({ action: "desktop-layout", on: on === true }); },
+            """ : "")
         #endif
         return """
         (() => {

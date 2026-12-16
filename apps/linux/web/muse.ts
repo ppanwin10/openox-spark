@@ -149,6 +149,18 @@ export function initMuseNav(host: MuseHost) {
   if (host.identityAvailable()) queueMicrotask(() => void readIdentity(host).catch(() => {}));
 }
 
+export function museRailMenu(host: MuseHost, switchHost?: () => void) {
+  const modifier = /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
+  const more = button(t("moreOptions"), "menu", "muse-menu", () => menu(more, [
+    { label: t("museKeyboardShortcuts"), icon: "keyboard", shortcut: modifier + "/", testID: "muse-shortcuts", run: () => void shortcuts() },
+    { label: t("museReportIssue"), icon: "bug", testID: "muse-report", run: reportIssue },
+    ...(hostConsole.available && !host.computerPageAvailable() ? [{ label: t("hostConsoleOpen"), icon: "monitor" as const, testID: "muse-host-console", run: () => void openHostConsole() }] : []),
+    ...(switchHost ? [{ label: t("connAppSwitchTitle"), icon: "laptop" as const, testID: "desktop-hosts", run: switchHost }] : []),
+    { label: t("settings"), icon: "gear", shortcut: modifier + ",", separatorBefore: true, testID: "nav-settings", run: () => host.navigate("#/settings") },
+  ], { className: "muse-app-menu" }));
+  return more;
+}
+
 export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = false, space: string | null = null, creating = false, discovery: "feed" | "ideas" | null = null, desktop = false) {
   initMuseNav(host);
   const unavailable = (key: "museFeed" | "museIdeas" | "museGoals" | "museSpace", name: IconName) => h("button", {
@@ -166,12 +178,7 @@ export function museRail(host: MuseHost, chat: boolean, files: boolean, goals = 
   avatar?.classList.add("muse-rail-avatar");
   avatar?.replaceChildren(h("img", { src: avatarURL(host), alt: "", width: 40, height: 40, "data-muse-avatar": "" }));
   const modifier = /Mac/.test(navigator.platform) ? "⌘" : "Ctrl+";
-  const more = button(t("moreOptions"), "menu", "muse-menu", () => menu(more, [
-    { label: t("museKeyboardShortcuts"), icon: "keyboard", shortcut: modifier + "/", testID: "muse-shortcuts", run: () => void shortcuts() },
-    { label: t("museReportIssue"), icon: "bug", testID: "muse-report", run: reportIssue },
-    ...(hostConsole.available && !host.computerPageAvailable() ? [{ label: t("hostConsoleOpen"), icon: "monitor" as const, testID: "muse-host-console", run: () => void openHostConsole() }] : []),
-    { label: t("settings"), icon: "gear", shortcut: modifier + ",", separatorBefore: true, testID: "nav-settings", run: () => host.navigate("#/settings") },
-  ], { className: "muse-app-menu" }));
+  const more = museRailMenu(host);
   return withRailTooltip(h("nav", { className: `muse-rail${avatar && !host.presenceAvailable() ? "" : " without-avatar"}`, "aria-label": t("personalNavigation"), "data-testid": "muse-rail" }, avatar,
     h("div", { className: "muse-rail-pages" }, chatLink, button(t("museSearch"), "search", "muse-search-open", () => openMuseSearch(host)),
       host.feedAvailable() ? h("a", { href: "#/feed", className: `muse-rail-button${discovery === "feed" ? " selected" : ""}`, "data-testid": "muse-feed",

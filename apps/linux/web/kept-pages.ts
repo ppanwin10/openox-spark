@@ -114,6 +114,7 @@ async function handOver(path: string, page: KeptPage, data: KeptPageData, name: 
   inApp = { id, path, space: page.space, at: page.at, line };
   try {
     return await viewer.open(id, { name, policy: page.policy, back, reads, sources: data.sources,
+      ...document.documentElement.hasAttribute("data-safe-space") ? { safeSpace: true } : {},
       text: { done: t("done"), showLive: t("keptShowLive"), line, back: say("keptBack"), needsHost: keptNeedsHost(), startupError: t("spaceStartupError") } });
   } finally {
     if (inApp?.id === id) inApp = null;

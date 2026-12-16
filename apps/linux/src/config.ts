@@ -240,6 +240,8 @@ export const pairPageEnabled = () => nativeAppsEnabled() && process.env.OPENOX_P
 export const appShellEnabled = () => richAnswersEnabled() && process.env.OPENOX_MUSE_APP_SHELL === "1";
 export const phoneRecoveryEnabled = () => appShellEnabled() && process.env.OPENOX_PHONE_RECOVERY === "1";
 export const uiPolishEnabled = () => appShellEnabled() && process.env.OPENOX_UI_POLISH === "1";
+export const desktopShellEnabled = () => appShellEnabled() && process.env.OPENOX_DESKTOP_SHELL === "1";
+export const safeSpaceEnabled = () => appShellEnabled() && process.env.OPENOX_SAFE_SPACE === "1";
 /** Decision 0080: every device says where OpenOx runs and whether it keeps working while the person is away, as the Mac app measures it. */
 export const alwaysOnEnabled = () => appShellEnabled() && process.env.OPENOX_ALWAYS_ON === "1";
 /** Decision 0081: each device keeps an encrypted copy of what it has read, opens it when the Host can't be reached, and keeps queued messages (with files) across restarts. */

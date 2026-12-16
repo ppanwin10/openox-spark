@@ -57,6 +57,8 @@ function mountChatRunCard(id: number, header: HTMLElement) {
   runCard?.dispose();
   // Decision 0113: a review card's Ran line opens the commands only while they are its request's own; when that changes the line is drawn again in place (not the card: the person may be writing in it).
   runCard = mountRunCard(main!, header, id, { stop: () => void stop(), changes: runChangesOn(), held: () => { if (reviewCardOn()) refreshReviewCards(document); }, review: reviewCardOn });
+  const bar = main?.querySelector(":scope > .run-card");
+  if (safeSpace() && bar) chatLayout?.observe(bar, { box: "border-box" });
 }
 const richPill = () => museMode() && presenceMode() && !!state.settings?.features?.richPages && state.settings.features.browserJobs === true;
 let livePageCheck = false, busyChecked: number | null = null;
@@ -75,7 +77,7 @@ import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
 import { closeHomeView, renderHome } from "./personal-home";
-import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, refreshMuseConnection, refreshMuseMemory, shortcuts, type AgentTab, type MuseHost } from "./muse";
+import { avatarURL, closeMuseAgent, initMuseNav, museAgent, museAgentKnown, museAgentName, museRail, museRailMenu, remountComputer, switchMuseAgentTab, openMuseSearch, refreshMuseAgent, refreshMuseConnection, refreshMuseMemory, shortcuts, type AgentTab, type MuseHost } from "./muse";
 import { closeGoalsView, refreshGoals, renderGoals } from "./goals";
 import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFromHere, type ComputerUseStatus } from "./desktop";
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
@@ -92,7 +94,7 @@ import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type
 import { combineCardItem, combineCardKey, combineForkOf, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
-import { appHeader, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
+import { appHeader, desktopRail, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
 import { mountConnectors } from "./connectors";
 import { closePressMenu, pressMessages } from "./message-press";
 import type { InboxNotice, ProactiveConversation, Space } from "@openox/agent/linux";
@@ -150,6 +152,8 @@ const spaciousChat = window.matchMedia("(min-width: 1280px)");
 let automaticAgentPanel = false;
 const touch = window.matchMedia("(pointer: coarse)");
 const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+const railWidth = matchMedia("(min-width: 768px)");
+const listWidth = matchMedia("(min-width: 1024px)");
 const mentionPattern = /(?:^|[\s\u3000-\u9fff\uff00-\uffef])@([^\s@]{0,40})$/;
 const state = {
   paired: false,
@@ -217,6 +221,9 @@ const codingAskOn = () => state.settings?.features?.codingAsk === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 const uiPolish = () => appShell() && state.settings?.features?.uiPolish === true;
+const safeSpace = () => appShell() && state.settings?.features?.safeSpace === true;
+const desktopShell = () => appShell() && state.settings?.features?.desktopShell === true && finePointer.matches && railWidth.matches && !awaySpace() && !contextRoute();
+const sidebarColumn = () => desktopShell() ? listWidth.matches && (state.route.name === "chat" || state.route.name === "library") : wide.matches;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
 const alwaysOn = () => appShell() && state.settings?.features?.alwaysOn === true;
 async function loadReadiness() {
@@ -790,6 +797,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
   document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
+  document.documentElement.toggleAttribute("data-safe-space", safeSpace());
   document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
   // Decision 0082: a phone's core serves this page (This iPhone's own or an away space's: the core's phone mode, as phone.ts has it).
   document.documentElement.toggleAttribute("data-phone", state.settings?.features?.phone === true);
@@ -2509,10 +2517,11 @@ function setCollapsed(collapsed: boolean) {
 
 function syncDrawer() {
   app.querySelector<HTMLElement>(".shell")?.setAttribute("data-drawer", state.drawer ? "open" : "closed");
-  sidebar?.toggleAttribute("inert", !wide.matches && !state.drawer);
+  const column = sidebarColumn();
+  sidebar?.toggleAttribute("inert", !column && !state.drawer);
   if (appShell()) {
     // Phones: the open sidebar is modal; the page card behind it only closes it.
-    for (const element of [main, workbench?.element, shellHeader?.element, shellTabbar]) element?.toggleAttribute("inert", !wide.matches && state.drawer);
+    for (const element of [main, workbench?.element, shellHeader?.element, shellTabbar, app.querySelector(".desktop-rail")]) element?.toggleAttribute("inert", !column && state.drawer);
     shellHeader?.update();
     // Decision 0062: a toast showing moves onto the open sidebar's bottom bar, or back above the page's box as it closes.
     if (document.querySelector("body > .toasts")?.childElementCount) placeToasts();
@@ -2523,7 +2532,7 @@ function openDrawer() {
   // App shell: a Space's side chat replaces the sidebar, so there's nothing to open.
   if (appShell() && !sidebar) return;
   attentionEpoch++;
-  if (wide.matches) { setCollapsed(false); return; }
+  if (sidebarColumn()) { setCollapsed(false); return; }
   state.drawer = true;
   renderSidebarList();
   syncDrawer();
@@ -2847,6 +2856,7 @@ function scheduleElapsed(startedAt: number | undefined) {
 function clearChatView() {
   unpinAnswer(); pendingIn = undefined; clearTimeout(resyncTimer); endPositions = [];
   chatLayout?.disconnect(); chatLayout = undefined;
+  chatChrome?.disconnect(); chatChrome = undefined; openingCard = undefined;
   cancelDictation();
   blockCache.clear();
   transcriptRoot = undefined;
@@ -3068,7 +3078,7 @@ function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
     shell?.append(museAgent(museHost, tab));
     if (moveFocus) shell?.querySelector<HTMLButtonElement>(wasOpen ? `[data-testid="muse-agent-${tab}"]` : '[data-testid="muse-agent-close"]')?.focus();
   } else {
-    if (returnToAvatar) shell?.querySelector<HTMLButtonElement>('[data-testid="muse-agent-open"]')?.focus({ preventScroll: true });
+    if (returnToAvatar) shell?.querySelector<HTMLButtonElement>(desktopShell() && state.route.name === "chat" ? '[data-testid="agent-presence-avatar"]' : '[data-testid="muse-agent-open"]')?.focus({ preventScroll: true });
     if (moveFocus && chatAttention()) scheduleView();
   }
 }
@@ -3168,7 +3178,7 @@ type ChatComputer = { local: boolean; enabled: boolean; bridge: boolean; screen:
 let chatComputer: ChatComputer | null = null, chatComputerReading: Promise<void> | null = null, chatComputerAgain = false, computerReturn: string | null = null;
 const takeOverOn = () => appShell() && state.paired && state.settings?.features?.computerTakeOver === true && !state.settings.features.phone && !awaySpace();
 function drawChatComputer() {
-  const shown = takeOverOn() && state.route.name === "chat" && !contextRoute() && !wide.matches && !!chatComputer && !chatComputer.local;
+  const shown = takeOverOn() && state.route.name === "chat" && !contextRoute() && !desktopShell() && !wide.matches && !!chatComputer && !chatComputer.local;
   shellHeader?.setComputer(shown ? { busy: !!chatComputer?.agent && chatComputer.agent.state !== "stopped", agent: museAgentName(museHost) } : null);
   if (takeOverOn() && !chatComputer) readChatComputer();
 }
@@ -3202,12 +3212,22 @@ function shellWhere(): Where {
       : visible.name === "library" || visible.name === "files" ? "library" : null,
     space: visible.name === "space" ? visible.id : null };
 }
-function toggleAppSidebar() { if (!sidebar) return; if (wide.matches) setCollapsed(!state.collapsed); else if (state.drawer) closeDrawer(); else openDrawer(); }
+function toggleAppSidebar() { if (!sidebar) return; if (sidebarColumn()) setCollapsed(!state.collapsed); else if (state.drawer) closeDrawer(); else openDrawer(); }
 /** Redraws the tab bar and header, and the sidebar when what it shows has changed (or `force`). */
 function refreshAppShell(force = false) {
   const shell = app.querySelector<HTMLElement>(".shell.app-shell");
   if (!shell) return;
   shell.setAttribute("data-page", state.route.name);
+  const desktop = desktopShell(), root = document.documentElement;
+  const wasDesktop = root.hasAttribute("data-desktop-shell");
+  root.toggleAttribute("data-desktop-shell", desktop);
+  shell.toggleAttribute("data-list-column", desktop && sidebarColumn());
+  const previousRail = shell.querySelector<HTMLElement>(":scope > .desktop-rail");
+  if (!desktop) previousRail?.remove();
+  if (desktop !== wasDesktop) {
+    nativeShell()?.desktopLayout?.(desktop);
+    updateComposer();
+  }
   const where = shellWhere();
   if (shellTabbar) updateTabbar(shellTabbar, shellHost, where);
   shellHeader?.update();
@@ -3215,27 +3235,42 @@ function refreshAppShell(force = false) {
   if (state.route.name !== "chat") updatePresence(null);
   if (!sidebar) return;
   const ready = alwaysOn() ? readiness() : null, connection = monitor.snapshot();
-  const signature = JSON.stringify([where, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)], state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
+  const library = desktop && listWidth.matches && state.route.name === "library" ? state.route.section : null;
+  const signature = JSON.stringify([where, desktop, library, desktop && state.route.name, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)], state.pinnedSpaces.map(space => [space.id, space.name, space.revision]),
     state.mainSpaceTabs.map(space => [space.id, space.name, space.revision]), connectorsPageAvailable(), state.settings?.appNavigation ?? null, localPlacement(), locale]);
-  if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll")) return;
+  if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll, .library-categories")) return;
   // As the rail did on each page, re-read the agent's name and avatar.
   if (force) initMuseNav(museHost);
   shellSignature = signature;
-  const focused = sidebar.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.testid : undefined;
-  renderShellSidebar(sidebar, shellHost, where);
-  renderSidebarList();
-  if (focused) sidebar.querySelector<HTMLElement>(`[data-testid="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  const focused = sidebar.contains(document.activeElement) || previousRail?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.testid : undefined;
+  if (desktop) {
+    const native = nativeShell();
+    const rail = desktopRail(shellHost, where, state.route.name === "chat", museRailMenu(museHost, native ? () => native.showHosts() : undefined));
+    const scroll = previousRail?.querySelector(".muse-rail-pages")?.scrollTop ?? 0;
+    if (previousRail) previousRail.replaceWith(rail); else shell.prepend(rail);
+    rail.querySelector(".muse-rail-pages")!.scrollTop = scroll;
+  }
+  sidebar.classList.toggle("desktop-library", !!library);
+  if (library) {
+    sidebar.classList.add("app-sidebar");
+    renderLibrarySidebar(sidebar, library, closeDrawer);
+  } else {
+    renderShellSidebar(sidebar, shellHost, where, desktop);
+    renderSidebarList();
+  }
+  if (desktop || wasDesktop) syncDrawer();
+  if (focused) shell.querySelector<HTMLElement>(`[data-testid="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 const shellHost: ShellHost = {
   agentName: () => museAgentName(museHost),
   openComputer: () => void openChatComputer(),
   whereLine: () => {
     // Decision 0082 (12b): on This iPhone, the line opens the Computer tab, "Set up a computer".
-    if (state.settings?.features?.phone) return phoneLine(() => { haptic("selection"); if (!wide.matches) closeDrawer(); go("#/computer"); });
+    if (state.settings?.features?.phone) return phoneLine(() => { haptic("selection"); if (!sidebarColumn()) closeDrawer(); go("#/computer"); });
     const ready = alwaysOn() ? readiness() : null;
     return ready ? whereLine(ready, monitor.snapshot(), () => {
       if (!computerPageAvailable()) return;
-      haptic("selection"); if (!wide.matches) closeDrawer(); go("#/computer");
+      haptic("selection"); if (!sidebarColumn()) closeDrawer(); go("#/computer");
     }) : null;
   },
   avatar: () => avatarURL(museHost),
@@ -3256,13 +3291,13 @@ const shellHost: ShellHost = {
   sidebarSpaces: () => state.pinnedSpaces,
   mainSpaces: () => state.mainSpaceTabs,
   spacesAvailable: () => state.settings?.features?.spaces === true,
-  wide: () => wide.matches,
+  wide: sidebarColumn,
   hasSidebar: () => !!sidebar && !awaySpace(),
   // Decision 0085: the away chat's ‹ goes back to the computer's page.
   back: () => { const space = awaySpace(); return space ? { label: spacedLatin(t("awayBack", { computer: space.computer })), run: () => void awayBack() } : null; },
-  sidebarShown: () => wide.matches ? !state.collapsed : state.drawer,
+  sidebarShown: () => sidebarColumn() ? !state.collapsed : state.drawer,
   toggleSidebar: toggleAppSidebar,
-  closeSidebar: () => { if (!wide.matches) closeDrawer(); },
+  closeSidebar: () => { if (!sidebarColumn()) closeDrawer(); },
   openAgent: () => museHost.openAgent("activity", true),
   search: () => openMuseSearch(museHost),
   settings: () => go("#/settings"),
@@ -3395,6 +3430,10 @@ function renderChat() {
     : h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
   const scroller = h("div", { className: "scroller" }, transcriptRoot);
   leftEnd = touchingList = false; placedTop = 0; placedSize = "";
+  if (safeSpace()) {
+    const release = () => { openingCard = undefined; };
+    for (const event of ["pointerdown", "wheel", "keydown"]) scroller.addEventListener(event, release, { passive: true });
+  }
   scroller.addEventListener("scroll", updateJump, { passive: true });
   // Rich pages: older messages fade out under the top edge once the chat is scrolled, like Muse.
   scroller.addEventListener("scroll", () => scroller.toggleAttribute("data-scrolled", scroller.scrollTop > 4), { passive: true });
@@ -3407,7 +3446,7 @@ function renderChat() {
   jump = h("button", { type: "button", className: "jump", "aria-label": t("scrollToBottom"), title: t("scrollToBottom"), "data-testid": "scroll-bottom",
     onpointerdown: keepComposerFocus, onmousedown: keepComposerFocus,
     // Decision 0061 (L5, L8): ↓ goes to the newest message and follows it from there, even while a reply is still streaming in (no stop at the question).
-    onclick: () => { replyFollow = null; scrollToEnd(true); } }, icon("down", 18));
+    onclick: () => { openingCard = undefined; replyFollow = null; scrollToEnd(true); } }, icon("down", 18));
   browserPanel?.dispose(); browserPanel = undefined;
   runCard?.dispose(); runCard = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);
@@ -3881,7 +3920,7 @@ function updateComposer() {
   const disabled = waiting ? state.uploading > 0 || state.sending
     : !busy && (unavailable || missing || changing || !ready || state.uploading > 0 || state.sending || replying && quotePreview?.status !== "ready"
     || !state.settings?.providers.some(provider => provider.configured));
-  const hidden = !busy && !ready && !state.sending;
+  const hidden = !desktopShell() && !busy && !ready && !state.sending;
   const layoutChanged = museMode() && (composerRefs.attach.hidden !== !!editing || composerRefs.send.disabled !== disabled || composerRefs.send.hidden !== hidden);
   composerRefs.attach.hidden = !!editing;
   composerRefs.attach.disabled = unavailable;
@@ -4517,6 +4556,10 @@ function contentEnd(scroller: HTMLElement) { return Math.max(0, scroller.scrollH
 /** Decision 0061 (L5): while a reply arrives, the list follows it only until the question sent reaches the top (below the header), so the reply reads from its start. */
 function followEnd(scroller: HTMLElement) {
   const end = contentEnd(scroller);
+  if (openingCard?.isConnected && transcriptRoot?.contains(openingCard)) {
+    const top = openingCard.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    return Math.min(end, Math.max(0, top - presenceCover(scroller) - 8));
+  }
   if (!appShell() || replyFollow === null || replyFollow !== shownId()) return end;
   const question = lastUserBubble();
   if (!question) return end;
@@ -4540,18 +4583,37 @@ function movedUp(scroller: HTMLElement) {
   return true;
 }
 let chatLayout: ResizeObserver | undefined;
+let chatChrome: MutationObserver | undefined, openingCard: HTMLElement | undefined;
 /** App shell: the floating message box's height is the space the newest message settles above, and a list at its newest message stays there as sizes change. */
 function watchChatLayout(element: HTMLElement) {
   chatLayout?.disconnect(); chatLayout = undefined;
+  chatChrome?.disconnect(); chatChrome = undefined; openingCard = undefined;
   const wrap = element.querySelector<HTMLElement>(":scope > .composer-wrap"), scroller = transcriptRoot?.parentElement;
   if (!appShell() || !wrap || !scroller) return;
-  chatLayout = new ResizeObserver(() => {
-    const follow = atEnd || keyboardPin, cover = `${Math.round(wrap.offsetHeight)}px`;
+  const measure = () => {
+    if (!element.isConnected || scroller !== transcriptRoot?.parentElement) return;
+    const follow = atEnd || keyboardPin || (openingCard?.isConnected && !leftEnd), cover = `${Math.round(wrap.offsetHeight)}px`;
     if (element.style.getPropertyValue("--app-cover-bottom") !== cover) element.style.setProperty("--app-cover-bottom", cover);
+    if (safeSpace()) {
+      const pill = document.querySelector<HTMLElement>(".connection-pill");
+      element.style.setProperty("--app-status-height", `${pill ? pill.offsetHeight + 8 : 0}px`);
+      const stage = scroller.parentElement!.getBoundingClientRect();
+      const covered = pill && pill.getBoundingClientRect().bottom > stage.top;
+      element.toggleAttribute("data-status-inset", !!covered);
+      if (covered) element.style.setProperty("--app-status-inset", `${Math.ceil(pill.offsetTop + pill.offsetHeight - stage.top + 8)}px`);
+      element.style.setProperty("--app-visible-top", `${Math.ceil(presenceCover(scroller))}px`);
+    }
     layoutSpacer();
     if (follow) keepEnd();
     updateJump();
-  });
+  };
+  chatLayout = new ResizeObserver(measure);
+  if (safeSpace()) {
+    chatChrome = new MutationObserver(measure);
+    chatChrome.observe(document.documentElement, { attributes: true, attributeFilter: ["data-conn-pill"] });
+    const presence = shellHeader?.element.querySelector(".app-presence");
+    if (presence) chatLayout.observe(presence);
+  }
   // Decision 0061: the box's border box, so a change of its padding (the safe area, the keyboard) moves the newest message too.
   chatLayout.observe(wrap, { box: "border-box" }); chatLayout.observe(scroller);
 }
@@ -4675,7 +4737,7 @@ function scrollToEnd(smooth = false) {
   }
   requestAnimationFrame(() => {
     if (searchAnchor?.id === shownId()) return;
-    scroller.scrollTo({ top: contentEnd(scroller), behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
+    scroller.scrollTo({ top: openingCard ? followEnd(scroller) : contentEnd(scroller), behavior: smooth && !reducedMotion.matches ? "smooth" : "auto" });
     // Where it is now (where a smooth move starts): a move up from there is the person's.
     settleAt(scroller);
     updateJump();
@@ -4692,7 +4754,14 @@ function presenceCover(scroller: HTMLElement) {
   // App shell: the glass header's avatar and name pill cover the chat wherever they overlap it (not the Space side chat beside it on wide screens).
   if (appShell()) {
     const shown = shellHeader?.element.querySelector<HTMLElement>(".app-presence")?.getBoundingClientRect(), area = scroller.getBoundingClientRect();
-    return shown && shown.height && shown.right > area.left && shown.left < area.right ? Math.max(0, shown.bottom + 8 - area.top) : 0;
+    let bottom = shown && shown.height && shown.right > area.left && shown.left < area.right ? Math.max(0, shown.bottom + 8 - area.top) : 0;
+    if (safeSpace()) {
+      for (const overlay of document.querySelectorAll(".connection-pill, .run-card:not([hidden]), .browser-panel[data-pill]:not([hidden])")) {
+        const box = overlay.getBoundingClientRect();
+        if (box.height && box.right > area.left && box.left < area.right) bottom = Math.max(bottom, box.bottom + 8 - area.top);
+      }
+    }
+    return bottom;
   }
   const presence = scroller.closest(".chat-stage")?.querySelector<HTMLElement>(":scope > .agent-presence");
   if (!presence || getComputedStyle(presence).display === "none") return 0;
@@ -5060,6 +5129,8 @@ function renderConversation(initial = false) {
     : h("div", { className: "turn agent failure", "data-testid": "run-error" }, h("p", {}, hostText(view.error))));
   if (spacer) elements.push(spacer);
   reconcile(transcriptRoot, elements);
+  if (!pending) openingCard = undefined;
+  else if (safeSpace() && newPrompt && !view.pendingPrompt?.handedOff) openingCard = newPrompt;
   // Decision 0105 (step 3, 3c): what's said of a card answered here was drawn, so it goes once the person leaves the chat.
   const notes = [...transcriptRoot.querySelectorAll<HTMLElement>('[data-testid="card-answer-note"][data-card]')].map(note => note.dataset.card!);
   if (notes.length) cardNotesShown(notes);
@@ -5072,7 +5143,9 @@ function renderConversation(initial = false) {
   else if (newPrompt && !initial) {
     // A new card waits on the person: the pin's job is done, and the card shows from its top.
     unpinAnswer();
-    if (appShell()) showAboveBox(newPrompt); else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+    if (openingCard && transcriptRoot.parentElement && !searchAnchor) place(transcriptRoot.parentElement, followEnd(transcriptRoot.parentElement));
+    else if (appShell()) showAboveBox(newPrompt);
+    else newPrompt.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
   }
   else if (follow) keepEnd();
   if (!view.busy && answerPin && !answerPinTimer) answerPinTimer = setTimeout(unpinAnswer, 1_000);
@@ -6239,8 +6312,18 @@ window.addEventListener("pagehide", () => {
   if (temporaryID !== null) void fetch(`/api/conversations/${temporaryID}`, { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => {});
 });
 spaciousChat.addEventListener("change", syncAutomaticAgentPanel);
+function updateDesktopLayout() {
+  if (!state.paired || !appShell() || !state.settings?.features?.desktopShell) return;
+  state.drawer = false;
+  refreshAppShell(true);
+  syncDrawer();
+  resizeComposer();
+  if (settingsOpen()) openSettings(settingsHost, settingsTab());
+}
+for (const size of [railWidth, listWidth, finePointer]) size.addEventListener("change", updateDesktopLayout);
 wide.addEventListener("change", () => {
   if (!state.paired) return;
+  if (desktopShell() || document.documentElement.hasAttribute("data-desktop-shell")) { updateDesktopLayout(); return; }
   if (!wide.matches && proactiveMode()) { automaticAgentPanel = false; state.agent = null; closeMuseAgent(); }
   state.drawer = false;
   if (contextRoute() || state.route.name === "space") syncDrawer(); else renderShell();

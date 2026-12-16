@@ -89,6 +89,10 @@ final class AppModel {
     var appZoom = true
     static let workspaceChrome = (Bundle.main.object(forInfoDictionaryKey: "OXMacWorkspaceChrome") as? String)?.uppercased() == "YES"
     var workspaceTheme: (host: UUID, scheme: ColorScheme?)?
+    var desktopWorkspace: UUID?
+    var compactTitle: Bool {
+        Self.workspaceChrome && store.visible.count == 1 && store.selected?.kind == .thisMac && store.selectedID == desktopWorkspace
+    }
     let localHost = LocalHost()
     var consoleURL: URL?
     @ObservationIgnored var showMainWindow: (() -> Void)?

@@ -50,7 +50,8 @@ struct MacRootView: View {
             content
                 .preferredColorScheme(model.workspaceTheme?.host == model.store.selectedID ? model.workspaceTheme?.scheme : nil)
                 .toolbarBackground(Color.workspaceBackground, for: .windowToolbar)
-                .toolbarBackground(.visible, for: .windowToolbar)
+                .toolbarBackground(model.compactTitle ? .hidden : .visible, for: .windowToolbar)
+                .ignoresSafeArea(edges: model.compactTitle ? .top : [])
         } else {
             content
         }
@@ -60,7 +61,9 @@ struct MacRootView: View {
         RootView()
             .frame(minWidth: AppModel.workspaceChrome ? 768 : 720, minHeight: 520)
             .toolbar {
-                ToolbarItem(placement: .primaryAction) { HostsToolbarMenu() }
+                if !model.compactTitle {
+                    ToolbarItem(placement: .primaryAction) { HostsToolbarMenu() }
+                }
             }
             .task {
                 model.showMainWindow = {

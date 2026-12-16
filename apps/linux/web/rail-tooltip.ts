@@ -6,6 +6,7 @@ document.addEventListener("pointerdown", () => dismissActive?.(), true);
 window.addEventListener("resize", () => dismissActive?.());
 
 export function withRailTooltip(rail: HTMLElement, searchShortcut: string) {
+  const desktop = rail.classList.contains("desktop-rail");
   const hint = h("div", { className: "muse-rail-tooltip", role: "tooltip", popover: "manual", id: "muse-rail-hint" });
   rail.append(hint);
   let anchor: HTMLElement | undefined, timer: ReturnType<typeof setTimeout> | undefined;
@@ -18,14 +19,16 @@ export function withRailTooltip(rail: HTMLElement, searchShortcut: string) {
     if (dismissActive === close) dismissActive = undefined;
   };
   const leave = () => {
-    if (!anchor) return;
-    hint.classList.add("leaving"); clearTimeout(timer); timer = setTimeout(close, 150);
+    if (!anchor) { close(); return; }
+    hint.classList.add("leaving"); clearTimeout(timer); timer = setTimeout(close, desktop ? 60 : 150);
   };
   const show = (element: HTMLElement) => {
     const label = element.getAttribute("aria-label");
     if (!label || !element.isConnected) return;
     if (anchor !== element) {
-      dismissActive?.(); anchor = element; dismissActive = close;
+      if (desktop && dismissActive === close) anchor?.removeAttribute("aria-describedby");
+      else dismissActive?.();
+      anchor = element; dismissActive = close;
       hint.replaceChildren(h("span", {}, label));
       if (element.dataset.testid === "muse-search-open") hint.append(h("kbd", {}, searchShortcut));
       element.setAttribute("aria-describedby", hint.id);
@@ -39,10 +42,17 @@ export function withRailTooltip(rail: HTMLElement, searchShortcut: string) {
   rail.addEventListener("pointerover", event => {
     if (event.pointerType === "touch" || !matchMedia("(any-hover: hover)").matches) return;
     const element = control(event.target);
-    if (element && element !== control(event.relatedTarget)) show(element);
+    if (element && element !== control(event.relatedTarget)) {
+      if (!desktop || anchor || !document.documentElement.hasAttribute("data-ui-polish")) show(element);
+      else {
+        dismissActive?.(); dismissActive = close;
+        timer = setTimeout(() => show(element), 85);
+      }
+    }
     else if (anchor && event.target instanceof Node && hint.contains(event.target)) show(anchor);
   });
   rail.addEventListener("pointerout", event => {
+    if (desktop && !anchor && control(event.target) !== control(event.relatedTarget)) close();
     if (!anchor || event.relatedTarget instanceof Node && (anchor.contains(event.relatedTarget) || hint.contains(event.relatedTarget))) return;
     leave();
   });

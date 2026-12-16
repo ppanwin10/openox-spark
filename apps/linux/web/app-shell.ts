@@ -4,6 +4,7 @@ import { appShellOn, haptic, liftMenu, type LiftChoice } from "./overlay-kit";
 import { h, icon, type IconName } from "./dom";
 import { spacedLatin, t } from "./i18n";
 import { spaceIcon } from "./space-icon";
+import { withRailTooltip } from "./rail-tooltip";
 
 /** Decision 0056: the Muse app shell. One sidebar (Tabs, then the rest of the pages and the Spaces, then Side chats) and a floating tab bar on every client. Decision 0063:
  * Connectors is one of the pages. */
@@ -422,7 +423,7 @@ export const openChatMenu = (row: HTMLElement, title: string, choices: (LiftChoi
 };
 
 /** Fills the sidebar; the caller fills the side chats list (`.conversation-list`). */
-export function renderSidebar(element: HTMLElement, host: ShellHost, where: Where) {
+export function renderSidebar(element: HTMLElement, host: ShellHost, where: Where, desktop = false) {
   // Decision 0062: a row being pressed or dragged isn't redrawn under the finger; the redraw happens when it's let go.
   if (element.hasAttribute("data-arranging") || element.hasAttribute("data-pressing")) { element.setAttribute("data-stale", ""); return; }
   const scroller = element.querySelector<HTMLElement>(".app-sidebar-scroll"), scroll = scroller?.scrollTop ?? 0;
@@ -430,6 +431,25 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
   element.classList.add("app-sidebar");
   element.setAttribute("aria-label", t("personalNavigation"));
   element.setAttribute("data-testid", "muse-sidebar");
+  if (desktop) {
+    const native = nativeShell();
+    const list = h("nav", { className: "conversation-list", "data-testid": "conversation-list", "aria-label": t("museSideChats") });
+    pressChats(list, host);
+    const body = h("div", { className: "app-sidebar-scroll" },
+      h("div", { className: "desktop-list-head" },
+        h("button", { type: "button", className: "app-search", "data-testid": "app-search", onclick: () => { host.closeSidebar(); host.search(); } },
+          icon("search", 16), t("museSearch")),
+        native?.platform === "macos" ? h("button", { type: "button", className: "icon-button", "data-testid": "desktop-switch-host",
+          "aria-label": t("connAppSwitchTitle"), title: t("connAppSwitchTitle"), onclick: () => { host.closeSidebar(); native.showHosts(); } }, icon("laptop", 18)) : null),
+      host.whereLine?.() ?? null,
+      row(host, where, tabs[0]!, false),
+      h("div", { className: "muse-side-heading" }, h("span", {}, t("museSideChats")),
+        h("button", { type: "button", className: "icon-button", "aria-label": t("newChat"), "data-testid": "app-new-chat",
+          onclick: () => { host.closeSidebar(); host.newChat(); } }, icon("plus", 17))), list);
+    element.replaceChildren(body);
+    body.scrollTop = scroll;
+    return;
+  }
   const action = (label: string, glyph: IconName, testID: string, run: () => void) => h("div", { className: "app-row-wrap" },
     h("button", { type: "button", className: "app-row app-row-action", "data-testid": testID, onclick: () => { haptic("selection"); host.closeSidebar(); run(); } },
       icon(glyph, 22), h("span", { className: "app-row-label" }, label)));
@@ -455,6 +475,31 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
       onclick: () => { haptic("light"); host.closeSidebar(); host.newChat(); } }, icon("compose", 20)));
   element.replaceChildren(body, bar);
   body.scrollTop = scroll;
+}
+
+export function desktopRail(host: ShellHost, where: Where, chat: boolean, more: HTMLElement) {
+  const { tabs, spaces } = model(host, where);
+  const item = (entry: Entry) => {
+    const selected = entry.id === "chat" ? chat : entry.selected;
+    const link = h("a", { href: entry.href, className: `muse-rail-button${selected ? " selected" : ""}`, "aria-label": entry.id === "chat" ? t("museChat") : entry.label,
+      "aria-current": selected ? "page" : null, "data-testid": `desktop-${entry.id}`, onclick: host.closeSidebar }, entry.glyph(22));
+    if (entry.id !== "chat") {
+      const open = (event: Event) => { event.preventDefault(); menu(link, moves(host, where, entry)); };
+      link.addEventListener("contextmenu", open);
+      link.addEventListener("keydown", event => { if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") open(event); });
+    }
+    return link;
+  };
+  const entries = [...tabs.slice(1), ...spaces], firstSpace = entries.findIndex(entry => !!entry.space);
+  const search = h("button", { type: "button", className: "muse-rail-button", "aria-label": t("museSearch"), "data-testid": "muse-search-open", onclick: host.search }, icon("search", 22));
+  return withRailTooltip(h("nav", { className: "muse-rail desktop-rail", "aria-label": t("personalNavigation"), "data-testid": "desktop-rail" },
+    chat ? null : h("button", { type: "button", className: "muse-rail-button muse-rail-avatar", "aria-label": t("museOpenAgent"), "data-testid": "muse-agent-open", onclick: host.openAgent },
+      h("img", { src: host.avatar(), alt: "", width: 44, height: 44, "data-muse-avatar": "" })),
+    h("div", { className: "muse-rail-pages" }, item(tabs[0]!), search,
+      ...entries.flatMap((entry, index) => index === firstSpace ? [h("hr"), item(entry)] : [item(entry)]),
+      host.spacesAvailable() ? h("button", { type: "button", className: "muse-rail-button", "aria-label": t("museSpace"),
+        "data-testid": "app-create-space", onclick: host.createSpace }, icon("space", 22)) : null),
+    h("div", { className: "muse-rail-bottom" }, more)), /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl+K");
 }
 
 /** The floating tab bar. It's updated in place so the selected tab's capsule slides from tab to tab. */
@@ -508,14 +553,21 @@ export function appHeader(host: ShellHost) {
         h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "" }, host.agentName()), status)), computer);
   const update = () => {
     const back = host.back?.() ?? null;
-    if (toggle.dataset.back !== String(!!back)) { toggle.dataset.back = String(!!back); toggle.replaceChildren(icon(back ? "back" : "menu", 20)); }
+    const desktop = document.documentElement.hasAttribute("data-desktop-shell");
+    const chats = desktop && !host.wide() && !back;
+    if (toggle.dataset.back !== String(!!back) || toggle.hasAttribute("data-chats") !== chats) {
+      toggle.dataset.back = String(!!back);
+      toggle.toggleAttribute("data-chats", chats);
+      toggle.replaceChildren(icon(back ? "back" : "menu", chats ? 16 : 20));
+      if (chats) toggle.append(t("desktopChats"));
+    }
     if (back) {
       toggle.setAttribute("aria-label", back.label); toggle.title = back.label;
       toggle.removeAttribute("aria-expanded");
       return;
     }
     const shown = host.sidebarShown();
-    const label = host.wide() ? t(shown ? "appHideSidebar" : "appShowSidebar") : t(shown ? "closeSidebar" : "openSidebar");
+    const label = chats ? t("desktopChats") : host.wide() ? t(shown ? "appHideSidebar" : "appShowSidebar") : t(shown ? "closeSidebar" : "openSidebar");
     toggle.setAttribute("aria-label", label); toggle.title = label;
     toggle.setAttribute("aria-expanded", String(shown));
   };

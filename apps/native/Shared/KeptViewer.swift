@@ -31,6 +31,7 @@ final class KeptViewer: Identifiable {
     @ObservationIgnored weak var workspace: WKWebView?
     let name: String
     let words: Words
+    let safeSpace: Bool
     /// What the line says while the Host is away (how many of its Space's changes wait for it), as the Host's page tells it.
     var line: String
     /// The Host is back: the line says so, with Show live.
@@ -74,6 +75,7 @@ final class KeptViewer: Identifiable {
         self.workspace = workspace
         self.name = String(name.prefix(200))
         self.words = words
+        self.safeSpace = opening["safeSpace"] as? Bool == true
         self.line = words.line
         self.back = opening["back"] as? Bool == true
         self.page = page
@@ -463,7 +465,7 @@ struct KeptViewerView: View {
             }
             Divider()
             KeptWebView(viewer: viewer)
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea(edges: viewer.safeSpace ? [] : .bottom)
                 .accessibilityIdentifier("kept.web")
         }
         .background(Color.workspaceBackground)

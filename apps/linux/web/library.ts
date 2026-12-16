@@ -678,6 +678,49 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
   drawControls(); void load();
 }
 
+function fitSpace(page: HTMLElement, canvas: HTMLElement, signal: AbortSignal) {
+  const shell = page.closest(".app-shell");
+  if (!shell || !document.documentElement.hasAttribute("data-safe-space")) return;
+  const root = document.documentElement;
+  let aware: HTMLIFrameElement | undefined;
+  const measure = () => {
+    if (!page.isConnected || signal.aborted) return;
+    const bounds = page.parentElement!.getBoundingClientRect();
+    const style = getComputedStyle(root);
+    let top = parseFloat(style.getPropertyValue("--safe-top")) || 0, bottom = parseFloat(style.getPropertyValue("--safe-bottom")) || 0;
+    const upper = [...shell.querySelectorAll(".app-menu-button, .app-avatar, .space-bar"), document.querySelector(".connection-pill")];
+    for (const element of upper) {
+      const rect = element?.getBoundingClientRect();
+      if (rect?.height && rect.right > bounds.left && rect.left < bounds.right) top = Math.max(top, rect.bottom - bounds.top + 8);
+    }
+    const bar = shell.querySelector(".app-tabbar")?.getBoundingClientRect();
+    if (bar?.height) bottom = Math.max(bottom, bounds.bottom - bar.top + 8);
+    canvas.style.setProperty("--space-top", `${Math.ceil(top)}px`);
+    canvas.style.setProperty("--space-bottom", `${Math.ceil(bottom)}px`);
+    const fills = !!aware && canvas.contains(aware) && !canvas.querySelector(".kept-line, .space-asks:not([hidden]), .canvas-questions:not(:empty)");
+    canvas.toggleAttribute("data-insets", fills);
+    if (aware && canvas.contains(aware)) {
+      const rect = aware.getBoundingClientRect();
+      aware.contentWindow?.postMessage({ type: "ox-viewport", top: Math.max(0, Math.ceil(top + bounds.top - rect.top)),
+        bottom: Math.max(0, Math.ceil(bottom + rect.bottom - bounds.bottom)) }, "*");
+    }
+  };
+  window.addEventListener("message", event => {
+    if (event.data?.type !== "ox-page" || event.data.viewport !== "insets") return;
+    const frame = canvas.querySelector<HTMLIFrameElement>("iframe.canvas-frame");
+    if (!frame || frame.contentWindow !== event.source) return;
+    aware = frame;
+    measure();
+  }, { signal });
+  const changes = new MutationObserver(measure), sizes = new ResizeObserver(measure);
+  changes.observe(root, { attributes: true, attributeFilter: ["data-conn-pill", "data-no-tabbar", "data-desktop-shell", "data-keyboard"] });
+  changes.observe(canvas, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  for (const element of [page, ...shell.querySelectorAll(".app-header, .app-tabbar, .app-avatar")]) sizes.observe(element, { box: "border-box" });
+  window.visualViewport?.addEventListener("resize", measure, { signal });
+  signal.addEventListener("abort", () => { changes.disconnect(); sizes.disconnect(); }, { once: true });
+  measure();
+}
+
 /** `extra`: the app shell's own items (Edit in chat and placement moves, decision 0056) at the top of the Space's ⋯ menu. */
 export function renderSpace(context: PageHost, id: string, discuss?: () => void, extra?: (space: Space) => MenuItem[]) {
   closeLibraryView();
@@ -688,6 +731,7 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
   const canvas = h("div", { className: "muse-space-canvas", "data-testid": "space-canvas" });
   page.append(heading, status, canvas); context.main.replaceChildren(page);
   active = { context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
+  fitSpace(page, canvas, active.lifetime.signal);
   const mutate: Mutation = async (work, saved) => {
     if (saving || issue) return;
     const focused = document.activeElement;
