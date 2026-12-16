@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { cancelNotice, enqueueNotice, InboxState, type InboxDraft } from "./inbox";
 import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo, type TodoPatch } from "./todo-contracts";
-import { dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 
 const recordSchema = Type.Object({
   todo: todoSchema, reminderId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
@@ -76,6 +76,12 @@ export class TodoStore {
     const edits = await this.edits();
     return new Map((await this.list()).map(todo => [todo.id, Object.fromEntries(Object.keys(datedValues(todo)).map(field =>
       [field, edits ? fieldTime(edits, todo, field) : Date.parse(todo.updatedAt)])) as Record<string, number>] as const));
+  }
+  async confirmTimes(id: string, revision: number, times: Record<string, number>) {
+    await this.harness.commit(async tx => {
+      const todo = this.found(validate(await tx.doc(Todos)), id)?.todo;
+      if (todo?.revision === revision) confirmFieldTimes(validEdits(await tx.doc(TodoEdits)), todo, datedValues(todo), times);
+    }, context);
   }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Todos, context) ?? initial());
@@ -152,7 +158,7 @@ export class TodoStore {
 
   /** A checked patch, in the transaction: the reminder follows the time and completion, and each field it changes is dated (decision 0105, 3a). `reminderUsed`
    * (decision 0105, step 4, 4a): a new time's reminder already went off on the device that set it, so it doesn't go off here too. */
-  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number },
+  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number; explicit?: string[] },
     options: { reminderUsed?: boolean } = {}) {
     const todo = record.todo, before = { values: datedValues(todo), updatedAt: todo.updatedAt, revision: todo.revision };
     const title = (patch.title ?? todo.title).trim();
@@ -172,7 +178,7 @@ export class TodoStore {
     }
     Object.assign(todo, next, { ...(plannedFor === undefined ? {} : { plannedFor: next.dueAt === null ? plannedFor : null }),
       revision: todo.revision + 1, updatedAt: now });
-    if (dating) dateFields(dating.edits, todo, datedValues, before, dating.at);
+    if (dating) dateFields(dating.edits, todo, datedValues, before, dating.at, dating.explicit);
   }
 
   /** Decision 0105 (step 3, 3a): a to-do made on a device without the Host, created once (`change`, the change's id, is its key), its fields dated when the
@@ -199,11 +205,9 @@ export class TodoStore {
       if (receipt) { const kept = this.found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept.todo), changed: false }; }
       const record = this.found(state, id);
       if (!record) return { result: "gone", changed: false };
-      const moved = record.todo.revision !== revision;
-      const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, record.todo, datedAs[field] ?? field))) as typeof patch : patch;
-      const changed = Object.keys(taken).length > 0;
+      const { moved, taken, explicit, changed } = fieldsToApply(edits, record.todo, revision, at, patch, datedAs);
       if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
-      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at }, options);
+      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at, explicit }, options);
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
       return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed };
     }, context);

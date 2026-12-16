@@ -15,7 +15,7 @@ import { Notifications, noticeText, preview, reviewNotice, type Notice, type Not
 import { reviewName } from "./review-card";
 import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
-import { changeFeedEnabled, combineDifferenceEnabled, nativePushEnabled, offlineEditsEnabled, phoneDifferenceEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, combineDifferenceEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -373,7 +373,7 @@ export class Host {
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
       // Decision 0105: fields are dated for changes made away from the Host (step 3), and on This iPhone for merging back by difference (step 4, 4a-2).
-      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled() || phoneDifferenceEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
+      identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled() || combineDifferenceEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
       models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
@@ -568,18 +568,19 @@ export class Host {
       if (unavailable) return { result: "refused" as const, reason: unavailable };
       const times = await edits.times(id), fields = chatFields.filter(field => change[field] !== undefined);
       const taken = fields.filter(field => at > (times[field] ?? -1));
-      if (taken.includes("archived")) {
+      const current = chatValues(summary), changing = taken.filter(field => current[field] !== change[field]);
+      if (changing.includes("archived")) {
         try { await this.archiveConversation(id, change.archived!); }
         catch (error) {
           if (error instanceof OxError && error.code === "unavailable" && !this.defaultModel()) return { result: "refused" as const, reason: error.message };
           throw error;
         }
       }
-      if (taken.includes("recall")) await this.profile.setRecall(id, change.recall!);
-      if (taken.includes("title")) await this.profile.rename(id, change.title!);
-      if (taken.includes("favorite")) await this.profile.setFavorite(id, change.favorite!);
-      const after = await this.profile.summary(id), answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
-      await edits.record(id, chatChanged(chatValues(summary), chatValues(after)).filter(field => taken.includes(field)), at, { key, answer });
+      if (changing.includes("recall")) await this.profile.setRecall(id, change.recall!);
+      if (changing.includes("title")) await this.profile.rename(id, change.title!);
+      if (changing.includes("favorite")) await this.profile.setFavorite(id, change.favorite!);
+      const after = changing.length ? await this.profile.summary(id) : summary, answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
+      await edits.record(id, taken, at, { key, answer });
       return { ...answer, item: after };
     });
   }

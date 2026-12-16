@@ -332,6 +332,34 @@ test("Merge by difference OA-H5 (decision 0105, step 4, 4a) a field changed on b
   } finally { await closeComputer(computer); }
 }, 120_000);
 
+test("Merge by difference OA-H5 / PUX-15: without offline edits an unrelated Host update cannot outdate a newer device rename", async () => {
+  const prior = process.env.OPENOX_OFFLINE_EDITS;
+  const computer = await computerWith({ ...differenceGates, OPENOX_OFFLINE_EDITS: "0" });
+  try {
+    expect((await send(computer, "/api/changes/apply", "POST", { id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Away" } })).status).toBe(404);
+    const outcome = "Plan a visit", items = [own.goal("g", { title: "Trip", outcome }), own.todo("t", { title: "Tickets" })];
+    await mergeBack(computer, ownManifest(items));
+    const goal = await goalNamed(computer, "Trip"), todo = await todoNamed(computer, "Tickets");
+    await changeGoal(computer, goal.id, { title: "Paris" });
+    await changeTodo(computer, todo.id, { title: "Train" });
+    const skew = 600_000, times = { title: Date.now() + 1 + skew };
+    await Bun.sleep(500);
+    await changeGoal(computer, goal.id, { notes: "In May" });
+    await changeTodo(computer, todo.id, { notes: "For two" });
+    const manifest = ownManifest([own.goal("g", { title: "Rome", outcome }, times), own.todo("t", { title: "Flight" }, times)], { skew });
+    const run = await mergeBack(computer, manifest);
+    expect([await goalsOf(computer), await todosOf(computer)]).toMatchObject([[
+      { id: goal.id, title: "Rome", notes: "In May" }], [{ id: todo.id, title: "Flight", notes: "For two" }]]);
+    await nothingNew(computer, manifest);
+    await read(computer, `/api/combine/imports/${run.started.import}/undo`, "POST", { confirm: true });
+    expect([await goalsOf(computer), await todosOf(computer)]).toMatchObject([[
+      { id: goal.id, title: "Paris", notes: "In May" }], [{ id: todo.id, title: "Train", notes: "For two" }]]);
+  } finally {
+    if (prior === undefined) delete process.env.OPENOX_OFFLINE_EDITS; else process.env.OPENOX_OFFLINE_EDITS = prior;
+    await closeComputer(computer);
+  }
+}, 60_000);
+
 test("Merge by difference OA-H6 (decision 0105, step 4, 4a) a goal and a to-do deleted here and changed on the device since are neither brought back nor made again; the card says so once; one deleted here and unchanged there isn't mentioned", async () => {
   gate(true);
   const computer = await computerWith();
@@ -980,6 +1008,42 @@ test("Merge by difference OA-H13 (decision 0105, step 4, 4b) a chat's title, pin
     expect((await phoneMerge(phone, computer)).nothing).toBe(true);
   } finally { await stop(phone); await closeComputer(computer); }
 }, 180_000);
+
+test("Merge by difference PUX-15 / OA-H13: a newer phone edit matching the Host protects that field from an intervening offline rename without another content change", async () => {
+  const gates = ["OPENOX_OFFLINE_COPY", "OPENOX_OFFLINE_EDITS"], saved = gates.map(key => [key, process.env[key]] as const);
+  const computer = await computerWith({ ...differenceGates, OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" });
+  const phone = await startPhone("own-equal-fields");
+  try {
+    const chat = await chatOn(phone, "Plans", "Where to stay?"), goal = await goalOn(phone, { title: "Trip", outcome: "Booked" });
+    const todo = await todoOn(phone, { title: "Tickets" });
+    await phoneMerge(phone, computer);
+    const here = await chatHere(computer, "Plans"), hostGoal = await goalNamed(computer, "Trip"), hostTodo = await todoNamed(computer, "Tickets");
+    await read(computer, `/api/conversations/${here}`, "PATCH", { title: "Hotel" });
+    const renamedGoal = await changeGoal(computer, hostGoal.id, { title: "Rome" }), renamedTodo = await changeTodo(computer, hostTodo.id, { title: "Train" });
+    await Bun.sleep(20);
+    const at = Date.now();
+    await Bun.sleep(20);
+    await read(phone, `/api/conversations/${chat}`, "PATCH", { title: "Hotel" });
+    await changeGoal(phone, goal.id, { title: "Rome" });
+    await changeTodo(phone, todo.id, { title: "Train" });
+    const equal = await phoneMerge(phone, computer);
+    expect(equal.receipt.difference.nothing).toBe(true);
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+    const titles = [];
+    for (const target of [{ kind: "chat.update", item: String(here) },
+      ...[hostGoal, renamedGoal].map(({ id, revision }) => ({ kind: "goal.update", item: id, revision })),
+      ...[hostTodo, renamedTodo].map(({ id, revision }) => ({ kind: "todo.update", item: id, revision }))]) {
+      const answer = await read(computer, "/api/changes/apply", "POST", { ...target, id: crypto.randomUUID(), fields: { title: "Earlier" }, at });
+      titles.push(answer.item.title);
+    }
+    expect(titles).toEqual(["Hotel", "Rome", "Rome", "Train", "Train"]);
+    expect([await goalsOf(computer), await todosOf(computer)]).toEqual([[renamedGoal], [renamedTodo]]);
+  } finally {
+    for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await stop(phone);
+    await closeComputer(computer);
+  }
+}, 60_000);
 
 test("Merge by difference OA-H14 (decision 0105, step 4, 4b) at the write: an idle chat is appended to, held without waiting; one replying here, and one whose turn finished after the preview, go to branches, never next to a reply; a message sent while the step holds a chat lands after the part; the Host stopped after a part's entries, before the ledger: at start the mark is recorded from the chat's own entries, nothing appended twice", async () => {
   gate(true);

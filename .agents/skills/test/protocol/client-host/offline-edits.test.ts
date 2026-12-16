@@ -103,7 +103,7 @@ async function fixture(on: boolean, work: (fixture: Fixture) => Promise<void>, o
 
 const later = async () => { await Bun.sleep(15); const at = Date.now(); await Bun.sleep(15); return at; };
 
-test("Offline edits OE-H1 (decision 0105, 3a) without OPENOX_OFFLINE_EDITS: no apply route, no feature in settings, and the routes keep no field times (no edits record is made)", async () => {
+test("Offline edits OE-H1 (decision 0105, 3a) without offline edits or Combine by difference: no apply route, no feature in settings, and no field times", async () => {
   await fixture(false, async ({ api, create, patch, stored }) => {
     expect((await api("/api/changes/apply", "POST", { id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Away" } })).status).toBe(404);
     const settings = await (await api("/api/settings")).json() as { features: Record<string, unknown> };
@@ -115,7 +115,7 @@ test("Offline edits OE-H1 (decision 0105, 3a) without OPENOX_OFFLINE_EDITS: no a
     expect((await api(`/api/todos/${todo.id}`, "DELETE", { expectedRevision: 2 })).status).toBe(200);
     expect([todo, goal, renamed, done].map(item => "changed" in item)).toEqual([false, false, false, false]);
     expect(stored(["ox.todos.edits", "ox.goals.edits"])).toEqual([]);
-  });
+  }, ["OPENOX_COMBINE_DIFFERENCE"]);
 });
 
 test("Offline edits OE-H2 (decision 0105, 3a) the Host's own routes date each field as it changes: on create every field, then only what a change changes; an item from before counts its updatedAt; the items themselves carry nothing new", async () => {
@@ -158,7 +158,7 @@ test("Offline edits OE-H2 (decision 0105, 3a) the Host's own routes date each fi
     expect(await times("todos", old.id)).toEqual({ revision: 2, fields: { title: Date.parse(old.updatedAt), completed: Date.parse(touched.updatedAt), dueAt: Date.parse(old.updatedAt) } });
     const touchedGoal = await patch("goals", oldGoal.id, { title: "Old goal, renamed", expectedRevision: 1 });
     expect(await times("goals", oldGoal.id)).toEqual({ revision: 2, fields: { title: Date.parse(touchedGoal.updatedAt), outcome: Date.parse(oldGoal.updatedAt), completed: Date.parse(oldGoal.updatedAt) } });
-  });
+  }, ["OPENOX_COMBINE_DIFFERENCE"]);
 });
 
 test("Offline edits OE-H3 (decision 0105, 3a) a create is applied once: the change's id is its key, and the same change again answers what it did the first time", async () => {
@@ -239,7 +239,7 @@ test("Offline edits OE-H5 (decision 0105, 3a) once the item moved on, each field
     const lost = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: old.id, revision: 1, at: ago, fields: { title: "Older" } });
     const won = await apply({ id: crypto.randomUUID(), kind: "todo.update", item: old.id, revision: 1, at: await later(), fields: { title: "Newer" } });
     expect([lost.result, lost.item?.title, won.result, won.item?.title]).toEqual(["merged", "Old", "merged", "Newer"]);
-  });
+  }, ["OPENOX_COMBINE_DIFFERENCE"]);
 });
 
 test("Offline edits OE-H6 (decision 0105, 3a) an item that's gone says so; a field the kind doesn't take, another kind or a value the Host refuses is refused, and nothing changes; an item or kind named like an object's own property is no such thing, and the goals stay writable", async () => {
@@ -357,7 +357,7 @@ test("Offline edits OE-H9 (decision 0105, 3a) the to-dos' and goals' own documen
     expect((await times("goals", goal.id))?.revision).toBe(2);
     const late = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 2, at: before, fields: { title: "Paint the fence blue" } });
     expect([late.result, late.item?.title, Date.parse(offline.updatedAt) > before]).toEqual(["merged", "Paint the fence white", true]);
-  });
+  }, ["OPENOX_COMBINE_DIFFERENCE"]);
 });
 
 test("Offline edits OE-H10 (decision 0105, 3a) a reminder going off on the Host changes no field, so a device's earlier change still wins where it's later: on a to-do from before the gate, on one made on the device (dated by the device's time) and on one whose fields keep their own times; a goal made on the device is dated by its time too", async () => {
@@ -374,6 +374,7 @@ test("Offline edits OE-H10 (decision 0105, 3a) a reminder going off on the Host 
     };
     // From before the gate (no times of its own): ticked on the device, then its reminder goes off on the Host, then the tick arrives and is taken.
     const garden = await create("todos", { title: "Water the garden", dueAt: soon(), timeZone: zone });
+    expect(await times("todos", garden.id)).toBeUndefined();
     const ticked = await later();
     await restart(true);
     expect([(await rings(garden.id, garden.dueAt!)).revision, await times("todos", garden.id).then(entry => entry?.revision)]).toEqual([2, 2]);
@@ -405,7 +406,7 @@ test("Offline edits OE-H10 (decision 0105, 3a) a reminder going off on the Host 
     await live.host.profile.goals.update(trip.item!.id, { expectedRevision: 1, status: "Looked at flights to Lisbon", headline: "Flights checked" });
     const renamedTrip = await apply({ id: crypto.randomUUID(), kind: "goal.update", item: trip.item!.id, revision: 1, at: renamedThere, fields: { title: "Plan a trip to Lisbon" } });
     expect([renamedTrip.result, renamedTrip.item?.title, renamedTrip.item?.revision]).toEqual(["merged", "Plan a trip to Lisbon", 3]);
-  });
+  }, ["OPENOX_COMBINE_DIFFERENCE"]);
 }, 30_000);
 
 test("Offline edits OE-H11 (decision 0105, 3a) the answers kept for changes sent again are bounded: those more than 30 days older than the newest go, and past 10,000 the oldest go", () => {
@@ -498,7 +499,7 @@ test("Offline edits OE-H13 (decision 0105, 3b) memory changed on a device withou
   });
 });
 
-test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwhile: kept both. The Host's text stays; each line the device added or changed becomes an ordinary memory suggestion naming the device; a line the Host has already, or one the device removed, isn't; a long line is cut at a word; sent again, nothing more", async () => {
+test("Offline edits OE-H14 / PUX-15 (decision 0105, 3b) memory changed on the Host meanwhile: keep both texts when Review shortens a line, including after restart and retry", async () => {
   await fixture(true, async live => {
     const { host, apply, restart, stored } = live;
     // The Host removed a line and added one.
@@ -510,7 +511,7 @@ test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwh
     const writes = memoryWrites(host), change = memoryChange(base, text);
     live.events.length = 0;
     const answer = await apply(change);
-    expect([answer, await memory(host), writes]).toEqual([{ id: change.id, result: "kept", review: 4, removed: 2, cut: 1 }, atHost, []]);
+    expect([answer, await memory(host), writes]).toEqual([{ id: change.id, result: "kept", review: 4, removed: 2, cut: 1, file: expect.any(String) }, atHost, []]);
     // Devices hear of its suggestions.
     expect(live.events).toContain("review");
     const candidates = (await host.profile.review.list()).candidates, texts = candidates.map(candidate => candidate.data.type === "memory" ? candidate.data.text : "").toSorted();
@@ -525,6 +526,7 @@ test("Offline edits OE-H14 (decision 0105, 3b) memory changed on the Host meanwh
     expect([await apply(change), (await host.profile.review.list()).candidates.length]).toEqual([answer, 4]);
     await restart();
     expect([await apply(change), (await live.host.profile.review.list()).candidates.length, await memory(live.host)]).toEqual([answer, 4, atHost]);
+    expect((await live.host.profile.textSnapshot(answer.file!)).text).toBe(text);
     expect(stored(["ox.memory.offline"]).length).toBeGreaterThan(0);
     // Accepting a suggestion adds its line, as for any other (after a blank line, as Accept does).
     const walk = (await live.host.profile.review.list()).candidates.find(candidate => candidate.data.type === "memory" && candidate.data.text === "Walks to work")!;
@@ -1037,6 +1039,25 @@ test("Offline edits OE-H21 (decision 0105, 3d) each of a chat's fields takes the
     expect([first.result, (await chatOf(api, fresh)).title]).toEqual(["applied", "Dentist"]);
   });
 }, 60_000);
+
+test("Offline edits PUX-15 / OE-H5 / OE-H21: two devices choose the same value; an intervening edit arriving last wins only its independent fields", async () => {
+  await fixture(true, async ({ api, apply, create, read, restart }) => {
+    const goal = await create("goals", { title: "Trip", outcome: "Plan a visit" }), todo = await create("todos", { title: "Tickets" }), chat = await cardChat(api);
+    const latest = await later(), dueAt = new Date(latest + 86_400_000).toISOString();
+    const edits = (at: number, title: string, due: string, other = false) => [
+      { id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at, fields: { title, ...other ? { completed: true } : {} } },
+      { id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at, fields: { dueAt: due, timeZone: "UTC", ...other ? { title } : {} } },
+      chatChange(chat, { title, ...other ? { favorite: true } : {} }, at),
+    ];
+    const newest = edits(latest, "Rome", dueAt), middle = edits(latest - 1, "Paris", new Date(latest + 172_800_000).toISOString(), true);
+    for (const edit of [...edits(latest - 2, "Rome", dueAt), ...newest]) await apply(edit);
+    await restart();
+    for (const edit of [...middle, ...newest, ...middle]) await apply(edit);
+    expect([await read("goals", goal.id), await read("todos", todo.id), await chatOf(api, chat)]).toMatchObject([
+      { title: "Rome", completed: true }, { title: "Paris", dueAt, reminder: "pending" }, { title: "Rome", favorite: true },
+    ]);
+  });
+});
 
 test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwhile, or replaced at the Mac by a message edited and run again, says it's gone (the chat that replaced it isn't changed); Main chat's archive, unarchiving, a temporary chat, a title blank or over 200 characters, a chat's model, and an archive whose daily task has no Main chat to move to (and no model to start one) are refused, and nothing changes; with the gate off there's no apply route, the settings don't offer it, and the chat menus' changes are dated nowhere", async () => {
   await fixture(true, async ({ host, api, apply }) => {

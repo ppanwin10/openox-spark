@@ -48,8 +48,8 @@ import { ChatEditsStore } from "./chat-edits";
 import { LibraryStore, publicLibraryFile } from "./library";
 import { verifyExtraction, type Extraction } from "./learned";
 import { libraryInput } from "./library";
-import { fileRemovalRequestSchema, spaceDataWriteSchema, type SpaceDataSource, type SpaceScheduleBinding, type SpaceConnectionGrant } from "./library-contracts";
-import { parseSpaceData, spaceDataCommit, spaceDataFingerprint, spaceDataHash, spaceDataSnapshot } from "./space-data";
+import { fileRemovalRequestSchema, spaceDataWriteSchema, type SpaceDataSource, type SpaceNotes, type SpaceScheduleBinding, type SpaceConnectionGrant } from "./library-contracts";
+import { parseSpaceData, spaceDataCommit, spaceDataFingerprint, spaceDataHash, spaceDataReceipt, spaceDataSnapshot } from "./space-data";
 import { DiscoveryStore } from "./discovery";
 import { QuietDiscoveryStore } from "./quiet-discovery";
 import { IdentityStore } from "./identity";
@@ -752,7 +752,7 @@ export class LinuxProfile {
   }
   /** Decision 0107 (2d-3): a data file's snapshot as it is now when it holds a receipt for this request (a device's kept change taken already), whatever Space
    * or grant names the file now; undefined when it holds none, or isn't such a file. */
-  async spaceDataTaken(fileId: string, requestId: string) {
+  async spaceDataTaken(fileId: string, requestId: string, sourceRevision: string, data: SpaceNotes) {
     return this.fileSerial(() => this.library.serial(async () => {
       const file = await this.runtime.files.record(fileId), state = await this.runtime.files.state();
       if (!file || !publicLibraryFile(file, state.deletedConversations) || publicDocument(file.path) || !file.path.endsWith(".json") || file.binary || file.size > 65_536) return undefined;
@@ -761,7 +761,8 @@ export class LinuxProfile {
       // A file that isn't Space data (any more) holds no receipt: what the change was made for decides it.
       let document: ReturnType<typeof parseSpaceData>;
       try { document = parseSpaceData(raw); } catch { return undefined; }
-      return document.receipts.some(receipt => receipt.id === requestId) ? spaceDataSnapshot(file.id, file.path, spaceDataHash(raw), document) : undefined;
+      if (!spaceDataReceipt(document, requestId, sourceRevision, spaceDataFingerprint(data))) return undefined;
+      return spaceDataSnapshot(file.id, file.path, spaceDataHash(raw), document);
     }));
   }
   async spaceDataProof(binding: SpaceScheduleBinding, requestId: string) {

@@ -121,7 +121,7 @@ export const offlineEditsModule: VMFactory = context => {
           if (suggestion !== entry) cut++;
         }
         if (made) context.emit({ type: "review" });
-        answer = { result: "kept", review: made, removed, cut, ...full ? await memoryFile(change, device, text) : {} };
+        answer = { result: "kept", review: made, removed, cut, ...full || cut > 0 ? await memoryFile(change, device, text) : {} };
       }
     }
     await profile.offlineMemory.keep(key, answer);
@@ -257,6 +257,7 @@ export const offlineEditsModule: VMFactory = context => {
       return json({ id: change.id, result: done.result, ...done.item ? { item: done.item } : {} });
     } catch (error) {
       if (error instanceof OxError) {
+        if (kept && error.code === "conflict") throw new HTTPError(409, error.message, error.code);
         // The Host's own store can't be read now, or (2d-3) a Space's data written uncertainly: the device keeps the change and sends it again later, as it is.
         if (error.code === "unavailable" || error.code === "write_unverified") throw new HTTPError(503, error.message);
         return refused(error.message);

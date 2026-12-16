@@ -4,7 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { goalActivityLimit, goalDraftSchema, goalPatchSchema, goalSchema, type Goal, type GoalPatch } from "./goal-contracts";
-import { dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 import { requireTodoLinks } from "./todos";
 import { discoveryChatVisible, discoverySignals, signalHash } from "./discovery-signals";
 
@@ -62,6 +62,12 @@ export class GoalStore {
     const edits = await this.edits();
     return new Map((await this.list()).map(goal => [goal.id, Object.fromEntries(Object.keys(datedValues(goal)).map(field =>
       [field, edits ? fieldTime(edits, goal, field) : Date.parse(goal.updatedAt)])) as Record<string, number>] as const));
+  }
+  async confirmTimes(id: string, revision: number, times: Record<string, number>) {
+    await this.harness.commit(async tx => {
+      const goal = found(validate(await tx.doc(Goals)), id);
+      if (goal?.revision === revision) confirmFieldTimes(validEdits(await tx.doc(GoalEdits)), goal, datedValues(goal), times);
+    }, context);
   }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Goals, context) ?? initial());
@@ -122,7 +128,7 @@ export class GoalStore {
     }, context);
   }
   /** A checked patch, in the transaction; each field it changes is dated (decision 0105, 3a). */
-  private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number }) {
+  private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number; explicit?: string[] }) {
     if (patch.todoIds !== undefined) await requireTodoLinks(tx, patch.todoIds);
     const before = { values: datedValues(goal), updatedAt: goal.updatedAt, revision: goal.revision };
     const title = (patch.title ?? goal.title).trim(), outcome = (patch.outcome ?? goal.outcome).trim();
@@ -136,7 +142,7 @@ export class GoalStore {
     Object.assign(goal, { title, outcome, notes, todoIds: patch.todoIds ?? goal.todoIds,
       category: patch.category === undefined ? goal.category : patch.category, completed,
       completedAt: completed ? goal.completedAt ?? now : null, revision: goal.revision + 1, updatedAt: now });
-    if (dating) dateFields(dating.edits, goal, datedValues, before, dating.at);
+    if (dating) dateFields(dating.edits, goal, datedValues, before, dating.at, dating.explicit);
   }
   /** Decision 0105 (step 3, 3a): a goal made on a device without the Host, created once (`change`, the change's id, is its key), its fields dated when the
    * device made it (`at`, never later than now). */
@@ -160,11 +166,9 @@ export class GoalStore {
       if (receipt) { const kept = found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept), changed: false }; }
       const goal = found(state, id);
       if (!goal) return { result: "gone", changed: false };
-      const moved = goal.revision !== revision;
-      const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, goal, field))) as typeof patch : patch;
-      const changed = Object.keys(taken).length > 0;
+      const { moved, taken, explicit, changed } = fieldsToApply(edits, goal, revision, at, patch);
       if (changed && goal.revision >= Number.MAX_SAFE_INTEGER) current(goal, revision);
-      if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at });
+      if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at, explicit });
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
       return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed };
     }, context);

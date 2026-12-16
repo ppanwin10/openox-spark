@@ -867,6 +867,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
       let entry = found.ledger.find((value): value is Extract<Ledger, { kind: "goal.update" | "todo.update" }> =>
         (value.kind === "goal.update" || value.kind === "todo.update") && value.source === source);
       const before = entry?.before ?? valuesHere(there), wanted: Values = {}, alone = new Set<Field>();
+      const deviceTime = (field: Field) => { const time = item.times?.[field]; return time === undefined ? undefined : Math.min(Date.now(), Math.max(0, time + difference.offset)); };
+      const agreed: Record<string, number> = {};
       for (const field of changedFields(kind, device, last, back)) {
         let value: Values[Field] = device[field], only = same(before[field], last.now?.[field]);
         if (field === "notes" && !only) {
@@ -875,10 +877,15 @@ export const combineModule: VMFactory = (context: VMContext) => {
           value = notes;
           only = true;
         }
-        if (same(before[field], value)) continue;
+        if (same(before[field], value)) {
+          const at = deviceTime(field);
+          if (at !== undefined && field !== "notes" && same(valuesHere(there)[field], value)) agreed[field === "due" ? "dueAt" : field] = at;
+          continue;
+        }
         wanted[field] = value as never;
         if (only) alone.add(field);
       }
+      if (Object.keys(agreed).length) await (kind === "goal" ? profile().goals : profile().todos).confirmTimes(id, there.revision, agreed);
       const fields = Object.keys(wanted) as Field[];
       if (!fields.length) { mark({ source, of: kind, id, revision: there.revision, device, now: valuesHere(there) }); await persist(); continue; }
       // A to-do whose reminder the device still has (not `moved`): its reminder becomes this computer's with the time this merge sets (`reminder`, only on
@@ -895,7 +902,6 @@ export const combineModule: VMFactory = (context: VMContext) => {
         found.ledger.push(entry);
         await persist();
       }
-      const deviceTime = (field: Field) => { const time = item.times?.[field]; return time === undefined ? undefined : Math.min(Date.now(), Math.max(0, time + difference.offset)); };
       for (const field of fields) {
         if (!there) break;
         // Already so: this merge's own change, made before a restart.
@@ -974,7 +980,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     }
     for (const field of fields) {
       const current = await read();
-      if (!current || same(current[field], device[field])) continue;
+      if (!current || same(current[field], device[field]) && chat.times?.[field] === undefined) continue;
       const time = chat.times?.[field], at = time === undefined ? same(before[field], last?.now?.[field]) ? Date.now() : 0 : Math.min(Date.now(), Math.max(0, time + offset));
       await context.applyChatChange(conversation, contentRevision(`combine:${found.id}:${source}:${field}`), at,
         { [field]: device[field] } as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });

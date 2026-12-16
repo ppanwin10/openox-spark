@@ -61,7 +61,7 @@ export async function applyKeptWrite(context: VMContext, change: KeptWrite): Pro
     : (now.bridge === "ask" || now.write === "ask") && change.allow !== digest ? "ask" as const : undefined;
   const changedMeanwhile = () => new OxError("permission_denied", "The original action policy changed before this Space data was written.");
   for (let attempt = 0; ; attempt++) {
-    const taken = await profile.spaceDataTaken(change.file, change.id);
+    const taken = await profile.spaceDataTaken(change.file, change.id, change.base, change.data);
     if (taken) { await spaceDataWritten(context, change.space, change.file); return { result: "applied", snapshot: taken }; }
     const binding = await profile.spaceBinding(change.space, change.slot, undefined, change.page).catch(error => { if (provenanceChanged(error)) return undefined; throw error; });
     if (!binding || binding.grantId !== change.grant || binding.dataFileId !== change.file

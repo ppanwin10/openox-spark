@@ -31,10 +31,14 @@ export function parseSpaceData(text: string): SpaceDataDocument {
   }
   return value;
 }
+export function spaceDataReceipt(document: SpaceDataDocument, requestId: string, sourceRevision: string, fingerprint: string) {
+  const receipt = document.receipts.find(item => item.id === requestId);
+  if (receipt && (receipt.fingerprint !== fingerprint || receipt.sourceRevision !== sourceRevision)) throw new OxError("conflict", "This request belongs to different Space input. It was not replayed.");
+  return receipt;
+}
 export function spaceDataCommit(document: SpaceDataDocument, requestId: string, sourceRevision: string, data: SpaceNotes, source: SpaceDataSource) {
-  const fingerprint = spaceDataFingerprint(data), receipt = document.receipts.find(item => item.id === requestId);
+  const fingerprint = spaceDataFingerprint(data), receipt = spaceDataReceipt(document, requestId, sourceRevision, fingerprint);
   if (receipt) {
-    if (receipt.fingerprint !== fingerprint || receipt.sourceRevision !== sourceRevision) throw new OxError("conflict", "This request belongs to different Space input. It was not replayed.");
     return { historical: true, inputApplied: receipt.revision === document.revision && receipt.fingerprint === spaceDataFingerprint(document.data), document };
   }
   if (document.receipts.length >= 256 || document.revision >= Number.MAX_SAFE_INTEGER) throw new OxError("limit_exceeded", "The original Space data receipt limit was reached. No history was pruned.");
