@@ -1008,7 +1008,7 @@ test("MW-12 the desktop Library uses the existing sections, narrowing switches b
 
 test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, Goals and Library at the reference size", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
-    const metrics = [];
+    const metrics: { name: string; tabs?: number; width?: number; radius: string }[] = [];
     for (const look of [{ language: "en", dark: true }, { language: "en", dark: false }, { language: "zh", dark: true }] as const) {
       const mode = look.language === "zh" ? "zh" : look.dark ? "dark" : "light";
       const page = await open(1200, { ...look, height: 800, recordDesktop: mode === "dark" && process.env.OPENOX_APP_SHELL_CAPTURE === "motion" });
@@ -1191,6 +1191,7 @@ for (const [section, url, done, retry] of [
     expect(await bars.isVisible()).toBe(false);
     await bars.waitFor({ timeout: 1800 });
     await shot(page, `mg05-${section}`);
+    const outline = await loading.evaluate(node => getComputedStyle(node).borderTopWidth);
     await page.unroute(url);
     for (const route of held) {
       if (retry) await route.fulfill({ status: 500, json: { error: "Error: Internal fixture stack trace" } });
@@ -1199,13 +1200,14 @@ for (const [section, url, done, retry] of [
     if (retry) {
       await page.getByTestId(retry).waitFor();
       expect(await loading.count()).toBe(0);
-      expect(await page.locator("body").innerText()).not.toContain("Internal fixture");
+      expect(await page.locator("body").innerText()).not.toMatch(/Internal fixture|technical details|技术详情/i);
       await shot(page, `mg06-${section}`);
       await page.getByTestId(retry).click();
     }
     await page.locator(done).first().waitFor();
     await loading.waitFor({ state: "detached" });
     if (retry) expect(await page.getByTestId(retry).count()).toBe(0);
+    expect(outline).toBe("0px");
     expect(errors).toEqual([]);
     await page.context().close();
   }));
@@ -3566,7 +3568,10 @@ test("App shell AS-61/62/63 a long press lifts a page or Space row to drag it: t
     const trip = `space-${ids.spaces["Trip planner"]}`;
     await fingerDrag(page, await center(page, `app-row-${trip}`), [(await center(page, "app-create-space")).y + 160]);
     await until(async () => (await sectionRows(page, "spaces")).at(-1) === "Trip planner", "Trip planner at the end of the rest");
+    const goalsSaved = page.waitForResponse(response => response.url().endsWith("/api/settings/app-navigation")
+      && response.request().method() === "PUT" && response.request().postDataJSON().tabs[0] === "goals");
     await fingerDrag(page, await center(page, "app-row-goals"), [(await center(page, "app-row-chat")).y - 30]);
+    expect((await goalsSaved).ok()).toBe(true);
     await until(async () => (await sectionRows(page, "tabs"))[0] === "Goals", "Goals right after Main chat");
     expect((await texts(page, '[data-testid="app-section-tabs"] .app-row-label'))[0]).toBe("Main chat");
 
