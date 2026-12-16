@@ -1,5 +1,5 @@
 import { goalAgentPatchSchema, goalDraftSchema, goalInput, goalPatchSchema, goalRevisionSchema, OxError, type FunctionCall } from "@openox/agent/linux";
-import { museParityEnabled, quietDiscoveryEnabled } from "../config";
+import { editOrderEnabled, museParityEnabled, quietDiscoveryEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -74,7 +74,13 @@ export const goalsModule: VMFactory = context => {
     },
     "ox.goal.update": async call => {
       const id = String(call.args.id), patch = goalInput(goalAgentPatchSchema, input(call)), current = await store().get(id);
-      return write(call, "Update a goal", { ...call.args, current }, () => store().update(id, patch));
+      return write(call, "Update a goal", { ...call.args, current }, () => {
+        if (editOrderEnabled() && !call.page && !Approvals.for(context.paths.state).byPerson(call)
+          && (patch.title !== undefined && patch.title.trim() !== current.title || patch.outcome !== undefined && patch.outcome.trim() !== current.outcome)) {
+          throw new OxError("conflict", "Changing a goal's title or outcome requires a user request. No changes were made.");
+        }
+        return store().update(id, patch);
+      });
     },
     "ox.goal.delete": async call => {
       const id = String(call.args.id), current = await store().get(id);

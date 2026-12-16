@@ -1,6 +1,7 @@
 import { noticeConversationID, noticeTask, OxError, todoDeleteSchema, todoInput, type FunctionCall, type InboxNotice, type InboxStore } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { editOrderEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { Approvals } from "./approvals";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
 import { localTimeInstants, parseISODate, validTimeZone, validVisibility } from "./schedules-recurrence";
@@ -166,7 +167,13 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
       },
       "ox.todo.update": async call => {
         const value = planned(input(call));
-        return write(call, "Update a Todo", () => store().update(String(call.args.id), value), value);
+        return write(call, "Update a Todo", () => {
+          if (editOrderEnabled() && !call.page && !Approvals.for(context.paths.state).byPerson(call)
+            && Object.keys(call.args).some(field => !["id", "purpose", "expectedRevision", "notes"].includes(field))) {
+            throw new OxError("conflict", "Changing a to-do's title, completion or reminder requires a user request. No changes were made.");
+          }
+          return store().update(String(call.args.id), value);
+        }, value);
       },
       "ox.todo.delete": async call => write(call, "Delete a Todo", () => store().delete(String(call.args.id), Number(call.args.expectedRevision))),
       ...(planning ? { "ox.todo.preferences": async (call: FunctionCall) => {

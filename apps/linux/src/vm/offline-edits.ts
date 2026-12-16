@@ -1,6 +1,6 @@
 import { answerableOffline, chatFields, contentRevision, FileError, libraryInput, memoryDifference, memoryParts, offlineApprovalAnswers, OxError, spaceDataWriteSchema,
   suggestionText, type CardAnswer, type MemoryAnswer, type OfflineCard, type PromptResponse } from "@openox/agent/linux";
-import { keptWritesEnabled, offlineEditsEnabled } from "../config";
+import { editOrderEnabled, keptWritesEnabled, offlineEditsEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { ChatSeen, VMFactory, VMRoute } from "./context";
 import { applyKeptWrite, type KeptWrite } from "./library";
@@ -174,7 +174,8 @@ export const offlineEditsModule: VMFactory = context => {
     if (!allowed) return refused("This change waits for the Host itself.");
     const others = Object.keys(change.fields).filter(field => !allowed.includes(field));
     if (others.length) return refused(`Only ${allowed.join(", ")} can change without the Host, not ${others.join(", ")}.`);
-    const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now());
+    const todo = change.kind.startsWith("todo."), at = Math.min(change.at, Date.now()), recover = editOrderEnabled();
+    const editedAt = recover && change.at > at ? 0 : at;
     const area = todo ? "todos" : change.kind === "memory.text" ? "review" : change.kind === "card.answer" || change.kind.startsWith("chat.") ? "conversation"
       : change.kind === "space.write" ? "library" : "goals";
     if (change.kind === "memory.text") {
@@ -231,7 +232,7 @@ export const offlineEditsModule: VMFactory = context => {
         return json({ id: change.id, ...answer });
       }
       if (change.kind === "chat.update") {
-        const chat = Number(change.item), answer = await context.applyChatChange!(chat, contentRevision(change.id), at, change.fields as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });
+        const chat = Number(change.item), answer = await context.applyChatChange!(chat, contentRevision(change.id), editedAt, change.fields as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });
         context.logs.info(area, `change chat.update ${answer.result} conversation=${chat} by=device`);
         return json({ id: change.id, ...answer });
       }
@@ -248,12 +249,13 @@ export const offlineEditsModule: VMFactory = context => {
       const store = todo ? context.profile().todos : context.profile().goals;
       const done = change.kind.endsWith(".create") ? await store.applyCreate(change.id, change.fields, at)
         : change.kind.endsWith(".delete") ? await store.applyDelete(change.id, change.item!, (change.fields.confirmed as number | undefined) ?? change.revision!)
-        : await store.applyUpdate(change.id, change.item!, change.revision!, at, change.fields);
+        : await store.applyUpdate(change.id, change.item!, change.revision!, editedAt, change.fields, { recover });
       context.logs.info(todo ? "todos" : "goals", `change ${change.kind} ${done.result} id=${done.item?.id ?? change.item ?? "-"} by=device`);
       if (done.changed && todo) {
         context.emit({ type: "todos" }); context.emit({ type: "notifications" });
         void context.todosChanged?.().catch(error => context.logs.warning("todos", error instanceof Error ? error.message : String(error)));
       } else if (done.changed) context.emit({ type: "goals" });
+      if (done.conflicted && !(done.changed && todo)) context.emit({ type: "notifications" });
       return json({ id: change.id, result: done.result, ...done.item ? { item: done.item } : {} });
     } catch (error) {
       if (error instanceof OxError) {

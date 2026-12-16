@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { cancelNotice, enqueueNotice, InboxState, type InboxDraft } from "./inbox";
 import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo, type TodoPatch } from "./todo-contracts";
-import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepConflicts, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 
 const recordSchema = Type.Object({
   todo: todoSchema, reminderId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
@@ -198,18 +198,19 @@ export class TodoStore {
    * to-do is still at that revision; once it has moved on, each field only if `at` is later than the field's own time (the latest wins, per field). The same
    * change sent again is answered as the first time. Step 4 (4a): a merge from a device's own agent applies its changes the same way; `reminderUsed`, see
    * `change`. */
-  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>, options: { reminderUsed?: boolean } = {}): Promise<AppliedChange<Todo>> {
+  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>, options: { reminderUsed?: boolean; recover?: boolean } = {}): Promise<AppliedChange<Todo>> {
     const { expectedRevision: _, ...patch } = todoInput(todoPatchSchema, { ...fields, expectedRevision: revision });
     return this.harness.commit(async tx => {
       const state = validate(await tx.doc(Todos)), edits = validEdits(await tx.doc(TodoEdits)), key = hash(change), receipt = receiptFor(edits, key);
       if (receipt) { const kept = this.found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept.todo), changed: false }; }
       const record = this.found(state, id);
       if (!record) return { result: "gone", changed: false };
-      const { moved, taken, explicit, changed } = fieldsToApply(edits, record.todo, revision, at, patch, datedAs);
+      const { moved, taken, explicit, changed, conflicts } = fieldsToApply(edits, record.todo, revision, at, patch, datedAs, options.recover);
+      if (conflicts.length) await keepConflicts(tx, "todo", id, key, conflicts);
       if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
       if (changed) await this.change(tx, record, taken, Date.now(), { edits, at, explicit }, options);
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
-      return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed };
+      return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed, conflicted: !!conflicts.length };
     }, context);
   }
 

@@ -4,7 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { goalActivityLimit, goalDraftSchema, goalPatchSchema, goalSchema, type Goal, type GoalPatch } from "./goal-contracts";
-import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepConflicts, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 import { requireTodoLinks } from "./todos";
 import { discoveryChatVisible, discoverySignals, signalHash } from "./discovery-signals";
 
@@ -159,18 +159,19 @@ export class GoalStore {
   /** Decision 0105 (step 3, 3a): a change made on a device without the Host to the goal as it was at `revision`, at the device's time `at`: applied if the goal
    * is still at that revision; once it has moved on, each field only if `at` is later than the field's own time (the latest wins, per field). The same
    * change sent again is answered as the first time. */
-  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>): Promise<AppliedChange<Goal>> {
+  async applyUpdate(change: string, id: string, revision: number, at: number, fields: Record<string, unknown>, options: { recover?: boolean } = {}): Promise<AppliedChange<Goal>> {
     const { expectedRevision: _, ...patch } = goalInput(goalPatchSchema, { ...fields, expectedRevision: revision });
     return this.harness.commit(async tx => {
       const state = validate(await tx.doc(Goals)), edits = validEdits(await tx.doc(GoalEdits)), key = hash(change), receipt = receiptFor(edits, key);
       if (receipt) { const kept = found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept), changed: false }; }
       const goal = found(state, id);
       if (!goal) return { result: "gone", changed: false };
-      const { moved, taken, explicit, changed } = fieldsToApply(edits, goal, revision, at, patch);
+      const { moved, taken, explicit, changed, conflicts } = fieldsToApply(edits, goal, revision, at, patch, undefined, options.recover);
+      if (conflicts.length) await keepConflicts(tx, "goal", id, key, conflicts);
       if (changed && goal.revision >= Number.MAX_SAFE_INTEGER) current(goal, revision);
       if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at, explicit });
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
-      return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed };
+      return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed, conflicted: !!conflicts.length };
     }, context);
   }
   /** Decision 0105 (step 3, 3e): a goal deleted on a device without the Host, on `revision` (what the device read, or what the Host's question showed):

@@ -1,7 +1,9 @@
-import { defineDoc } from "@earendil-works/pi-durable";
+import { defineDoc, type Tx } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
+import { enqueueNotice, InboxState } from "./inbox";
+import { stableID } from "./transcript";
 
 /** Decision 0105 (step 3, 3a): beside a store's own document, its edits record: when each field of an item last changed (ms), so a change a device made
  * without the Host is applied, field by field, only where it's the latest; and what each such change did, by its id (hashed), so one sent again (its answer
@@ -35,14 +37,48 @@ export function confirmFieldTimes(edits: Edits, item: Dated, values: Record<stri
   const fields = Object.fromEntries(Object.keys(values).map(field => [field, Math.max(fieldTime(edits, item, field), times[field] ?? 0)]));
   edits.changed[item.id] = { revision: item.revision, fields };
 }
-export function fieldsToApply<T extends object>(edits: Edits, item: Dated, revision: number, at: number, patch: T, datedAs?: Record<string, string>) {
+export type EditConflict = { field: string; here: unknown; other: unknown };
+const labels: Record<string, [string, string]> = {
+  title: ["title", "标题"], outcome: ["outcome", "完成标准"], completed: ["completion", "完成状态"], dueAt: ["reminder", "提醒时间"], timeZone: ["time zone", "时区"],
+  favorite: ["pin", "置顶状态"], archived: ["archive status", "归档状态"], recall: ["recall", "跨聊天回忆"],
+};
+export async function keepConflicts(tx: Tx, kind: "chat" | "goal" | "todo", id: string, key: string, conflicts: EditConflict[]) {
+  const inbox = await tx.doc(InboxState), now = new Date().toISOString();
+  const [name, zh] = { chat: ["chat", "聊天"], goal: ["goal", "目标"], todo: ["to-do", "待办事项"] }[kind];
+  const show = (value: unknown) => typeof value === "boolean" ? value ? "✓" : "✗" : value ?? "—";
+  for (const { field, here, other } of conflicts) {
+    const [label, labelZh] = labels[field]!, text = `1. ${show(here)}\n2. ${show(other)}`;
+    const parts = text.length <= 600 ? [text] : text.match(/[\s\S]{1,300}/gu)!;
+    for (const [index, body] of parts.entries()) {
+      const notice = stableID(`edit:${kind}:${id}:${key}:${field}:${index}`), part = parts.length > 1 ? ` (${index + 1}/${parts.length})` : "";
+      if (Object.hasOwn(inbox.records, notice)) continue;
+      try {
+        enqueueNotice(inbox, { id: notice, tag: `edit-${kind}`, targetUrl: `/#/${kind === "chat" ? "c" : `${kind}s`}/${id}`, urgency: "normal", occurredAt: now,
+          title: { en: `Which ${name} ${label} should stay? Kept 1. Edit to use 2.${part}`, "zh-Hans": `${zh}${labelZh}有冲突。已保留第 1 项，编辑可改用第 2 项。${part}` },
+          body: { en: body, "zh-Hans": body } }, now);
+        inbox.records[notice]!.delivery.status = "in_app";
+      } catch (error) {
+        if (error instanceof OxError && error.code === "limit_exceeded") throw new OxError("unavailable", "The Inbox has no room for both edits yet.");
+        throw error;
+      }
+    }
+  }
+}
+export function fieldsToApply<T extends object>(edits: Edits, item: Dated, revision: number, at: number, patch: T, datedAs?: Record<string, string>, recover = false) {
   const current = item.revision === revision, updatedAt = Date.parse(item.updatedAt), fields = Object.entries(patch);
-  const accepted = fields.filter(([field]) => {
-    const latest = fieldTime(edits, item, datedAs?.[field] ?? field);
-    return at > latest || current && latest <= updatedAt;
+  const conflicts: EditConflict[] = [], times = edits.changed[item.id];
+  const accepted = fields.filter(([field, other]) => {
+    const date = datedAs?.[field] ?? field, latest = fieldTime(edits, item, date);
+    if (current && latest <= updatedAt) return true;
+    if (recover && labels[field] && (!at || !latest || at === latest || times?.revision !== item.revision || times.fields[date] === undefined)) {
+      const here = Reflect.get(item, field);
+      if (here !== other) conflicts.push({ field, here, other });
+      return false;
+    }
+    return at > latest;
   });
   const explicit = accepted.map(([field]) => datedAs?.[field] ?? field);
-  return { taken: Object.fromEntries(accepted) as T, explicit, changed: accepted.length > 0, moved: !current || accepted.length < fields.length };
+  return { taken: Object.fromEntries(accepted) as T, explicit, changed: accepted.length > 0, moved: !current || accepted.length < fields.length, conflicts };
 }
 /** A new item: every field dated at `at`. */
 export function dateNew(edits: Edits, id: string, fields: readonly string[], at: number) {
@@ -82,4 +118,4 @@ export function keepAnswer<T extends { at: number }>(receipts: Record<string, T>
 }
 /** What applying a change did: `changed`, whether the item changed (so devices are told). 3e: `asks`, a delete not made because the item changed since the
  * device read it (with the item as it now is). */
-export type AppliedChange<T> = { result: "applied" | "merged" | "gone" | "asks"; item?: T; changed: boolean };
+export type AppliedChange<T> = { result: "applied" | "merged" | "gone" | "asks"; item?: T; changed: boolean; conflicted?: boolean };

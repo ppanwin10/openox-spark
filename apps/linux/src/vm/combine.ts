@@ -42,7 +42,7 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chatFields, contentRevision, OxError, type ChatField, type Goal, type ImportedFrom, type ModelChoice, type Todo } from "@openox/agent/linux";
-import { appNavigationOf, combineDifferenceEnabled, phoneHostEnabled, readJSON, writeJSON, type AppNavigation } from "../config";
+import { appNavigationOf, combineDifferenceEnabled, editOrderEnabled, phoneHostEnabled, readJSON, writeJSON, type AppNavigation } from "../config";
 import { conversationPackageLimits, groupKey, packageMessages, packageTitle, readConversationPackage, type ConversationPackage } from "../conversation-package";
 import { HTTPError, bodyBytes, json, payload } from "../http";
 import { NewerVersion, ManifestError, combineVersion, copyCapBytes, differenceKinds, fingerprintOf, goalFields, goalKey, memoryLines, memorySuggestionLimit, normalize,
@@ -911,8 +911,10 @@ export const combineModule: VMFactory = (context: VMContext) => {
         // change wins.
         const revision: number = alone.has(field) ? there.revision : Math.max(1, Math.min(last.revision ?? 1, there.revision - 1));
         const at = deviceTime(field) ?? (alone.has(field) ? Date.now() : 0), change = `combine:${found.id}:${source}:${field}`;
-        const result: { result: string; item?: Goal | Todo } = kind === "goal" ? await profile().goals.applyUpdate(change, id, revision, at, patch)
-          : await profile().todos.applyUpdate(change, id, revision, at, patch, field !== "due" ? {} : handing ? { reminderUsed: !upcoming } : elsewhere ? { reminderUsed: true } : {});
+        const recover = editOrderEnabled();
+        const result: { result: string; item?: Goal | Todo; conflicted?: boolean } = kind === "goal" ? await profile().goals.applyUpdate(change, id, revision, at, patch, { recover })
+          : await profile().todos.applyUpdate(change, id, revision, at, patch, { recover, reminderUsed: field === "due" && (handing ? !upcoming : elsewhere) });
+        if (result.conflicted) context.emit({ type: "notifications" });
         there = result.result === "gone" ? undefined : result.item ?? await read();
       }
       // What it set, and what the fields were: kept for Undo. Nothing set (each field lost to a later change here): no entry.
@@ -981,7 +983,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     for (const field of fields) {
       const current = await read();
       if (!current || same(current[field], device[field]) && chat.times?.[field] === undefined) continue;
-      const time = chat.times?.[field], at = time === undefined ? same(before[field], last?.now?.[field]) ? Date.now() : 0 : Math.min(Date.now(), Math.max(0, time + offset));
+      const time = chat.times?.[field], at = time === undefined ? !editOrderEnabled() && same(before[field], last?.now?.[field]) ? Date.now() : 0 : Math.min(Date.now(), Math.max(0, time + offset));
       await context.applyChatChange(conversation, contentRevision(`combine:${found.id}:${source}:${field}`), at,
         { [field]: device[field] } as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });
     }

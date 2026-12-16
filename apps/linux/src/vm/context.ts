@@ -78,6 +78,7 @@ export interface VMContext {
    * applies it (`key`, the change's hashed id). */
   applyChatChange?(conversationId: number, key: string, at: number, change: { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean }):
     Promise<{ result: "applied" | "merged" | "gone" | "refused"; reason?: string; item?: unknown }>;
+  renameSuggested?(conversationId: number, before: string, title: string): Promise<boolean>;
   /** Decision 0105 (step 3, 3e): a chat deleted on a device without the Host, as it saw it (or as the Host's question showed it), applied as
    * `Host.applyChatDelete` applies it. */
   applyChatDelete?(conversationId: number, key: string, seen: ChatSeen): Promise<{ result: "applied" | "gone" | "asks" | "refused"; reason?: string; item?: unknown }>;
