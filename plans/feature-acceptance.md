@@ -28,6 +28,21 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | PUX-14 | Disconnect the Host, then the network during work. | No duplicate execution or implicit substitute. Distinguish a local result from work needing the Mac. |
 | PUX-15 | Reconcile two writers in reverse arrival order, with skew, conflicts, deletions, Undo and repeated return. | Latest comparable user edits converge by field; retain divergent text and unconfirmed changes. Never duplicate a job or answer. |
 | PUX-16 | Upgrade, roll back, revoke, expire or reset a device copy. | Respect existing gates and legacy records; do not restore revoked access or mix workspaces. |
+| PUX-15a | Return from the phone with a missing version or incomplete item receipt. | Retain anything the Mac has not proved safe to remove, even across a second return. |
+| PUX-15b | Submit a kept change with an already-used receipt ID and different content, then make an unrelated edit. | No silent loss, endless retries or blocking the other edit. Preserve the conflicting draft for review. |
+
+## Model connection identity (MCA)
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| MCA-01 | With nothing connected, distinguish failed discovery from no model found. Connect to an existing test server. | No required account, download, installation or automatic service start. |
+| MCA-02 | Upgrade a one-account setup, then add another provider. | Existing defaults, reasoning preferences and history still work; adding never silently replaces them. |
+| MCA-03 | Choose the same model through two connections in separate chats. Restart. | The displayed choice, actual destination and usage agree per connection. |
+| MCA-04 | Add, cancel, reconnect, rename and remove independent connections to a supported provider. | No other connection is overwritten or signed out. An unsupported second account is not offered. |
+| MCA-05 | Use legacy and ambiguous records and clients without connection identity. | Existing choices work when unambiguous; never guess or charge a replacement connection. |
+| MCA-06 | Change the default during a request; send a correction, retry and start a new chat. | Only the new chat uses the new default. Existing jobs stay pinned. |
+| MCA-07 | Expire one of two connections. | No fallback to the other account. Explain affected context before any explicit move. |
+| MCA-08 | Switch between paired and independent devices while the Mac is away. | No sign-in transfer, hidden change of Host, replay or inaccurate readiness claim. |
 
 ## Feature map
 
