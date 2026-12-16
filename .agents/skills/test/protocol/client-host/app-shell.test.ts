@@ -40,6 +40,7 @@ type OpenOptions = { language?: "en" | "zh"; region?: string; dark?: boolean; ha
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean | "retained";
   recordDesktop?: boolean;
+  beforeOpen?: (page: Page) => Promise<void>;
   /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
   watchFrames?: boolean;
   /** `window.__hold`: while `on`, decoding a picture that isn't shown waits until `release()`. */
@@ -420,6 +421,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         status: { state: connected ? "authorized" : "disconnected", connected, verifiedAt: null } });
       if (options.connectors) await page.route(`${origin}/api/connectors`, route => route.fulfill({ json: { available: true, coverage: "complete", total: 2,
         categories: [{ id: "productivity", count: 2 }], connectors: [stubbed("gmail.com", "Gmail", true), stubbed("calendar.google.com", "Google Calendar", false)] } }));
+      await options.beforeOpen?.(page);
       await page.goto(`${origin}/${options.hash ?? "#/main"}`);
       return page;
     };
@@ -1295,26 +1297,27 @@ test("MG-11 a held markdown image reserves its box before decoding and retains a
 
 test("MG-11 long desktop lists and chat retain reading position while typing and allow the last item to be reached", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open, ids }) => {
-    const page = await open(1200, { height: 800, hash: `#/c/${ids.sides[0]}`, dark: true });
-    await page.getByTestId("composer-input").waitFor();
     const id = ids.sides[0]!;
-    await page.route("**/api/conversations", async route => {
-      const response = await route.fetch();
-      const result = await response.json();
-      const side = result.items.find((entry: { id: number }) => entry.id === id);
-      result.items.push(...Array.from({ length: 1000 }, (_, i) => ({ ...side, id: 100000 + i, title: `${i} ${"Words".repeat(60)}` })));
-      await route.fulfill({ response, json: result });
-    });
-    await page.route(`**/api/conversations/${id}`, async route => {
-      const response = await route.fetch();
-      const result = await response.json();
-      const pair = ["userText", "agentContent"].map(type => result.blocks.find((block: { kind: { type: string } }) => block.kind.type === type));
-      result.blocks = Array.from({ length: 500 }, (_, i) => ({ ...pair[i % 2], id: `history-${i}`,
-        kind: i % 2 ? { type: "agentContent", items: [{ text: `Answer ${i} — ${"Readable paragraph. ".repeat(9)}` }] }
-          : { type: "userText", text: `Question ${i} — ${"词".repeat(40)}` } }));
-      await route.fulfill({ response, json: result });
-    });
-    await page.reload();
+    const errors: string[] = [];
+    const page = await open(1200, { height: 800, hash: `#/c/${id}`, dark: true, beforeOpen: async tab => {
+      tab.on("pageerror", error => errors.push(error.message));
+      await tab.route("**/api/conversations", async route => {
+        const response = await route.fetch();
+        const result = await response.json();
+        const side = result.items.find((entry: { id: number }) => entry.id === id);
+        result.items.push(...Array.from({ length: 1000 }, (_, i) => ({ ...side, id: 100000 + i, title: `${i} ${"Words".repeat(60)}` })));
+        await route.fulfill({ response, json: result });
+      });
+      await tab.route(`**/api/conversations/${id}`, async route => {
+        const response = await route.fetch();
+        const result = await response.json();
+        const pair = ["userText", "agentContent"].map(type => result.blocks.find((block: { kind: { type: string } }) => block.kind.type === type));
+        result.blocks = Array.from({ length: 500 }, (_, i) => ({ ...pair[i % 2], id: `history-${i}`,
+          kind: i % 2 ? { type: "agentContent", items: [{ text: `Answer ${i} — ${"Readable paragraph. ".repeat(9)}` }] }
+            : { type: "userText", text: `Question ${i} — ${"词".repeat(40)}` } }));
+        await route.fulfill({ response, json: result });
+      });
+    } });
     await page.getByTestId("conversation-100999").waitFor({ state: "attached" });
     await page.getByText("Answer 499", { exact: false }).first().waitFor();
     expect(await page.getByTestId("user-message").count()).toBe(250);
@@ -1335,10 +1338,17 @@ test("MG-11 long desktop lists and chat retain reading position while typing and
     });
     if (process.env.OPENOX_TEST_TIMINGS === "1") console.log("MG-11 frame intervals", { p50: frames[19], p95: frames[37], max: frames.at(-1) });
     const last = page.getByTestId("conversation-100999");
-    await last.scrollIntoViewIfNeeded();
-    expect(await last.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
-    expect(await page.getByTestId("composer-input").inputValue()).toBe("New draft stays here");
+    await page.locator(".app-sidebar-scroll").hover();
+    await page.mouse.wheel(0, 60000);
+    await until(() => page.locator(".app-sidebar-scroll").evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1), "bottom of the list");
     await shot(page, "mg11-long");
+    expect(await last.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return { fits: box.bottom <= innerHeight && box.top >= 0, hit: el.contains(document.elementFromPoint(box.x + 20, box.y + box.height / 2)),
+        phoneFade: getComputedStyle(el.closest(".app-sidebar-scroll")!).maskImage !== "none" };
+    })).toEqual({ fits: true, hit: true, phoneFade: false });
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("New draft stays here");
+    expect(errors).toEqual([]);
     expect(await last.locator("..").evaluate(el => getComputedStyle(el).contentVisibility)).toBe("auto");
     await page.context().close();
   }));
