@@ -1578,6 +1578,43 @@ test("PUX-01 stalled workspace reads show recovery until the requested chat rend
   }
 }, 90_000);
 
+test("PUX-01a a reload with pending reads recovers the same chat without probing from the outgoing page", async () => {
+  await fixture(true, async ({ host, ids, open, origin }) => {
+    for (const [width, id, prompt] of [[390, ids.sides[0]!, "Find a birthday gift for Mia"], [1280, ids.sides[1]!, "Compare running shoes"]] as const) {
+      const hash = `#/c/${id}`;
+      const errors: string[] = [];
+      let holding = true, summary = false, receipt = false, sends = 0;
+      const page = await open(width, { hash, native: width === 390, mac: width === 1280, beforeOpen: async page => {
+        page.on("pageerror", error => errors.push(error.message));
+        page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/messages")) sends++; });
+        await page.route(`${origin}/api/review?summary=1`, route => {
+          if (!holding) return route.continue();
+          summary = true;
+        });
+        await page.route(`${origin}/api/conversations/${id}/read`, route => {
+          if (!holding) return route.continue();
+          receipt = true;
+        });
+      } });
+      await until(async () => summary && receipt, "both reads to be in flight");
+      expect((await host.profile.summary(id)).unread).toBe(true);
+      page.once("framenavigated", () => { holding = false; });
+      await page.reload();
+      await page.getByText(replies[prompt]!, { exact: true }).waitFor();
+      await until(async () => !(await host.profile.summary(id)).unread, "the replacement to mark the chat read");
+      expect(new URL(page.url()).hash).toBe(hash);
+      expect(sends).toBe(0);
+      expect(errors).toEqual([]);
+      await shot(page, `pux01a-${width}`);
+      await page.route(`${origin}/api/notifications?summary=1`, route => route.fulfill({ status: 503, json: { error: "Offline" } }), { times: 1 });
+      const checked = page.waitForResponse(`${origin}/api/health`, { timeout: 5_000 });
+      host.emit({ type: "notifications" });
+      expect((await checked).ok()).toBe(true);
+      await page.context().close();
+    }
+  });
+}, 60_000);
+
 test("PUX-01 a missing module leaves a working same-page retry; recovery is opt-in", async () => {
   const previous = process.env.OPENOX_PHONE_RECOVERY;
   try {
