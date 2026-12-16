@@ -1,4 +1,4 @@
-import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type AssistantMessage, type Credential, type CredentialInfo, type CredentialStore, type Context, type Message, type Model, type Models, type Api, type MutableModels, type Provider } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, createModels, createProvider, getSupportedThinkingLevels, type AssistantMessage, type Credential, type CredentialInfo, type CredentialStore, type Context, type Message, type Model, type Models, type Api, type MutableModels, type Provider } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { dirname, join } from "node:path";
@@ -6,7 +6,8 @@ import { lstatSync } from "node:fs";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { OxError, type ModelChoice } from "@openox/agent/linux";
-import { copilotSignInEnabled, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { copilotSignInEnabled, modelChoiceEnabled, modelConnectionsEnabled, modelUsageEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { connectionConflict, connectionIndexKey, connectionRef, connectionSource, connectionUnavailable, ModelConnections, newConnection, slotOf, type ConnectionChange, type ModelConnection } from "./model-connections";
 import { definitionProvider, hostSupport, validateDefinition, type ProviderDefinition } from "./vm/models-definitions";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 
@@ -40,7 +41,7 @@ export function localMachines(settings: Pick<HostSettings, "custom" | "machines"
 
 export function withoutMachine(settings: HostSettings, id: string): Partial<HostSettings> {
   return { ...(id === customProviderID ? { custom: undefined } : { machines: (settings.machines ?? []).filter(machine => machine.id !== id) }),
-    defaultModel: settings.defaultModel?.provider === id ? undefined : settings.defaultModel };
+    defaultModel: settings.defaultModel?.provider === id && !settings.defaultModel.connectionId && !modelConnectionsEnabled() ? undefined : settings.defaultModel };
 }
 
 const sampling = (id: string): Record<string, unknown> => /^qwen3\.[5-9]/i.test(id) ? { presence_penalty: 1.5 } : {};
@@ -92,8 +93,9 @@ function stamped(message: Message, prefix: (time: number) => string, timeZone = 
 
 const requests = new Set<PropertyKey>(["stream", "complete", "streamSimple", "completeSimple"]);
 
-export function withSendTimes<T extends Models>(models: T): T {
+export function withSendTimes<T extends Models>(models: T, lookup?: Models["getModel"]): T {
   return new Proxy(models, { get(target, key) {
+    if (key === "getModel" && lookup) return lookup;
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
     if (!requests.has(key)) return value.bind(target);
@@ -110,7 +112,7 @@ export function withUsage<T extends Models>(models: T, count: (message: Assistan
   return new Proxy(models, { get(target, key) {
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
-    if (!requests.has(key)) return value.bind(target);
+    if (!requests.has(key) && key !== "streamDeferred" && key !== "fetchDeferred") return value.bind(target);
     return (...args: unknown[]) => {
       const result = value.apply(target, args);
       if (typeof result?.result === "function") { void Promise.resolve(result.result()).then(counted, () => {}); return result; }
@@ -130,7 +132,7 @@ const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|inva
 
 /** Decision 0090 (slice C): what the evidence says about a connection. Only what a reply, Check now or a server's own answer showed; never a guess and never from a timer. */
 export type ConnectionState = "working" | "keyRefused" | "unreachable" | "limit" | "serverDown";
-export type ConnectionStatus = { state: ConnectionState; at: number };
+export type ConnectionStatus = { state: ConnectionState; at: number; modelId?: string; thinkingLevel?: ModelChoice["thinkingLevel"] };
 /** What a failed reply's or request's own words say. */
 export const failureState = (text: string): "keyRefused" | "limit" | "unreachable" | undefined =>
   /\b401\b|\b403\b|unauthori[sz]ed|authentication|invalid[ _-]?(?:api[ _-]?)?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/i.test(text) ? "keyRefused"
@@ -178,6 +180,7 @@ export interface ModelInfo { id: string; name: string; contextWindow: number; ma
   /** Decision 0090 (gate on): the levels this model supports as pi-ai gives them (`off` only where it can be turned off), present only when there is a choice to make. */
   thinkingLevels?: string[] }
 export interface ProviderInfo { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[]; adc?: VertexADCInfo;
+  connectionId?: string; alias?: string; canAddKey?: true;
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held (`signInAgain`: the last refresh was refused). `accountOnly` (0091): it takes no pasted key. */
   signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true;
   /** Decision 0090 (gate on): the last evidence about it; its plan where the provider or token reports one; and which one it is (a key's last four characters, an email masked). `checkable`: a held key whose provider has a request that tells a good key from a bad one. `reports`: that request also says its plan and use (OpenRouter), kept as a report. */
@@ -193,10 +196,33 @@ class FileCredentials implements CredentialStore {
   private values: Record<string, Credential> = {};
   private tail: Promise<unknown> = Promise.resolve();
   private needsSignIn = new Set<string>();
+  private index?: ModelConnections;
+  private readonly enabled = modelConnectionsEnabled();
+  get bindings() { return this.index; }
+  get connections() { return this.enabled ? this.index : undefined; }
+  get locked() { return !!this.index && !this.enabled; }
   constructor(path: string, adcFile?: string) { this.path = path; this.adcFile = adcFile; }
   async load() {
     const keychain = phoneKeychain();
     this.values = keychain ? this.current() : await readJSON<Record<string, Credential>>(this.path, {});
+    if (Object.hasOwn(this.values, connectionIndexKey)) {
+      const stored = this.values[connectionIndexKey] as unknown as { format: number; entries: ModelConnection[] };
+      if (stored?.format !== 1) throw new Error("Unknown Host model connection format");
+      this.index = new ModelConnections(stored.entries);
+      delete this.values[connectionIndexKey];
+    }
+  }
+
+  async migrate(servers: string[]) {
+    if (!this.enabled || this.index) return;
+    const values: Record<string, Credential> = {};
+    const entries = [...new Set([...Object.keys(this.values), ...servers])].map(provider => {
+      const entry = { ...newConnection(provider), legacy: true as const };
+      if (Object.hasOwn(this.values, provider)) values[slotOf(entry)] = this.values[provider]!;
+      return entry;
+    });
+    if (entries.length) await this.write(values, new ModelConnections(entries));
+    else this.index = new ModelConnections([]);
   }
   private raw: string | null = null;
   /** Decision 0085: on an iPhone, another core (an away space's) can change the Keychain's keys, so each read and each change starts from what it holds now. */
@@ -210,56 +236,119 @@ class FileCredentials implements CredentialStore {
     }
     return this.values;
   }
-  private async write(values: Record<string, Credential>) {
+  private async write(values: Record<string, Credential>, index = this.index) {
     const keychain = phoneKeychain();
-    if (keychain) keychain.set("credentials", JSON.stringify(values)); else await writeJSON(this.path, values);
+    if (keychain) keychain.set("credentials", JSON.stringify(values));
+    else await writeJSON(this.path, index ? { ...values, [connectionIndexKey]: { format: 1, entries: index.entries } } : values);
+    this.values = values;
+    this.index = index;
+  }
+  private queued<T>(work: () => Promise<T>) {
+    const next = this.tail.then(work);
+    this.tail = next.catch(() => {});
+    return next;
+  }
+  private slot(ref: string) {
+    if (!this.index) return ref;
+    const { provider, connectionId } = connectionSource(ref);
+    if (this.locked && !this.index.find(provider)) return undefined;
+    const connection = this.index.find(provider, connectionId);
+    if (connection) return slotOf(connection);
+    if (connectionId) throw connectionUnavailable();
+    return undefined;
+  }
+  canAddKey(provider: string) { return this.connections?.canAddKey(provider, this.values); }
+  checkChange(provider: string, change: ConnectionChange, type: Credential["type"]) {
+    if (this.locked || !this.connections && (change.connectionId !== undefined || change.action !== undefined)) throw connectionConflict();
+    return this.connections?.target(provider, change, type, this.values);
+  }
+  save(provider: string, credential: Credential, change: ConnectionChange, signal?: AbortSignal) {
+    return this.queued(async () => {
+      signal?.throwIfAborted();
+      const values = { ...this.values };
+      const { next, connection, replaced } = this.connections!.save(provider, change, credential, values);
+      if (replaced) delete values[slotOf(replaced)];
+      values[slotOf(connection)] = credential;
+      await this.write(values, next);
+      if (replaced) this.needsSignIn.delete(slotOf(replaced));
+      this.needsSignIn.delete(slotOf(connection));
+      return connection;
+    });
+  }
+  addServer(provider: string, key?: string) {
+    return this.queued(async () => {
+      const index = this.connections!;
+      if (index.active(provider).length) throw connectionConflict();
+      const connection = newConnection(provider);
+      const values = { ...this.values };
+      if (key) values[slotOf(connection)] = { type: "api_key", key };
+      await this.write(values, new ModelConnections([...index.entries, connection]));
+      return connection;
+    });
+  }
+  remove(connection: ModelConnection, keepServer = false) {
+    return this.queued(async () => {
+      const next = this.connections!.remove(connection);
+      const { [slotOf(connection)]: _, ...values } = this.values;
+      await this.write(values, keepServer ? new ModelConnections([...next.entries, newConnection(connection.provider)]) : next);
+      this.needsSignIn.delete(slotOf(connection));
+    });
+  }
+  rename(id: string, alias: unknown) {
+    return this.queued(() => this.write(this.values, this.connections!.rename(id, alias)));
   }
   async read(providerId: string) {
-    if (providerId === vertexProviderID) {
+    const slot = this.slot(providerId);
+    if (!slot) return undefined;
+    if (connectionSource(providerId).provider === vertexProviderID) {
       const info = this.adcInfo();
       return info?.project && info.location && info.credentialState === "available" ? this.adcCredential(info.project, info.location) : undefined;
     }
-    const value = this.current()[providerId]; return value ? structuredClone(value) : undefined;
+    const value = this.current()[slot]; return value ? structuredClone(value) : undefined;
   }
-  async list(): Promise<readonly CredentialInfo[]> { return Object.entries(this.current()).map(([providerId, value]) => ({ providerId, type: value.type })); }
+  async list(): Promise<readonly CredentialInfo[]> {
+    return Object.entries(this.current()).flatMap(([ref, value]) => {
+      const { provider, connectionId } = connectionSource(ref);
+      if (this.index && (!connectionId || this.slot(provider) !== ref)) return [];
+      return [{ providerId: provider, type: value.type }];
+    });
+  }
   modify(providerId: string, change: (current: Credential | undefined) => Promise<Credential | undefined>) {
-    const next = this.tail.then(async () => {
+    return this.queued(async () => {
+      if (this.index && (!connectionSource(providerId).connectionId || this.slot(providerId) !== providerId)) throw connectionConflict();
       const before = await this.read(providerId);
       let updated: Credential | undefined;
       try { updated = await change(before); }
       catch (error) { if (before?.type === "oauth" && authRejected(error)) this.needsSignIn.add(providerId); throw error; }
       if (updated === undefined) return this.read(providerId);
       if (providerId === vertexProviderID && !this.adcBinding(updated)) throw new OxError("invalid_argument", "Configure the explicit Host ADC connection in Models settings.");
-      const next = { ...this.current(), [providerId]: updated };
-      await this.write(next);
-      this.values = next;
+      await this.write({ ...this.current(), [providerId]: updated });
       this.needsSignIn.delete(providerId);
       return structuredClone(updated);
     });
-    this.tail = next.catch(() => {});
-    return next;
   }
   delete(providerId: string) {
-    const next = this.tail.then(async () => {
+    return this.queued(async () => {
+      if (this.index) throw connectionConflict();
       const values = this.current();
       this.needsSignIn.delete(providerId);
       if (!(providerId in values)) return;
       const { [providerId]: _, ...rest } = values;
       await this.write(rest);
-      this.values = rest;
     });
-    this.tail = next.catch(() => {});
-    return next;
   }
-  has(providerId: string) { const value = this.current()[providerId]; return value?.type === "api_key" && !!value.key; }
+  has(providerId: string) { const value = this.peek(providerId); return value?.type === "api_key" && !!value.key; }
   /** The saved credential as it stands, for the synchronous views of what an account can use. */
-  peek(providerId: string) { return this.current()[providerId]; }
+  peek(providerId: string) {
+    const slot = this.slot(providerId);
+    return slot && Object.hasOwn(this.current(), slot) ? this.current()[slot] : undefined;
+  }
   /** Decision 0089: an account (an OAuth sign-in) is held for this provider; `signInAgain` once a refresh was refused. */
   account(providerId: string): "signedIn" | "signInAgain" | undefined {
-    return this.current()[providerId]?.type !== "oauth" ? undefined : this.needsSignIn.has(providerId) ? "signInAgain" : "signedIn";
+    return this.peek(providerId)?.type !== "oauth" ? undefined : this.needsSignIn.has(this.slot(providerId)!) ? "signInAgain" : "signedIn";
   }
-  markSignInAgain(providerId: string) { if (this.current()[providerId]?.type === "oauth") this.needsSignIn.add(providerId); }
-  clearSignInAgain(providerId: string) { this.needsSignIn.delete(providerId); }
+  markSignInAgain(providerId: string) { if (this.peek(providerId)?.type === "oauth") this.needsSignIn.add(this.slot(providerId)!); }
+  clearSignInAgain(providerId: string) { this.needsSignIn.delete(this.slot(providerId)!); }
   private adcBinding(value?: Credential) {
     const env = value?.env;
     if (!this.adcFile || value?.type !== "api_key" || value.key !== undefined || !env || typeof env !== "object" || Array.isArray(env)
@@ -273,7 +362,8 @@ class FileCredentials implements CredentialStore {
   }
   adcInfo(): VertexADCInfo | undefined {
     if (!this.adcFile) return undefined;
-    const stored = this.values[vertexProviderID], binding = this.adcBinding(stored);
+    const active = this.connections?.sole(vertexProviderID);
+    const stored = this.peek(active ? slotOf(active) : vertexProviderID), binding = this.adcBinding(stored);
     return { project: binding?.project ?? null, location: binding?.location ?? null,
       credentialState: stored && !binding ? "invalid" : adcFileState(this.adcFile) };
   }
@@ -281,14 +371,18 @@ class FileCredentials implements CredentialStore {
     const info = this.adcInfo();
     return path === this.adcFile && !!info?.project && !!info.location && info.credentialState === "available";
   }
-  async setADC(value: unknown) {
+  async setADC(value: unknown, change: ConnectionChange) {
     if (!this.adcFile) throw new OxError("not_supported", "Explicit Google Cloud ADC is disabled on this Host.");
-    if (value === null) { await this.delete(vertexProviderID); return; }
+    if (value === null) {
+      if (this.connections) await this.remove(this.connections.require(vertexProviderID, change.connectionId));
+      else await this.delete(vertexProviderID);
+      return;
+    }
     if (!Value.Check(adcSchema, value)) throw new OxError("invalid_argument", "Provide only a valid Google Cloud project ID and inference location.");
-    await this.modify(vertexProviderID, async () => {
-      if (adcFileState(this.adcFile!) !== "available") throw new OxError("unavailable", "The private Host ADC file is missing, insecure or unavailable. Complete the approved Host-side ADC setup first.");
-      return this.adcCredential(value.project, value.location);
-    });
+    if (adcFileState(this.adcFile) !== "available") throw new OxError("unavailable", "The private Host ADC file is missing, insecure or unavailable. Complete the approved Host-side ADC setup first.");
+    const credential = this.adcCredential(value.project, value.location);
+    if (this.connections) await this.save(vertexProviderID, credential, change);
+    else await this.modify(vertexProviderID, async () => credential);
   }
 }
 
@@ -300,6 +394,7 @@ const information = (model: Model<Api>): ModelInfo => {
 
 export class Providers {
   readonly models: MutableModels;
+  private readonly authContext: { env(): Promise<undefined>; fileExists(path: string): Promise<boolean> };
   private credentials: FileCredentials;
   private machines = new Map<string, LocalMachine>();
   private builtins: ReadonlyMap<string, Provider>;
@@ -308,12 +403,83 @@ export class Providers {
   private counted: ((message: AssistantMessage) => void) | undefined;
   private statuses = new Map<string, ConnectionStatus>();
   private reported = new Map<string, ProviderReport>();
+  onStatus?: () => void;
 
   private constructor(credentials: FileCredentials) {
     this.credentials = credentials;
-    const models = builtinModels({ credentials, authContext: { env: async () => undefined, fileExists: async path => credentials.adcFileExists(path) } });
-    this.models = modelUsageEnabled() ? withUsage(models, message => this.counted?.(message)) : models;
+    this.authContext = { env: async () => undefined, fileExists: async path => credentials.adcFileExists(path) };
+    const models = builtinModels({ credentials, authContext: this.authContext });
+    this.models = modelConnectionsEnabled() || credentials.locked ? this.connectedModels(models) : modelUsageEnabled() ? withUsage(models, message => this.counted?.(message)) : models;
     this.builtins = new Map(models.getProviders().map(provider => [provider.id, provider]));
+  }
+
+  get connections() { return this.credentials.connections; }
+  get connectionsLocked() { return this.credentials.locked; }
+  get profileConnections() {
+    if (!this.credentials.bindings) return undefined;
+    return {
+      reference: (choice: ModelChoice) => {
+        const bindings = this.credentials.bindings!;
+        if (this.connectionsLocked) return slotOf(bindings.require(choice.provider));
+        if (!choice.connectionId) throw connectionUnavailable();
+        return slotOf(bindings.require(choice.provider, choice.connectionId));
+      },
+      source: (ref: string) => {
+        const { provider, connectionId } = connectionSource(ref);
+        const id = connectionId ?? this.connections?.legacy(provider)?.id;
+        return this.connections && id ? { provider, connectionId: id } : { provider };
+      },
+    };
+  }
+
+  profileModel(ref: string, modelId: string) {
+    const { provider, connectionId } = connectionSource(ref);
+    const id = connectionId ?? this.credentials.bindings?.legacy(provider)?.id;
+    return id ? this.models.getModel(connectionRef(provider, id), modelId) : undefined;
+  }
+
+  private connectedModels(models: MutableModels): MutableModels {
+    return new Proxy(models, { get: (target, key) => {
+      if (key === "getModel") return (ref: string, id: string) => {
+        const { provider, connectionId } = connectionSource(ref), connection = this.credentials.bindings?.find(provider, connectionId);
+        if (!connection || !this.configured(provider, connection.id)) return undefined;
+        const model = this.offered(provider, connection.id).find(entry => entry.id === id);
+        return model ? { ...model, connectionId: connection.id } : undefined;
+      };
+      if (requests.has(key) || key === "streamDeferred" || key === "fetchDeferred" || key === "cancelDeferred") {
+        return (selection: Model<Api> & { connectionId?: string }, ...args: unknown[]) => {
+          const connection = this.credentials.bindings!.require(selection.provider, selection.connectionId);
+          const model = this.offered(connection.provider, connection.id).find(entry => entry.id === selection.id);
+          if (!model || !this.configured(connection.provider, connection.id)) throw connectionUnavailable();
+          const requested = (args[1] as { reasoning?: ModelChoice["thinkingLevel"] } | undefined)?.reasoning;
+          const scoped = this.forConnection(connection, model.id, requested && thinkingLevels.includes(requested) ? requested : undefined);
+          return Reflect.get(scoped, key).call(scoped, model, ...args);
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+  }
+
+  private forConnection(connection: ModelConnection, modelId: string, thinkingLevel?: ModelChoice["thinkingLevel"]) {
+    const ref = slotOf(connection);
+    const scoped = createModels({ authContext: this.authContext, credentials: {
+      read: () => this.credentials.read(ref), modify: (_, change) => this.credentials.modify(ref, change),
+      list: async () => [], delete: async () => { throw connectionConflict(); },
+    } });
+    scoped.setProvider(this.listed(connection.provider)!);
+    return withUsage(scoped, message => {
+      if (message.stopReason === "deferred") return;
+      this.counted?.({ ...message, provider: ref, model: modelId, thinkingLevel });
+      if (!this.credentials.bindings?.find(connection.provider, connection.id) || message.stopReason === "aborted") return;
+      const failed = message.stopReason === "error", error = message.errorMessage ?? "";
+      const previous = this.account(ref), before = this.status(ref);
+      if (previous && !failed) this.clearSignInAgain(ref);
+      else if (previous && signInRefused(error)) this.markSignInAgain(ref);
+      const state = failed ? failureState(error) : "working";
+      if (state) this.setStatus(ref, state === "unreachable" && isLocalProvider(connection.provider) ? "serverDown" : state, Date.now(), { modelId, thinkingLevel });
+      if (this.status(ref)?.state !== before?.state || before?.modelId !== modelId || before?.thinkingLevel !== thinkingLevel || this.account(ref) !== previous || failed && previous) this.onStatus?.();
+    });
   }
 
   /** Decision 0090: where each request's reply is counted (the Host's usage ledger). */
@@ -333,6 +499,7 @@ export class Providers {
         if (!providers.reserved(definition.id)) providers.register(definition);
       } catch {}
     }
+    await credentials.migrate([...machines.map(machine => machine.id), ...[...providers.saved.keys()].filter(id => providers.authKind(id) !== "required")]);
     return providers;
   }
 
@@ -358,20 +525,25 @@ export class Providers {
     if (!this.saved.has(definition.id) && this.saved.size >= 50) throw new Error("This Host keeps at most 50 saved providers");
     const previous = this.saved.get(definition.id);
     const endpoint = (value: ProviderDefinition) => JSON.stringify([value.url, value.api, value.auth]);
-    if (!previous || endpoint(previous) !== endpoint(definition)) await this.credentials.delete(definition.id);
+    if (this.connectionsLocked || this.connections && (previous ? endpoint(previous) !== endpoint(definition) : this.connections.active(definition.id).length)) throw connectionConflict();
+    if (!this.connections && (!previous || endpoint(previous) !== endpoint(definition))) await this.credentials.delete(definition.id);
     this.register(structuredClone(definition));
     try { await this.persistDefinitions(); }
     catch (error) {
       if (previous) this.register(previous); else { this.saved.delete(definition.id); this.models.deleteProvider(definition.id); }
       throw error;
     }
+    if (this.connections && !previous && this.authKind(definition.id) !== "required") await this.credentials.addServer(definition.id);
   }
 
   async deleteDefinition(id: string) {
+    if (this.connectionsLocked) throw connectionConflict();
+    const connection = this.connections?.sole(id);
     if (!this.saved.delete(id)) throw new Error(`Provider has no saved override: ${id}`);
     this.models.deleteProvider(id);
     await this.persistDefinitions();
-    await this.credentials.delete(id);
+    if (connection) await this.credentials.remove(connection);
+    else if (!this.connections) await this.credentials.delete(id);
   }
 
   authKind(id: string): "none" | "optional" | "required" {
@@ -403,10 +575,10 @@ export class Providers {
   }
 
   /** The models a person can use through a provider. GitHub Copilot's are the account's own (pi's filter over the saved sign-in), not its whole catalog. */
-  private offered(providerId: string): readonly Model<Api>[] {
+  private offered(providerId: string, connectionId?: string): readonly Model<Api>[] {
     const models = this.models.getModels(providerId);
     if (providerId !== copilotProviderID) return models;
-    const credential = this.credentials.peek(providerId);
+    const credential = this.credentials.peek(connectionId ? connectionRef(providerId, connectionId) : providerId);
     return credential ? this.models.getProvider(providerId)?.filterModels?.(models, credential) ?? models : models;
   }
 
@@ -425,13 +597,17 @@ export class Providers {
     return key?.type === "api_key" && typeof key.key === "string" && key.key ? key.key : undefined;
   }
 
-  configured(providerId: string) {
+  configured(providerId: string, connectionId?: string) {
+    const bindings = this.credentials.bindings;
+    if (bindings && (!this.listed(providerId) || !bindings.find(providerId, connectionId) || this.connectionsLocked && !bindings.find(providerId))) return false;
     if (this.usesADC(providerId)) {
       const info = this.credentials.adcInfo();
       return !!info?.project && !!info.location && info.credentialState === "available";
     }
-    if (this.saved.has(providerId)) return this.authKind(providerId) !== "required" || this.credentials.has(providerId);
-    return isLocalProvider(providerId) ? this.machines.has(providerId) : this.credentials.has(providerId) || this.credentials.account(providerId) !== undefined;
+    const ref = connectionId ? connectionRef(providerId, connectionId) : providerId;
+    if (this.saved.has(providerId)) return this.authKind(providerId) !== "required" || this.credentials.has(ref);
+    if (isLocalProvider(providerId)) return this.machines.has(providerId);
+    return !accountOnly(providerId) && this.credentials.has(ref) || providerSignInEnabled() && accountLogin(providerId) && this.credentials.account(ref) !== undefined;
   }
 
   /** Decision 0089: how an account stands for this provider; undefined when none is held. */
@@ -441,21 +617,58 @@ export class Providers {
     const credential = await this.credentials.read(providerId);
     return credential?.type === "oauth" ? credential : undefined;
   }
-  removeAccount(providerId: string) { this.forget(providerId); return this.credentials.delete(providerId); }
+  async removeAccount(providerId: string, connectionId?: unknown) {
+    if (this.connections) {
+      const connection = this.connections.require(providerId, connectionId);
+      if (!this.account(slotOf(connection))) throw connectionConflict();
+      await this.credentials.remove(connection);
+      this.forget(slotOf(connection));
+    } else {
+      if (connectionId !== undefined) throw connectionConflict();
+      await this.credentials.delete(providerId);
+      this.forget(providerId);
+    }
+  }
+  checkSignIn(provider: string, change: ConnectionChange) {
+    return this.credentials.checkChange(provider, change, "oauth");
+  }
+  signInModels(provider: string) {
+    if (!this.connections) return this.models;
+    const models = createModels({ authContext: this.authContext });
+    models.setProvider(this.listed(provider)!);
+    return models;
+  }
+  async saveSignIn(provider: string, credential: Credential, change: ConnectionChange, signal: AbortSignal) {
+    if (credential.type !== "oauth" || !providerSignInEnabled() || !accountLogin(provider) || !this.listed(provider)) throw connectionConflict();
+    const connection = await this.credentials.save(provider, credential, change, signal);
+    if (typeof change.connectionId === "string") this.forget(connectionRef(provider, change.connectionId));
+    return connection.id;
+  }
+  renameConnection(id: string, alias: unknown) { return this.credentials.rename(id, alias); }
   /** A run on an account's provider was refused for its sign-in (a refused refresh is noticed by the store itself). */
   markSignInAgain(providerId: string) { this.credentials.markSignInAgain(providerId); }
   clearSignInAgain(providerId: string) { this.credentials.clearSignInAgain(providerId); }
 
   /** Decision 0090 (gate on): what the evidence last said about a connection, in memory only: after a restart a key is Not checked yet. */
   status(id: string) { return this.statuses.get(id); }
-  setStatus(id: string, state: ConnectionState, at = Date.now()) { this.statuses.set(id, { state, at }); }
+  private current(ref: string) {
+    const { provider, connectionId } = connectionSource(ref);
+    return !connectionId || !!this.credentials.bindings?.find(provider, connectionId);
+  }
+  setStatus(id: string, state: ConnectionState, at = Date.now(), model?: Pick<ModelChoice, "modelId" | "thinkingLevel">) {
+    if (this.current(id)) this.statuses.set(id, { state, at, ...model });
+  }
   /** A replaced or removed key, or a sign-out, starts again from nothing. */
   private forget(id: string) { this.statuses.delete(id); this.reported.delete(id); }
   /** Decision 0090 (slice C2): what a provider reported of a key's plan and use, as of the last read that worked. */
-  reports() { return [...this.reported].map(([id, report]) => ({ id, ...report })); }
+  reports() { return [...this.reported].map(([id, report]) => {
+    const source = connectionSource(id);
+    return source.connectionId ? { id: source.connectionId, ...source, ...report } : { id, ...report };
+  }); }
   /** A check answered: the provider's own parser reads the report from the body. Where there is no usable one, the last report stays and is marked out of date. */
   readReport(id: string, body: unknown, at = Date.now()) {
-    const report = reportParsers[id]?.(body, at);
+    if (!this.current(id)) return;
+    const report = reportParsers[connectionSource(id).provider]?.(body, at);
     if (report) this.reported.set(id, report); else this.staleReport(id);
   }
   staleReport(id: string) { const last = this.reported.get(id); if (last && !last.stale) this.reported.set(id, { ...last, stale: true }); }
@@ -474,11 +687,11 @@ export class Providers {
       default: return undefined;
     }
   }
-  private describe(id: string) {
-    const status = this.statuses.get(id), credential = this.credentials.peek(id);
+  private describe(id: string, ref: string) {
+    const status = this.statuses.get(ref), credential = this.credentials.peek(ref);
     const own = id === "openai" ? chatgptClaims(credential) : {};
-    const label = credential?.type === "api_key" && credential.key ? `…${credential.key.slice(-4)}` : own.label;
-    const held = credential?.type === "api_key" && !!credential.key, plan = own.plan ?? this.reported.get(id)?.plan;
+    const label = credential?.type === "api_key" && credential.key && credential.key.length > 4 ? `…${credential.key.slice(-4)}` : own.label;
+    const held = credential?.type === "api_key" && !!credential.key, plan = own.plan ?? this.reported.get(ref)?.plan;
     return { ...status ? { status } : {}, ...label ? { label } : {}, ...plan ? { plan } : {},
       ...held && this.checkRequest(id, "") ? { checkable: true as const } : {}, ...held && this.reporting(id) ? { reports: true as const } : {} };
   }
@@ -486,30 +699,63 @@ export class Providers {
   catalog(): ProviderInfo[] {
     const rank = (id: string) => { const index = preferred.indexOf(id); return index < 0 ? preferred.length : index; };
     return this.models.getProviders().filter(provider => this.eligible(provider))
-      .map(provider => ({ id: provider.id, name: provider.name, configured: this.configured(provider.id), custom: isLocalProvider(provider.id),
-        baseUrl: this.usesADC(provider.id) ? "https://aiplatform.googleapis.com" : provider.baseUrl ?? "",
-        models: this.configured(provider.id) ? this.offered(provider.id).map(information) : [],
-        ...(this.usesADC(provider.id) ? { adc: this.credentials.adcInfo() } : {}),
-        ...(providerSignInEnabled() && accountLogin(provider.id) ? { signIn: true as const, ...(this.account(provider.id) ? { account: this.account(provider.id)! } : {}),
-          ...(accountOnly(provider.id) ? { accountOnly: true as const } : {}) } : {}),
-        ...(modelChoiceEnabled() ? this.describe(provider.id) : {}) }))
+      .flatMap(provider => {
+        const rows = this.connections?.active(provider.id);
+        return (rows?.length ? rows : [undefined]).map(connection => {
+          const ref = connection ? slotOf(connection) : provider.id, configured = this.configured(provider.id, connection?.id);
+          const account = this.account(ref);
+          return { id: provider.id, name: provider.name, configured, custom: isLocalProvider(provider.id),
+            ...(connection ? { connectionId: connection.id, ...(connection.alias ? { alias: connection.alias } : {}),
+              ...(this.credentials.canAddKey(provider.id) ? { canAddKey: true as const } : {}) } : {}),
+            baseUrl: this.usesADC(provider.id) ? "https://aiplatform.googleapis.com" : provider.baseUrl ?? "",
+            models: configured ? this.offered(provider.id, connection?.id).map(information) : [],
+            ...(this.usesADC(provider.id) ? { adc: this.credentials.adcInfo() } : {}),
+            ...(providerSignInEnabled() && accountLogin(provider.id) ? { signIn: true as const, ...(account ? { account } : {}),
+              ...(accountOnly(provider.id) ? { accountOnly: true as const } : {}) } : {}),
+            ...(modelChoiceEnabled() ? this.describe(provider.id, ref) : {}) };
+        });
+      })
       .sort((a, b) => Number(b.custom) - Number(a.custom) || rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
   }
 
   available(): ModelChoice[] {
-    return this.catalog().filter(provider => provider.configured).flatMap(provider => provider.models.map(model => ({ provider: provider.id, modelId: model.id })));
+    return this.catalog().filter(provider => provider.configured).flatMap(provider => provider.models.map(model => ({
+      provider: provider.id, modelId: model.id, ...(provider.connectionId ? { connectionId: provider.connectionId } : {}) })));
+  }
+
+  boundChoice(choice: ModelChoice): ModelChoice {
+    if (choice.connectionId !== undefined) return choice;
+    const connection = this.credentials.bindings?.legacy(choice.provider);
+    return connection ? { ...choice, connectionId: connection.id } : choice;
+  }
+
+  modelFor(choice: ModelChoice) {
+    if (!this.connections) return this.models.getModel(choice.provider, choice.modelId);
+    const { provider, modelId, connectionId } = this.boundChoice(choice);
+    return connectionId ? this.models.getModel(connectionRef(provider, connectionId), modelId) : undefined;
+  }
+
+  savedChoice(choice: ModelChoice) {
+    const bound = this.boundChoice(choice);
+    if (this.credentials.bindings && !bound.connectionId) return undefined;
+    if (this.connectionsLocked && this.credentials.bindings?.find(choice.provider)?.id !== bound.connectionId) return undefined;
+    try { return this.validChoice(this.connectionsLocked ? { ...bound, connectionId: undefined } : bound, { clamp: true }); }
+    catch { return undefined; }
   }
 
   /** `clamp` (a choice kept earlier, such as a Combine package's default or a goal's model): with the gate on, a level the model lacks moves to the closest one instead of being refused. */
   validChoice(choice: unknown, options: { clamp?: boolean } = {}): ModelChoice {
     const value = choice as Partial<ModelChoice> | null;
     if (!value || typeof value.provider !== "string" || typeof value.modelId !== "string") throw new Error("Choose a provider and model");
-    if (!this.configured(value.provider) || !this.offered(value.provider).some(model => model.id === value.modelId)) throw new Error(`Model ${value.provider}/${value.modelId} is not available; add its key in Settings`);
+    if (!this.connections && value.connectionId !== undefined) throw connectionUnavailable();
+    const connection = this.connections?.require(value.provider, value.connectionId);
+    const offered = this.configured(value.provider, connection?.id) && this.offered(value.provider, connection?.id).find(model => model.id === value.modelId);
+    if (!offered) throw new Error(`Model ${value.provider}/${value.modelId} is not available; add its key in Settings`);
     if (value.thinkingLevel !== undefined && !(thinkingLevels as readonly string[]).includes(value.thinkingLevel)) throw new Error("Invalid reasoning level");
-    const kept = { provider: value.provider, modelId: value.modelId };
+    const kept = { provider: value.provider, modelId: value.modelId, ...(connection ? { connectionId: connection.id } : {}) };
     if (!value.thinkingLevel || value.thinkingLevel === "off") return kept;
     // Decision 0090: "off" above is always allowed (nothing is sent), even for a model that cannot be turned off; a level has to be one the model supports.
-    const model = modelChoiceEnabled() ? this.models.getModel(value.provider, value.modelId) : undefined;
+    const model = modelChoiceEnabled() ? offered : undefined;
     if (model && !getSupportedThinkingLevels(model).includes(value.thinkingLevel)) {
       if (!options.clamp) throw new Error("That model doesn't have that reasoning level.");
       const closest = clampThinkingLevel(model, value.thinkingLevel);
@@ -525,19 +771,56 @@ export class Providers {
     return this.validChoice({ ...value, thinkingLevel: previous.thinkingLevel }, { clamp: true });
   }
 
-  async setKey(providerId: string, key: string | null) {
+  async setKey(providerId: string, key: string | null, change: ConnectionChange = {}, verify?: (key: string) => Promise<void>) {
     if (this.usesADC(providerId)) throw new OxError("invalid_argument", "This provider uses Google Cloud ADC, not an API key. Use its ADC setup in Models settings.");
     const provider = this.models.getProvider(providerId);
     if (!provider || !this.eligible(provider)) throw new Error("Unknown provider");
     if (accountOnly(providerId)) throw new Error("GitHub Copilot signs in with your GitHub account, not a key");
-    if (key === null) { this.forget(providerId); await this.credentials.delete(providerId); return; }
+    if (key === null) {
+      if (this.connections) {
+        const connection = this.connections.require(providerId, change.connectionId);
+        if (!this.credentials.has(slotOf(connection))) throw connectionConflict();
+        await this.credentials.remove(connection, this.authKind(providerId) !== "required");
+        this.forget(slotOf(connection));
+      } else {
+        if (change.connectionId !== undefined) throw connectionConflict();
+        await this.credentials.delete(providerId);
+        this.forget(providerId);
+      }
+      return;
+    }
     const trimmed = key.trim();
     if (!trimmed || trimmed.length > 4_096 || /\s/.test(trimmed)) throw new Error("Enter the provider's API key");
-    this.forget(providerId);
-    await this.credentials.modify(providerId, async () => ({ type: "api_key", key: trimmed }));
+    this.credentials.checkChange(providerId, change, "api_key");
+    if (verify) await verify(trimmed);
+    if (this.connections) {
+      await this.credentials.save(providerId, { type: "api_key", key: trimmed }, change);
+      if (typeof change.connectionId === "string") this.forget(connectionRef(providerId, change.connectionId));
+    } else {
+      this.forget(providerId);
+      await this.credentials.modify(providerId, async () => ({ type: "api_key", key: trimmed }));
+    }
   }
 
-  hasKey(providerId: string) { return this.credentials.has(providerId); }
+  async addServer(id: string, key?: string) {
+    if (this.connectionsLocked) throw connectionConflict();
+    if (!this.connections) return;
+    if (key && (key.length > 4_096 || /\s/.test(key))) throw new Error("Enter the provider's API key");
+    await this.credentials.addServer(id, key);
+  }
+
+  async removeServer(id: string, connectionId?: unknown) {
+    if (this.connections) {
+      const connection = this.connections.require(id, connectionId);
+      await this.credentials.remove(connection);
+      this.forget(slotOf(connection));
+    } else {
+      if (connectionId !== undefined || this.connectionsLocked) throw connectionConflict();
+      await this.setKey(id, null);
+    }
+  }
+
+  hasKey(providerId: string, connectionId?: string) { return this.credentials.has(connectionId ? connectionRef(providerId, connectionId) : providerId); }
   /** Decision 0083 (part 1b): one of OpenOx's own providers, not a custom endpoint (Apple's model on This iPhone is one) or a local machine. */
   builtIn(providerId: string) { return this.builtins.has(providerId); }
   /** Decision 0083: the built-in providers with an API key here, by name (a custom provider's address belongs to its device). Never the keys. */
@@ -551,8 +834,11 @@ export class Providers {
   plain(providerId: string) { return this.machines.get(providerId)?.tools === false; }
   usesADC(providerId: string) { return providerId === vertexProviderID && this.credentials.adcFile !== undefined; }
   adcInfo() { return this.credentials.adcInfo(); }
-  setADC(value: unknown) { return this.credentials.setADC(value); }
-  async key(providerId: string) { const credential = await this.credentials.read(providerId); return credential?.type === "api_key" ? credential.key : undefined; }
+  setADC(value: unknown, change: ConnectionChange = {}) { return this.credentials.setADC(value, change); }
+  async key(providerId: string, connectionId?: string) {
+    const credential = await this.credentials.read(connectionId ? connectionRef(providerId, connectionId) : providerId);
+    return credential?.type === "api_key" ? credential.key : undefined;
+  }
   /** Decision 0082 (12b): where a model without tools answers, for This iPhone's structured proposal call. */
   async plainEndpoint(providerId: string) {
     const machine = this.machines.get(providerId);
@@ -562,7 +848,7 @@ export class Providers {
   rows() {
     return this.catalog().filter(provider => provider.configured).map(provider => ({
       id: provider.id, displayName: provider.name, regions: ["global"], supportsTools: !this.plain(provider.id), reasoningPolicy: provider.models.some(model => model.reasoning) ? "levels" : "none",
-      credentialID: provider.id, endpoint: provider.baseUrl,
+      credentialID: provider.connectionId ?? provider.id, endpoint: provider.baseUrl,
       models: provider.models.map(model => ({ id: model.id, providerModelID: model.id, displayName: model.name, maxTokens: model.maxTokens, maxContext: model.contextWindow,
         supportsTools: !this.plain(provider.id), reasoning: model.reasoning, reasoningEfforts: model.reasoning ? ["minimal", "low", "medium", "high"] : [],
         inputModalities: model.input, outputModalities: ["text"], wireProtocol: model.api })),

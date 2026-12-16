@@ -249,7 +249,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     for (let n = 2; taken.has(free); n++) free = `${base}-${n}`;
     return free;
   };
-  const sameModel = (a: ModelChoice | null | undefined, b: ModelChoice | null | undefined) => !!a && !!b && a.provider === b.provider && a.modelId === b.modelId
+  const sameModel = (a: ModelChoice | null | undefined, b: ModelChoice | null | undefined) => !!a && !!b && a.provider === b.provider && a.connectionId === b.connectionId && a.modelId === b.modelId
     && (a.thinkingLevel ?? null) === (b.thinkingLevel ?? null);
   /** The computer's agent as it is: its name, picture, SOUL and description, and whether the person set any of it. */
   const agentHere = async () => {

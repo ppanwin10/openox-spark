@@ -3,9 +3,10 @@ import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type C
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
 import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
+import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
+import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -117,6 +118,7 @@ export function machineURL(address: string) {
   let url: URL;
   try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`); } catch { throw new Error("Enter an address such as spark-2:8000 or http://192.168.1.20:11434"); }
   if (!["http:", "https:"].includes(url.protocol)) throw new Error("Use an http:// or https:// address");
+  if (modelConnectionsEnabled() && (url.username || url.password)) throw new Error("Enter an address without credentials.");
   if (url.pathname === "/" || !url.pathname) url.pathname = "/v1";
   url.search = "";
   url.hash = "";
@@ -251,7 +253,8 @@ export class Host {
     this.pageBridge = bridgeVersion(pageCatalog().contracts);
     this.browserCookieName = options.browserCookieName ?? cookieName;
     this.dataControls = new DataControls(this);
-    this.signIns = new SignIns({ providers, logs, openURL: url => this.openURL(url), deviceID: () => this.providerDeviceId(), changed: () => this.emit({ type: "settings" }) });
+    providers.onStatus = () => this.emit({ type: "settings" });
+    this.signIns = new SignIns({ providers, logs, openURL: url => this.openURL(url), deviceID: () => this.providerDeviceId(), changed: () => this.modelSettingsChanged() });
   }
 
   static async open(options: HostOptions) {
@@ -264,6 +267,7 @@ export class Host {
     const devices = await Devices.open(paths);
     if (localHostEntryEnabled()) await devices.ensureLocal(process.platform === "darwin" ? "This Mac (Host)" : "This computer (Host)");
     const host = new Host(options, paths, logs, settings, providers, devices);
+    if (providers.connections) await host.modelSettingsChanged();
     const changeFile = join(paths.data, "change-log.json");
     if (changeFeedEnabled()) host.changeLog = await ChangeLog.open(changeFile, settings.profile.id, message => logs.warning("changes", message));
     else await ChangeLog.remove(changeFile);
@@ -374,7 +378,8 @@ export class Host {
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
       // Decision 0105: fields are dated for changes made away from the Host (step 3), and on This iPhone for merging back by difference (step 4, 4a-2).
       identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled() || combineDifferenceEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
-      models: withSendTimes(providers.models), onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
+      models: withSendTimes(providers.models, providers.profileConnections ? (ref, id) => providers.profileModel(ref, id) : undefined),
+      modelConnections: providers.profileConnections, onChange: id => host.changed(id), onStream: (id, update) => host.emit({ type: "stream", id, ...update }),
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
       ...(steerRunEnabled() ? { afterTools: (id: number) => host.handOverSteers(id) } : {}),
@@ -678,8 +683,8 @@ export class Host {
       if (outcome.stopped && this.queue.hold(id)) this.changed(id);
       void this.drain(id);
     }
-    if (providerSignInEnabled()) void this.accountRun(id, outcome);
-    if (modelChoiceEnabled()) void this.connectionRun(id, outcome);
+    if (providerSignInEnabled() && !this.providers.connections) void this.accountRun(id, outcome);
+    if (modelChoiceEnabled() && !this.providers.connections) void this.connectionRun(id, outcome);
     // Decision 0082 (12b): This iPhone's cards after the reply, and its proposals for models without tools.
     void this.vm?.requestSettled(id, outcome.outcome, requestID, request).catch(error => this.logs.warning("phone", describe(error)));
     if (this.vm?.goalTask(id) || this.vm?.quietRun(id)) { if (requestID) this.personal.delete(requestID); return; }
@@ -992,8 +997,19 @@ export class Host {
 
   defaultModel(): ModelChoice | undefined {
     const stored = this.settings.defaultModel;
+    if (this.providers.connections || this.providers.connectionsLocked) return stored ? this.providers.savedChoice(stored) : undefined;
+    if (stored?.connectionId) return undefined;
     if (stored && this.providers.configured(stored.provider) && this.providers.models.getModel(stored.provider, stored.modelId)) return stored;
     return this.providers.available()[0];
+  }
+
+  async modelSettingsChanged() {
+    const connections = this.providers.connections, stored = this.settings.defaultModel;
+    if (connections && !stored?.connectionId) {
+      const choice = stored ? this.providers.savedChoice(stored) : connections.entries.length === 1 ? this.providers.available()[0] : undefined;
+      if (choice) return this.updateSettings({ defaultModel: choice });
+    }
+    this.emit({ type: "settings" });
   }
   renewTask(conversationId: number) { Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).renewTask(conversationId); }
   /** Decision 0076: the person's answer to the card a chat waits on, as its respond route gives it: decision 0058's secret (the Mac password) only over an
@@ -1156,12 +1172,14 @@ export class Host {
 
   async servedModels() {
     const machines = await Promise.all(localMachines(this.settings).map(async machine => {
+      const connection = this.providers.connections?.sole(machine.id);
+      const ref = connection ? connectionRef(machine.id, connection.id) : machine.id;
       try {
-        const groups = weightGroups(await listedModels(machine.baseUrl, await this.providers.key(machine.id)));
-        if (modelChoiceEnabled()) this.providers.setStatus(machine.id, "working");
+        const groups = weightGroups(await listedModels(machine.baseUrl, await this.providers.key(machine.id, connection?.id)));
+        if (modelChoiceEnabled()) this.providers.setStatus(ref, "working");
         return { ...this.machineSummary(machine), error: null, served: groups.map(group => ({ ...group, added: group.ids.filter(id => machine.models.includes(id)) })) };
       } catch (failure) {
-        if (modelChoiceEnabled()) this.providers.setStatus(machine.id, "serverDown");
+        if (modelChoiceEnabled()) this.providers.setStatus(ref, "serverDown");
         return { ...this.machineSummary(machine), error: unreachable(new URL(machine.baseUrl).host, failure), served: [] };
       }
     }));
@@ -1170,35 +1188,41 @@ export class Host {
 
   private checkedAt = new Map<string, number>();
   /** Decision 0090 (gate on): Check now for a key or a server: one request that lists its models, never a model call. Within the interval it asks nothing and returns what is known. */
-  async checkConnection(id: string): Promise<ProviderInfo> {
-    const info = () => this.providers.catalog().find(entry => entry.id === id);
+  async checkConnection(selector: string): Promise<ProviderInfo> {
+    const connections = this.providers.connections;
+    const connection = connections?.get(selector) ?? connections?.find(selector);
+    if (connections && !connection) throw connectionUnavailable();
+    const id = connection?.provider ?? selector, ref = connection ? connectionRef(id, connection.id) : id;
+    const info = () => this.providers.catalog().find(entry => entry.id === id && entry.connectionId === connection?.id);
     const known = info();
     if (!known) throw new HTTPError(404, "No such connection.");
-    if (Date.now() - (this.checkedAt.get(id) ?? 0) < connectionCheckMs()) return known;
+    if (Date.now() - (this.checkedAt.get(ref) ?? 0) < connectionCheckMs()) return known;
     const machine = localMachines(this.settings).find(entry => entry.id === id);
     if (machine) {
-      this.checkedAt.set(id, Date.now());
-      try { await listedModels(machine.baseUrl, await this.providers.key(id)); this.providers.setStatus(id, "working"); }
-      catch { this.providers.setStatus(id, "serverDown"); }
+      this.checkedAt.set(ref, Date.now());
+      try { await listedModels(machine.baseUrl, await this.providers.key(id, connection?.id)); this.providers.setStatus(ref, "working"); }
+      catch { this.providers.setStatus(ref, "serverDown"); }
     } else {
       if (known.account) throw new HTTPError(400, "Check now is for keys and servers.");
-      const key = known.configured ? await this.providers.key(id) : undefined, request = key ? this.providers.checkRequest(id, key) : undefined;
+      const key = known.configured ? await this.providers.key(id, connection?.id) : undefined, request = key ? this.providers.checkRequest(id, key) : undefined;
       if (!request) throw new HTTPError(400, known.configured ? "This connection can't be checked." : "Add a key first.");
-      this.checkedAt.set(id, Date.now());
+      this.checkedAt.set(ref, Date.now());
       try {
         const response = await fetch(request.url, { headers: request.headers, redirect: "error", signal: AbortSignal.timeout(8_000) });
         // A reporting provider's answer says more than whether the key works; any other body is dropped unread.
         const body = response.ok && this.providers.reporting(id) ? await response.json().catch(() => undefined) : await response.arrayBuffer().then(() => undefined, () => undefined);
-        this.providers.setStatus(id, response.ok ? "working" : httpState(response.status));
-        if (this.providers.reporting(id)) this.providers.readReport(id, body);
-      } catch { this.providers.setStatus(id, "unreachable"); this.providers.staleReport(id); }
+        this.providers.setStatus(ref, response.ok ? "working" : httpState(response.status));
+        if (this.providers.reporting(id)) this.providers.readReport(ref, body);
+      } catch { this.providers.setStatus(ref, "unreachable"); this.providers.staleReport(ref); }
     }
+    const checked = info();
+    if (!checked) throw connectionUnavailable();
     this.emit({ type: "settings" });
-    return info()!;
+    return checked;
   }
 
   private machineSummary(machine: LocalMachine) {
-    return { id: machine.id, name: machine.name ?? null, baseUrl: machine.baseUrl, images: !!machine.images, local: ["127.0.0.1", "localhost", "[::1]"].includes(new URL(machine.baseUrl).hostname) };
+    return { id: machine.id, connectionId: this.providers.connections?.sole(machine.id)?.id, name: machine.name ?? null, baseUrl: machine.baseUrl, images: !!machine.images, local: ["127.0.0.1", "localhost", "[::1]"].includes(new URL(machine.baseUrl).hostname) };
   }
 
   async pairMachine(request: { address: string; name?: string; key?: string; images?: boolean }) {
@@ -1215,22 +1239,30 @@ export class Host {
     const id = `${machinePrefix}${crypto.randomUUID().slice(0, 8)}`;
     const name = request.name?.trim() || new URL(baseUrl).hostname;
     await this.saveMachine(id, { baseUrl, models, name, images: request.images === true }, request.key);
-    if (request.key) await this.providers.setKey(id, request.key);
+    if (request.key && !this.providers.connections) await this.providers.setKey(id, request.key);
     this.logs.info("settings", `machine paired id=${id} models=${models.length}`);
-    return { id, name, models };
+    return { id, name, models, connectionId: this.providers.connections?.sole(id)?.id };
   }
 
-  async saveMachine(id: string, value: CustomProvider | undefined, key?: string) {
+  async saveMachine(id: string, value: CustomProvider | undefined, key?: string, connectionId?: unknown) {
+    if (this.providers.connectionsLocked || !this.providers.connections && connectionId !== undefined) throw connectionConflict();
     let machine: CustomProvider | undefined;
     if (value) {
       const url = new URL(value.baseUrl);
       if (!["http:", "https:"].includes(url.protocol)) throw new Error("Use an http:// or https:// endpoint");
+      if (this.providers.connections && (url.username || url.password || url.search || url.hash)) throw new Error("Enter a server endpoint without credentials, query or fragment.");
       const models = [...new Set(value.models.map(model => model.trim()).filter(Boolean))];
       if (!models.length || models.length > 50 || models.some(model => model.length > 200)) throw new Error("List 1-50 model IDs served by the endpoint");
       const baseUrl = url.toString().replace(/\/+$/, "");
       const previous = localMachines(this.settings).find(entry => entry.id === id);
+      const connection = previous && this.providers.connections?.require(id, connectionId);
+      if (this.providers.connections && (!previous && connectionId !== undefined || previous && previous.baseUrl !== baseUrl)) throw connectionConflict();
+      const held = await this.providers.key(id, connection?.id);
+      if (connection && key && key !== held) throw connectionConflict();
       if (previous && previous.baseUrl !== baseUrl && !key) await this.providers.setKey(id, null).catch(() => {});
-      const contextWindow = await servedContext(baseUrl, models, key || await this.providers.key(id));
+      const contextWindow = await servedContext(baseUrl, models, key || (previous?.baseUrl === baseUrl ? held : undefined));
+      if (connection) this.providers.connections!.require(id, connection.id);
+      else if (!previous) await this.providers.addServer(id, key);
       machine = { baseUrl, models, ...(value.name?.trim() ? { name: value.name.trim().slice(0, 60) } : {}), ...(value.images ? { images: true } : {}), ...(contextWindow ? { contextWindow } : {}),
         ...(value.tools === false ? { tools: false } : {}) };
     }
@@ -1238,18 +1270,19 @@ export class Host {
       : { machines: (this.settings.machines ?? []).some(entry => entry.id === id) ? this.settings.machines!.map(entry => entry.id === id ? { id, ...machine! } : entry) : [...this.settings.machines ?? [], { id, ...machine }] };
     this.providers.setMachines(localMachines({ ...this.settings, ...change }));
     await this.updateSettings(change);
+    if (this.providers.connections) await this.modelSettingsChanged();
   }
 
-  async removeMachine(id: string) {
+  async removeMachine(id: string, connectionId?: unknown) {
     if (!localMachines(this.settings).some(machine => machine.id === id)) throw new Error(`Machine not found: ${id}`);
-    await this.providers.setKey(id, null).catch(() => {});
+    await this.providers.removeServer(id, connectionId);
     await this.saveMachine(id, undefined);
     this.logs.info("settings", `machine removed id=${id}`);
   }
 
-  async setCustomProvider(custom: CustomProvider | undefined, key?: string) {
-    if (custom) await this.saveMachine(customProviderID, custom, key);
-    else if (this.settings.custom) await this.saveMachine(customProviderID, undefined);
+  async setCustomProvider(custom: CustomProvider | undefined, key?: string, connectionId?: unknown) {
+    if (custom) await this.saveMachine(customProviderID, custom, key, connectionId);
+    else if (this.settings.custom) await this.removeMachine(customProviderID, connectionId);
   }
 
   async close() {

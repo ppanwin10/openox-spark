@@ -199,6 +199,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     } finally { clearInterval(poll); }
   }
 
+  const boundGoal = (goal: GoalTaskBinding) => ({ ...goal, model: context.providers.boundChoice(goal.model) });
   const result = (schedule: Schedule) => ({
     id: schedule.id, name: schedule.name, prompt: schedule.prompt, status: schedule.state, enabled: schedule.state === "active" || schedule.state === "running",
     recurrence: recurrenceSummary(schedule.recurrence),
@@ -209,7 +210,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     ...(schedule.lastRunAt !== null ? { lastRunAt: isoDate(schedule.lastRunAt) } : {}),
     ...(schedule.lastOutcome ? { lastOutcome: schedule.lastOutcome.kind, ...(schedule.lastOutcome.kind === "failed" ? { lastError: schedule.lastOutcome.message } : {}) } : {}),
     ...(schedule.lastConversationId !== null ? { lastConversationId: uuid(schedule.lastConversationId) } : {}),
-    ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.lastReport ? { lastReport: schedule.lastReport } : {}),
+    ...(schedule.goal ? { goal: boundGoal(schedule.goal) } : {}), ...(schedule.lastReport ? { lastReport: schedule.lastReport } : {}),
     ...(schedule.followThrough ? { followThrough: true, ...(schedule.followThrough.blocked ? { blocked: schedule.followThrough.blocked } : {}) } : {}),
   });
   const row = (schedule: Schedule) => ({ id: schedule.id, name: schedule.name, prompt: schedule.prompt, recurrence: schedule.recurrence, summary: recurrenceSummary(schedule.recurrence), state: schedule.state,
@@ -222,8 +223,8 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     ...(schedule.followThrough ? { followThrough: followThroughUntilDoneEnabled() ? { ...schedule.followThrough } : { ...schedule.followThrough, asked: undefined } } : {}),
     ...(followThroughUntilDoneEnabled() && schedule.followThrough && schedule.state === "expired" ? { renewable: !superseded(schedule) } : {}),
     ...(schedule.space ? { space: schedule.space, lastCommit: schedule.lastCommit ?? null, modelAvailable: !!context.defaultModel() } : {}),
-    ...(schedule.goal ? { goal: schedule.goal, limits: limits(), lastReport: schedule.lastReport ?? null,
-      modelAvailable: context.providers.configured(schedule.goal.model.provider) && !!context.providers.models.getModel(schedule.goal.model.provider, schedule.goal.model.modelId) } : {}) });
+    ...(schedule.goal ? { goal: boundGoal(schedule.goal), limits: limits(), lastReport: schedule.lastReport ?? null,
+      modelAvailable: !!context.providers.savedChoice(schedule.goal.model) } : {}) });
   const ready = () => { if (store.failure) throw new OxError("unavailable", store.failure, "Ask the user to repair or move the schedules file, then restart the Host."); };
   // Decision 0073: a lapsed wait the chat has since set up again (or followed with another wait) can't start again, or its step could happen twice.
   const superseded = (schedule: Schedule) => schedule.deadline !== null && store.list().some(other => other.id !== schedule.id && !!other.followThrough
@@ -532,7 +533,9 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (!proactiveAgentEnabled() || evidenceOnlyEnabled() && !evidenceGoalChecksEnabled()) return { outcome: failed("Goal follow-through is unavailable in this Host mode.") };
         goal = await profile.goals.get(schedule.goal.id);
         if (goal.completed) return { outcome: { kind: "cancelled" } };
-        context.providers.validChoice(schedule.goal.model, { clamp: true });
+        const model = context.providers.savedChoice(schedule.goal.model);
+        if (!model) return { outcome: failed("The Goal's selected model connection is unavailable.") };
+        schedule = { ...schedule, goal: { ...schedule.goal, model } };
       }
       if (schedule.space) {
         if (!museParityEnabled()) return { outcome: failed("Space updates are unavailable while Muse is disabled.") };

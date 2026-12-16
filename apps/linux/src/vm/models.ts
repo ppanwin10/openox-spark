@@ -149,16 +149,22 @@ export const modelsModule: VMFactory = (context: VMContext) => {
         const id = String(call.args.id);
         if (!providers.listed(id) && !providers.builtin(id)) throw notFound(id);
         if (!added(id)) throw new OxError("invalid_state", `Provider has no saved override: ${id}`, "Built-in providers cannot be deleted; use ox.provider.deauthenticate to remove its key.");
-        await approvals.require(call, { action: "ox.provider.delete", title: "Delete a model provider", disclosure: "This removes the provider and its saved key from this Host." });
+        const connectionId = providers.connections?.sole(id)?.id;
+        const definition = providers.definition(id);
+        await approvals.require(call, { action: "ox.provider.delete", title: "Delete a model provider", disclosure: "This removes the provider and its saved key from this Host.",
+          ...(connectionId ? { args: { ...call.args, connectionId } } : {}) });
+        if (providers.connections && (connectionId !== providers.connections.sole(id)?.id || JSON.stringify(definition) !== JSON.stringify(providers.definition(id)))) {
+          throw new OxError("conflict", "The model connection changed while waiting. Nothing was removed.");
+        }
         const settings = context.settings();
         if (isLocalProvider(id)) {
-          await providers.setKey(id, null).catch(() => {});
+          await providers.removeServer(id, connectionId);
           const change = withoutMachine(settings, id);
           providers.setMachines(localMachines({ ...settings, ...change }));
           await context.updateSettings(change);
         } else {
           await providers.deleteDefinition(id);
-          await context.updateSettings(settings.defaultModel?.provider === id ? { defaultModel: undefined } : {});
+          await context.updateSettings(!providers.connections && settings.defaultModel?.provider === id ? { defaultModel: undefined } : {});
         }
         context.logs.info("providers", `provider deleted id=${id}`);
         return { id, deleted: true };

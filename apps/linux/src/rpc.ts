@@ -26,7 +26,7 @@ function conversationID(host: Host, value: unknown) {
 async function snapshot(host: Host, id: number) {
   const view = await host.profile.view(id);
   const choice = view.summary.model;
-  const model = choice ? host.providers.models.getModel(choice.provider, choice.modelId) : undefined;
+  const model = choice ? host.providers.modelFor(choice) : undefined;
   const systemPrompt = await host.profile.systemPrompt(id);
   return {
     id: String(id),

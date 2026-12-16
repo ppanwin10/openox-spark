@@ -11,7 +11,7 @@ import { recallHandler } from "./recall";
 import { FunctionApprovals } from "./skills-approval";
 
 type Selection = { provider: string; model: string; thinkingLevel: string | null };
-interface ModelChange { status: "pending" | "applied" | "failed" | "cancelled"; selection: Selection; error: string | null; previous: ModelChoice | null }
+interface ModelChange { status: "pending" | "applied" | "failed" | "cancelled"; selection: Selection; choice: ModelChoice; error: string | null; previous: ModelChoice | null }
 
 const unavailable = "ox.conversation.delete: choose another existing conversation in the active Profile.";
 const titleFrom = (text: string) => {
@@ -20,7 +20,7 @@ const titleFrom = (text: string) => {
 };
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const sameChoice = (a: ModelChoice | null | undefined, b: ModelChoice | null | undefined) => (a?.provider ?? null) === (b?.provider ?? null)
-  && (a?.modelId ?? null) === (b?.modelId ?? null) && ((a?.thinkingLevel ?? "off") === (b?.thinkingLevel ?? "off"));
+  && a?.connectionId === b?.connectionId && (a?.modelId ?? null) === (b?.modelId ?? null) && ((a?.thinkingLevel ?? "off") === (b?.thinkingLevel ?? "off"));
 const sameSelection = (a: Selection | undefined, b: Selection) => !!a && a.provider === b.provider && a.model === b.model && a.thinkingLevel === b.thinkingLevel;
 
 function profilePrefix(profileID: string) {
@@ -73,9 +73,9 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
     const entry = context.providers.models.getModel(provider, model);
     return entry ? thinkingLevels(entry) : [];
   };
-  const authentication = (provider: string) => {
+  const authentication = ({ provider, connectionId }: ModelChoice) => {
     const settingsPath = "Settings > Model providers";
-    if (context.providers.hasKey(provider)) return { method: "apiKey", status: "ready", settingsPath };
+    if (context.providers.hasKey(provider, connectionId)) return { method: "apiKey", status: "ready", settingsPath };
     if (context.providers.authKind(provider) !== "required") return { method: "none", status: "notRequired", settingsPath };
     return { method: "apiKey", status: "missingCredential", settingsPath };
   };
@@ -104,7 +104,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
           return;
         }
         try {
-          await profile.setModel(id, choiceOf(change.selection));
+          await profile.setModel(id, change.choice);
           change.status = "applied";
           context.logs.info("conversation", `model applied conversation=${id} provider=${change.selection.provider} model=${change.selection.model}`);
         } catch (error) { Object.assign(change, { status: "failed", error: describe(error) }); }
@@ -191,7 +191,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         const summary = await call.profile.summary(call.conversationId);
         const choice = summary.model ?? context.defaultModel();
         if (!choice) throw new OxError("unavailable", "This conversation has no model selected.", "Ask the user to choose a model in Settings.");
-        const provider = context.providers.models.getProvider(choice.provider), model = context.providers.models.getModel(choice.provider, choice.modelId);
+        const provider = context.providers.models.getProvider(choice.provider), model = context.providers.modelFor(choice);
         const change = changes.get(call.conversationId);
         return {
           provider: { id: choice.provider, name: provider?.name ?? choice.provider },
@@ -199,7 +199,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
           supportsTools: true,
           thinkingLevel: choice.thinkingLevel && choice.thinkingLevel !== "off" ? choice.thinkingLevel : null,
           change: change ? { status: change.status, selection: change.selection, error: change.error } : null,
-          authentication: authentication(choice.provider),
+          authentication: authentication(choice),
         };
       },
       "ox.conversation.setModel": async call => {
@@ -221,13 +221,14 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
           : previous && previous.provider === input.provider && previous.model === input.model ? previous.thinkingLevel : null;
         if (requested !== null && !levels.includes(requested)) throw new OxError("invalid_argument", "This model does not support the requested thinking level", `Use one of: ${levels.join(", ") || "null"}.`);
         const selection: Selection = { provider: input.provider, model: input.model, thinkingLevel: requested ?? (levels.includes("medium") ? "medium" : levels[0] ?? null) };
+        const choice = context.providers.connections ? context.providers.validChoice(choiceOf(selection)) : choiceOf(selection);
         const changed = !sameSelection(pending ?? current, selection);
         if (!profile.busy(id)) {
-          await profile.setModel(id, choiceOf(selection));
-          changes.set(id, { status: "applied", selection, error: null, previous: summary.model });
+          await profile.setModel(id, choice);
+          changes.set(id, { status: "applied", selection, choice, error: null, previous: summary.model });
           return { status: "applied", selection, changed };
         }
-        changes.set(id, { status: "pending", selection, error: null, previous: summary.model });
+        changes.set(id, { status: "pending", selection, choice, error: null, previous: summary.model });
         void watch(id);
         return { status: "pending", selection, changed };
       },
