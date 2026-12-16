@@ -653,6 +653,30 @@ async function deleteFlow(page: Page) {
     await page.context().close();
 }
 
+test("MCA-08a the phone core accepts the exact model and reasoning choice and refuses an unavailable replacement", async () => {
+  const before = process.env.OPENOX_MODEL_CHOICE;
+  process.env.OPENOX_MODEL_CHOICE = "1";
+  try {
+    await fixture(true, async ({ api }) => {
+      expect((await api("/api/settings/providers/anthropic/key", "PUT", { key: "fixture-local-only" })).status).toBe(200);
+      const settings = await (await api("/api/settings")).json() as {
+        modelConnections?: boolean; providers: { id: string; models: { id: string; thinkingLevels?: string[] }[] }[];
+      };
+      expect(settings.modelConnections).toBeUndefined();
+      const second = settings.providers.find(item => item.id === "anthropic")!.models.slice(1).find(item => item.thinkingLevels?.includes("high"))!;
+      const chosen = { provider: "anthropic", modelId: second.id, thinkingLevel: "high" };
+      const set = (choice: object) => api("/api/settings/default-model", "PUT", choice);
+      expect((await set(chosen)).status).toBe(200);
+      expect((await set({ ...chosen, modelId: "missing-on-this-phone" })).ok).toBe(false);
+      expect((await set({ ...chosen, thinkingLevel: "invalid" })).ok).toBe(false);
+      const chat = await (await api("/api/conversations", "POST", {})).json() as { id: number };
+      expect(await (await api(`/api/conversations/${chat.id}`)).json()).toMatchObject({ summary: { model: chosen } });
+    });
+  } finally {
+    if (before === undefined) delete process.env.OPENOX_MODEL_CHOICE; else process.env.OPENOX_MODEL_CHOICE = before;
+  }
+}, 60_000);
+
 test("Phone pages (decision 0082): the first-run sheet speaks of This iPhone, and with no model, Add a model opens the app's model sheet", async () => {
   await fixture(true, async ({ api, open }) => {
     for (const language of ["en", "zh"] as const) {

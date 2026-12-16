@@ -46,5 +46,13 @@ for (const [path, asset] of assets) {
   await writeFile(join(out, "web", file), new Uint8Array(await asset.body.arrayBuffer()));
 }
 await writeFile(join(out, "web", "types.json"), JSON.stringify(types));
+if (process.env.OX_PHONE_MODEL_CHOICE === "YES") {
+  const { builtinModels } = await import("@earendil-works/pi-ai/providers/all");
+  const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
+  const catalog = builtinModels();
+  const models = Object.fromEntries(["anthropic", "openai", "google", "openrouter", "deepseek"].map(provider =>
+    [provider, catalog.getModels(provider).map(model => ({ id: model.id, name: model.name, levels: getSupportedThinkingLevels(model) }))]));
+  await writeFile(join(out, "phone-models.json"), JSON.stringify(models));
+}
 const size = (await Bun.file(join(out, "phone-core.js")).arrayBuffer()).byteLength;
 console.log(`phone core ${(size / 1048576).toFixed(2)} MB and ${Object.keys(types).length} web files in ${out}; refused at runtime: ${[...unavailable].sort().join(", ")}`);

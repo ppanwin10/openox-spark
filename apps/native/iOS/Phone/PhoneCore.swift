@@ -54,6 +54,7 @@ final class PhoneCore {
     private var away = ""
     /// The app's builds with This iPhone set `OXPhoneHost` (from `OX_PHONE_HOST`).
     static var enabled: Bool { (Bundle.main.object(forInfoDictionaryKey: "OXPhoneHost") as? String)?.uppercased() == "YES" }
+    static var modelChoice: Bool { enabled && (Bundle.main.object(forInfoDictionaryKey: "OXPhoneModelChoice") as? String)?.uppercased() == "YES" }
     /// Decision 0105 (step 4, 4a-2): builds with `OX_COMBINE_DIFFERENCE` (`OXCombineDifference`) merge This iPhone back into a computer by difference, when the
     /// computer takes it: the core dates its goals' and to-dos' fields as they change, and gives its package by difference.
     static var combineDifference: Bool { enabled && (Bundle.main.object(forInfoDictionaryKey: "OXCombineDifference") as? String)?.uppercased() == "YES" }
@@ -111,6 +112,8 @@ final class PhoneCore {
         var environment = Dictionary(uniqueKeysWithValues: Self.gates.map { ($0, "1") })
         // Decision 0105 (step 4, 4a-2): only with the build setting (`gates` are every build's).
         if Self.combineDifference { environment["OPENOX_COMBINE_DIFFERENCE"] = "1" }
+        if Self.modelChoice, case .thisIPhone = space { environment["OPENOX_MODEL_CHOICE"] = "1" }
+        if (Bundle.main.object(forInfoDictionaryKey: "OXSafeSpace") as? String)?.uppercased() == "YES" { environment["OPENOX_SAFE_SPACE"] = "1" }
         // File paths, not URL paths: `path()` would turn "Application Support" into "Application%20Support", a folder of its own.
         let path = self.folder.path(percentEncoded: false), hostID = self.hostID, tokenName = self.tokenName, space = self.space
         environment["HOME"] = path; environment["TMPDIR"] = NSTemporaryDirectory(); environment["OX_PHONE_DATA"] = path

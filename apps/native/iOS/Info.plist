@@ -33,6 +33,10 @@
 	<true/>
 	<key>OXPhoneHost</key>
 	<string>$(OX_PHONE_HOST)</string>
+	<key>OXPhoneModelChoice</key>
+	<string>$(OX_PHONE_MODEL_CHOICE)</string>
+	<key>OXSafeSpace</key>
+	<string>$(OX_SAFE_SPACE)</string>
 	<key>OXPhoneRecovery</key>
 	<string>$(OX_PHONE_RECOVERY)</string>
 	<key>OXPhoneFallback</key>

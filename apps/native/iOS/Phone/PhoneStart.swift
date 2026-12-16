@@ -85,6 +85,11 @@ struct PhoneModelView: View {
     ]
     enum Choice: Equatable { case apple, key, test }
     enum Check: Equatable { case none, checking, ok, failed(String) }
+    struct Option: Decodable, Identifiable, Hashable {
+        let id: String
+        let name: String
+        let levels: [String]
+    }
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -93,6 +98,12 @@ struct PhoneModelView: View {
     @State private var provider = providers[0]
     @State private var key = ""
     @State private var check = Check.none
+    @State private var catalog: [String: [Option]] = [:]
+    @State private var configured = Set<String>()
+    @State private var selected: Option?
+    @State private var level = "off"
+    @State private var search = ""
+    @State private var current: (provider: String, model: String, level: String)?
     @State private var apple = AppleModel.state
     @State private var starting = false
     @State private var failure: String?
@@ -102,6 +113,72 @@ struct PhoneModelView: View {
     let away: UUID?
 
     init(away: UUID? = nil) { self.away = away }
+
+    private var exact: Bool { away == nil && PhoneCore.modelChoice }
+    private var savedKey: Bool { exact && configured.contains(provider.id) }
+    private var models: [Option] { catalog[provider.id] ?? [] }
+
+    private func selectProvider() {
+        key = ""
+        check = .none
+        search = ""
+        if let current, current.provider == provider.id {
+            selected = models.first { $0.id == current.model && (current.level == "off" || $0.levels.contains(current.level)) }
+            level = selected == nil ? "off" : current.level
+        } else {
+            selected = models.first
+            level = "off"
+        }
+    }
+
+    private func levelName(_ value: String) -> String {
+        switch value {
+        case "off": selected?.levels.contains("off") == true ? String(localized: "Off") : String(localized: "Default")
+        case "minimal": String(localized: "Minimal")
+        case "low": String(localized: "Low")
+        case "medium": String(localized: "Medium")
+        case "high": String(localized: "High")
+        case "xhigh": String(localized: "Extra high")
+        case "max": String(localized: "Max")
+        default: value
+        }
+    }
+
+    @ViewBuilder private var modelRows: some View {
+        NavigationLink {
+            List(models.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search) }) { option in
+                Button {
+                    if option != selected { level = "off" }
+                    selected = option
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: option.name).foregroundStyle(Theme.text)
+                            if option.name != option.id { Text(verbatim: option.id).font(.footnote).foregroundStyle(Theme.secondaryText) }
+                        }
+                        Spacer()
+                        if selected == option { Image(systemName: "checkmark") }
+                    }
+                }
+                .accessibilityAddTraits(selected == option ? .isSelected : [])
+                .accessibilityIdentifier("phone-model.option.\(option.id)")
+            }
+            .navigationTitle(String(localized: "Model"))
+            .searchable(text: $search, prompt: String(localized: "Search models"))
+        } label: {
+            LabeledContent(String(localized: "Model"), value: selected?.name ?? String(localized: "Choose a model"))
+        }
+        .accessibilityIdentifier("phone-model.model")
+        if let selected, selected.levels.contains(where: { $0 != "off" }) {
+            Picker(String(localized: "Reasoning"), selection: $level) {
+                ForEach(["off"] + selected.levels.filter { $0 != "off" }, id: \.self) { value in
+                    Text(levelName(value)).tag(value)
+                }
+            }
+            .accessibilityIdentifier("phone-model.reasoning")
+        }
+        if selected == nil { Text(String(localized: "This model isn’t available. Choose another.")).foregroundStyle(.red) }
+    }
 
     /// A test build's stand-in provider (`-OXPhoneTestProvider <base URL>`), never in a release build.
     private var testProvider: String? {
@@ -139,21 +216,26 @@ struct PhoneModelView: View {
                     if choice == .key {
                         Picker(String(localized: "Provider"), selection: $provider) { ForEach(Self.providers) { Text($0.name).tag($0) } }
                             .accessibilityIdentifier("phone-model.provider")
-                        SecureField(String(localized: "API key"), text: $key)
-                            .textContentType(.password)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                            .accessibilityIdentifier("phone-model.key")
-                            .onChange(of: key) { check = .none }
-                            .onChange(of: provider) { check = .none }
-                        Button(String(localized: "Check")) { Task { await checkKey() } }
-                            .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || check == .checking)
-                            .accessibilityIdentifier("phone-model.check")
-                        switch check {
-                        case .checking: ProgressView()
-                        case .ok: Label(String(localized: "The key works."), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                        case .failed(let reason): Text(reason).foregroundStyle(.red).font(.footnote)
-                        case .none: EmptyView()
+                            .onChange(of: provider) { if exact { selectProvider() } else { check = .none } }
+                        if exact { modelRows }
+                        if savedKey {
+                            Label(String(localized: "Uses the key saved on this iPhone."), systemImage: "key").foregroundStyle(Theme.secondaryText)
+                        } else {
+                            SecureField(String(localized: "API key"), text: $key)
+                                .textContentType(.password)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .accessibilityIdentifier("phone-model.key")
+                                .onChange(of: key) { check = .none }
+                            Button(String(localized: "Check")) { Task { await checkKey() } }
+                                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || check == .checking)
+                                .accessibilityIdentifier("phone-model.check")
+                            switch check {
+                            case .checking: ProgressView()
+                            case .ok: Label(String(localized: "The key works."), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                            case .failed(let reason): Text(reason).foregroundStyle(.red).font(.footnote)
+                            case .none: EmptyView()
+                            }
                         }
                     }
                     if let testProvider {
@@ -165,6 +247,7 @@ struct PhoneModelView: View {
                 }
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
             }
+            .disabled(starting)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(String(localized: "Cancel")) { dismiss() } }
@@ -189,19 +272,45 @@ struct PhoneModelView: View {
             }
             return
         }
-        guard PhoneCore.shared.isOpen, let (status, data) = try? await PhoneCore.shared.request("GET", "/api/settings"), status == 200,
-              let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let chosen = settings["defaultModel"] as? [String: Any], let providerID = chosen["provider"] as? String else { return }
-        changing = true
+        if exact {
+            do {
+                guard let url = PhoneCore.resources?.appending(path: "phone-models.json") else { throw PhoneCoreError.missing }
+                catalog = try JSONDecoder().decode([String: [Option]].self, from: Data(contentsOf: url))
+                selectProvider()
+            } catch {
+                failure = error.localizedDescription
+                return
+            }
+        }
+        guard PhoneCore.shared.isOpen else { return }
+        let settings: [String: Any]
+        do {
+            let (status, data) = try await PhoneCore.shared.request("GET", "/api/settings")
+            guard status == 200, let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw PhoneCoreError.failed("HTTP \(status)") }
+            settings = value
+        } catch {
+            if exact { catalog = [:]; selected = nil; failure = error.localizedDescription }
+            return
+        }
         let providers = settings["providers"] as? [[String: Any]] ?? []
+        if exact { configured = Set(providers.compactMap { $0["configured"] as? Bool == true ? $0["id"] as? String : nil }) }
+        guard let chosen = settings["defaultModel"] as? [String: Any], let providerID = chosen["provider"] as? String else { return }
+        changing = true
         if providerID == "custom", providers.first(where: { $0["id"] as? String == "custom" })?["baseUrl"] as? String == AppleModel.baseURL { choice = .apple }
-        else if let known = Self.providers.first(where: { $0.id == providerID }) { choice = .key; provider = known }
+        else if let known = Self.providers.first(where: { $0.id == providerID }) {
+            choice = .key
+            provider = known
+            if exact {
+                current = (providerID, chosen["modelId"] as? String ?? "", chosen["thinkingLevel"] as? String ?? "off")
+                selectProvider()
+            }
+        }
     }
 
     private var ready: Bool {
         switch choice {
         case .apple: apple == .available
-        case .key: check == .ok
+        case .key: (savedKey || check == .ok) && (!exact || selected != nil)
         case .test: true
         case nil: false
         }
@@ -257,6 +366,7 @@ struct PhoneModelView: View {
     /// A call that costs nothing (listing models, or the key's own record), straight from the app; the key goes nowhere else until Start.
     private func checkKey() async {
         check = .checking
+        let checkedProvider = provider, checkedInput = key
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = URLRequest(url: URL(string: provider.check)!, timeoutInterval: 15)
         switch provider.id {
@@ -266,16 +376,19 @@ struct PhoneModelView: View {
         }
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
+            guard provider == checkedProvider, key == checkedInput else { return }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             check = (200..<300).contains(status) ? .ok
                 : .failed(status == 401 || status == 403 ? String(localized: "\(provider.name) didn't accept this key.") : String(localized: "\(provider.name) answered \(status). Try again."))
         } catch {
+            guard provider == checkedProvider, key == checkedInput else { return }
             check = .failed(error.localizedDescription)
         }
     }
 
     /// Opens the core, gives it the model, and opens This iPhone's workspace, where the page's own first-run sheet names the agent.
     private func start() async {
+        guard ready, !starting else { return }
         starting = true
         failure = nil
         defer { starting = false }
@@ -310,6 +423,17 @@ struct PhoneModelView: View {
                     _ = try await put("/api/settings/providers/\(pair[0])/key", ["key": String(pair[1])])
                 }
                 #endif
+            } else if exact {
+                guard let selected, models.contains(selected), level == "off" || selected.levels.contains(level) else {
+                    throw PhoneCoreError.failed(String(localized: "This model isn’t available. Choose another."))
+                }
+                if !savedKey {
+                    _ = try await put("/api/settings/providers/\(provider.id)/key", ["key": key.trimmingCharacters(in: .whitespacesAndNewlines)])
+                    configured.insert(provider.id)
+                    key = ""
+                }
+                _ = try await put("/api/settings/default-model", ["provider": provider.id, "modelId": selected.id, "thinkingLevel": level])
+                if AwayCenter.enabled { AwayModel.thisIPhone = .key(provider: provider.id, model: selected.id) }
             } else {
                 let settings = try await put("/api/settings/providers/\(provider.id)/key", ["key": key.trimmingCharacters(in: .whitespacesAndNewlines)])
                 let catalog = settings["providers"] as? [[String: Any]] ?? []
