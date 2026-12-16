@@ -29,7 +29,7 @@ const replies: Record<string, string> = {
 };
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean; touch?: boolean;
+type OpenOptions = { language?: "en" | "zh"; region?: string; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean; touch?: boolean;
   /** Decision 0081: the page's service worker may run (it keeps the offline page). */
   serviceWorkers?: boolean;
   /** Decision 0107 (2b-2b): this browser hasn't answered whether to keep a full copy (other pages have said no, as they have seen the first run). */
@@ -225,7 +225,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
 
     const open = async (width: number, options: OpenOptions = {}) => {
       const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: options.serviceWorkers ? "allow" : "block",
-        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: options.touch ?? width < 1100, isMobile: width < 600,
+        locale: options.region ?? (options.language === "zh" ? "zh-CN" : "en-US"), colorScheme: options.dark ? "dark" : "light", hasTouch: options.touch ?? width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
         ...options.recordDesktop && shots ? { recordVideo: { dir: join(shots, "motion"), size: { width, height: options.height ?? 800 } } } : {} });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.stack ?? error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
@@ -1212,6 +1212,137 @@ for (const [section, url, done, retry] of [
     await page.context().close();
   }));
 }, 90_000);
+
+test("MG-07/10 file sizes and dates respect the device region, even with English text and a long name", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    const name = `April-${"notes".repeat(27)}.txt`, at = new Date(2024, 3, 17, 12).getTime();
+    for (const region of ["en-GB", "de-DE"]) {
+      const page = await open(region === "en-GB" ? 1200 : 390, { region });
+      await page.getByTestId("composer-input").waitFor();
+      await page.route("**/api/files?path=artifacts", route => route.fulfill({ json: { entries: [
+        { name, kind: "file", path: `artifacts/${name}`, size: 1536, modified: at },
+        { name: "Empty.txt", kind: "file", path: "artifacts/Empty.txt", size: 0, modified: at },
+      ] } }));
+      await page.evaluate(() => { location.hash = "#/files/artifacts"; });
+      const row = page.getByTestId("file-row").filter({ hasText: name }), meta = row.locator(".file-meta");
+      await meta.waitFor();
+      const date = await page.evaluate(value => new Date(value).toLocaleDateString(navigator.language, { day: "numeric", month: "short", year: "numeric" }), at);
+      expect(await meta.textContent()).toContain(date);
+      expect(await meta.textContent()).toContain(`${region === "de-DE" ? "1,5" : "1.5"}\u00a0KB`);
+      expect(await page.getByTestId("file-row").filter({ hasText: "Empty.txt" }).textContent()).toContain("0\u00a0B");
+      expect(await row.locator(".file-name").getAttribute("translate")).toBe("no");
+      expect(await meta.evaluate(node => getComputedStyle(node).fontVariantNumeric)).toContain("tabular-nums");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await shot(page, `mg10-${region}`);
+      await page.context().close();
+    }
+  }));
+}, 90_000);
+
+test("MG-08 the light primary action is readable, dark browser chrome follows the page, and a chosen accent survives", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    const page = await open(1200, { hash: "#/feed" });
+    const generate = page.getByTestId("feed-generate");
+    await generate.waitFor();
+    const ratio = await generate.evaluate(button => {
+      const light = (color: string) => {
+        const channels = color.match(/\d+/g)!.slice(0, 3).map(n => Number(n) / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4);
+        return channels[0]! * .2126 + channels[1]! * .7152 + channels[2]! * .0722;
+      };
+      const style = getComputedStyle(button), a = light(style.color), b = light(style.backgroundColor);
+      return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    });
+    await shot(page, "mg08-light");
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await page.getByTestId("muse-theme-dark").click();
+    const chrome = () => page.locator('meta[name="theme-color"]').evaluateAll(nodes => nodes.map(node => node.getAttribute("content")?.toLowerCase()));
+    expect(await chrome()).toEqual(["#181818", "#181818"]);
+    await page.getByTestId("muse-accent-purple").click();
+    await page.getByTestId("muse-theme-light").click();
+    expect(await chrome()).toEqual(["#ffffff", "#ffffff"]);
+    await page.reload();
+    await page.getByTestId("muse-accent-purple").waitFor();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toLowerCase())).toBe("#8954d0");
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+    await page.context().close();
+  }));
+}, 90_000);
+
+test("MG-11 a held markdown image reserves its box before decoding and retains a link to the original", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, host, say, ids }) => {
+    const path = "artifacts/harbour.png", chat = ids.sides[1]!;
+    await host.profile.writeFile(path, noisePNG(190, 87, 1));
+    await say(chat, `Reply with: Photo ![Harbour](${path})`);
+    const page = await open(390, { native: true, dark: true });
+    const held: Route[] = [];
+    await page.route("**/api/files/content?path=*harbour.png*", route => { held.push(route); });
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
+    const photo = page.locator(".inline-image img").first();
+    await until(async () => held.length > 0, "waiting for the photo");
+    const before = await photo.boundingBox();
+    await shot(page, "mg11-waiting");
+    for (const route of held) await route.continue();
+    await photo.evaluate((img: HTMLImageElement) => img.decode());
+    const after = await photo.boundingBox();
+    await shot(page, "mg11-photo");
+    expect(before!.height).toBeGreaterThan(60);
+    expect(Math.abs(after!.height - before!.height)).toBeLessThan(2);
+    expect(await photo.evaluate(img => getComputedStyle(img).objectFit)).toBe("contain");
+    expect(await photo.evaluate(img => img.closest("a")?.href)).toContain("harbour.png");
+    await page.context().close();
+  }));
+}, 90_000);
+
+test("MG-11 long desktop lists and chat retain reading position while typing and allow the last item to be reached", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids }) => {
+    const page = await open(1200, { height: 800, hash: `#/c/${ids.sides[0]}`, dark: true });
+    await page.getByTestId("composer-input").waitFor();
+    const id = ids.sides[0]!;
+    await page.route("**/api/conversations", async route => {
+      const response = await route.fetch();
+      const result = await response.json();
+      const side = result.items.find((entry: { id: number }) => entry.id === id);
+      result.items.push(...Array.from({ length: 1000 }, (_, i) => ({ ...side, id: 100000 + i, title: `${i} ${"Words".repeat(60)}` })));
+      await route.fulfill({ response, json: result });
+    });
+    await page.route(`**/api/conversations/${id}`, async route => {
+      const response = await route.fetch();
+      const result = await response.json();
+      const pair = ["userText", "agentContent"].map(type => result.blocks.find((block: { kind: { type: string } }) => block.kind.type === type));
+      result.blocks = Array.from({ length: 500 }, (_, i) => ({ ...pair[i % 2], id: `history-${i}`,
+        kind: i % 2 ? { type: "agentContent", items: [{ text: `Answer ${i} — ${"Readable paragraph. ".repeat(9)}` }] }
+          : { type: "userText", text: `Question ${i} — ${"词".repeat(40)}` } }));
+      await route.fulfill({ response, json: result });
+    });
+    await page.reload();
+    await page.getByTestId("conversation-100999").waitFor({ state: "attached" });
+    await page.getByText("Answer 499", { exact: false }).first().waitFor();
+    expect(await page.getByTestId("user-message").count()).toBe(250);
+    const scroller = page.locator(".chat-stage > .scroller");
+    await scroller.hover();
+    await page.mouse.wheel(0, -1800);
+    await until(() => scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop > 900), "above the recent turns");
+    const top = await scroller.evaluate(node => node.scrollTop);
+    await page.getByTestId("composer-input").pressSequentially("New draft stays here");
+    expect(Math.abs((await scroller.evaluate(node => node.scrollTop)) - top)).toBeLessThan(2);
+    const frames = await scroller.evaluate(async node => {
+      const times: number[] = [];
+      for (let i = 0; i < 40; i++) {
+        times.push(await new Promise<number>(resolve => requestAnimationFrame(resolve)));
+        node.scrollTop -= 60;
+      }
+      return times.slice(1).map((t, i) => Math.round((t - times[i]!) * 10) / 10).sort((a, b) => a - b);
+    });
+    if (process.env.OPENOX_TEST_TIMINGS === "1") console.log("MG-11 frame intervals", { p50: frames[19], p95: frames[37], max: frames.at(-1) });
+    const last = page.getByTestId("conversation-100999");
+    await last.scrollIntoViewIfNeeded();
+    expect(await last.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("New draft stays here");
+    await shot(page, "mg11-long");
+    expect(await last.locator("..").evaluate(el => getComputedStyle(el).contentVisibility)).toBe("auto");
+    await page.context().close();
+  }));
+}, 120_000);
 
 const edgePage = (aware: boolean) => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
   <style>body{margin:0;background:#173d37;color:white;font:16px system-ui}main{box-sizing:border-box;height:100dvh;display:flex;flex-direction:column;
