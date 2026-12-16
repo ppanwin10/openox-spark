@@ -4180,6 +4180,15 @@ button.away-banner-text { cursor: pointer; }
 :root[data-desktop-shell] .shell.app-shell[data-agent="open"] .app-presence { display: none; }
 :root[data-desktop-shell] .shell.app-shell[data-page]:not([data-context]) > :is(.app-tabbar, .app-edge) { display: none; }
 :root[data-desktop-shell] .shell.app-shell > .muse-agent { position: relative; inset: auto; width: auto; grid-area: 1 / 4; }
+:root[data-desktop-shell][data-ui-polish] .muse-agent-name { font-size: 21px; line-height: 26px; }
+:root[data-desktop-shell][data-ui-polish] :is(.settings-dialog.muse-settings, .muse-search-dialog)::backdrop {
+  background: light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 40%));
+}
+@media (min-width: 900px) {
+  :root[data-desktop-shell][data-ui-polish] .settings-dialog.muse-settings {
+    border-radius: 32px; background: light-dark(#FCFCFC, #28292B); box-shadow: none;
+  }
+}
 :root[data-desktop-shell] .app-menu-button { width: 36px; height: 36px; box-shadow: none; background: var(--surface); border: 0; }
 :root[data-desktop-shell] .app-menu-button[data-chats] { display: flex; gap: 6px; width: fit-content; max-width: 96px; border-radius: 18px; padding: 0 12px;
   font: 500 14px/20px var(--font); }

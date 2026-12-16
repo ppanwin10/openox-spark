@@ -1016,6 +1016,7 @@ test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, G
       page.on("pageerror", error => errors.push(error.message));
       const rail = page.getByTestId("desktop-rail"), input = page.getByTestId("composer-input");
       const capture = async (state: string) => {
+        await page.mouse.move(1195, 795);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         await shot(page, `mw13-${mode}-${state}`);
       };
@@ -1023,6 +1024,15 @@ test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, G
       await input.waitFor();
       await capture("chat");
       await input.fill("Keep this draft");
+      const settings = async () => {
+        await page.evaluate(() => { location.hash = "#/settings/general"; });
+        const dialog = page.getByTestId("settings");
+        await dialog.getByTestId("settings-tab-general").waitFor();
+        await capture("settings");
+        metrics.push({ name, tabs: tabs?.height, width: (await dialog.boundingBox())?.width, radius: await dialog.evaluate(node => getComputedStyle(node).borderRadius) });
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+      };
       await page.getByTestId("agent-presence-avatar").click();
       const panel = page.getByTestId("muse-agent");
       await panel.getByTestId("muse-agent-body").waitFor();
@@ -1035,6 +1045,7 @@ test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, G
       await capture("search");
       await page.keyboard.press("Escape");
       await search.waitFor({ state: "hidden" });
+      if (mode === "zh") await settings();
       await page.getByTestId("muse-agent-close").click();
       expect(await input.inputValue()).toBe("Keep this draft");
       for (const kind of ["feed", "ideas", "goals", "library"]) {
@@ -1042,15 +1053,12 @@ test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, G
         const content = kind === "library" ? page.getByTestId("library-page")
           : page.locator(`[data-testid="${kind === "goals" ? "goals-page" : `discovery-page-${kind}`}"][aria-busy="false"]`);
         await content.waitFor();
+        if (kind === "library" && mode === "light") {
+          await page.locator('.desktop-library a[href="#/library/system"]').click();
+          await page.locator('.desktop-library a[href="#/library/system"][aria-current="page"]').waitFor();
+        }
         await capture(kind);
-        if (kind !== "feed") continue;
-        await page.evaluate(() => { location.hash = "#/settings/general"; });
-        const dialog = page.getByTestId("settings");
-        await dialog.getByTestId("settings-tab-general").waitFor();
-        await capture("settings");
-        metrics.push({ name, tabs: tabs?.height, width: (await dialog.boundingBox())?.width, radius: await dialog.evaluate(node => getComputedStyle(node).borderRadius) });
-        await page.keyboard.press("Escape");
-        await dialog.waitFor({ state: "hidden" });
+        if (kind === "feed" && mode !== "zh") await settings();
       }
       await rail.getByTestId("desktop-chat").click();
       expect(await input.inputValue()).toBe("Keep this draft");
