@@ -397,6 +397,106 @@ test("Computer use CU-02/03 without the Mac app the tools say OpenOx isn't runni
   });
 }, 60_000);
 
+type DeskJob = "search" | "chart" | "note";
+function workDesk(job: DeskJob, alternative = false) {
+  const label = job === "search" ? "Search" : job === "chart" ? "Legend position" : "Note";
+  const text = job === "search" ? alternative ? "May estimates" : "April budget" : job === "chart" ? alternative ? "Left" : "Right" : alternative ? "Buy apples" : "Buy milk";
+  const state = { field: "", focused: false, selected: "", opened: false, bars: [4, 9, 3], legend: "Bottom", duplicate: false, stuck: false,
+    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false };
+  const inputs: string[] = [], times: { op: string; at: number }[] = [];
+  let revision = 0, readyAt = 0;
+  const front = () => ({ app: notes, window: { title: "Workspace" } });
+  const field = () => ({ id: `f${revision}`, label, role: job === "note" ? "AXTextArea" : "AXTextField", value: state.field,
+    enabled: true, secure: state.secure, focused: state.focused, x: .1, y: .15, width: .3, height: .05 });
+  const row = () => ({ id: `r${revision}`, label: text, role: "AXRow", enabled: true, selected: state.selected === text,
+    x: alternative ? .55 : .1, y: .4, width: .4, height: .05 });
+  const filtered = () => job === "search" && state.field === text && performance.now() >= readyAt;
+  const handle = (command: Command): Reply => {
+    times.push({ op: String(command.op), at: performance.now() });
+    if (command.op === "observe") {
+      revision++;
+      const rows = !filtered() ? [] : state.duplicate ? [row(), { ...row(), id: `d${revision}`, y: .5 }] : [row()];
+      return { ok: true, data: { ...front(), windowID: state.window, display: ready.display, elements: [field(), ...rows], truncated: false } };
+    }
+    if (command.op !== "act") return { ok: false, error: "unsupported" };
+    if (state.covered || state.stale || command.pid !== notes.pid || command.windowID && command.windowID !== state.window) {
+      state.refused = true;
+      return { ok: false, error: "element_gone" };
+    }
+    if (command.action === "click" && command.element === field().id) {
+      state.focused = true;
+      inputs.push("focus");
+    } else if (command.action === "type" && state.focused && !state.secure && (!command.element || command.element === field().id)) {
+      inputs.push("type");
+      if (!state.stuck) state.field += String(command.text);
+      if (job === "chart" && ["Left", "Right"].includes(state.field)) state.legend = state.field;
+      readyAt = performance.now() + state.delay;
+    } else if (command.action === "click" && command.element === row().id && filtered()) {
+      inputs.push("select");
+      state.selected = row().label;
+      state.focused = false;
+    } else {
+      state.opened = command.action === "double_click" || command.key === "Enter";
+      return { ok: false, error: "element_gone" };
+    }
+    return { ok: true, data: { ...front(), windowID: state.window,
+      focused: { ...state.focused ? field() : row(), pid: notes.pid }, changed: !state.stuck } };
+  };
+  const verify = () => {
+    expect(inputs).toEqual(job === "search" ? ["focus", "type", "select"] : ["focus", "type"]);
+    expect(state.field).toBe(text);
+    expect(state.selected).toBe(job === "search" ? text : "");
+    expect(state.opened || state.refused).toBe(false);
+    expect({ legend: state.legend, bars: state.bars }).toEqual({ legend: job === "chart" ? text : "Bottom", bars: [4, 9, 3] });
+  };
+  return { state, inputs, times, text, handle, verify };
+}
+
+const deskLook = call("observe", { screenshot: false });
+function controlsFor(job: DeskJob, text: string, mode: "direct" | "combined" | "batch") {
+  const focus = call("act", { action: "click", target: { element: "f1" } });
+  const type = call("act", { action: "type", text });
+  const select = call("act", { action: "click", target: { element: "r3" } });
+  const combined = (step: Call) => call("act", { ...step.arguments, observe: true, screenshot: false });
+  if (mode === "direct") return [deskLook, focus, deskLook, type, deskLook, ...job === "search" ? [select, deskLook] : []];
+  if (mode === "combined") return [deskLook, combined(focus), combined(type), ...job === "search" ? [combined(select)] : []];
+  const source = [
+    `const field = await ox.computer.act(${JSON.stringify(focus.arguments)});`,
+    `if (!field.focused) return field;`,
+    `const read = await ox.computer.act(${JSON.stringify(combined(type).arguments)});`,
+    ...job === "search" ? [
+      `const matches = read.elements.filter(item => item.role === "AXRow" && item.label === ${JSON.stringify(text)});`,
+      `if (matches.length !== 1) return read;`,
+      `return await ox.computer.act({ purpose: "Select result", action: "click", target: { element: matches[0].id }, observe: true, screenshot: false });`,
+    ] : ["return read;"],
+  ].join("\n");
+  return [deskLook, { name: "execute", arguments: { purpose: "Edit and check the result", source } }];
+}
+
+test("LAP-01/02/23 measure direct, combined and batched actions against the actual field, selection and chart", async () => {
+  await fixture({ fast: true, outlineOnly: true }, async ({ bridge, chat, requests }) => {
+    let desk = workDesk("note");
+    const mac = await bridge(ready, command => desk.handle(command));
+    for (const job of ["search", "chart", "note"] as const) for (const alternative of [false, true]) {
+      const modes = ["direct", "combined", "batch"] as const;
+      for (const mode of alternative ? [...modes].reverse() : modes) {
+        desk = workDesk(job, alternative);
+        const start = performance.now(), count = requests.length, before = mac.commands.length;
+        const result = await chat(controlsFor(job, desk.text, mode));
+        desk.verify();
+        expect(result.prompts).toEqual([]);
+        expect(mac.commands.slice(before).some(command => command.screenshot === true)).toBe(false);
+        expect(parsed(result.results.at(-1)!)).toMatchObject({ window: { title: "Workspace" }, truncated: false });
+        const first = desk.times.find(event => event.op === "act")!, last = desk.times.at(-1)!;
+        expect(last.op).toBe("observe");
+        if (process.env.OPENOX_TEST_TIMINGS === "1") console.log("LAP sample", JSON.stringify({ job, alternative, mode, requests: requests.length - count,
+          firstMs: Math.round(first.at - start), verifiedMs: Math.round(last.at - start), bridgeCalls: desk.times.length,
+          requestBytes: requests.slice(count).reduce((n, request) => n + Buffer.byteLength(JSON.stringify(request)), 0) }));
+      }
+    }
+  });
+}, 180_000);
+
 test("LAP-01 compare the same verified note edit using direct calls, act-and-look and a fixed batch", async () => {
   await fixture({ fast: true, outlineOnly: true }, async ({ bridge, chat, requests }) => {
     const look = call("observe", { screenshot: false });
