@@ -990,7 +990,7 @@ class DesktopView {
       : agent.by === "local" ? { state: "local", text: spacedLatin(t(takeOver.mac ? "takeOverSomeoneMac" : "takeOverSomeoneComputer", { agent: name })), ...handBack }
       : { state: "waiting", text: spacedLatin(t("computerAgentWaiting", { agent: name })), ...handBack };
     this.watchAction = !this.control && line.state === "working" ? line.action : undefined;
-    this.controlView.agentLine(line);
+    this.controlView.agentLine({ ...line, talk: this.watchingAgent && line.state === "working" && !!this.current?.bridge && !this.current.locked && this.current.screen });
   }
 
   /** Decision 0092: gives the computer back to the agent: control ends on every device and the agent goes on (it looks at the screen again first). */

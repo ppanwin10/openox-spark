@@ -16,7 +16,7 @@ export const canDictate = () => (usable("transcription") || mediaStatus.dictatio
 type Recognition = { lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void; abort(): void;
   onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null; onend: (() => void) | null };
-const recognizer = () => (window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition }).SpeechRecognition
+export const recognizer = () => (window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition }).SpeechRecognition
   ?? (window as unknown as { webkitSpeechRecognition?: new () => Recognition }).webkitSpeechRecognition;
 export const canSpeak = () => usable("speech");
 
@@ -31,6 +31,11 @@ let transcribing = false;
 export function cancelDictation() { active?.cancel(); }
 /** A recording is starting, running or being transcribed. */
 export const dictating = () => !!active || starting || transcribing;
+export function claimMicrophone(cancel: () => void) {
+  if (dictating()) return;
+  const claim = active = { cancel };
+  return () => { if (active === claim) active = null; };
+}
 
 type RecordMode = { kind: "tap" } | { kind: "hold"; gesture: HoldGesture };
 type HoldGesture = { id: number; x: number; y: number; holding: boolean; started: boolean; timer?: ReturnType<typeof setTimeout>;

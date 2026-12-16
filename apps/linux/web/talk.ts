@@ -1,0 +1,196 @@
+import { api, APIError, nativeShell, returnFocus } from "./client";
+import { h, icon } from "./dom";
+import { t } from "./i18n";
+import { claimMicrophone, recognizer } from "./voice";
+
+type Receipt = { id: string; chat: number; title: string; host: string; engine: "browser"; target: "chat" | "task";
+  state: "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown" };
+let current: { root: HTMLElement; close(): void } | undefined;
+
+export function closeTalk(within?: HTMLElement) {
+  if (current && (!within || within.contains(current.root))) current.close();
+}
+export const talkAvailable = () => document.documentElement.hasAttribute("data-voice-steer")
+  && !document.documentElement.hasAttribute("data-host-away") && window.isSecureContext && !document.hidden;
+
+export async function openTalk(parent: HTMLElement, chat?: number) {
+  if (!talkAvailable() || !parent.isConnected) return;
+  if (current) { current.root.querySelector<HTMLElement>("textarea:not([hidden]),button")?.focus(); return; }
+  const before = document.activeElement, lifetime = new AbortController(), options = { signal: lifetime.signal };
+  const title = h("strong", { className: "talk-title" }, t("talk"));
+  const status = h("p", { role: "status", "data-testid": "talk-status" }, t("previewLoading"));
+  const words = h("textarea", { rows: 2, hidden: true, maxLength: 4000, "aria-label": t("talkReview"), "data-testid": "talk-words" });
+  const actions = h("div", { className: "talk-actions" });
+  const button = (id: string, label: string, run: () => void, primary = false) =>
+    h("button", { type: "button", className: `button ${primary ? "primary" : "secondary"}`, "data-testid": `talk-${id}`, onclick: run }, label);
+  const closeButton = h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "talk-close",
+    onclick: () => close() }, icon("close", 18));
+  const root = h("section", { className: "talk-strip", role: "region", "aria-label": t("talk"), "data-testid": "talk-strip" },
+    h("div", { className: "talk-heading" }, icon("mic", 17), title, closeButton), status, words, actions);
+  let turn: Receipt | undefined, timer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setTimeout> | undefined;
+  let recognition: InstanceType<NonNullable<ReturnType<typeof recognizer>>> | undefined, release: (() => void) | undefined;
+  let submitted = false, revision = 0;
+  const live = () => current?.root === root && root.isConnected && !lifetime.signal.aborted;
+  const path = (ticket: Receipt) => `/api/talk/${encodeURIComponent(ticket.id)}`;
+  const cancel = (ticket: Receipt) => api<Receipt>(path(ticket), { method: "DELETE", live: true, keepalive: true });
+  function cut(abort = true) {
+    clearTimeout(timer);
+    const mic = recognition;
+    recognition = undefined;
+    release?.(); release = undefined;
+    if (!mic) return;
+    mic.onresult = mic.onend = mic.onerror = null;
+    if (abort) mic.abort();
+  }
+  function close() {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort(); clearTimeout(poll); cut();
+    current = undefined;
+    root.remove();
+    if (turn && !submitted && turn.state === "ready") void cancel(turn).catch(unconfirmed);
+    if (!document.hidden && before instanceof HTMLElement && before.isConnected) returnFocus(before);
+  }
+  function state(next: string, text: string, ...buttons: HTMLElement[]) {
+    root.dataset.state = next;
+    status.textContent = text;
+    actions.replaceChildren(...buttons);
+  }
+  function unconfirmed() {
+    if (!live()) return;
+    cut();
+    if (!submitted) { state("review", t("talkChanged")); return; }
+    state("unknown", t("talkUnknown"), button("check", t("mrCheckResult"), () => void check()));
+  }
+  function refresh(ticket: Receipt) {
+    if (!live() || ticket.id !== turn?.id || ticket.chat !== turn.chat) return;
+    turn = ticket;
+    clearTimeout(poll);
+    if (ticket.state === "ready" && !submitted) {
+      poll = setTimeout(() => void check(), 1500);
+      return;
+    }
+    cut();
+    if (ticket.state === "waiting" || ticket.state === "sending") {
+      if (ticket.state !== root.dataset.state) state(ticket.state, t("talkWaiting"),
+        ...ticket.state === "waiting" ? [button("withdraw", t("talkWithdraw"), () => void withdraw(ticket))] : []);
+      poll = setTimeout(() => void check(), 500);
+    } else if (ticket.state === "read" || ticket.state === "sent") {
+      words.hidden = true;
+      state(ticket.state, t(ticket.state === "read" ? "talkRead" : "talkSent"));
+    } else if (ticket.state === "cancelled" || ticket.state === "review") {
+      words.readOnly = false;
+      state(ticket.state, t(ticket.state === "cancelled" ? "talkCancelled" : "talkChanged"));
+    } else unconfirmed();
+  }
+  async function check() {
+    if (!turn || !live()) return;
+    const at = ++revision;
+    try {
+      const receipt = await api<Receipt>(path(turn), { live: true, signal: AbortSignal.timeout(5000) });
+      if (at === revision) refresh(receipt);
+    } catch { if (at === revision) unconfirmed(); }
+  }
+  async function withdraw(ticket: Receipt) {
+    revision++; clearTimeout(poll);
+    state("checking", t("previewLoading"));
+    try { refresh(await cancel(ticket)); } catch { await check(); }
+  }
+  async function send() {
+    if (!turn || submitted || !live() || !talkAvailable() || !words.value.trim() || turn.state !== "ready") return;
+    revision++; clearTimeout(poll);
+    submitted = true;
+    words.readOnly = true;
+    state("checking", t("previewLoading"));
+    try {
+      refresh(await api<Receipt>(path(turn), { method: "POST", json: { version: 1, text: words.value.trim() }, live: true, signal: AbortSignal.timeout(12_000) }));
+    } catch (error) {
+      if (!live()) return;
+      if (error instanceof APIError && error.code === "talk_full") {
+        submitted = false; words.readOnly = false;
+        review(t("talkFull"));
+        void check();
+      } else await check();
+    }
+  }
+  function review(message: string) {
+    const submit = button("send", turn?.target === "task" ? t("talkSend") : t("send"), () => void send(), true);
+    words.hidden = false;
+    const changed = () => { submit.disabled = !words.value.trim() || words.value.length > 4000; };
+    words.oninput = changed;
+    changed();
+    state("review", message, button("cancel", t("cancel"), close), submit);
+  }
+  async function start() {
+    if (!turn || !live() || !talkAvailable()) return;
+    state("checking", t("previewLoading"));
+    clearTimeout(poll);
+    await check();
+    if (!live() || turn.state !== "ready" || root.dataset.state !== "checking" || !talkAvailable()) return;
+    const Engine = recognizer();
+    if (!Engine) { state("unavailable", t("talkUnavailable")); return; }
+    release = claimMicrophone(close);
+    if (!release) { state("unavailable", t("talkBusy")); return; }
+    let final = "", interim = "";
+    const mic = recognition = new Engine();
+    mic.lang = document.documentElement.lang || navigator.language;
+    mic.interimResults = true; mic.continuous = false;
+    const finish = () => {
+      if (recognition !== mic) return;
+      clearTimeout(timer);
+      state("finishing", t("transcribing"));
+      timer = setTimeout(() => { cut(); state("failed", t("voiceInputFailed")); }, 5000);
+      mic.stop();
+    };
+    mic.onresult = event => {
+      if (recognition !== mic || !live() || !talkAvailable()) return;
+      final = ""; interim = "";
+      for (const result of Array.from(event.results)) {
+        if (result.isFinal) final += result[0]?.transcript ?? ""; else interim += result[0]?.transcript ?? "";
+      }
+      status.textContent = `${t("talkListening")} ${final}${interim}`;
+    };
+    mic.onerror = event => {
+      if (recognition !== mic) return;
+      cut();
+      state("failed", t(event.error === "not-allowed" || event.error === "service-not-allowed" ? "micDenied" : event.error === "no-speech" ? "nothingHeard" : "voiceInputFailed"));
+    };
+    mic.onend = () => {
+      if (recognition !== mic || !live()) return;
+      cut(false);
+      if (!talkAvailable()) { close(); return; }
+      if (!final.trim()) { state("failed", t("nothingHeard")); return; }
+      words.value = final.trim();
+      review(t("talkReview"));
+    };
+    const finishButton = button("finish", t("talkFinish"), finish, true);
+    state("listening", t("talkListening"), button("cancel", t("cancel"), close), finishButton);
+    timer = setTimeout(finish, 30_000);
+    try { mic.start(); } catch { cut(); state("failed", t("voiceInputFailed")); }
+  }
+  current = { root, close };
+  if (chat === undefined) parent.append(root); else parent.prepend(root);
+  root.addEventListener("keydown", event => { event.stopPropagation(); if (event.key === "Escape") { event.preventDefault(); close(); } });
+  for (const event of ["keyup", "paste", "beforeinput", "input"]) root.addEventListener(event, e => e.stopPropagation());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) close(); }, options);
+  for (const event of ["pagehide", "offline", "openox-background"]) window.addEventListener(event, close, options);
+  try {
+    const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: 1, ...chat === undefined ? { watch: true } : { chat } },
+      live: true, signal: AbortSignal.timeout(5000) });
+    if (!live() || !talkAvailable()) { await cancel(opened); return; }
+    if (opened.engine !== "browser" || opened.state !== "ready" || chat !== undefined && opened.chat !== chat) { state("failed", t("talkChanged")); return; }
+    turn = opened;
+    root.dataset.chat = String(turn.chat);
+    title.textContent = `${turn.title || t("untitled")} · ${turn.host}`;
+    if (!recognizer()) { state("failed", t("talkUnavailable")); return; }
+    const begin = button("start", t("talkStart"), () => void start(), true);
+    state("ready", t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }), begin);
+    poll = setTimeout(() => void check(), 1500);
+    begin.focus({ preventScroll: true });
+  } catch (error) {
+    if (!live()) return;
+    const code = error instanceof APIError ? error.code : undefined;
+    if (code === "talk_engine") state("unavailable", t("talkEngine"),
+      h("a", { className: "button secondary", href: "#/settings/voiceinput", "data-testid": "talk-settings", onclick: close }, t("voiceInput")));
+    else state("failed", t(code === "talk_busy" ? "talkBusy" : "talkChanged"));
+  }
+}

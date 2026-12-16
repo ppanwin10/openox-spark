@@ -59,6 +59,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     desktopShell?: boolean;
     safeSpace?: boolean;
     deviceContinuity?: boolean;
+    voiceSteer?: boolean;
     /** Decision 0105 (step 3, 3b): memory changed without the Host waits too. */ offlineMemory?: boolean;
     /** Decision 0105 (step 3, 3c): a card answered without the Host waits too. */ offlineCards?: boolean;
     /** Decision 0105 (step 3, 3d): a chat's title, pin, archive and recall changed without the Host wait too. */ offlineChats?: boolean;

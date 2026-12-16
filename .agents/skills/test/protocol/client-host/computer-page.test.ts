@@ -1185,7 +1185,7 @@ test("VT-11/12/14 watching targets the working chat only; editing the transcript
       await page.getByTestId("viewer-talk").tap();
       await page.getByTestId("talk-start").tap();
       await page.getByTestId("talk-finish").waitFor();
-      await page.getByTestId("control-end").tap();
+      await endControl(page);
       await strip.waitFor({ state: "detached" });
       expect(await page.evaluate(() => Reflect.get(window, "__speech").aborts)).toBe(1);
       expect(inputs().length).toBe(before);

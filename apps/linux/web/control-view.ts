@@ -2,6 +2,7 @@ import { actionSheet, menu, nativeShell, sheet } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { t, type StringKey } from "./i18n";
 import { appShellOn, haptic, phoneKit } from "./overlay-kit";
+import { closeTalk, openTalk, talkAvailable } from "./talk";
 import type { PointerWay } from "./screen-gestures";
 
 /** Decision 0055: control opens full screen, with a toolbar for moving around the Mac, a keys panel whose modifiers stay held, typing that reaches the
@@ -30,7 +31,7 @@ type Options = {
 };
 
 /** Decision 0092: the line at the top while the agent has a computer task: what's happening, and the one thing to do (Take over, or Hand back). */
-export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; run(): void };
+export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; talk?: boolean; run(): void };
 
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"]);
 const codeKeys: Record<string, string> = { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`", Backslash: "\\" };
@@ -248,6 +249,15 @@ export class ControlView {
   agentLine(line: AgentLine | null) {
     this.agentElement.hidden = !line;
     this.element.toggleAttribute("data-agent-line", !!line);
+    const talk = this.agentElement.querySelector(".viewer-talk");
+    if (line?.talk && this.element.hasAttribute("data-watching") && talkAvailable()) {
+      if (!talk) {
+        const button = h("button", { type: "button", className: "viewer-talk", "data-testid": "viewer-talk",
+          onclick: () => void openTalk(this.agentElement) }, icon("mic", 16), t("talk"));
+        for (const event of ["keydown", "keyup", "paste"]) button.addEventListener(event, e => e.stopPropagation());
+        this.agentAction.before(button);
+      }
+    } else { talk?.remove(); closeTalk(this.agentElement); }
     if (!line) { this.agentRun = undefined; this.agentElement.removeAttribute("data-state"); this.agentHint.hidden = true; return; }
     this.agentElement.dataset.state = line.state;
     if (this.agentText.textContent !== line.text) this.agentText.textContent = line.text;
@@ -266,6 +276,7 @@ export class ControlView {
 
   /** Decision 0092: watching the agent, the tools that would send something wait for Take over; Done and Zoom stay. */
   watching(on: boolean) {
+    if (!on) closeTalk(this.agentElement);
     this.element.toggleAttribute("data-watching", on);
     for (const button of [this.keyboardButton, this.wayButton, this.macButton, this.keysButton, this.screensButton]) if (button) button.disabled = on;
     if (on) { this.typing.blur(); if (this.shell) this.showRow(false); this.hideTip(); }

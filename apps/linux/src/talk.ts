@@ -8,12 +8,12 @@ import { queueID, type QueuedMessage } from "./message-queue";
 
 type State = "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown";
 type Turn = {
-  id: string; chat: number; title: string; owner: string; profile: string; epoch: number; at: number; state: State;
+  id: string; host: string; chat: number; title: string; owner: string; profile: string; epoch: number; at: number; state: State;
   route: string; run?: string; lastActivity: number | null; viewer?: AgentTask; person?: number; digest?: string;
 };
 const stale = () => new HTTPError(409, "The original task or speech setting changed. Review your words.", "talk_changed");
 const missing = () => new HTTPError(404, "This speech receipt is not available.", "talk_unknown");
-const reply = (turn: Turn, status = 200) => json({ id: turn.id, chat: turn.chat, title: turn.title, state: turn.state,
+const reply = (turn: Turn, status = 200) => json({ id: turn.id, host: turn.host, chat: turn.chat, title: turn.title, state: turn.state,
   target: turn.run ? "task" : "chat", engine: "browser" }, { status });
 
 export class TalkTurns {
@@ -72,7 +72,7 @@ export class TalkTurns {
     const run = host.talkRun(chat);
     if (host.profile.busy(chat) && !run || viewer && !run) throw stale();
     const summary = await host.profile.summary(chat);
-    const turn: Turn = { id: crypto.randomUUID(), owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
+    const turn: Turn = { id: crypto.randomUUID(), host: host.hostID, owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
       title: summary.title, lastActivity: summary.lastActivity, state: "ready", run, at: Date.now(), route: await host.queueRoute(chat),
       ...viewer ? { viewer, person: host.computer?.personEpoch } : {} };
     for (const prior of this.turns.values()) {
