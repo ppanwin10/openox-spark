@@ -31,6 +31,10 @@ export const fieldTime = (edits: Edits, item: Dated, field: string) => {
   const entry = edits.changed[item.id];
   return (entry?.revision === item.revision ? entry.fields[field] : undefined) ?? Date.parse(item.updatedAt);
 };
+export function confirmFieldTimes(edits: Edits, item: Dated, values: Record<string, unknown>, times: FieldTimes) {
+  const fields = Object.fromEntries(Object.keys(values).map(field => [field, Math.max(fieldTime(edits, item, field), times[field] ?? 0)]));
+  edits.changed[item.id] = { revision: item.revision, fields };
+}
 /** A new item: every field dated at `at`. */
 export function dateNew(edits: Edits, id: string, fields: readonly string[], at: number) {
   edits.changed[id] = { revision: 1, fields: Object.fromEntries(fields.map(field => [field, at])) };

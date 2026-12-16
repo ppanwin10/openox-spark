@@ -568,17 +568,18 @@ export class Host {
       if (unavailable) return { result: "refused" as const, reason: unavailable };
       const times = await edits.times(id), fields = chatFields.filter(field => change[field] !== undefined);
       const taken = fields.filter(field => at > (times[field] ?? -1));
-      if (taken.includes("archived")) {
+      const current = chatValues(summary), changing = taken.filter(field => current[field] !== change[field]);
+      if (changing.includes("archived")) {
         try { await this.archiveConversation(id, change.archived!); }
         catch (error) {
           if (error instanceof OxError && error.code === "unavailable" && !this.defaultModel()) return { result: "refused" as const, reason: error.message };
           throw error;
         }
       }
-      if (taken.includes("recall")) await this.profile.setRecall(id, change.recall!);
-      if (taken.includes("title")) await this.profile.rename(id, change.title!);
-      if (taken.includes("favorite")) await this.profile.setFavorite(id, change.favorite!);
-      const after = await this.profile.summary(id), answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
+      if (changing.includes("recall")) await this.profile.setRecall(id, change.recall!);
+      if (changing.includes("title")) await this.profile.rename(id, change.title!);
+      if (changing.includes("favorite")) await this.profile.setFavorite(id, change.favorite!);
+      const after = changing.length ? await this.profile.summary(id) : summary, answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
       await edits.record(id, taken, at, { key, answer });
       return { ...answer, item: after };
     });

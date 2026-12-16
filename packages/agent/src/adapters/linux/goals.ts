@@ -4,7 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { goalActivityLimit, goalDraftSchema, goalPatchSchema, goalSchema, type Goal, type GoalPatch } from "./goal-contracts";
-import { dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 import { requireTodoLinks } from "./todos";
 import { discoveryChatVisible, discoverySignals, signalHash } from "./discovery-signals";
 
@@ -62,6 +62,12 @@ export class GoalStore {
     const edits = await this.edits();
     return new Map((await this.list()).map(goal => [goal.id, Object.fromEntries(Object.keys(datedValues(goal)).map(field =>
       [field, edits ? fieldTime(edits, goal, field) : Date.parse(goal.updatedAt)])) as Record<string, number>] as const));
+  }
+  async confirmTimes(id: string, revision: number, times: Record<string, number>) {
+    await this.harness.commit(async tx => {
+      const goal = found(validate(await tx.doc(Goals)), id);
+      if (goal?.revision === revision) confirmFieldTimes(validEdits(await tx.doc(GoalEdits)), goal, datedValues(goal), times);
+    }, context);
   }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Goals, context) ?? initial());

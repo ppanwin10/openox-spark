@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { cancelNotice, enqueueNotice, InboxState, type InboxDraft } from "./inbox";
 import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo, type TodoPatch } from "./todo-contracts";
-import { dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 
 const recordSchema = Type.Object({
   todo: todoSchema, reminderId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
@@ -76,6 +76,12 @@ export class TodoStore {
     const edits = await this.edits();
     return new Map((await this.list()).map(todo => [todo.id, Object.fromEntries(Object.keys(datedValues(todo)).map(field =>
       [field, edits ? fieldTime(edits, todo, field) : Date.parse(todo.updatedAt)])) as Record<string, number>] as const));
+  }
+  async confirmTimes(id: string, revision: number, times: Record<string, number>) {
+    await this.harness.commit(async tx => {
+      const todo = this.found(validate(await tx.doc(Todos)), id)?.todo;
+      if (todo?.revision === revision) confirmFieldTimes(validEdits(await tx.doc(TodoEdits)), todo, datedValues(todo), times);
+    }, context);
   }
   async contentEmpty() {
     const state = validate(await this.harness.snapshot(Todos, context) ?? initial());
