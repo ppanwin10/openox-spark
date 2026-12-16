@@ -1621,6 +1621,8 @@ test("PUX-01a a reload with pending reads recovers the same chat without probing
       const checked = page.waitForResponse(`${origin}/api/health`, { timeout: 5_000 });
       host.emit({ type: "notifications" });
       expect((await checked).ok()).toBe(true);
+      await settle(page);
+      expect(await page.getByTestId("toast-error").count()).toBe(0);
       expect(await composer.inputValue()).toBe("Keep my draft");
       expect(sends).toBe(0);
       expect(errors).toEqual([]);
@@ -5137,19 +5139,20 @@ test("App shell CS-15 connected, a change that fails on the way says it didn't g
       await page.getByTestId("row-menu").waitFor();
       await page.locator('[data-testid="row-menu"] .press-item', { hasText: /^(Pin|Unpin)$/ }).tap();
     };
-    // A change lost on the way while the Host answers: one plain line.
-    let dropped = 0;
-    await page.route(`${origin}/api/conversations/${ids.sides[1]}`, async route => {
-      if (route.request().method() === "PATCH" && !dropped++) { await route.abort("failed"); return; }
-      await route.continue();
-    });
-    await pin();
-    const blip = page.getByTestId("toast-error");
-    await blip.waitFor({ timeout: 8_000 });
-    expect(await blip.innerText()).toContain("That didn't go through. Try again.");
-    expect(await noRawErrors(page)).toBe(true);
-    await page.getByTestId("toast-dismiss").tap();
-    await page.keyboard.press("Escape");
+    for (const failure of ["lost", "503"]) {
+      const interrupt = (route: Route) => route.request().method() !== "PATCH" ? route.continue()
+        : failure === "lost" ? route.abort("failed") : route.fulfill({ status: 503, json: { error: "Offline" } });
+      const url = `${origin}/api/conversations/${ids.sides[1]}`;
+      await page.route(url, interrupt);
+      await pin();
+      const blip = page.getByTestId("toast-error");
+      await blip.waitFor({ timeout: 8_000 });
+      expect(await blip.innerText()).toContain("That didn't go through. Try again.");
+      expect(await noRawErrors(page)).toBe(true);
+      await page.getByTestId("toast-dismiss").tap();
+      await page.keyboard.press("Escape");
+      await page.unroute(url, interrupt);
+    }
     // A read lost the same way: nothing.
     let settingsDropped = 0;
     await page.route(`${origin}/api/settings`, async route => { if (!settingsDropped++) { await route.abort("failed"); return; } await route.continue(); });
