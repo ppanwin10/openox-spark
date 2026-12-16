@@ -1069,6 +1069,148 @@ test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, G
   }));
 }, 180_000);
 
+test("MG-09 the chat title names a keyboard-reachable live transcript; Settings marks the current page, not a selected button", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, say }) => {
+    const id = ids.sides[0]!;
+    for (const phone of [false, true]) {
+      const page = await open(phone ? 390 : 1200, { hash: `#/c/${id}`, native: phone, dark: !phone, language: phone ? "zh" : "en" });
+      await page.getByTestId("user-message").first().waitFor();
+      const title = await page.locator(".muse-chat-title").innerText();
+      expect(title.length).toBeGreaterThan(0);
+      expect(await page.getByRole("heading", { level: 1, name: title }).count()).toBe(1);
+      expect(await page.title()).toContain(title);
+      const jump = page.getByTestId("skip-transcript");
+      await jump.focus();
+      await page.keyboard.press("Enter");
+      expect(await activeTestID(page)).toBe("transcript");
+      const log = page.getByRole("log", { name: title });
+      expect(await log.getAttribute("aria-live")).toBe("polite");
+      const note = `Update ${crypto.randomUUID()}`;
+      await say(id, note);
+      await log.getByText(note, { exact: true }).first().waitFor();
+      expect(new URL(page.url()).hash).toBe(`#/c/${id}`);
+      await page.evaluate(() => { location.hash = "#/settings/general"; });
+      const tab = page.getByTestId("settings-tab-general");
+      await tab.waitFor({ state: "attached" });
+      expect(await tab.getAttribute("aria-current")).toBe("page");
+      expect(await tab.getAttribute("aria-selected")).toBeNull();
+      await page.keyboard.press("Escape");
+      await page.getByTestId("settings").waitFor({ state: "hidden" });
+      expect(await page.title()).toContain(title);
+      await page.context().close();
+    }
+  }));
+}, 90_000);
+
+test("MG-01/02/04 keyboard message choices wrap, Escape restores focus and touch keeps a full target without motion", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids }) => {
+    for (const width of [1280, 390]) {
+      const page = await open(width, { hash: `#/c/${ids.sides[0]}`, dark: true, reducedMotion: true });
+      const trigger = page.locator(".turn.user").first().getByTestId("message-more");
+      const choices = page.getByTestId("press-menu").getByRole("menuitem");
+      await page.locator(".turn.user .bubble").first().waitFor();
+      if (width === 1280) {
+        await trigger.focus();
+        await page.keyboard.press("Shift+F10");
+        expect(await page.getByTestId("press-menu").count()).toBe(1);
+        expect(await activeTestID(page)).toBe("press-reply");
+        await page.keyboard.press("ArrowDown");
+        expect(await activeTestID(page)).toBe("press-copy");
+        await page.keyboard.press("Home");
+        await page.keyboard.press("ArrowUp");
+        expect(await choices.last().evaluate(node => node === document.activeElement)).toBe(true);
+        await page.keyboard.press("ArrowDown");
+        expect(await activeTestID(page)).toBe("press-reply");
+        await page.keyboard.press("End");
+        expect(await choices.last().evaluate(node => node === document.activeElement)).toBe(true);
+      } else {
+        await page.locator(".turn.user .bubble").first().click({ button: "right" });
+        expect(await choices.first().evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+      }
+      await shot(page, `mg02-press-${width}`);
+      expect(await page.getByTestId("press-layer").evaluate(layer => layer.getAnimations({ subtree: true }).filter(a => a.playState === "running").length)).toBe(0);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("press-layer").waitFor({ state: "detached" });
+      if (width === 1280) expect(await trigger.evaluate(node => node === document.activeElement)).toBe(true);
+      await page.context().close();
+    }
+  }));
+}, 90_000);
+
+test("MG-02 reduced motion applies to jumps to completed goals and shell surfaces honor reduced transparency", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, host, api }) => {
+    const { goal } = await host.profile.goals.create({ title: "Read the guide", outcome: "Read once" }, crypto.randomUUID());
+    expect((await api(`/api/goals/${goal.id}`, "PATCH", { expectedRevision: goal.revision, completed: true })).status).toBe(200);
+    const page = await open(1280, { hash: "#/goals", reducedMotion: true });
+    await page.getByTestId("goals-menu").waitFor();
+    await page.evaluate(() => {
+      const scroll = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function(options) {
+        if (this.matches(".goal-completed-heading")) Reflect.set(window, "__jump", typeof options === "object" ? options.behavior : "auto");
+        scroll.call(this, options);
+      };
+    });
+    await page.getByTestId("goals-menu").click();
+    await page.getByTestId("goal-show-completed").click();
+    await until(() => page.evaluate(() => Reflect.has(window, "__jump")), "completed section");
+    expect(await page.evaluate(() => Reflect.get(window, "__jump"))).toBe("auto");
+    if (page.context().browser()?.browserType().name() === "chromium") {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "reduce" }] });
+      expect(await page.evaluate(() => matchMedia("(prefers-reduced-transparency: reduce)").matches)).toBe(true);
+      expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--app-glass-filter").trim())).toBe("none");
+    }
+    await page.context().close();
+  }));
+}, 90_000);
+
+for (const [section, url, done, retry] of [
+  ["feed", "**/api/feed?*", '[data-testid="feed-prompt"]', "discovery-retry"],
+  ["ideas", "**/api/ideas?*", '[data-testid="discovery-page-ideas"][aria-busy="false"]', "discovery-retry"],
+  ["goals", "**/api/goals", '[data-testid="goals-menu"]', "goals-retry"],
+  ["library", "**/api/spaces?*", '[data-testid="library-page"][aria-busy="false"]', "library-retry"],
+  ["settings", "**/api/routines", '[data-testid="settings-body"] .setting-row', ""],
+  ["activity", "**/api/schedules", '[data-testid="muse-task-count"]', "muse-agent-retry"],
+] as const) test(`MG-05/06 ${section} announces a cold read, delays its preview and recovers in place`, async () => {
+  await gatesOn({ ...desktopGates, OPENOX_PROACTIVE_MESSAGES: "1" }, () => fixture(true, async ({ open }) => {
+    const phone = section === "ideas" || section === "goals";
+    const page = await open(phone ? 390 : 1200, { dark: !phone, language: phone ? "zh" : "en", native: phone });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.getByTestId("composer-input").waitFor();
+    const held: Route[] = [];
+    await page.route(url, route => { held.push(route); });
+    if (section === "activity") await page.getByTestId("agent-presence-avatar").click();
+    else await page.evaluate(section => { location.hash = `#/${section}`; }, section === "settings" ? "settings/general" : section);
+    await until(async () => held.length > 0, "read blocked");
+    const loading = page.getByTestId(`preview-${section}`);
+    expect(await loading.count()).toBe(1);
+    expect(await loading.getAttribute("role")).toBe("status");
+    expect(await loading.textContent()).toContain(phone ? "正在加载" : "Loading…");
+    const bars = loading.locator('[aria-hidden="true"]').first();
+    expect(await bars.isVisible()).toBe(false);
+    await bars.waitFor({ timeout: 1800 });
+    await shot(page, `mg05-${section}`);
+    await page.unroute(url);
+    for (const route of held) {
+      if (retry) await route.fulfill({ status: 500, json: { error: "Error: Internal fixture stack trace" } });
+      else await route.continue();
+    }
+    if (retry) {
+      await page.getByTestId(retry).waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await page.locator("body").innerText()).not.toContain("Internal fixture");
+      await shot(page, `mg06-${section}`);
+      await page.getByTestId(retry).click();
+    }
+    await page.locator(done).first().waitFor();
+    await loading.waitFor({ state: "detached" });
+    if (retry) expect(await page.getByTestId(retry).count()).toBe(0);
+    expect(errors).toEqual([]);
+    await page.context().close();
+  }));
+}, 90_000);
+
 const edgePage = (aware: boolean) => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
   <style>body{margin:0;background:#173d37;color:white;font:16px system-ui}main{box-sizing:border-box;height:100dvh;display:flex;flex-direction:column;
   justify-content:space-between;padding:var(--top,0) 0 var(--bottom,0)}button{min-height:44px;color:inherit;background:#285950;border:0}</style></head>
