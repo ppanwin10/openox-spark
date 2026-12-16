@@ -1,0 +1,256 @@
+import { expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fixture, type Fixture } from "./fixtures/model-browser";
+import { completions, modelServer, openai, openrouter, responses } from "./fixtures/provider-fakes";
+
+const on = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_USAGE: "1", OPENOX_COPILOT_SIGNIN: "0" };
+const alone = { browser: false, name: "connections" };
+const work = "fixture-work-key-1234", personal = "fixture-home-key-1234";
+const gpt = { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "high" };
+const routed = { provider: "openrouter", modelId: "openai/gpt-5.2" };
+const settings = (f: Fixture) => f.json("/api/settings");
+const usage = (f: Fixture) => f.json("/api/settings/usage");
+const keyPath = (id: string) => `/api/settings/providers/${id}/key`;
+const key = (f: Fixture, id: string, key: string, extra: object = {}) => f.json(keyPath(id), "PUT", { key, ...extra });
+const rows = (data: any, id: string) => data.providers.filter((row: any) => row.id === id && row.configured);
+const row = (data: any, id: string) => data.providers.find((item: any) => item.connectionId === id);
+const chat = async (f: Fixture, model?: object) => (await f.json("/api/conversations", "POST", { model })).id as number;
+const view = (f: Fixture, id: number) => f.json(`/api/conversations/${id}`);
+const send = async (f: Fixture, id: number) => {
+  await f.json(`/api/conversations/${id}/messages`, "POST", { text: "fixture hello" });
+  return f.until(() => view(f, id), data => !data.busy);
+};
+const refused = async (response: Promise<Response>) => expect([400, 404, 409]).toContain((await response).status);
+const check = (f: Fixture, id: string) => f.json(`/api/settings/connections/${id}/check`, "POST", {});
+const finish = async (f: Fixture, started: any) => {
+  await f.browse(started.authUrl);
+  return f.until(() => f.json(`/api/settings/providers/sign-in/${started.session}`), data => data.state !== "waiting");
+};
+
+test("MCA-05 connections require both existing gates; older Hosts never discard an explicit connection selector", async () => {
+  for (const gate of ["OPENOX_PROVIDER_SIGNIN", "OPENOX_MODEL_CHOICE", "OPENOX_MODEL_CONNECTIONS"]) {
+    await fixture(async f => {
+      const data = await key(f, "openai", work);
+      expect(data.modelConnections).toBeUndefined();
+      expect(rows(data, "openai")[0].connectionId).toBeUndefined();
+      expect((await f.api("/api/settings/connections/not-a-connection", "PATCH", { alias: "Work" })).status).toBe(404);
+      await refused(f.api("/api/conversations", "POST", { model: { ...gpt, connectionId: crypto.randomUUID() } }));
+      expect((await view(f, await chat(f, gpt))).summary.model.connectionId).toBeUndefined();
+    }, { ...on, [gate]: "0" }, alone);
+  }
+}, 30_000);
+
+test("MCA-02 an upgrade binds legacy chats and the default once, preserving reasoning but not reassigning earlier usage", async () => {
+  await fixture(async f => {
+    const sent: string[] = [];
+    f.on(openai.responses, hit => { sent.push(`${hit.headers.get("authorization")} ${JSON.parse(hit.body).reasoning.effort}`); return responses("Hello"); });
+    await key(f, "openai", work);
+    await f.json("/api/settings/default-model", "PUT", gpt);
+    const id = await chat(f);
+    await send(f, id);
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    const upgraded = await settings(f), connectionId = rows(upgraded, "openai")[0].connectionId;
+    expect(upgraded.modelConnections).toBe(true);
+    expect(connectionId).toMatch(/^[a-f0-9-]{36}$/);
+    const choice = { ...gpt, connectionId };
+    expect(upgraded.defaultModel).toEqual(choice);
+    expect((await view(f, id)).summary.model).toEqual(choice);
+    expect((await view(f, await chat(f, gpt))).summary.model).toEqual(choice);
+    expect((await key(f, "anthropic", personal)).defaultModel).toEqual(choice);
+    await f.restart();
+    expect((await settings(f)).defaultModel).toEqual(choice);
+    expect((await send(f, id)).summary.model).toEqual(choice);
+    expect(sent).toEqual([`Bearer ${work} high`, `Bearer ${work} high`]);
+    const ledger = (await usage(f)).connections;
+    expect(ledger).toHaveLength(2);
+    expect(ledger.find((item: any) => item.legacy)).toMatchObject({ id: "openai", models: [{ id: gpt.modelId, replies: 1 }] });
+    expect(ledger.find((item: any) => item.connectionId === connectionId)).toMatchObject({ provider: "openai", models: [{ id: gpt.modelId, input: 5, output: 3 }] });
+    for (const data of [upgraded, ledger, f.host.logs.snapshot(), await readFile(join(f.host.paths.data, "model-usage.json"), "utf8")]) {
+      expect(JSON.stringify(data)).not.toContain(work);
+    }
+  }, { ...on, OPENOX_MODEL_CONNECTIONS: "0" }, alone);
+}, 30_000);
+
+test("MCA-03/04 two explicit OpenRouter keys with identical suffixes keep separate destinations, reasoning, status, reports and counts", async () => {
+  await fixture(async f => {
+    const deliveries: string[] = [];
+    f.on(openrouter.chat, hit => {
+      const body = JSON.parse(hit.body), key = hit.headers.get("authorization");
+      deliveries.push(`${key} ${body.model} ${body.reasoning?.effort ?? body.reasoning_effort}`);
+      return completions("Hello", { prompt_tokens: key === `Bearer ${work}` ? 60 : 40, completion_tokens: 9 });
+    });
+    f.on("https://openrouter.ai/api/v1/key", hit => Response.json({ data: { usage_monthly: hit.headers.get("authorization") === `Bearer ${work}` ? 3 : 8 } }));
+    const first = await key(f, "openrouter", work), original = first.defaultModel;
+    const a = rows(first, "openrouter")[0].connectionId;
+    const both = await key(f, "openrouter", personal, { action: "add" });
+    expect(rows(both, "openrouter")).toHaveLength(2);
+    const b = rows(both, "openrouter").find((item: any) => item.connectionId !== a).connectionId;
+    expect(both.defaultModel).toEqual(original);
+    for (const [id, alias] of [[a, "Work"], [b, "Personal"]]) await f.json(`/api/settings/connections/${id}`, "PATCH", { alias });
+    const one = { ...routed, connectionId: a, thinkingLevel: "high" }, two = { ...routed, connectionId: b, thinkingLevel: "low" };
+    await f.json("/api/settings/default-model", "PUT", one);
+    const main = (await f.json("/api/conversations/main", "POST", {})).id;
+    const other = await chat(f, one);
+    await f.json(`/api/conversations/${other}`, "PATCH", { model: two });
+    await refused(f.api("/api/conversations/main", "POST", { model: { ...one, connectionId: b } }));
+    await f.restart();
+    const restored = await settings(f);
+    expect(restored.defaultModel).toEqual(one);
+    expect(row(restored, a).alias).toBe("Work");
+    expect(row(restored, b).alias).toBe("Personal");
+    expect((await send(f, main)).summary.model).toEqual(one);
+    expect(row(await settings(f), a).status.state).toBe("working");
+    expect(row(await settings(f), b).status).toBeUndefined();
+    expect((await send(f, other)).summary.model).toEqual(two);
+    expect(deliveries).toEqual([`Bearer ${work} ${one.modelId} high`, `Bearer ${personal} ${two.modelId} low`]);
+    expect((await check(f, a)).connectionId).toBe(a);
+    expect((await check(f, b)).connectionId).toBe(b);
+    const totals = await usage(f);
+    for (const [id, input, monthUsd] of [[a, 60, 3], [b, 40, 8]]) {
+      expect(totals.connections.find((item: any) => item.connectionId === id).models).toMatchObject([{ id: one.modelId, input, replies: 1 }]);
+      expect(totals.reported.find((item: any) => item.connectionId === id).monthUsd).toBe(monthUsd);
+    }
+    await refused(f.api("/api/conversations", "POST", { model: routed }));
+    await refused(f.api("/api/settings/default-model", "PUT", routed));
+    await refused(f.api(keyPath("openrouter"), "DELETE"));
+    await refused(f.api("/api/settings/connections/openrouter/check", "POST", {}));
+    await f.json(keyPath("openrouter"), "DELETE", { connectionId: a });
+    await f.restart();
+    expect((await settings(f)).defaultModel).toBeNull();
+    expect((await view(f, main)).summary.model).toEqual(one);
+    await refused(f.api(`/api/conversations/${main}/messages`, "POST", { text: "do not reroute" }));
+    await refused(f.api("/api/conversations", "POST", { model: routed }));
+    await refused(f.api("/api/conversations", "POST", {}));
+    await send(f, other);
+    expect(deliveries).toHaveLength(3);
+    expect(deliveries.at(-1)).toBe(`Bearer ${personal} ${two.modelId} low`);
+    expect((await usage(f)).connections.find((item: any) => item.connectionId === a).models[0].replies).toBe(1);
+  }, on, alone);
+}, 30_000);
+
+test("MCA-05 a single-account key needs an exact reconnect or confirmed replacement; stale choices cannot use a replacement, even on rollback", async () => {
+  await fixture(async f => {
+    const sent: string[] = [];
+    f.on(openai.responses, hit => { sent.push(hit.headers.get("authorization")!); return responses("Hello"); });
+    const a = rows(await key(f, "openai", work), "openai")[0].connectionId;
+    const choice = { ...gpt, connectionId: a };
+    await f.json("/api/settings/default-model", "PUT", choice);
+    const id = await chat(f);
+    for (const extra of [{}, { action: "add" }, { action: "reconnect", connectionId: a }, { action: "replace", connectionId: a }, { action: "replace", confirm: true, connectionId: crypto.randomUUID() }]) {
+      await refused(f.api(keyPath("openai"), "PUT", { key: personal, ...extra }));
+    }
+    await refused(f.api("/api/settings/providers/openai/sign-in", "POST", {}));
+    expect(f.opened).toEqual([]);
+    expect((await key(f, "openai", work, { action: "reconnect", connectionId: a })).defaultModel).toEqual(choice);
+    await send(f, id);
+    const replaced = await key(f, "openai", personal, { action: "replace", confirm: true, connectionId: a });
+    const b = rows(replaced, "openai")[0].connectionId;
+    expect(b).not.toBe(a);
+    expect(replaced.defaultModel).toBeNull();
+    await refused(f.api(keyPath("openai"), "DELETE", { connectionId: a }));
+    await refused(f.api("/api/settings/default-model", "PUT", gpt));
+    await refused(f.api(`/api/conversations/${id}/messages`, "POST", { text: "no" }));
+    await refused(f.api("/api/conversations", "POST", { model: choice }));
+    const replacement = await chat(f, { ...choice, connectionId: b });
+    await send(f, replacement);
+    process.env.OPENOX_MODEL_CONNECTIONS = "0";
+    await f.restart();
+    await refused(f.api(`/api/conversations/${id}/messages`, "POST", { text: "no" }));
+    await refused(f.api("/api/conversations", "POST", { model: gpt }));
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    expect((await view(f, replacement)).summary.model.connectionId).toBe(b);
+    expect(sent).toEqual([`Bearer ${work}`, `Bearer ${personal}`]);
+  }, on, alone);
+}, 30_000);
+
+test("MCA-01/03 an identical model on two actual loopback servers keeps the selected endpoint after rename and restart", async () => {
+  const a = modelServer(["same"], "first endpoint"), b = modelServer(["same"], "second endpoint");
+  try {
+    await fixture(async f => {
+      const pair = async (port: number) => (await f.json("/api/settings/machines", "POST", { name: "Studio", address: `http://127.0.0.1:${port}/v1` })).paired;
+      const first = await pair(a.port!), second = await pair(b.port!);
+      const firstChoice = { provider: first.id, connectionId: first.connectionId, modelId: "same" };
+      expect(first.connectionId).toMatch(/^[a-f0-9-]{36}$/);
+      await refused(f.api("/api/conversations", "POST", { model: { ...firstChoice, connectionId: second.connectionId } }));
+      const firstChat = await chat(f, firstChoice), secondChat = await chat(f, { provider: second.id, connectionId: second.connectionId, modelId: "same" });
+      await f.json(`/api/settings/machines/${first.id}`, "PUT", { name: "Home", connectionId: first.connectionId });
+      await refused(f.api(`/api/settings/machines/${first.id}`, "PUT", { address: `http://127.0.0.1:${b.port}/v1` }));
+      await f.restart();
+      expect(row(await settings(f), first.connectionId).name).toBe("Home");
+      expect(JSON.stringify((await send(f, firstChat)).messages)).toContain("first endpoint");
+      expect(JSON.stringify((await send(f, secondChat)).messages)).toContain("second endpoint");
+      await f.json(`/api/settings/machines/${first.id}`, "DELETE", { connectionId: first.connectionId });
+      await refused(f.api(`/api/conversations/${firstChat}/messages`, "POST", { text: "no" }));
+      expect((await usage(f)).connections.map((item: any) => item.connectionId).sort()).toEqual([first.connectionId, second.connectionId].sort());
+    }, on, alone);
+  } finally { a.stop(true); b.stop(true); }
+}, 30_000);
+
+test("MCA-04/05 cancelled, failed and racing sign-ins leave the previous key intact; no second OAuth account is offered", async () => {
+  await fixture(async f => {
+    const path = "/api/settings/providers/openrouter/sign-in";
+    const a = rows(await key(f, "openrouter", work), "openrouter")[0].connectionId;
+    const replace = { action: "replace", confirm: true, connectionId: a };
+    await refused(f.api(path, "POST", {}));
+    const cancelled = await f.json(path, "POST", replace);
+    await f.json(`/api/settings/providers/sign-in/${cancelled.session}`, "DELETE");
+    f.on(openrouter.keys, () => new Response("declined", { status: 401 }));
+    expect((await finish(f, await f.json(path, "POST", replace))).state).toBe("failed");
+    expect(row(await settings(f), a).label).toBe("…1234");
+    f.on(openrouter.keys, () => Response.json({ key: openrouter.key }));
+    const racing = await f.json(path, "POST", replace);
+    const b = rows(await key(f, "openrouter", personal, replace), "openrouter")[0].connectionId;
+    expect((await finish(f, racing)).state).toBe("failed");
+    expect(row(await settings(f), b).account).toBeUndefined();
+    expect((await finish(f, await f.json(path, "POST", { ...replace, connectionId: b }))).state).toBe("signedIn");
+    const account = rows(await settings(f), "openrouter")[0];
+    expect(account.account).toBe("signedIn");
+    expect(account.connectionId).not.toBe(b);
+    await refused(f.api(path, "POST", { action: "add" }));
+    await refused(f.api(keyPath("openrouter"), "DELETE", { connectionId: account.connectionId }));
+    await refused(f.api("/api/settings/providers/openrouter/account", "DELETE", { connectionId: b }));
+    const reconnect = { action: "reconnect", connectionId: account.connectionId };
+    f.on(openrouter.keys, () => Response.json({ key: "fixture-different-account" }));
+    expect((await finish(f, await f.json(path, "POST", reconnect))).state).toBe("failed");
+    f.on(openrouter.keys, () => Response.json({ key: openrouter.key }));
+    expect((await finish(f, await f.json(path, "POST", reconnect))).state).toBe("signedIn");
+    expect(row(await settings(f), account.connectionId).account).toBe("signedIn");
+    await f.json("/api/settings/providers/openrouter/account", "DELETE", { connectionId: account.connectionId });
+    expect(rows(await settings(f), "openrouter")).toHaveLength(0);
+    expect(JSON.stringify(f.host.logs.snapshot())).not.toContain(openrouter.key);
+  }, on, alone);
+}, 30_000);
+
+test("MCA-05/07 mismatched, disabled or refused credentials cannot reach another provider; accounting uses dispatch identity even for a late reply", async () => {
+  await fixture(async f => {
+    const first = rows(await key(f, "openai", work), "openai")[0];
+    const other = rows(await key(f, "openrouter", personal), "openrouter")[0];
+    await refused(f.api("/api/settings/providers/github-copilot/sign-in", "POST", {}));
+    await refused(f.api(keyPath("github-copilot"), "PUT", { key: personal }));
+    await refused(f.api(keyPath("google-vertex"), "PUT", { key: personal }));
+    await refused(f.api("/api/settings/providers/google-vertex/adc", "PUT", { project: "fixture", location: "global" }));
+    for (const connectionId of [null, "", 0, crypto.randomUUID(), other.connectionId]) {
+      await refused(f.api("/api/conversations", "POST", { model: { ...gpt, connectionId } }));
+    }
+    const choice = { ...gpt, connectionId: first.connectionId };
+    await refused(f.api("/api/conversations", "POST", { model: { ...choice, thinkingLevel: "max" } }));
+    const id = await chat(f, choice);
+    f.on(openai.responses, () => Response.json({ error: { message: "invalid api key" } }, { status: 401 }));
+    await send(f, id);
+    expect(row(await settings(f), first.connectionId).status.state).toBe("keyRefused");
+    const reply = Promise.withResolvers<Response>();
+    f.on(openai.responses, () => reply.promise);
+    const pending = send(f, id);
+    await f.until(async () => f.hits.length, n => n >= 2);
+    const replaced = await key(f, "openai", personal, { action: "replace", confirm: true, connectionId: first.connectionId });
+    reply.resolve(responses("Late"));
+    await pending;
+    const current = rows(replaced, "openai")[0].connectionId;
+    expect(row(await settings(f), current).status).toBeUndefined();
+    expect(f.hits.map(hit => hit.url)).toEqual([openai.responses, openai.responses]);
+    expect((await usage(f)).connections).toMatchObject([{ connectionId: first.connectionId, models: [{ replies: 1, input: 5 }] }]);
+  }, on, alone);
+}, 30_000);
