@@ -477,8 +477,12 @@ async function renderActivity(body: HTMLElement, host: MuseHost, active: () => b
   // the Host didn't answer counts as away (as the copy's own reads do), so the tab open as the Host goes shows the same.
   const fromCopy = (error: unknown) => (copyOn() || offlineStart()) && isNetworkError(error);
   const kept = <T>(read: Promise<T>) => read.catch((error: unknown) => { if (fromCopy(error)) return null; throw error; });
+  // Decision 0082: a core without watches (This iPhone's, which answers `{ available: false }`) has none to list, which isn't an error.
+  type Watches = { watches: { id: string; name: string; enabled: boolean; lastError: string | null }[]; warning: string | null };
+  const watchList = (answer: Watches | { available: false }): Watches => "available" in answer && answer.available === false && !("watches" in answer)
+    ? { watches: [], warning: null } : answer as Watches;
   const [scheduled, watched, notices, reminders, computer] = await Promise.all([kept(api<{ schedules: ScheduleRow[] }>("/api/schedules")),
-    kept(api<{ watches: { id: string; name: string; enabled: boolean; lastError: string | null }[]; warning: string | null }>("/api/watches")), kept(loadNotices()),
+    kept(api<Watches | { available: false }>("/api/watches").then(watchList)), kept(loadNotices()),
     document.documentElement.hasAttribute("data-proactive") ? loadTodoList().then(result => {
       if (!result.available) throw new Error(t("personalUnavailable"));
       const rows = result.todos.filter(todo => !todo.completed && todo.reminder === "pending").sort((a, b) => (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));

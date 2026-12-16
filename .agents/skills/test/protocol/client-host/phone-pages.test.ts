@@ -476,6 +476,21 @@ test("Phone pages WR-68 (decision 0083, part 2b): This iPhone put away reads as 
   });
 }, 120_000);
 
+test("Phone pages (decision 0082): This iPhone's agent panel shows its list (what's scheduled) without an error: watches, which need a computer, are none there", async () => {
+  await fixture(true, async ({ api, open }) => {
+    expect(await (await api("/api/watches")).json()).toEqual({ available: false });
+    for (const language of ["en", "zh"] as const) {
+      const page = await open({ language, dark: language === "zh" });
+      await page.getByTestId("agent-presence-avatar").tap();
+      await page.locator('[data-testid="muse-task-count"], [data-testid="muse-agent-error"]').first().waitFor();
+      expect({ error: await page.getByTestId("muse-agent-error").count(), list: await page.getByTestId("muse-task-count").count() }).toEqual({ error: 0, list: 1 });
+      expect(await page.getByTestId("muse-agent-body").textContent()).not.toContain(language === "en" ? "That didn't work" : "操作没有完成");
+      await shot(page, `agent-panel-${language}`);
+      await page.context().close();
+    }
+  });
+}, 60_000);
+
 test("Phone pages WR-27a/b/d (decision 0082, 12b): the Computer tab on This iPhone is Set up a computer, which the line opens and calls nothing on the Host", async () => {
   await fixture(true, async ({ open }) => {
     for (const [language, dark] of [["en", false], ["zh", true], ["en", true], ["zh", false]] as const) {
