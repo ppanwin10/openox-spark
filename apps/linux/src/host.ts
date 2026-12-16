@@ -1172,7 +1172,7 @@ export class Host {
 
   async servedModels() {
     const machines = await Promise.all(localMachines(this.settings).map(async machine => {
-      const connection = this.providers.connections?.active(machine.id)[0];
+      const connection = this.providers.connections?.sole(machine.id);
       const ref = connection ? connectionRef(machine.id, connection.id) : machine.id;
       try {
         const groups = weightGroups(await listedModels(machine.baseUrl, await this.providers.key(machine.id, connection?.id)));
@@ -1190,7 +1190,7 @@ export class Host {
   /** Decision 0090 (gate on): Check now for a key or a server: one request that lists its models, never a model call. Within the interval it asks nothing and returns what is known. */
   async checkConnection(selector: string): Promise<ProviderInfo> {
     const connections = this.providers.connections;
-    const connection = connections?.entries.find(entry => !entry.removed && entry.id === selector) ?? connections?.find(selector);
+    const connection = connections?.get(selector) ?? connections?.find(selector);
     if (connections && !connection) throw connectionUnavailable();
     const id = connection?.provider ?? selector, ref = connection ? connectionRef(id, connection.id) : id;
     const info = () => this.providers.catalog().find(entry => entry.id === id && entry.connectionId === connection?.id);
@@ -1222,7 +1222,7 @@ export class Host {
   }
 
   private machineSummary(machine: LocalMachine) {
-    return { id: machine.id, connectionId: this.providers.connections?.active(machine.id)[0]?.id, name: machine.name ?? null, baseUrl: machine.baseUrl, images: !!machine.images, local: ["127.0.0.1", "localhost", "[::1]"].includes(new URL(machine.baseUrl).hostname) };
+    return { id: machine.id, connectionId: this.providers.connections?.sole(machine.id)?.id, name: machine.name ?? null, baseUrl: machine.baseUrl, images: !!machine.images, local: ["127.0.0.1", "localhost", "[::1]"].includes(new URL(machine.baseUrl).hostname) };
   }
 
   async pairMachine(request: { address: string; name?: string; key?: string; images?: boolean }) {
@@ -1241,7 +1241,7 @@ export class Host {
     await this.saveMachine(id, { baseUrl, models, name, images: request.images === true }, request.key);
     if (request.key && !this.providers.connections) await this.providers.setKey(id, request.key);
     this.logs.info("settings", `machine paired id=${id} models=${models.length}`);
-    return { id, name, models, connectionId: this.providers.connections?.active(id)[0]?.id };
+    return { id, name, models, connectionId: this.providers.connections?.sole(id)?.id };
   }
 
   async saveMachine(id: string, value: CustomProvider | undefined, key?: string, connectionId?: unknown) {

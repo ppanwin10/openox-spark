@@ -266,9 +266,11 @@ class FileCredentials implements CredentialStore {
     return this.queued(async () => {
       signal?.throwIfAborted();
       const values = { ...this.values };
-      const { next, connection } = this.connections!.save(provider, change, credential, values);
+      const { next, connection, replaced } = this.connections!.save(provider, change, credential, values);
+      if (replaced) delete values[slotOf(replaced)];
       values[slotOf(connection)] = credential;
       await this.write(values, next);
+      if (replaced) this.needsSignIn.delete(slotOf(replaced));
       this.needsSignIn.delete(slotOf(connection));
       return connection;
     });
@@ -284,12 +286,11 @@ class FileCredentials implements CredentialStore {
       return connection;
     });
   }
-  remove(connection: ModelConnection) {
+  remove(connection: ModelConnection, keepServer = false) {
     return this.queued(async () => {
-      const index = this.connections!;
-      index.require(connection.provider, connection.id);
+      const next = this.connections!.remove(connection);
       const { [slotOf(connection)]: _, ...values } = this.values;
-      await this.write(values, index.remove(connection));
+      await this.write(values, keepServer ? new ModelConnections([...next.entries, newConnection(connection.provider)]) : next);
       this.needsSignIn.delete(slotOf(connection));
     });
   }
@@ -361,7 +362,7 @@ class FileCredentials implements CredentialStore {
   }
   adcInfo(): VertexADCInfo | undefined {
     if (!this.adcFile) return undefined;
-    const active = this.connections?.active(vertexProviderID)[0];
+    const active = this.connections?.sole(vertexProviderID);
     const stored = this.peek(active ? slotOf(active) : vertexProviderID), binding = this.adcBinding(stored);
     return { project: binding?.project ?? null, location: binding?.location ?? null,
       credentialState: stored && !binding ? "invalid" : adcFileState(this.adcFile) };
@@ -537,7 +538,7 @@ export class Providers {
 
   async deleteDefinition(id: string) {
     if (this.connectionsLocked) throw connectionConflict();
-    const connection = this.connections?.active(id)[0];
+    const connection = this.connections?.sole(id);
     if (!this.saved.delete(id)) throw new Error(`Provider has no saved override: ${id}`);
     this.models.deleteProvider(id);
     await this.persistDefinitions();
@@ -779,9 +780,8 @@ export class Providers {
       if (this.connections) {
         const connection = this.connections.require(providerId, change.connectionId);
         if (!this.credentials.has(slotOf(connection))) throw connectionConflict();
-        await this.credentials.remove(connection);
+        await this.credentials.remove(connection, this.authKind(providerId) !== "required");
         this.forget(slotOf(connection));
-        if (this.authKind(providerId) !== "required") await this.credentials.addServer(providerId);
       } else {
         if (change.connectionId !== undefined) throw connectionConflict();
         await this.credentials.delete(providerId);
@@ -820,7 +820,7 @@ export class Providers {
     }
   }
 
-  hasKey(providerId: string) { return this.credentials.has(providerId); }
+  hasKey(providerId: string, connectionId?: string) { return this.credentials.has(connectionId ? connectionRef(providerId, connectionId) : providerId); }
   /** Decision 0083 (part 1b): one of OpenOx's own providers, not a custom endpoint (Apple's model on This iPhone is one) or a local machine. */
   builtIn(providerId: string) { return this.builtins.has(providerId); }
   /** Decision 0083: the built-in providers with an API key here, by name (a custom provider's address belongs to its device). Never the keys. */
@@ -848,7 +848,7 @@ export class Providers {
   rows() {
     return this.catalog().filter(provider => provider.configured).map(provider => ({
       id: provider.id, displayName: provider.name, regions: ["global"], supportsTools: !this.plain(provider.id), reasoningPolicy: provider.models.some(model => model.reasoning) ? "levels" : "none",
-      credentialID: provider.id, endpoint: provider.baseUrl,
+      credentialID: provider.connectionId ?? provider.id, endpoint: provider.baseUrl,
       models: provider.models.map(model => ({ id: model.id, providerModelID: model.id, displayName: model.name, maxTokens: model.maxTokens, maxContext: model.contextWindow,
         supportsTools: !this.plain(provider.id), reasoning: model.reasoning, reasoningEfforts: model.reasoning ? ["minimal", "low", "medium", "high"] : [],
         inputModalities: model.input, outputModalities: ["text"], wireProtocol: model.api })),

@@ -67,7 +67,7 @@ export function appFiles(context: VMContext, services: Services) {
   const defaultModel = () => {
     const stored = context.settings().defaultModel, effective = context.defaultModel();
     if (!effective) return null;
-    const { provider, modelId } = effective, key = providers.hasKey(provider), kind = providers.authKind(provider);
+    const { provider, modelId } = effective, key = providers.hasKey(provider, effective.connectionId), kind = providers.authKind(provider);
     return {
       configured: stored?.provider === provider && stored.modelId === modelId && (!providers.connections || stored.connectionId === effective.connectionId),
       ...(effective.connectionId ? { connectionId: effective.connectionId } : {}),

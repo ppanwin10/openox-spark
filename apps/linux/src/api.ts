@@ -9,7 +9,7 @@ import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./con
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
-import { connectionConflict, slotOf, type ConnectionChange } from "./model-connections";
+import { connectionConflict, type ConnectionChange } from "./model-connections";
 import { periods, type Period } from "./model-usage";
 import { chatChangeUnavailable, machineURL } from "./host";
 import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./http";
@@ -324,11 +324,11 @@ async function settingsBody(host: Host) {
     ...(proactiveMessagesEnabled() ? { proactiveMessages: true } : {}),
     ...(host.usage ? { modelUsage: true } : {}),
     defaultModel: effective ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
-    customKey: host.providers.hasKey(customProviderID),
+    customKey: host.providers.hasKey(customProviderID, connections?.sole(customProviderID)?.id),
     machines: localMachines(host.settings).map(machine => {
-      const connection = connections?.active(machine.id)[0];
+      const connection = connections?.sole(machine.id);
       return { id: machine.id, connectionId: connection?.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
-        hasKey: host.providers.hasKey(connection ? slotOf(connection) : machine.id) };
+        hasKey: host.providers.hasKey(machine.id, connection?.id) };
     }) };
 }
 

@@ -149,11 +149,11 @@ export const modelsModule: VMFactory = (context: VMContext) => {
         const id = String(call.args.id);
         if (!providers.listed(id) && !providers.builtin(id)) throw notFound(id);
         if (!added(id)) throw new OxError("invalid_state", `Provider has no saved override: ${id}`, "Built-in providers cannot be deleted; use ox.provider.deauthenticate to remove its key.");
-        const connectionId = providers.connections?.active(id)[0]?.id;
+        const connectionId = providers.connections?.sole(id)?.id;
         const definition = providers.definition(id);
         await approvals.require(call, { action: "ox.provider.delete", title: "Delete a model provider", disclosure: "This removes the provider and its saved key from this Host.",
           ...(connectionId ? { args: { ...call.args, connectionId } } : {}) });
-        if (providers.connections && (connectionId !== providers.connections.active(id)[0]?.id || JSON.stringify(definition) !== JSON.stringify(providers.definition(id)))) {
+        if (providers.connections && (connectionId !== providers.connections.sole(id)?.id || JSON.stringify(definition) !== JSON.stringify(providers.definition(id)))) {
           throw new OxError("conflict", "The model connection changed while waiting. Nothing was removed.");
         }
         const settings = context.settings();

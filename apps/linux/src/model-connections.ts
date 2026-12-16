@@ -9,8 +9,9 @@ export const slotOf = (connection: ModelConnection) => connectionRef(connection.
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 export function connectionSource(ref: string) {
-  const id = ref.slice(1, 37);
-  return ref.startsWith("@") && ref[37] === ":" && uuid.test(id) ? { provider: ref.slice(38), connectionId: id } : { provider: ref };
+  if (!ref.startsWith("@")) return { provider: ref };
+  const split = ref.indexOf(":"), id = ref.slice(1, split);
+  return split > 0 && uuid.test(id) ? { provider: ref.slice(split + 1), connectionId: id } : { provider: ref };
 }
 
 export const connectionConflict = () => new HTTPError(409, "Choose the exact connection in Models. No connection was changed.", "model_connection_required");
@@ -25,29 +26,44 @@ function sameAuthorization(before: Credential, after: Credential) {
 
 export class ModelConnections {
   readonly entries: readonly ModelConnection[];
+  private readonly byId = new Map<string, ModelConnection>();
+  private readonly history = new Map<string, ModelConnection[]>();
 
   constructor(entries: readonly ModelConnection[]) {
-    const ids = new Set<string>(), migrated = new Set<string>();
     if (!Array.isArray(entries)) throw new Error("Invalid Host model connections");
     for (const entry of entries) {
-      if (!entry || typeof entry.id !== "string" || !uuid.test(entry.id) || ids.has(entry.id)
+      if (!entry || typeof entry.id !== "string" || !uuid.test(entry.id) || this.byId.has(entry.id)
         || typeof entry.provider !== "string" || !entry.provider || entry.provider.startsWith("@")
-        || entry.legacy !== undefined && (entry.legacy !== true || migrated.has(entry.provider))
+        || entry.legacy !== undefined && (entry.legacy !== true || this.legacy(entry.provider))
         || entry.removed !== undefined && entry.removed !== true || entry.alias !== undefined && typeof entry.alias !== "string") {
         throw new Error("Invalid Host model connection identity");
       }
-      ids.add(entry.id);
-      if (entry.legacy) migrated.add(entry.provider);
+      this.byId.set(entry.id, entry);
+      const history = this.history.get(entry.provider) ?? [];
+      history.push(entry);
+      this.history.set(entry.provider, history);
     }
     this.entries = entries;
   }
 
-  active(provider: string) { return this.entries.filter(entry => entry.provider === provider && !entry.removed); }
-  legacy(provider: string) { return this.entries.find(entry => entry.provider === provider && entry.legacy); }
+  active(provider: string) { return this.history.get(provider)?.filter(entry => !entry.removed) ?? []; }
+  sole(provider: string) {
+    const active = this.active(provider);
+    if (active.length > 1) throw connectionConflict();
+    return active[0];
+  }
+  legacy(provider: string) { return this.history.get(provider)?.find(entry => entry.legacy); }
+  get(id: string) {
+    const entry = this.byId.get(id);
+    return entry?.removed ? undefined : entry;
+  }
   find(provider: string, id?: unknown) {
-    if (id !== undefined) return this.entries.find(entry => entry.provider === provider && entry.id === id && !entry.removed);
-    const all = this.entries.filter(entry => entry.provider === provider);
-    return all.length === 1 && !all[0]!.removed ? all[0] : undefined;
+    if (id !== undefined) {
+      const entry = typeof id === "string" ? this.get(id) : undefined;
+      return entry?.provider === provider ? entry : undefined;
+    }
+    const history = this.history.get(provider);
+    return history?.length === 1 && !history[0]!.removed ? history[0] : undefined;
   }
 
   require(provider: string, id?: unknown) {
@@ -58,12 +74,17 @@ export class ModelConnections {
 
   rename(id: string, alias: unknown) {
     if (typeof alias !== "string" || alias.trim().length > 60 || /[\x00-\x1f\x7f]/.test(alias)) throw new HTTPError(400, "Enter a connection name of up to 60 characters.");
-    if (!this.entries.some(entry => entry.id === id && !entry.removed)) throw connectionUnavailable();
+    if (!this.get(id)) throw connectionUnavailable();
     return new ModelConnections(this.entries.map(entry => entry.id === id ? { ...entry, alias: alias.trim() || undefined } : entry));
   }
 
   remove(connection: ModelConnection) {
-    return new ModelConnections(this.entries.map(entry => entry.id === connection.id ? { ...entry, removed: true, alias: undefined } : entry));
+    this.require(connection.provider, connection.id);
+    const kept = this.entries.filter(entry => entry.id !== connection.id && !(entry.provider === connection.provider && entry.removed && !entry.legacy));
+    if (connection.legacy || !kept.some(entry => entry.provider === connection.provider && entry.removed)) {
+      kept.push({ ...connection, removed: true, alias: undefined });
+    }
+    return new ModelConnections(kept);
   }
 
   canAddKey(provider: string, values: Record<string, Credential>) {
@@ -96,8 +117,7 @@ export class ModelConnections {
       return held && sameAuthorization(held, credential);
     })) throw connectionConflict();
     const connection = newConnection(provider);
-    if (previous) delete values[slotOf(previous)];
     const kept = previous ? this.remove(previous).entries : this.entries;
-    return { next: new ModelConnections([...kept, connection]), connection };
+    return { next: new ModelConnections([...kept, connection]), connection, replaced: previous };
   }
 }

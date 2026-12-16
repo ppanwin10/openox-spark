@@ -73,9 +73,9 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
     const entry = context.providers.models.getModel(provider, model);
     return entry ? thinkingLevels(entry) : [];
   };
-  const authentication = (provider: string) => {
+  const authentication = ({ provider, connectionId }: ModelChoice) => {
     const settingsPath = "Settings > Model providers";
-    if (context.providers.hasKey(provider)) return { method: "apiKey", status: "ready", settingsPath };
+    if (context.providers.hasKey(provider, connectionId)) return { method: "apiKey", status: "ready", settingsPath };
     if (context.providers.authKind(provider) !== "required") return { method: "none", status: "notRequired", settingsPath };
     return { method: "apiKey", status: "missingCredential", settingsPath };
   };
@@ -199,7 +199,7 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
           supportsTools: true,
           thinkingLevel: choice.thinkingLevel && choice.thinkingLevel !== "off" ? choice.thinkingLevel : null,
           change: change ? { status: change.status, selection: change.selection, error: change.error } : null,
-          authentication: authentication(choice.provider),
+          authentication: authentication(choice),
         };
       },
       "ox.conversation.setModel": async call => {
