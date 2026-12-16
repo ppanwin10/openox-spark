@@ -840,6 +840,48 @@ test("App shell AS-05b on a touch screen a swipe from the left edge opens the si
   });
 }, 120_000);
 
+test("MW-10/11 pointer presses keep their size and the next page does not start transparent; touch retains feedback", async () => {
+  const previous = process.env.OPENOX_UI_POLISH;
+  try {
+    for (const enabled of [false, true]) {
+      process.env.OPENOX_UI_POLISH = enabled ? "1" : "0";
+      await fixture(true, async ({ open }) => {
+        for (const width of [1280, 390]) {
+          const phone = width === 390;
+          const page = await open(width, { dark: phone, language: phone ? "zh" : "en" });
+          const toggle = page.getByTestId("app-menu-button");
+          await toggle.waitFor();
+          await toggle.hover();
+          const before = await toggle.boundingBox();
+          await page.mouse.down();
+          const scale = await toggle.evaluate(async element => {
+            await Promise.all(element.getAnimations().map(animation => animation.finished));
+            return new DOMMatrix(getComputedStyle(element).transform).a;
+          });
+          await page.mouse.move(width - 10, 220);
+          await page.mouse.up();
+          expect(await toggle.getAttribute("aria-expanded")).toBe(phone ? "false" : "true");
+          expect(before!.height).toBeGreaterThanOrEqual(44);
+          expect(scale).toBeCloseTo(enabled ? phone ? 0.97 : 1 : 0.9, 2);
+          await page.evaluate(() => {
+            document.addEventListener("animationstart", event => {
+              if (event.animationName === "app-page-in") document.body.dataset.pageEntered = "true";
+            });
+          });
+          await page.getByTestId(phone ? "app-tab-feed" : "app-row-feed").click();
+          await page.getByTestId("feed-prompt").waitFor();
+          await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+          expect(await page.evaluate(() => document.body.dataset.pageEntered === "true")).toBe(!enabled || phone);
+          await shot(page, `mw10-${width}-${enabled ? "on" : "off"}`);
+          await page.context().close();
+        }
+      });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OPENOX_UI_POLISH; else process.env.OPENOX_UI_POLISH = previous;
+  }
+}, 120_000);
+
 test("App shell AS-11 with reduced motion the sidebar, tabs and pages change without transitions or animations", async () => {
   await fixture(true, async ({ open }) => {
     const page = await open(390, { reducedMotion: true });

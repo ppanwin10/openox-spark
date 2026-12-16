@@ -179,13 +179,14 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 }
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
-  fast?: boolean; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
+  fast?: boolean; outlineOnly?: boolean; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
+    OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_FAST_COMPUTER_USE: options.fast ? "1" : "0", OPENOX_LEARNED_SKILLS: options.history ? "1" : "0", OPENOX_SKILLS_FROM_HISTORY: options.history ? "1" : "0",
     OPENOX_FOLLOW_THROUGH_UNTIL_DONE: options.until ? "1" : "0", OPENOX_COMPUTER_TRUST: options.trust ? "1" : "0" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -393,6 +394,49 @@ test("Computer use CU-02/03 without the Mac app the tools say OpenOx isn't runni
     const pending = host.computer!.command("observe");
     await quiet.close();
     expect(await pending).toEqual({ ok: false, error: "bridge", message: "The computer bridge disconnected." });
+  });
+}, 60_000);
+
+test("LAP-01 compare the same verified note edit using direct calls, act-and-look and a fixed batch", async () => {
+  await fixture({ fast: true, outlineOnly: true }, async ({ bridge, chat, requests }) => {
+    const look = call("observe", { screenshot: false });
+    const focus = call("act", { action: "click", target: { element: "n1" } });
+    const type = call("act", { action: "type", text: " and milk" });
+    const batch = { name: "execute", arguments: { purpose: "Edit the note", source:
+      `await ox.computer.act(${JSON.stringify(focus.arguments)}); return await ox.computer.act(${JSON.stringify(type.arguments)});` } };
+    let desk = desktop();
+    const times: number[] = [];
+    const mac = await bridge(ready, command => {
+      times.push(performance.now());
+      return desk(command);
+    });
+    for (const [mode, steps] of [
+      ["direct", [look, focus, look, type]],
+      ["combined", [look, call("act", { ...focus.arguments, observe: true, screenshot: false }), type]],
+      ["batch", [look, batch]],
+    ] as const) {
+      desk = desktop();
+      const first = requests.length, at = mac.commands.length, started = performance.now();
+      const run = await chat([...steps]);
+      expect(parsed(run.results.at(-1)!)).toMatchObject({ changed: true, focused: { value: "Eggs and milk" } });
+      expect(mac.commands.slice(at).filter(command => command.op === "act").map(command => command.action)).toEqual(["click", "type"]);
+      expect(run.prompts).toEqual([]);
+      if (process.env.OPENOX_TEST_TIMINGS === "1") console.log({ mode, requests: requests.length - first, inputsMs: times.slice(at).map(time => Math.round(time - started)) });
+    }
+  });
+}, 60_000);
+
+test("Computer use CU-04b an outline-only chat never requests or forwards desktop images, including after an action", async () => {
+  await fixture({ fast: true, outlineOnly: true }, async ({ bridge, chat, local, requests }) => {
+    const desk = desktop();
+    const mac = await bridge(ready, command => desk(command.op === "observe" ? { ...command, screenshot: true } : command));
+    expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { "com.openox.qa.mail": "block" } })).status).toBe(200);
+    const run = await chat([call("observe", { screenshot: true }),
+      call("act", { action: "type", target: { element: "n1" }, text: "!", observe: true, screenshot: true })]);
+    expect(mac.commands.filter(item => item.op === "observe").map(item => item.screenshot)).toEqual([false, false]);
+    expect(JSON.stringify(requests)).not.toContain(`data:image/jpeg;base64,${screen}`);
+    expect(parsed(run.results[0]!)).toMatchObject({ app: notes, screenshot: "not available: outline only" });
+    expect(parsed(run.results[1]!)).toMatchObject({ app: notes, changed: true, screenshot: "not available: outline only" });
   });
 }, 60_000);
 

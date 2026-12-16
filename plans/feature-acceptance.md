@@ -44,6 +44,33 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | MCA-07 | Expire one of two connections. | No fallback to the other account. Explain affected context before any explicit move. |
 | MCA-08 | Switch between paired and independent devices while the Mac is away. | No sign-in transfer, hidden change of Host, replay or inaccurate readiness claim. |
 
+## Desktop workspace and interaction packet
+
+Use the shared shell fixture, English light and Chinese dark, pointer and touch. Gate-off, older Host and embedded-app controls must remain usable. Capture and inspect actual browser, Mac and iPhone frames independently.
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| MW-01 | Open chat, Settings and Search with the new gates off. | Existing 288 px desktop sidebar, header, navigation and controls. |
+| MW-02–03 | Change appearance, enter and leave full screen and switch Hosts in the native Mac window. | Matching title area, system buttons unobstructed, selected external Host identifiable. |
+| MW-04–07 | Enable `OPENOX_DESKTOP_SHELL`; resize through 1024, 768 and 767 px and try a wide touch device. | Fine pointer gets a 78 px rail and 238 px list, then an accessible list toggle. Compact and touch navigation still works. Draft, scroll, Space and selected chat survive. |
+| MW-08–09 | Compare pointer rows and composer at 1280 with touch at 390, then type, send and stop. | Compact pointer controls, centered composer up to 768 px wide, touch actions at least 44 px. |
+| MW-10–11 | Enable `OPENOX_UI_POLISH`, hover/press and release outside, then switch pages. | Fill rather than scale on pointer, restrained touch presses, no desktop entrance from blank or lost focus. |
+| MW-12–14 | Inspect the Library sections, Settings, Search and agent panel with an existing Space. | Same reachable actions across sizes, no lost clients or obscured controls. |
+| MG-01–04 | Navigate via keyboard, pointer and touch, including reduced motion. | Visible uncropped focus, hints by keyboard, no sticky touch hover or unintended motion. |
+| MG-05–11 | Load slow, empty, failed and long content; change appearance, locale and accessibility options. | Stable geometry, recovery, readable contrast, no clipping and no persistent animation on large histories. |
+| PUX-09–10 | Open unpadded and inset-aware Spaces in live and saved viewers at short and narrow sizes. | The title, score, sound controls and bottommost action are reachable without interference from the shell. |
+| PUX-11–12 | Open a long pending question and approval while the Run bar is shown and change connection status. | First lines visible before scrolling; all choices reachable, including Deny, with a single unobscured status. |
+
+## Computer observation and timing preflight
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| CU-04b | `OPENOX_COMPUTER_OUTLINE_ONLY` with an image-capable model and a synthetic bridge. Inspect a permitted app while another app is blocked. Request an image explicitly and again after typing. Have the bridge return unsolicited pixels. | No picture requested or supplied to the model. The authorized outline and actual field change remain visible. Existing permissions, Stop, takeover and human viewer unchanged. CU-04 is the gate-off control. |
+| LAP-01–05 | Compare ordinary actions, combined look and batched actions from a frozen starting state on a test desktop. Include a second chat, an expired target, malformed plan and a near-limit run. | Match the actual effect or refuse without dispatch. Attribute each step and count waiting separately. |
+| LAP-06–10 | Filter for a unique row, edit a disposable note and change a chart. Delay, duplicate and omit readiness signals; swap focus or obscure a target. | Correct result without extra input, no unverified selection or capture, bounded waiting. |
+| LAP-11–16 | Require approval, deny, take over, steer or stop between two inputs. Lose a reply and reconnect. | No later stale effect or bypass; hand back explicitly. Keep the receipt or report uncertainty. |
+| LAP-17–24 | Compare cold and warm delivery and supported complete segments one factor at a time. Recheck the correct result across clients after rollback. | Separate app delay, inference and viewer timing. Record unsupported options as off. No live model or device claim from scripted trials. |
+
 ## Feature map
 
 J06 / EB-02: in opt-in public evidence chat, allow a model to correct a malformed itinerary query but do not keep invoking it indefinitely on the same rejected trip. Three itinerary mismatches on the same user turn before any source is captured should settle as a clear, saved no-verified-fare result, without a search, invented citation or claim that flights do not exist. A fresh request, or a valid query after one or two refusals, must still work.
