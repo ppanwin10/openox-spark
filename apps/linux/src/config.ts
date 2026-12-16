@@ -129,6 +129,7 @@ export const nonblockingHandoffsEnabled = () => clearStatusEnabled() && process.
 export const sendWhileWorkingEnabled = () => clearStatusEnabled() && process.env.OPENOX_SEND_WHILE_WORKING === "1";
 /** Decision 0120: a message sent while the chat works can go to the run, to be read at its next step (needs the line above). */
 export const steerRunEnabled = () => sendWhileWorkingEnabled() && process.env.OPENOX_STEER_RUN === "1";
+export const promptClarityEnabled = () => clearStatusEnabled() && process.env.OPENOX_PROMPT_CLARITY === "1";
 /** Decision 0099: a long run's status line names a command and says for how long the request has worked, and a request that fails tells the person. */
 export const runSignalsEnabled = () => clearStatusEnabled() && process.env.OPENOX_RUN_SIGNALS === "1";
 /** Decision 0103: the commands the agent runs show as a Run card (a bar and a sheet with what each printed), kept in the Host's memory; needs the runner and the run signals. */

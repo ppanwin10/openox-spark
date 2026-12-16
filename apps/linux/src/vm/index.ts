@@ -5,7 +5,7 @@ import type { FunctionCall, FunctionHandler, HostFunctions } from "@openox/agent
 import { HTTPError } from "../http";
 import type { VMContext, VMFactory, VMModule, VMRoute } from "./context";
 import { repositoryBackend } from "./repository-files";
-import { proactiveAgentEnabled } from "../config";
+import { proactiveAgentEnabled, promptClarityEnabled } from "../config";
 
 export const localRepository = { version: 3, name: "Local", services: [] as string[], skills: [] as string[] };
 
@@ -31,6 +31,11 @@ function limitationsFor(handlers: Record<string, FunctionHandler>, extra: string
   const text = [proactiveAgentEnabled()
     ? "Use exposed direct JSON tools for routine work. ox.* JavaScript functions remain available inside execute for capabilities without a direct tool; discover their actual contracts first."
     : "Every ox.* function, such as ox.web.fetch, ox.web.search or ox.web.browser.navigate, exists only inside the execute tool's JavaScript and is never a tool of its own: call execute with source such as `return await ox.web.fetch({ purpose: \"Read the page\", url })`.", ...extra];
+  if (promptClarityEnabled()) {
+    text.push("Never test a tool by asking the person a question. Ask only for a real decision you cannot infer, and recommend one option. Keep required approvals.",
+      "Report exactly what ran and what failed. A narrow retry is not a full rerun; a simulation is not an end-to-end test on the person's device.");
+    if (handlers["ox.space.create"]) text.push("ox.space.create returns the registered Space. Use that receipt, not another list call to confirm registration. Registration does not prove the page works.");
+  }
   if (missing.length) text.push(`This Linux Host cannot ${missing.join(", ")}. When a request needs one of these, say plainly that this Host cannot do it yet and offer what it can do. Do not offer, describe, or imply capabilities this Host lacks.`);
   return text.join(" ");
 }

@@ -57,7 +57,7 @@ test("PUX-05 a correction sent during approval stays with the original request t
         expect(await said(page)).toEqual(["first", "keep the bars"]);
         expect(await page.getByTestId("steer-received").innerText()).toBe(phone ? "智能体已读取" : "Read by agent");
         await page.getByTestId("activity-toggle").click();
-        expect(await page.getByTestId("activity-step").count()).toBe(2);
+        expect(await page.getByTestId("activity-step").locator(".step-name").allTextContents()).toEqual(["execute", "ox.space.list", "execute"]);
         expect(await page.getByTestId("activity-card").count()).toBe(1);
         await shot(page, `pux05-${phone ? "phone" : "desktop"}-${reload ? "reloaded" : "done"}`);
       }

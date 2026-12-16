@@ -197,6 +197,8 @@ const handoffs = () => clearStatus() && state.settings?.features?.handoffs === t
 const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWhileWorking === true;
 /** Decision 0120: a message sent while the chat works can go to the run, to be read at its next step. */
 const steerRun = () => sendWhileWorking() && state.settings?.features?.steerRun === true;
+const promptClarity = () => clearStatus() && state.settings?.features?.promptClarity === true;
+const startsRequest = (block: Block) => block.kind.type === "userText" && !(block.kind.steer === true && promptClarity());
 /** Decision 0099: the status line names a command and says for how long the request has worked. */
 const runSignals = () => clearStatus() && state.settings?.features?.runSignals === true;
 /** Decision 0103: a bar below the header for the commands the agent runs, and a sheet with what each printed. */
@@ -1597,7 +1599,7 @@ function liveQueue() {
 const sentQueued = new Map<string, { item: Queued; after: number }>();
 /** Whether each chat was working when last drawn. */
 const chatsBusy = new Map<number, boolean>();
-const queuedElements = new Map<string, { signature: string; element: HTMLElement; steer?: true }>();
+const queuedElements = new Map<string, { signature: string; element: HTMLElement; waitingLabel?: string }>();
 function queuedBubble(item: Queued, resolve: Resolve) {
   const sending = sendingQueued === item.id;
   const signature = `${item.state}:${item.reason ?? ""}:${sentQueued.has(item.id)}:${hostAway()}:${sending}`, cached = queuedElements.get(item.id);
@@ -1936,7 +1938,8 @@ async function takeHeld(chat: number) {
 function waitingBubble(item: { id: string; text: string; files: string[]; steer?: true }, chat: number, resolve: Resolve) {
   const cached = queuedElements.get(item.id);
   // Decision 0120: the label follows what the Host says now: a steer whose run ended unread waits like any message.
-  if (cached && cached.steer === item.steer) return cached.element;
+  const status = item.steer ? promptClarity() ? "steerWaiting" : "steerSent" : "connQueueBusy";
+  if (cached?.waitingLabel === status) return cached.element;
   const element = userBubble(item.text, item.files, resolve, true);
   element.dataset.testid = "queued-message";
   element.dataset.queued = "busy";
@@ -1944,9 +1947,9 @@ function waitingBubble(item: { id: string; text: string; files: string[]; steer?
   element.dataset.waiting = "";
   element.classList.add("queued");
   element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
-    h("span", {}, t(item.steer ? "steerSent" : "connQueueBusy")),
+    h("span", {}, t(status)),
     h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => void cancelWaiting(chat, item.id) }, t("connQueuedCancel"))));
-  queuedElements.set(item.id, { signature: "waiting", element, ...item.steer ? { steer: true as const } : {} });
+  queuedElements.set(item.id, { signature: "waiting", element, waitingLabel: status });
   return element;
 }
 
@@ -4723,10 +4726,11 @@ function legacyMessageItems(target: MessageTarget): MenuItem[] {
   const at = view.blocks.findIndex(block => block.kind.source === target.ref.source || (block.kind.items as Item[] | undefined)?.some(item => item.source === target.ref.source));
   if (at < 0) return [];
   let first = at;
-  while (first > 0 && view.blocks[first]!.kind.type !== "userText") first--;
+  while (first > 0 && !startsRequest(view.blocks[first]!)) first--;
   let last = at + 1;
-  while (last < view.blocks.length && view.blocks[last]!.kind.type !== "userText") last++;
-  const user = view.blocks[first]?.kind, entry = typeof user?.entry === "number" ? user.entry : undefined, id = view.summary.id;
+  while (last < view.blocks.length && !startsRequest(view.blocks[last]!)) last++;
+  const user = target.role === "user" ? view.blocks[at]!.kind : startsRequest(view.blocks[first]!) ? view.blocks[first]!.kind : undefined;
+  const entry = typeof user?.entry === "number" ? user.entry : undefined, id = view.summary.id;
   if (target.role === "user") {
     const text = (user?.skill as { argument?: string } | undefined)?.argument ?? String(user?.text ?? "");
     return [{ label: t("copyMessage"), icon: "copy" as const, testID: "copy-message", run: () => void copyMuseMessage(text) },
@@ -4828,7 +4832,7 @@ function renderConversation(initial = false) {
   const editable = !view.busy && !view.summary.temporary;
   let newPrompt: HTMLElement | undefined;
   const blocks = clearStatus() ? arrange(view) : view.blocks;
-  const turnStart = blocks.map(block => block.kind.type).lastIndexOf("userText");
+  const turnStart = blocks.findLastIndex(startsRequest);
   const timeline = personalTimeline(view.proactive, () => scheduleView(0));
   let nextEvent = 0;
   const appendEventsBefore = (time: number) => {
@@ -4841,7 +4845,7 @@ function renderConversation(initial = false) {
   // Rich pages: automatic retries each leave a failure; show only the turn's last one.
   const laterFailure = (index: number) => {
     for (const next of blocks.slice(index + 1)) {
-      if (next.kind.type === "userText") return false;
+      if (startsRequest(next)) return false;
       if (next.kind.type === "agentContent") return !!next.kind.failure;
     }
     return false;
@@ -4853,7 +4857,7 @@ function renderConversation(initial = false) {
   latestNote = lastBlock?.kind.type === "agentContent" ? ((lastBlock.kind.items as Item[] | undefined) ?? []).at(-1)?.followThrough : undefined;
   const endTurn = (block: Block, index: number) => {
     const last = index === blocks.length - 1;
-    if (!last && blocks[index + 1]!.kind.type !== "userText") return;
+    if (!last && !startsRequest(blocks[index + 1]!)) return;
     if ((!museMode() || !turnHasActions) && texts.length && !(last && view.busy)) { elements.push(replyActions(`actions:${block.id}`, texts, view, turnEntry)); seen.add(`actions:${block.id}`); }
     texts = []; turnHasActions = false;
   };
@@ -4873,9 +4877,9 @@ function renderConversation(initial = false) {
     seen.add(block.id);
     const last = index === blocks.length - 1;
     const kind = block.kind;
-    if (kind.type === "userText") turnEntry = typeof kind.entry === "number" ? kind.entry : undefined;
+    if (startsRequest(block)) turnEntry = typeof kind.entry === "number" ? kind.entry : undefined;
     const liveTrace = kind.type === "thinking" && last && view.busy;
-    const content = JSON.stringify(kind);
+    const content = JSON.stringify(kind) + (kind.steer === true && promptClarity() ? ":read" : "");
     // Decision 0076: a card waiting across requests isn't redrawn as the chat starts and stops working (a redraw reloads its page preview, and WebKit then moves the list).
     const waitingCard = handoffs() && kind.type === "confirm" && !!(kind as PromptKind).promptId;
     // Decision 0105 (step 3, 3c): a waiting card's answer can wait here only while the copy holds its chat, so the card is drawn again when that changes.
@@ -5390,7 +5394,12 @@ function blockElement(block: Block, resolve: Resolve, pending: boolean, liveTrac
   if (kind.type === "userText" && typeof kind.schedule === "string") return scheduleBubble(kind.schedule);
   if (kind.type === "toolStopped" && museMode()) return h("p", { className: "turn agent muted", role: "status", "data-testid": "tool-stopped" }, t("operationStopped"));
   if (kind.type === "userText" && kind.skill) return skillMessage(kind.skill as { name: string; argument: string }, (kind.files as string[] | undefined) ?? [], resolve);
-  if (kind.type === "userText") return userBubble(String(kind.text ?? ""), (kind.files as string[] | undefined) ?? [], resolve, false, typeof kind.entry === "number" ? kind.entry : undefined, editable, generationLabel(kind));
+  if (kind.type === "userText") {
+    const bubble = userBubble(String(kind.text ?? ""), (kind.files as string[] | undefined) ?? [], resolve, false,
+      typeof kind.entry === "number" ? kind.entry : undefined, editable && startsRequest(block), generationLabel(kind));
+    if (kind.steer === true && promptClarity()) bubble.append(h("div", { className: "queued-status", "data-testid": "steer-received" }, t("steerReceived")));
+    return bubble;
+  }
   if (kind.type === "thinking") return activity(block, liveTrace);
   if (kind.type === "confirm") {
     const prompt = kind as PromptKind;
@@ -5408,7 +5417,7 @@ const itemsOf = (block: Block) => (block.kind.items as Item[] | undefined) ?? []
  * written during it; its other content in order; and the cards for what goes on (follow-throughs, schedules, skills) after its last message. */
 function arrange(view: View): Block[] {
   const blocks = view.blocks, out: Block[] = [];
-  const starts = blocks.flatMap((block, index) => block.kind.type === "userText" || block.kind.run !== undefined ? [index] : []);
+  const starts = blocks.flatMap((block, index) => startsRequest(block) || block.kind.run !== undefined ? [index] : []);
   // The view holds the chat's latest entries, so it can start partway through a request: that part is arranged as one too.
   if (blocks.length && starts[0] !== 0) starts.unshift(0);
   starts.forEach((from, n) => {
