@@ -53,6 +53,7 @@ export const personalAgentEnabled = () => process.env.OPENOX_PERSONAL_AGENT === 
 export const remoteControlEnabled = () => process.env.OPENOX_REMOTE_CONTROL === "1";
 /** Decision 0049: the agent uses the Host Mac's apps through the same bridge. */
 export const computerUseEnabled = () => process.env.OPENOX_COMPUTER_USE === "1";
+export const computerOutlineOnly = () => computerUseEnabled() && process.env.OPENOX_COMPUTER_OUTLINE_ONLY === "1";
 /** Decision 0093: the agent's steps on the Host's own computer run without cards, except what's critical; each kind is a permission. */
 export const computerTrustEnabled = () => computerUseEnabled() && process.env.OPENOX_COMPUTER_TRUST === "1";
 /** Decision 0071: computer use in few turns (act says what it did and can look in the same call; the computer-use playbook in the prompt). */

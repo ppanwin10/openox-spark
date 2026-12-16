@@ -1,5 +1,5 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
-import { clearStatusEnabled, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
+import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
 import { remoteAccessScreenEnabled } from "../config";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
@@ -720,7 +720,8 @@ export const computerUseModule: VMFactory = context => {
    * `after` a done step, what stops the look doesn't hold a follow-through back (its step mustn't run again). */
   const look = async (call: FunctionCall, computer: Computer, task: AgentTask, wanted: boolean, after = false) => {
     // A look after a step goes without the picture when Screen Recording is off (a plain observe has checked it already).
-    const images = wanted && (!after || computer.desktop.screen) && await acceptsImages(call, context);
+    const outlineOnly = computerOutlineOnly();
+    const images = wanted && !outlineOnly && (!after || computer.desktop.screen) && await acceptsImages(call, context);
     const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements });
     if (result === "stopped") return "stopped" as const;
     if (!result.ok) {
@@ -748,7 +749,7 @@ export const computerUseModule: VMFactory = context => {
     log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
     computer.recordAgent(call.conversationId, observation.app, "observe");
     return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
-      screenshot: screenshot ? "attached" : !wanted ? "not requested" : images ? "not available from the Mac"
+      screenshot: screenshot ? "attached" : !wanted ? "not requested" : outlineOnly ? "not available: outline only" : images ? "not available from the Mac"
         : !computer.desktop.screen ? "not available: Screen Recording is off for OpenOx" : "not available: this chat's model doesn't accept images" };
   };
   const handlers: Record<string, (call: FunctionCall) => Promise<unknown>> = {
@@ -973,7 +974,7 @@ export const computerUseModule: VMFactory = context => {
   return {
     handlers: Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, oneAtATime(handler)])),
     hiddenFunctions: () => context.computer?.()?.agentEnabled ? [] : Object.keys(handlers),
-    transientImages: id => latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
+    transientImages: id => !computerOutlineOnly() && latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
     conversationRemoved: async id => { forget(id); },
   };
 };
