@@ -1030,12 +1030,13 @@ test("Merge by difference PUX-15 / OA-H13: a newer phone edit matching the Host 
     expect(equal.receipt.difference.nothing).toBe(true);
     expect((await phoneMerge(phone, computer)).nothing).toBe(true);
     const titles = [];
-    for (const target of [{ kind: "chat.update", item: String(here) }, { kind: "goal.update", item: hostGoal.id, revision: hostGoal.revision },
-      { kind: "todo.update", item: hostTodo.id, revision: hostTodo.revision }]) {
+    for (const target of [{ kind: "chat.update", item: String(here) },
+      ...[hostGoal, renamedGoal].map(({ id, revision }) => ({ kind: "goal.update", item: id, revision })),
+      ...[hostTodo, renamedTodo].map(({ id, revision }) => ({ kind: "todo.update", item: id, revision }))]) {
       const answer = await read(computer, "/api/changes/apply", "POST", { ...target, id: crypto.randomUUID(), fields: { title: "Earlier" }, at });
       titles.push(answer.item.title);
     }
-    expect(titles).toEqual(["Hotel", "Rome", "Train"]);
+    expect(titles).toEqual(["Hotel", "Rome", "Rome", "Train", "Train"]);
     expect([await goalsOf(computer), await todosOf(computer)]).toEqual([[renamedGoal], [renamedTodo]]);
   } finally {
     for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
