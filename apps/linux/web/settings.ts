@@ -1401,8 +1401,10 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
   const scope = () => h("p", { className: rich ? "settings-footnote" : "settings-intro", "data-testid": "models-scope" }, t(rich ? "modelsScopeShort" : "modelsScope", { host: settings.host.id }));
   const configured = settings.providers.some(provider => selectable(settings, provider));
   const missing = settings.modelConnections && settings.unavailableDefault;
+  const description = missing ? `${unavailableName(missing)} · ${missing.modelId}. ${t("modelUnavailableBody")}`
+    : settings.modelConnections && settings.defaultModel ? modelLabel(settings, settings.defaultModel, "", false) : t("defaultModelBody");
   const defaults = group(null, row({ title: t(settings.modelConnections ? "modelDefaultForNew" : "defaultModel"),
-    description: missing ? `${unavailableName(missing)} · ${missing.modelId}. ${t("modelUnavailableBody")}` : t("defaultModelBody"), testID: "default-model-row", control: configured
+    description, testID: "default-model-row", control: configured
     ? host.modelSelect(settings.defaultModel, choice => {
       if (valid()) void saved(api("/api/settings/default-model", { method: "PUT", json: choice }), true, valid).then(applied => { if (applied) toast(t("saved")); }, error => { if (valid()) failed(error); });
     }, "default-model")

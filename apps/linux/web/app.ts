@@ -643,11 +643,13 @@ function modelSelect(current: ModelChoice | null, disabled: boolean | "busy" | "
   if (!configured.length) return h("a", { href: "#/settings/models", className: "model-chip", "data-testid": testID, onclick: (event: Event) => { phoneModelSheet(event); } },
     h("span", { className: "model-name" }, t("addModel")));
   if (choiceOn()) {
-    return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${chosenName(current)}`, "data-testid": testID,
-      ...(state.settings?.modelConnections ? { title: chosenName(current) } : {}),
+    const connection = testID === "default-model" && state.settings?.modelConnections ? providerFor(state.settings, current) : undefined;
+    const label = chosenName(current);
+    return h("button", { type: "button", className: "model-chip", "aria-haspopup": "dialog", "aria-label": `${t("model")}: ${label}`, "data-testid": testID,
+      ...(state.settings?.modelConnections ? { title: label } : {}),
       // Keeps the message box's focus, so the keyboard can come back after a choice (K8).
       onmousedown: (event: Event) => event.preventDefault(), onclick: () => modelPicker(current, disabled, onchange, testID) },
-    h("span", { className: "model-name" }, chosenName(current)), icon("expand", 16));
+    h("span", { className: "model-name" }, connection ? connectionName(state.settings!, connection) : label), icon("expand", 16));
   }
   // Decision 0061 (M4, T3): on a phone, choosing a model is a sheet. While a reply runs (the Host can't change it then) it still opens, says why, and greys the rows out.
   if (phoneKit()) {
@@ -3833,6 +3835,11 @@ function missingChatModel() {
   return !!state.settings?.modelConnections && !offered(state.settings, chatModel().current);
 }
 
+function chooseAnotherModel() {
+  const picker = chatModel();
+  modelPicker(picker.current, picker.disabled, picker.change, "recovery-model", composerRefs?.textarea);
+}
+
 function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boolean) {
   const settings = state.settings;
   if (hidden || !settings?.modelConnections || hostAway() || offlineStart() || readOnly()) { warning.hidden = true; return; }
@@ -3840,7 +3847,7 @@ function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boole
   const provider = providerFor(settings, current);
   const issue = provider && connectionIssue(provider);
   const canChoose = settings.providers.some(item => selectable(settings, item));
-  if (!issue && !missing || !current && !canChoose) { warning.hidden = true; return; }
+  if (!missing && (!issue || transcriptRoot?.querySelector('[data-testid="run-error-choose"]')) || !current && !canChoose) { warning.hidden = true; return; }
   const message = missing ? [current ? unavailableName(current) : "", t("modelUnavailableBody")].filter(Boolean).join(". ")
     : `${connectionName(settings, provider!)} · ${issue}`;
   warning.hidden = false;
@@ -3849,10 +3856,8 @@ function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boole
   warning.dataset.key = key;
   warning.replaceChildren(h("span", {}, message), " ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-settings",
     onclick: () => openModelConnection(provider) }, t("errOpenModels")));
-  if (canChoose) warning.append(" ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-choose", onclick: () => {
-    const picker = chatModel();
-    modelPicker(picker.current, picker.disabled, picker.change, "recovery-model", composerRefs?.textarea);
-  } }, t(current ? "modelChooseAnother" : "modelChoose")));
+  if (canChoose) warning.append(" ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-choose",
+    onclick: chooseAnotherModel }, t(current ? "modelChooseAnother" : "modelChoose")));
 }
 
 function updateComposer() {
@@ -5416,7 +5421,9 @@ function runFailure(message: string) {
   const model = known && ["modelMissing", "keyRejected", "rateLimited", "modelOffline"].includes(known.cause) ? known : undefined;
   return h("div", { className: "muse-run-problem", "data-testid": "run-error", role: "alert" },
     h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
-    h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody")),
+    h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody"),
+      model && settings?.modelConnections ? " " : null, model && settings?.modelConnections ? h("button", { type: "button", className: "link-button", "data-testid": "run-error-choose",
+        onclick: chooseAnotherModel }, t("modelChooseAnother")) : null),
     h("details", { className: "toast-details", "data-testid": "run-error-details" }, h("summary", { "data-testid": "run-error-details-toggle" }, t("technicalDetails")), h("pre", { className: "request-detail" }, message)),
     model?.fix === "models" ? h("button", { type: "button", className: "button secondary small", "data-testid": "run-error-models",
       onclick: () => settings?.modelConnections ? openModelConnection(source) : runFix("models") }, t("errOpenModels")) : null);

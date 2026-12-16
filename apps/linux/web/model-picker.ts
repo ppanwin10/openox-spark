@@ -40,14 +40,14 @@ export function connectionsOf(settings: Settings): Connection[] {
 }
 
 /** The chat's chip and the Default model row: the model, its level unless Off, and its connection when the person has more than one. */
-export function modelLabel(settings: Settings, choice: ModelChoice | null, empty: string) {
+export function modelLabel(settings: Settings, choice: ModelChoice | null, empty: string, includeConnection = true) {
   if (!choice) return empty;
   const provider = providerFor(settings, choice);
   const model = provider?.models.find(item => item.id === choice.modelId);
   if (settings.modelConnections && (!provider?.configured || !model)) return `${unavailableName(choice)} · ${choice.modelId}`;
   const named = settings.modelConnections || settings.providers.filter(item => item.configured && item.models.length).length > 1;
   return [model ? plainName(choice.provider, model) : choice.modelId, choice.thinkingLevel && choice.thinkingLevel !== "off" ? levelLabel(choice.thinkingLevel) : null,
-    named && provider?.configured ? connectionName(settings, provider) : null].filter(Boolean).join(" · ");
+    includeConnection && named && provider?.configured ? connectionName(settings, provider) : null].filter(Boolean).join(" · ");
 }
 
 export type PickerOptions = {
