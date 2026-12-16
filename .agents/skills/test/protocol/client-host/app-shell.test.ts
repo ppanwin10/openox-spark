@@ -915,18 +915,20 @@ test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same dra
     await tip.waitFor();
     await page.keyboard.press("Escape");
     await page.mouse.move(550, 460);
-    for (const width of [1280, 1024, 1023, 900, 899, 768, 767, 1280]) {
+    for (const width of [1280, 1024, 1023, 940, 900, 899, 768, 767, 1280]) {
       await page.setViewportSize({ width, height: 820 });
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       expect({ width, rail: await rail.isVisible(), list: await sidebar.isVisible(), tabs: await page.getByTestId("app-tabbar").isVisible() })
         .toEqual({ width, rail: width >= 768, list: width >= 1024, tabs: width < 768 });
       if (width >= 768) expect(await rail.boundingBox()).toMatchObject({ x: 0, width: 78 });
       if (width >= 1024) expect(await sidebar.boundingBox()).toMatchObject({ x: 78, width: 238 });
-      if (width === 768 || width === 1023) {
+      if (width === 768 || width === 940 || width === 1023) {
         expect(await toggle.innerText()).toContain("Chats");
         await toggle.click();
         expect(await sidebar.isVisible()).toBe(true);
         expect(await sidebar.evaluate(node => node.hasAttribute("inert"))).toBe(false);
+        await shot(page, `mw06-overlay-${width}`);
+        expect(await sidebar.boundingBox()).toMatchObject({ x: 78, width: 238 });
         await page.keyboard.press("Escape");
         expect(await sidebar.isVisible()).toBe(false);
       }
