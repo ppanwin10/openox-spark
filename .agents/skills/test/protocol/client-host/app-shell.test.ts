@@ -38,7 +38,7 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
    * the page tells the app is kept, across loads, in `localStorage["ox-test.calls"]`. */
   savedPageBridge?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
-  nativeFiles?: boolean;
+  nativeFiles?: boolean | "retained";
   /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
   watchFrames?: boolean;
   /** `window.__hold`: while `on`, decoding a picture that isn't shown waits until `release()`. */
@@ -291,6 +291,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         Object.defineProperty(window, "__native", { value: calls });
         const queue = (window as unknown as { __picks: ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[] }).__picks = [];
         const known = new Map<string, string>();
+        const kept = new Set<string>();
         const picker = files ? {
           pick(kind: string) {
             calls.picks.push(kind);
@@ -307,7 +308,17 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
             send(100);
             return { status: response.status, body: await response.text() };
           },
-          discard(id: string) { calls.discards.push(id); return Promise.resolve(true); },
+          discard(id: string) { kept.delete(id); calls.discards.push(id); return Promise.resolve(true); },
+          ...files === "retained" ? {
+            keep(id: string) { kept.add(id); return Promise.resolve(true); },
+            kept() { return Promise.resolve([...kept].map(id => ({ id, size: known.get(id)?.length, at: Date.now() }))); },
+            async uploadKept(id: string, path: string, headers: Record<string, string>) {
+              if (!kept.has(id)) throw new Error("File not retained");
+              const response = await this.upload(id, path, headers);
+              Reflect.set(window, "__retainedUpload", true);
+              return response;
+            },
+          } : {},
         } : {};
         // Decision 0064 (build 11): the app's own check of why the Host can't be reached; `window.__probe` holds what it finds.
         const probe = () => Promise.resolve((window as unknown as { __probe?: string }).__probe ? { kind: (window as unknown as { __probe: string }).__probe } : null);
@@ -320,7 +331,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge, ...networkBridge,
           ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
           writable: false, configurable: false });
-      }, { files: options.nativeFiles === true, withAway: options.away === true, network: options.network ?? null });
+      }, { files: options.nativeFiles, withAway: options.away === true, network: options.network ?? null });
       // Decision 0105 (1c): the apps' bridge for their saved page.
       if (options.savedPageBridge) await context.addInitScript(() => {
         Object.defineProperty(window, "__documentId", { value: crypto.randomUUID() });
@@ -11428,6 +11439,7 @@ test("PUX-13a the selected Host route and this device's saved data are not an in
       await page.evaluate(() => { location.hash = "#/settings/security"; });
       await page.getByTestId("device-copy-readiness").waitFor();
       expect(await page.getByTestId("device-copy-readiness").innerText()).toContain(phone ? "待同步" : "pending");
+      expect(await page.getByTestId("device-copy-readiness").innerText()).toContain(phone ? "这台 iPhone" : "This browser");
       await shot(page, `pux13-saved-${phone ? "phone" : "browser"}`);
       await page.context().close();
     }
@@ -11442,12 +11454,14 @@ test("PUX-14a encrypted offline text waits for the original model through reload
     const chat = ids.sides[0]!, route = `#/c/${chat}`, text = "Private offline note " + crypto.randomUUID();
     const page = await open(390, { hash: route, native: true, phone: true, away: true });
     await page.getByTestId("user-message").first().waitFor();
-    await page.evaluate(() => Reflect.get(window, "__away").set({ on: true, model: true, offered: true }));
+    await page.evaluate(() => Reflect.get(window, "__away").set({ on: true, model: true, offered: true, chat: true }));
     await until(async () => { await background(page); return keeps(await storedCopy(page), `/api/conversations/${chat}`); }, "chat saved", 20_000);
     const saved = await (await fetch(`${origin}/offline.html`)).text();
     stopHost();
     await until(() => hostAwayNow(page), "Host away", 20_000);
     await until(() => page.evaluate(() => Reflect.get(window, "__away").state.active === true), "separate phone route offered", 20_000);
+    await page.getByTestId("device-separate-chat").tap();
+    expect(await page.evaluate(() => Reflect.get(window, "__away").calls.some((entry: string[]) => entry[0] === "open"))).toBe(true);
     const input = page.getByTestId("composer-input");
     await input.fill(text);
     await page.getByTestId("send").tap();
@@ -11465,6 +11479,12 @@ test("PUX-14a encrypted offline text waits for the original model through reload
     expect(await page.getByTestId("queued-retry").count()).toBe(0);
     expect(await userTexts(api, chat)).not.toContain(text);
     await shot(page, "pux14-review");
+    expect(await page.getByTestId("queued-cancel").evaluate(button => button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    await input.fill("Another draft");
+    await page.getByTestId("queued-cancel").tap();
+    expect(await input.inputValue()).toBe("Another draft");
+    expect(await page.getByTestId("queued-message").count()).toBe(1);
+    await input.fill("");
     await page.getByTestId("queued-cancel").tap();
     await until(async () => await input.inputValue() === text, "original text returned to the editor");
     expect(await userTexts(api, chat)).not.toContain(text);
@@ -11507,6 +11527,137 @@ test("PUX-14a a matching route delivers once through a lost acknowledgement and 
     expect(new Set(submissions).size).toBe(1);
     expect((await userTexts(api, chat)).filter(value => value === text)).toHaveLength(1);
     await page.context().close();
+  }));
+}, 150_000);
+
+test("PUX-14b storage refusal leaves the file and editor intact; Clear retains a sealed file until return", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, api, stopHost, startHost }) => {
+    const chat = ids.sides[0]!, text = `Waiting ${crypto.randomUUID()}`, name = `private-${crypto.randomUUID()}.txt`;
+    const page = await open(1280, { hash: `#/c/${chat}`, phone: true, answer: "yes" });
+    await until(async () => { await background(page); return keeps(await storedCopy(page), `/api/conversations/${chat}`); }, "a copy");
+    stopHost();
+    await until(() => hostAwayNow(page), "away", 20_000);
+    await page.getByTestId("attach-input").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Retained file") });
+    await page.getByTestId("attachment-chip").waitFor();
+    const input = page.getByTestId("composer-input");
+    await input.fill(text);
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith("ox.queue.")) {
+          Storage.prototype.setItem = save;
+          throw new DOMException("Full", "QuotaExceededError");
+        }
+        save.call(this, key, value);
+      };
+    });
+    await page.getByTestId("send").click();
+    await page.locator(".toast").filter({ hasText: "save the message" }).waitFor();
+    expect(await input.inputValue()).toBe(text);
+    expect(await page.getByTestId("attachment-chip").count()).toBe(1);
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    await page.getByTestId("send").click();
+    await page.getByTestId("queued-message").waitFor();
+    expect((await storedPlainly(page)).stored.some(value => value.includes(name) || value.includes(text))).toBe(false);
+    await page.evaluate(() => { location.hash = "#/settings/data"; });
+    await page.getByTestId("data-copy-clear").click();
+    await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+    await until(async () => await storedCopy(page) === null, "copy cleared");
+    await startHost();
+    await until(async () => (await userTexts(api, chat)).some(value => value.includes(text)), "delivered", 45_000);
+    const view = await (await api(`/api/conversations/${chat}`)).text();
+    expect(view).toContain(name);
+    expect((await userTexts(api, chat)).filter(value => value.includes(text))).toHaveLength(1);
+    await page.context().close();
+  }));
+}, 120_000);
+
+test("PUX-14b on iPhone, a failed save after upload retains the file without posting or trying the upload again", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, api, stopHost, startHost }) => {
+    const chat = ids.sides[1]!, text = `Waiting ${crypto.randomUUID()}`;
+    const page = await open(390, { hash: `#/c/${chat}`, native: true, nativeFiles: "retained", phone: true });
+    await page.getByTestId("user-message").first().waitFor();
+    stopHost();
+    await until(() => hostAwayNow(page), "away", 20_000);
+    await page.evaluate(() => {
+      Reflect.get(window, "__picks").push([{ id: "held", name: "Sample file.txt", type: "text/plain", size: 5, text: "field" }]);
+      const save = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith("ox.queue.") && Reflect.get(window, "__native").uploads.length) {
+          Storage.prototype.setItem = save;
+          throw new DOMException("Full", "QuotaExceededError");
+        }
+        save.call(this, key, value);
+      };
+    });
+    await page.getByTestId("attach").tap();
+    await page.getByTestId("plus-files").tap();
+    await page.getByTestId("attachment-chip").waitFor();
+    await page.getByTestId("composer-input").fill(text);
+    await page.getByTestId("send").tap();
+    await page.getByTestId("queued-message").waitFor();
+    await startHost();
+    await until(async () => (await calls(page)).uploads.length > 0, "the upload", 35_000);
+    await until(async () => !/Sending/.test(await page.getByTestId("queued-status").innerText()), "upload resolved");
+    expect(await page.evaluate(() => Reflect.get(window, "__retainedUpload") === true)).toBe(true);
+    expect(await page.getByTestId("queued-status").innerText()).toContain("upload");
+    expect(await page.getByTestId("queued-retry").count()).toBe(0);
+    expect((await calls(page)).discards).toEqual([]);
+    await page.getByTestId("queued-cancel").tap();
+    await page.getByTestId("attachment-chip").waitFor();
+    expect(await page.getByTestId("composer-input").inputValue()).toBe(text);
+    expect(await page.getByTestId("attachment-chip").innerText()).toContain("Sample file.txt");
+    expect((await calls(page)).uploads).toEqual(["held"]);
+    expect(await userTexts(api, chat)).not.toContain(text);
+    await page.context().close();
+  }));
+}, 120_000);
+
+test("PUX-16a two tabs survive rollback: retire the lost reply, hold the other chat and clear it on revocation", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, api, origin, host, stopHost, startHost }) => {
+    const first = ids.sides[0]!, second = ids.sides[1]!, words = ["Accepted before rollback", "Still on this device"];
+    const one = await open(1280, { phone: true, answer: "yes", hash: `#/c/${first}` });
+    const two = await one.context().newPage();
+    await two.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await two.goto(`${origin}/#/c/${second}`);
+    const pages = [one, two];
+    let accepted = false;
+    for (const page of pages) {
+      await page.getByTestId("user-message").first().waitFor();
+      await page.route("**/api/conversations/*/messages", async route => {
+        if (route.request().url().includes(`/${second}/messages`) || accepted) return route.abort();
+        const response = await route.fetch();
+        if (response.ok()) { accepted = true; stopHost(); }
+        await route.abort();
+      });
+    }
+    stopHost();
+    await Promise.all(pages.map(async (page, i) => {
+      await until(() => hostAwayNow(page), "away", 20_000);
+      await page.getByTestId("composer-input").fill(words[i]!);
+      await page.getByTestId("send").click();
+      await page.getByTestId("queued-message").waitFor();
+    }));
+    await startHost();
+    await until(async () => accepted && !host.profile.busy(first), "received", 45_000);
+    await two.close();
+    await one.unroute("**/api/conversations/*/messages");
+    process.env.OPENOX_DEVICE_CONTINUITY = "0";
+    await startHost();
+    await one.reload();
+    await one.getByTestId("user-message").filter({ hasText: words[0] }).waitFor();
+    await one.evaluate(id => { location.hash = `#/c/${id}`; }, second);
+    await one.getByTestId("queued-status").filter({ hasText: "model" }).waitFor();
+    await one.evaluate(id => { location.hash = `#/c/${id}`; }, first);
+    await one.getByTestId("user-message").filter({ hasText: words[0] }).first().waitFor();
+    expect(await one.getByTestId("queued-message").count()).toBe(0);
+    expect((await userTexts(api, first)).filter(value => value === words[0])).toHaveLength(1);
+    expect(await userTexts(api, second)).not.toContain(words[1]!);
+    const device = await one.evaluate(async () => (await (await fetch("/api/devices")).json()).current);
+    expect((await api(`/api/devices/${encodeURIComponent(device)}`, "DELETE")).status).toBe(200);
+    await one.reload();
+    await until(() => one.evaluate(() => !Object.keys(localStorage).some(key => key.startsWith("ox.queue.")) && !localStorage.getItem("ox.offlineCopy")), "revoked store gone");
+    await one.context().close();
   }));
 }, 150_000);
 
