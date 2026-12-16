@@ -262,6 +262,10 @@ export const combineModule: VMFactory = (context: VMContext) => {
 
   // Decision 0105 (step 4, 4a): merging by difference, on a computer (This iPhone takes no merges from a device's own agent).
   const differenceHere = () => combineDifferenceEnabled() && !phoneHostEnabled();
+  const correctedTime = (time: number, offset: number) => {
+    const now = Date.now();
+    return editOrderEnabled() && (!time || time + offset > now) ? 0 : Math.min(now, Math.max(0, time + offset));
+  };
   const isoOf = (value: string | null) => value === null ? null : new Date(Date.parse(value)).toISOString();
   /** A goal's or to-do's values as a merge by difference compares them: the device's from its manifest, this computer's from its stores. */
   const goalValues = (goal: { title: string; outcome: string; notes?: string | null; completed?: boolean }): Values =>
@@ -867,7 +871,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
       let entry = found.ledger.find((value): value is Extract<Ledger, { kind: "goal.update" | "todo.update" }> =>
         (value.kind === "goal.update" || value.kind === "todo.update") && value.source === source);
       const before = entry?.before ?? valuesHere(there), wanted: Values = {}, alone = new Set<Field>();
-      const deviceTime = (field: Field) => { const time = item.times?.[field]; return time === undefined ? undefined : Math.min(Date.now(), Math.max(0, time + difference.offset)); };
+      const deviceTime = (field: Field) => { const time = item.times?.[field]; return time === undefined ? undefined : correctedTime(time, difference.offset); };
       const agreed: Record<string, number> = {};
       for (const field of changedFields(kind, device, last, back)) {
         let value: Values[Field] = device[field], only = same(before[field], last.now?.[field]);
@@ -910,8 +914,8 @@ export const combineModule: VMFactory = (context: VMContext) => {
         // Changed only on the device: on the item as it is. Changed here too: on the revision the mark recorded (one it has moved on from), so the later
         // change wins.
         const revision: number = alone.has(field) ? there.revision : Math.max(1, Math.min(last.revision ?? 1, there.revision - 1));
-        const at = deviceTime(field) ?? (alone.has(field) ? Date.now() : 0), change = `combine:${found.id}:${source}:${field}`;
         const recover = editOrderEnabled();
+        const at = deviceTime(field) ?? (!recover && alone.has(field) ? Date.now() : 0), change = `combine:${found.id}:${source}:${field}`;
         const result: { result: string; item?: Goal | Todo; conflicted?: boolean } = kind === "goal" ? await profile().goals.applyUpdate(change, id, revision, at, patch, { recover })
           : await profile().todos.applyUpdate(change, id, revision, at, patch, { recover, reminderUsed: field === "due" && (handing ? !upcoming : elsewhere) });
         if (result.conflicted) context.emit({ type: "notifications" });
@@ -983,7 +987,7 @@ export const combineModule: VMFactory = (context: VMContext) => {
     for (const field of fields) {
       const current = await read();
       if (!current || same(current[field], device[field]) && chat.times?.[field] === undefined) continue;
-      const time = chat.times?.[field], at = time === undefined ? !editOrderEnabled() && same(before[field], last?.now?.[field]) ? Date.now() : 0 : Math.min(Date.now(), Math.max(0, time + offset));
+      const time = chat.times?.[field], at = time === undefined ? !editOrderEnabled() && same(before[field], last?.now?.[field]) ? Date.now() : 0 : correctedTime(time, offset);
       await context.applyChatChange(conversation, contentRevision(`combine:${found.id}:${source}:${field}`), at,
         { [field]: device[field] } as { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean });
     }

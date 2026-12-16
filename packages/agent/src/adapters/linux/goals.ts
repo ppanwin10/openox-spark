@@ -128,7 +128,7 @@ export class GoalStore {
     }, context);
   }
   /** A checked patch, in the transaction; each field it changes is dated (decision 0105, 3a). */
-  private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number; explicit?: string[] }) {
+  private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number | null; explicit?: string[] }) {
     if (patch.todoIds !== undefined) await requireTodoLinks(tx, patch.todoIds);
     const before = { values: datedValues(goal), updatedAt: goal.updatedAt, revision: goal.revision };
     const title = (patch.title ?? goal.title).trim(), outcome = (patch.outcome ?? goal.outcome).trim();
@@ -166,12 +166,12 @@ export class GoalStore {
       if (receipt) { const kept = found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept), changed: false }; }
       const goal = found(state, id);
       if (!goal) return { result: "gone", changed: false };
-      const { moved, taken, explicit, changed, conflicts } = fieldsToApply(edits, goal, revision, at, patch, undefined, options.recover);
+      const { moved, taken, explicit, changed, conflicts, stamp } = fieldsToApply(edits, goal, revision, at, patch, undefined, options.recover);
       if (conflicts.length) await keepConflicts(tx, "goal", id, key, conflicts);
       if (changed && goal.revision >= Number.MAX_SAFE_INTEGER) current(goal, revision);
-      if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at, explicit });
+      if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at: stamp, explicit });
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
-      return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed, conflicted: !!conflicts.length };
+      return { result: moved ? "merged" : "applied", item: Value.Clone(goal), changed, ...conflicts.length ? { conflicted: true } : {} };
     }, context);
   }
   /** Decision 0105 (step 3, 3e): a goal deleted on a device without the Host, on `revision` (what the device read, or what the Host's question showed):

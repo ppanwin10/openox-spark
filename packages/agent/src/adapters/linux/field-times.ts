@@ -70,7 +70,8 @@ export function fieldsToApply<T extends object>(edits: Edits, item: Dated, revis
   const accepted = fields.filter(([field, other]) => {
     const date = datedAs?.[field] ?? field, latest = fieldTime(edits, item, date);
     if (current && latest <= updatedAt) return true;
-    if (recover && labels[field] && (!at || !latest || at === latest || times?.revision !== item.revision || times.fields[date] === undefined)) {
+    const legacy = times?.revision !== item.revision || times.fields[date] === undefined;
+    if (recover && labels[field] && (!at || !latest || at === latest || legacy && at < latest)) {
       const here = Reflect.get(item, field);
       if (here !== other) conflicts.push({ field, here, other });
       return false;
@@ -78,7 +79,8 @@ export function fieldsToApply<T extends object>(edits: Edits, item: Dated, revis
     return at > latest;
   });
   const explicit = accepted.map(([field]) => datedAs?.[field] ?? field);
-  return { taken: Object.fromEntries(accepted) as T, explicit, changed: accepted.length > 0, moved: !current || accepted.length < fields.length, conflicts };
+  return { taken: Object.fromEntries(accepted) as T, explicit, changed: accepted.length > 0, moved: !current || accepted.length < fields.length,
+    conflicts, stamp: recover && !at ? null : at };
 }
 /** A new item: every field dated at `at`. */
 export function dateNew(edits: Edits, id: string, fields: readonly string[], at: number) {
@@ -87,12 +89,13 @@ export function dateNew(edits: Edits, id: string, fields: readonly string[], at:
 /** Dates at `at` each field whose value (as `values` gives it) differs from `before` (taken before the change, with the item's updatedAt and revision), and
  * keeps the times with the item's new revision. */
 export function dateFields<T extends Dated>(edits: Edits, item: T, values: (item: T) => Record<string, unknown>,
-  before: { values: Record<string, unknown>; updatedAt: string; revision: number }, at: number, explicit?: readonly string[]) {
+  before: { values: Record<string, unknown>; updatedAt: string; revision: number }, at: number | null, explicit?: readonly string[]) {
   const entry = edits.changed[item.id], known: FieldTimes = entry?.revision === before.revision ? entry.fields : {}, from = Date.parse(before.updatedAt);
   const fields: FieldTimes = {};
   for (const [field, value] of Object.entries(values(item))) {
     const time = known[field] ?? from;
-    fields[field] = explicit?.includes(field) || JSON.stringify(value) !== JSON.stringify(before.values[field]) ? Math.max(time, at) : time;
+    const changed = explicit?.includes(field) || JSON.stringify(value) !== JSON.stringify(before.values[field]);
+    fields[field] = !changed ? time : at === null ? 0 : Math.max(time, at);
   }
   edits.changed[item.id] = { revision: item.revision, fields };
 }

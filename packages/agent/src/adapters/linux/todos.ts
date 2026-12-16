@@ -158,7 +158,7 @@ export class TodoStore {
 
   /** A checked patch, in the transaction: the reminder follows the time and completion, and each field it changes is dated (decision 0105, 3a). `reminderUsed`
    * (decision 0105, step 4, 4a): a new time's reminder already went off on the device that set it, so it doesn't go off here too. */
-  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number; explicit?: string[] },
+  private async change(tx: Tx, record: TodoRecord, patch: Omit<TodoPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number | null; explicit?: string[] },
     options: { reminderUsed?: boolean } = {}) {
     const todo = record.todo, before = { values: datedValues(todo), updatedAt: todo.updatedAt, revision: todo.revision };
     const title = (patch.title ?? todo.title).trim();
@@ -205,12 +205,12 @@ export class TodoStore {
       if (receipt) { const kept = this.found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept.todo), changed: false }; }
       const record = this.found(state, id);
       if (!record) return { result: "gone", changed: false };
-      const { moved, taken, explicit, changed, conflicts } = fieldsToApply(edits, record.todo, revision, at, patch, datedAs, options.recover);
+      const { moved, taken, explicit, changed, conflicts, stamp } = fieldsToApply(edits, record.todo, revision, at, patch, datedAs, options.recover);
       if (conflicts.length) await keepConflicts(tx, "todo", id, key, conflicts);
       if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
-      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at, explicit }, options);
+      if (changed) await this.change(tx, record, taken, Date.now(), { edits, at: stamp, explicit }, options);
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
-      return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed, conflicted: !!conflicts.length };
+      return { result: moved ? "merged" : "applied", item: Value.Clone(record.todo), changed, ...conflicts.length ? { conflicted: true } : {} };
     }, context);
   }
 

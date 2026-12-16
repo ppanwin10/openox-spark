@@ -40,6 +40,9 @@ const named = (value: Record<string, unknown>) => value.kind === "chat.update" |
   : value.kind === "space.write" && keptWritesEnabled() ? typeof value.item === "string" && uuid.test(value.item) && value.revision === undefined
   : !/\.(?:update|delete)$/.test(String(value.kind)) || typeof value.item === "string" && uuid.test(value.item) && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1;
 function read(value: unknown): Change {
+  if (editOrderEnabled() && record(value) && value.at === undefined && (value.kind === "chat.update" || value.kind === "goal.update" || value.kind === "todo.update")) {
+    value = { ...value, at: 0 };
+  }
   if (!record(value) || typeof value.id !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(value.id) || typeof value.kind !== "string" || value.kind.length > 40
     || typeof value.at !== "number" || !Number.isFinite(value.at) || value.at < 0 || !record(value.fields) || !named(value)) {
     // Its own code: a device drops a change only on the Host's word that it can't be read (any other 400 may be a proxy's, and the change waits).
