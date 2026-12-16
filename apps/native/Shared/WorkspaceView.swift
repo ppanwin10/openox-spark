@@ -77,6 +77,8 @@ struct WorkspaceView: View {
 
     let host: HostRecord
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var paint = WorkspacePaint.make()
     @State private var phase = Phase.checking(nil)
     @State private var attempt = 0
     /// While offline: bumped to check the Host again at once (the page's Try again, a navigation held on it, or a link for this Host).
@@ -102,7 +104,8 @@ struct WorkspaceView: View {
             case .ready(let start):
                 WorkspaceWebView(host: host, start: start, failed: { error in
                     phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
-                })
+                }, paint: paint)
+                    .id(start.id)
                     // Decision 0055: full-screen control reaches under the status bar and the Dynamic Island; the page pads its controls itself.
                     // Decision 0056: so does the app shell, whose glass header keeps clear of the status bar.
                     .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
@@ -110,14 +113,14 @@ struct WorkspaceView: View {
             case .opening(let start):
                 WorkspaceWebView(host: host, start: start, opening: true, failed: { error in
                     phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
-                }, openingFailed: { openUsualWay() })
+                }, openingFailed: { openUsualWay() }, paint: paint)
                     .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
                     .accessibilityIdentifier("workspace.web")
             case .offline(let problem, let reason):
                 ZStack {
                     WorkspaceWebView(host: host, start: nil, offline: true, failed: { _ in
                         phase = problem.map { .unreachable($0) } ?? .failed(reason)
-                    }, retry: { asked in checkNow = true; pageAsked = asked; recheck += 1 })
+                    }, retry: { asked in checkNow = true; pageAsked = asked; recheck += 1 }, paint: paint)
                         .accessibilityIdentifier("workspace.web")
                 }
                 .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
@@ -157,6 +160,10 @@ struct WorkspaceView: View {
             #endif
             }
         }
+        .overlay { recovery }
+        .onChange(of: scenePhase) { _, state in
+            if state == .active { paint?.resume() }
+        }
         .task(id: attempt) { await prepare() }
         .task(id: offlineWatch) { await watchOffline() }
         .onChange(of: model.navigation) { _, navigation in
@@ -180,6 +187,52 @@ struct WorkspaceView: View {
         #endif
     }
 
+    @ViewBuilder private var recovery: some View {
+        if let paint, paint.state != .visible {
+            switch phase {
+            case .checking where paint.state == .opening:
+                EmptyView()
+            case .checking, .ready, .opening, .offline:
+                ZStack {
+                    Color.workspaceBackground.ignoresSafeArea()
+                    if paint.state == .delayed {
+                        ScrollView {
+                            MessageView(symbol: "hourglass", title: String(localized: "Still opening your workspace"),
+                                        message: String(localized: "You can wait or try again.")) {
+                                Button(String(localized: "Try Again")) {
+                                    usualPlace = workspacePlace
+                                    usualNext = true
+                                    attempt += 1
+                                }
+                                .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.opening.retry")
+                                if case .ready = phase, host.kind == .remote, OfflineShell.opens(host) {
+                                    Button(String(localized: "Open Saved Copy")) {
+                                        phase = .offline(nil, String(localized: "Still opening your workspace"))
+                                    }
+                                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.opening.saved")
+                                }
+                                Button(String(localized: "Switch Host")) { model.sheet = .hosts }
+                                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.opening.switch")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .defaultScrollAnchor(.center)
+                    } else {
+                        ProgressView().accessibilityIdentifier("workspace.opening")
+                    }
+                }
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    private var workspacePlace: URL? {
+        guard let url = model.webView?.url, host.owns(url), url.path == "/", url.query == nil,
+              !url.absoluteString.contains("#/local-workspace/"), !url.absoluteString.contains("#/pair/") else { return nil }
+        return url
+    }
+
     /// Decision 0085: with no page to send from, the away chat opens from here (the switch on, a model here, and not waiting). Decision 0117 (4d): nor while
     /// an away import waits for its receipt.
     @ViewBuilder private var awayButton: some View {
@@ -193,6 +246,7 @@ struct WorkspaceView: View {
     }
 
     private func prepare() async {
+        paint?.begin()
         let usual = usualNext, place = usualPlace
         usualNext = false
         usualPlace = nil
@@ -214,7 +268,7 @@ struct WorkspaceView: View {
             do {
                 try await PhoneCore.shared.start()
                 guard !Task.isCancelled else { return }
-                phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: host.home))
+                phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: place ?? host.home))
             } catch {
                 guard !Task.isCancelled else { return }
                 phase = .failed(error.localizedDescription)
@@ -231,7 +285,7 @@ struct WorkspaceView: View {
             do {
                 let url = try await model.localHost.prepareWorkspace(for: host) { phase = .checking($0) }
                 guard !Task.isCancelled else { return }
-                phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: url))
+                phase = .ready(model.takeNavigation(for: host) ?? NavigationRequest(hostID: host.id, url: url == host.home ? place ?? url : url))
             } catch let problem as LocalHostProblem {
                 guard !Task.isCancelled else { return }
                 phase = .local(problem)
@@ -243,7 +297,7 @@ struct WorkspaceView: View {
         }
         #endif
         do {
-            let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
+            let session = try await probeSession()
             guard !Task.isCancelled else { return }
             open(session, at: usual ? place : nil)
         } catch {
@@ -251,8 +305,14 @@ struct WorkspaceView: View {
             // Decision 0047: an unreachable Host comes with the steps that fix it.
             var problem: ReachProblem?
             if let probe = error as? HostProbeError, case .unreachable(_, let code) = probe { problem = ReachProblem(code: code, origin: host.origin) }
+            else if paint != nil { phase = .failed(error.localizedDescription); return }
             phase = unavailable(problem, reason: error.localizedDescription)
         }
+    }
+
+    private func probeSession() async throws -> HostSession {
+        try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host),
+                                    connectionID: paint == nil ? nil : host.connectionID, caFingerprint: host.caFingerprint)
     }
 
     /// Decision 0105 (1c): a place in the workspace's own page (its routes are `#/…`): the Host's address with nothing but a fragment. (A pairing link
@@ -266,7 +326,7 @@ struct WorkspaceView: View {
     /// itself.
     private func checkOpening() async {
         do {
-            let session = try await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
+            let session = try await probeSession()
             guard !Task.isCancelled, case .opening = phase else { return }
             model.store.rename(host.id, to: session.host.id)
             OfflineShell.refresh(host)
@@ -274,6 +334,15 @@ struct WorkspaceView: View {
             guard !Task.isCancelled, case .opening = phase else { return }
             // Only another certificate closes it. Anything else (no answer, or something in front of the Host answering for it while it restarts) is the
             // page's to say, and it comes back by itself.
+            if paint != nil, let problem = error as? HostProbeError {
+                switch problem {
+                case .wrongHost, .incompatible:
+                    usualNext = true
+                    phase = .failed(problem.localizedDescription)
+                    return
+                default: break
+                }
+            }
             guard let probe = error as? HostProbeError, case .certificate = probe else {
                 Log.workspace.info("saved page opening; the Host can't be reached host=\(host.address, privacy: .public)")
                 return
@@ -329,7 +398,7 @@ struct WorkspaceView: View {
             if !now { try? await Task.sleep(for: .seconds(15)) }
             now = false
             guard !Task.isCancelled, case .offline = phase else { return }
-            let session = try? await HostProbe.session(origin: host.origin, cookies: await WebsiteData.cookies(for: host), caFingerprint: host.caFingerprint)
+            let session = try? await probeSession()
             guard !Task.isCancelled, case .offline = phase else { return }
             guard let session else { asked = false; continue }
             if !asked, model.filesInFlight > 0 {

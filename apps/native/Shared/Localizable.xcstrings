@@ -3045,6 +3045,21 @@
         }
       }
     },
+    "Open Saved Copy": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开已保存的副本" } }
+      }
+    },
+    "Still opening your workspace": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在打开工作区" } }
+      }
+    },
+    "You can wait or try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以再等一会儿，也可以重试。" } }
+      }
+    },
     "Switch Host": {
       "localizations": {
         "zh-Hans": {

@@ -1,3 +1,4 @@
+import Observation
 import OSLog
 import SwiftUI
 import WebKit
@@ -11,6 +12,100 @@ struct Popup: Identifiable {
     let id = UUID()
     let webView: WKWebView
     let coordinator: WorkspaceCoordinator
+}
+
+@Observable
+final class WorkspacePaint {
+    enum State { case opening, visible, delayed }
+    private(set) var state = State.opening
+    @ObservationIgnored private weak var page: WKWebView?
+    @ObservationIgnored private var deadline: Task<Void, Never>?
+    @ObservationIgnored private var probe: Task<Void, Never>?
+    @ObservationIgnored private var reloaded = false
+
+    static func make() -> WorkspacePaint? {
+        (Bundle.main.object(forInfoDictionaryKey: "OXPhoneRecovery") as? String)?.uppercased() == "YES" ? WorkspacePaint() : nil
+    }
+
+    func begin(_ view: WKWebView? = nil) {
+        probe?.cancel()
+        page = view
+        if view == nil { reloaded = false }
+        if view != nil, state == .opening, deadline != nil { return }
+        state = .opening
+        armDeadline()
+    }
+
+    private func armDeadline() {
+        deadline?.cancel()
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(4_500))
+            guard !Task.isCancelled else { return }
+            Log.workspace.warning("workspace has no confirmed visible page yet")
+            self?.state = .delayed
+        }
+    }
+
+    func resume() {
+        guard state == .visible, let page else { return }
+        armDeadline()
+        check(page)
+    }
+
+    func check(_ view: WKWebView) {
+        guard page === view else { return }
+        probe?.cancel()
+        probe = Task { [weak self, weak view] in
+            while !Task.isCancelled, let view, self?.page === view {
+                do {
+                    let ready = try await view.evaluateJavaScript("""
+                    (() => {
+                      const app = document.getElementById("app");
+                      if (!app) return document.readyState === "complete" && !!document.body?.innerText.trim();
+                      if (app.hasAttribute("data-workspace-ready") && app.dataset.workspaceReady !== "1") return false;
+                      const page = app.firstElementChild;
+                      if (!page || !page.querySelector("button, input, textarea, a[href], [role=alert]")) return false;
+                      const rect = page.getBoundingClientRect();
+                      return rect.right > 0 && rect.bottom > 0 && rect.top < innerHeight && rect.left < innerWidth;
+                    })()
+                    """)
+                    guard !Task.isCancelled, self?.page === view else { return }
+                    if ready as? Bool == true {
+                        self?.deadline?.cancel()
+                        self?.deadline = nil
+                        self?.state = .visible
+                        self?.reloaded = false
+                        return
+                    }
+                    if self?.state == .visible { self?.state = .opening }
+                } catch {
+                    if Task.isCancelled { return }
+                    Log.workspace.debug("workspace paint not yet observable")
+                }
+                try? await Task.sleep(for: .milliseconds(self?.state == .delayed ? 1_000 : 150))
+            }
+        }
+    }
+
+    func detach(_ view: WKWebView) {
+        guard page === view else { return }
+        probe?.cancel()
+        deadline?.cancel()
+        deadline = nil
+        page = nil
+    }
+
+    func recoverProcess(_ view: WKWebView) -> Bool {
+        guard page === view else { return false }
+        if reloaded {
+            detach(view)
+            state = .delayed
+            return false
+        }
+        reloaded = true
+        begin(view)
+        return true
+    }
 }
 
 final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
@@ -31,6 +126,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     private let isPopup: Bool
     private var handled: UUID?
     private weak var webView: WKWebView?
+    weak var paint: WorkspacePaint?
     private var destinations: [ObjectIdentifier: URL] = [:]
     /// The saved page's own load, which is the one navigation to the Host's address this view lets through while offline.
     private var savedLoadPending = false
@@ -173,6 +269,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     }
 
     func dismantle(_ view: WKWebView) {
+        paint?.detach(view)
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
         view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
@@ -248,9 +345,14 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         HostTrust.response(to: challenge, origin: host.origin, fingerprint: host.caFingerprint)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        paint?.begin(webView)
+    }
+
     // A page that leaves or reloads takes its full-screen control with it, and on a Mac its request not to zoom.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !isPopup else { return }
+        paint?.check(webView)
         model.fullControl = false; model.edgeToEdge = false
         #if os(iOS)
         FormBar.show(in: webView)
@@ -283,6 +385,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let paint, !paint.recoverProcess(webView) {
+            Log.workspace.error("workspace process recovery stopped before another automatic reload")
+            return
+        }
         Log.workspace.error("web content process ended host=\(self.host.address, privacy: .public); reloading")
         // A reload asks the Host for its page (as the saved page's does, decision 0105 1c); while offline, the saved page opens again.
         if offline { openSaved(in: webView) } else { webView.reload() }
@@ -570,12 +676,14 @@ struct WorkspaceWebView {
     let failed: (any Error) -> Void
     var retry: (_ pageAsked: Bool) -> Void = { _ in }
     var openingFailed: () -> Void = {}
+    var paint: WorkspacePaint?
     @Environment(AppModel.self) private var model
 
     func makeCoordinator() -> WorkspaceCoordinator {
         let coordinator = WorkspaceCoordinator(host: host, start: start, offline: offline, opening: opening, failed: failed)
         coordinator.retry = retry
         coordinator.openingFailed = openingFailed
+        coordinator.paint = paint
         return coordinator
     }
 }
