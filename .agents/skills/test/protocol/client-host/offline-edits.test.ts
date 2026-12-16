@@ -1113,6 +1113,21 @@ test("Offline edits PUX-15: a missing or future clock on a competing edit cannot
   });
 });
 
+test("Offline edits PUX-15: an untrusted first clock stays unordered through restart; an omitted time on a competing update is kept only with continuity", async () => {
+  for (const enabled of [false, true]) await continuity(enabled, async ({ api, apply, create, read, restart }) => {
+    const todo = await create("todos", { title: "Trip" }), at = await later();
+    const base = { kind: "todo.update", item: todo.id, revision: todo.revision };
+    await apply({ ...base, id: crypto.randomUUID(), at: Date.now() + 300_000, fields: { title: "Clock ahead" } });
+    await restart();
+    await apply({ ...base, id: crypto.randomUUID(), at, fields: { title: "Second writer" } });
+    expect((await read("todos", todo.id))?.title).toBe("Clock ahead");
+    const response = await api("/api/changes/apply", "POST", { ...base, id: crypto.randomUUID(), fields: { title: "No time" } });
+    expect(response.status).toBe(enabled ? 200 : 400);
+    const alternatives = (await notices(api)).map(notice => notice.body.en).join(" ");
+    for (const name of ["Clock ahead", "No time", "Second writer"]) expect(alternatives.includes(name)).toBe(enabled);
+  });
+});
+
 test("Offline edits PUX-15: choosing an inferred chat title explicitly protects it from a later automatic rename", async () => {
   for (const enabled of [false, true]) await continuity(enabled, async ({ api, restart }) => {
     const chat = await cardChat(api);
