@@ -16,8 +16,8 @@
  * answers: Delete (sent again, naming what the question showed: `confirmed`) or Keep (the change goes).
  * Decision 0107 (2d-3): a kept Space page's save waits too, only while the Host can't be reached (see `keptSave`), one per Space and slot, and its page's
  * reads show it; the Host may ask about it (its rules ask first, or the slot changed there since), and the person answers in the Space. */
-import type { Goal, Todo } from "@openox/agent/linux";
-import { api, APIError, keptRead, toast, useEdits } from "./client";
+import type { Goal, SpaceNotes, Todo } from "@openox/agent/linux";
+import { api, APIError, ask, failed, keptRead, toast, useEdits } from "./client";
 import { HostAwayError } from "./connection";
 import { h } from "./dom";
 import { openFile } from "./file-viewer";
@@ -34,18 +34,18 @@ type Kind = "todo.create" | "todo.update" | "todo.delete" | "goal.create" | "goa
  * asked about, with the item (a chat's summary) as the Host then had it: it stays, and isn't sent again, until the person answers. Decision 0107 (2d-3): a
  * kept page's save: its Space is the item, `version` counts its saves, `requests` are the page's requests that made it (their data's fingerprint, the
  * revision each was made on and the save it made), and `asks` what the Host asked about it (`SpaceAsks`). */
-type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number;
+type Edit = { id: string; kind: Kind; item?: string; revision?: number; at: number; fields: Record<string, unknown>; name: string; workspace: string; sent?: true; version?: number; fromConflict?: true;
   asks?: Fields; requests?: SpaceRequest[] };
 type SpaceRequest = { id: string; data: string; base: string; version: number };
 /** Decision 0107 (2d-3): what the Host asked about a kept page's save: whether to let it save (`permission`, with the digest the person's Allow sends back), or
  * whether to use it though the slot changed there since (`changed`, with the revision there now and the slot as it is). */
-type SpaceAsks = { reason: "permission" | "changed"; digest?: string; revision?: string; snapshot?: Fields };
+type SpaceAsks = { reason: "permission" | "changed" | "conflict"; digest?: string; revision?: string; snapshot?: Fields };
 type Stored = { version: 1; offset?: number; edits: Edit[] };
 /** 3b: `review`, how many lines of memory went to Review; `removed`, how many removed here the Host still has; `file`, the Profile file holding the text when
  * Review couldn't take its lines (the first of `parts`). 3c: `answer`, how a card that no longer waited was answered (none: it had ended). 3d: `item`, for a
  * chat, its summary as the Host now has it. */
 type Answer = { id: string; result: "applied" | "merged" | "gone" | "refused" | "kept" | "ended" | "asks"; item?: Fields & { id: string; revision: number }; review?: number;
-  removed?: number; file?: string; parts?: number; answer?: string; reason?: string; digest?: string; revision?: string; snapshot?: Fields; blocked?: true };
+  removed?: number; cut?: number; file?: string; parts?: number; answer?: string; reason?: string; digest?: string; revision?: string; snapshot?: Fields; blocked?: true };
 const results: readonly unknown[] = ["applied", "merged", "gone", "refused", "kept", "ended", "asks"];
 type Fields = Record<string, unknown>;
 
@@ -630,6 +630,11 @@ export async function flushEdits() {
 }
 /** 3e: what goes to the Host: everything but a delete it asks about, which waits for the person (another workspace's goes, to be dropped). */
 const goes = (edit: Edit) => !edit.asks || edit.workspace !== copyWorkspace();
+function memoryNotice(answer: Answer) {
+  if (!answer.file) return answer.review ? "editMemoryKept" : answer.removed ? "editMemoryKeptRemoved" : undefined;
+  if ((answer.parts ?? 1) > 1) return answer.cut ? "editMemoryCutFiles" : "editMemoryFiles";
+  return answer.cut ? "editMemoryCutFile" : "editMemoryFile";
+}
 async function send() {
   if (flushing) return;
   flushing = true;
@@ -666,8 +671,10 @@ async function send() {
           }
           // Only the Host's word that it can't read the change (400, invalid_change) means it never will be taken. This device unknown to it (401) stays,
           // and goes with the copy when it's wiped.
-          if (!(error instanceof APIError) || error.status !== 400 || error.code !== "invalid_change") { again = true; break; }
-          answer = { id: edit.id, result: "refused" };
+          if (edit.kind === "space.write" && error instanceof APIError && error.status === 409 && error.code === "conflict") {
+            answer = { id: edit.id, result: "asks", reason: "conflict" };
+          } else if (error instanceof APIError && error.status === 400 && error.code === "invalid_change") answer = { id: edit.id, result: "refused" };
+          else { again = true; break; }
         }
       }
       if (run !== generation) return;
@@ -694,6 +701,10 @@ async function send() {
       if (list && edit.item && (deleted || answer?.result === "gone")) heardItem({ path: list, id: edit.item, gone: true });
       else if (list && edit.item && record(answer?.item) && ["applied", "merged", "asks"].includes(answer!.result)) heardItem({ path: list, id: edit.item, item: answer!.item });
       await settle(edit, answer);
+      if (edit.kind === "space.write" && answer?.reason === "conflict" && ![...askViews].some(view => view.space === edit.item && view.element.isConnected)) {
+        const id = edit.id;
+        toast(conflictLine(edit), "info", undefined, { icon: "warning", linger: 8_000, action: { label: t("keptReviewDraft"), run: () => void reviewDraft(id).catch(failed) } });
+      }
       // 3e: a delete the Host found gone was made elsewhere: nothing to say.
       if ((answer?.result === "gone" && !edit.kind.endsWith(".delete") || answer?.result === "refused") && !told.has(item)) {
         told.add(item);
@@ -713,8 +724,7 @@ async function send() {
       }
       // 3b: memory changed on the Host meanwhile, said once: the lines changed here went to Review; or, Review full, the whole text to a file, which opens; or
       // (with neither) those removed here are still there. With none of these, the Host had them all, and there's nothing to say.
-      const kept = answer?.result === "kept" ? answer.file ? (answer.parts ?? 1) > 1 ? "editMemoryFiles" : "editMemoryFile" : answer.review ? "editMemoryKept"
-        : answer.removed ? "editMemoryKeptRemoved" : undefined : undefined;
+      const kept = answer?.result === "kept" ? memoryNotice(answer) : undefined;
       if (kept && !told.has(kept)) {
         told.add(kept);
         const file = answer!.file, words = { machine: t(machine === "mac" ? "connMachineMac" : "connMachineComputer"), name: file?.split("/").at(-1) ?? "", count: answer!.parts ?? 1 };
@@ -733,7 +743,8 @@ async function send() {
 async function settle(edit: Edit, answer: Answer | undefined) {
   // 3e: a delete the Host asks about stays, with the item as the Host has it, until the person answers. Decision 0107 (2d-3): a kept page's save too, with what
   // the Host asked.
-  const asks = answer?.result !== "asks" ? undefined : edit.kind === "space.write" ? spaceAsked(answer) : edit.kind.endsWith(".delete") && record(answer.item) ? answer.item : undefined;
+  const asks = edit.fromConflict && (answer?.result === "gone" || answer?.result === "refused") ? { reason: "conflict" }
+    : answer?.result !== "asks" ? undefined : edit.kind === "space.write" ? spaceAsked(answer) : edit.kind.endsWith(".delete") && record(answer.item) ? answer.item : undefined;
   if (asks) {
     await save(list => list.map(other => other.id === edit.id ? { ...other, asks } : other));
     return;
@@ -777,14 +788,14 @@ const keptSlot = async (space: string, slot: string) => (await keptPageAnswer(""
 const spaceShown = (kept: Fields, edit: Edit): Fields => ({ ...kept, sourceRevision: spaceToken(edit), revision: Number(kept.revision ?? 0) + (edit.version ?? 1),
   data: edit.fields.data, updatedAt: iso(edit.at), source: { kind: "owner", submissionId: edit.requests?.at(-1)?.id ?? edit.id }, pending: true });
 /** What the Host asked about a kept page's save, as kept with it. */
-const spaceAsked = (answer: Answer): SpaceAsks => ({ reason: answer.reason === "changed" ? "changed" : "permission", ...typeof answer.digest === "string" ? { digest: answer.digest } : {},
+const spaceAsked = (answer: Answer): SpaceAsks => ({ reason: answer.reason === "changed" || answer.reason === "conflict" ? answer.reason : "permission", ...typeof answer.digest === "string" ? { digest: answer.digest } : {},
   ...typeof answer.revision === "string" ? { revision: answer.revision } : {}, ...record(answer.snapshot) ? { snapshot: answer.snapshot } : {} });
 /** What a kept page is answered, in the shape the Host answers its calls. */
 const pageError = (code: string, message: string, recovery = "Inspect the current state and function help before retrying."): KeptResult => ({ ok: false, error: { code, message, recovery } });
 const needsHost = (message = keptNeedsHost()): KeptResult => ({ ok: false, error: { code: "needs_host", message, recovery: "" } });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Notes and a checklist, as a Space's slot takes them. */
-const spaceNotes = (value: unknown) => record(value) && Object.keys(value).length === 2 && typeof value.notes === "string" && value.notes.length <= 32_000
+const spaceNotes = (value: unknown): value is SpaceNotes => record(value) && Object.keys(value).length === 2 && typeof value.notes === "string" && value.notes.length <= 32_000
   && Array.isArray(value.items) && value.items.length <= 200 && value.items.every(item => record(item) && Object.keys(item).length === 3 && typeof item.id === "string"
     && uuid.test(item.id) && typeof item.text === "string" && item.text.length >= 1 && item.text.length <= 500 && typeof item.checked === "boolean")
   && new Set(value.items.map(item => (item as Fields).id)).size === value.items.length;
@@ -851,15 +862,41 @@ export async function answerSpaceWrite(id: string, yes: boolean) {
   const edit = on ? current().find(other => other.id === id && other.kind === "space.write" && other.asks) : undefined;
   if (!edit) return;
   const asks = edit.asks as SpaceAsks;
+  if (asks.reason === "conflict") return;
   if (yes) {
     const next = asks.reason === "changed" ? { ...edit.fields, base: asks.revision } : { ...edit.fields, allow: asks.digest };
     await save(list => list.map(other => other.id === id ? (({ asks: _asks, ...rest }) => ({ ...rest, fields: next }))(other) : other));
   } else {
     if (asks.reason === "changed" && asks.snapshot) await keepSlotRead(String(edit.item), String(edit.fields.slot), asks.snapshot, true).catch(() => false);
-    await save(list => list.filter(other => other.id !== id));
+    await save(list => edit.fromConflict ? list.map(other => other.id === id ? { ...other, asks: { reason: "conflict" } } : other) : list.filter(other => other.id !== id));
   }
   changed();
   if (yes && reachable()) void flushEdits();
+}
+const conflictLine = (edit: Edit) => t("keptDraftConflict", { title: "\u0000" }).replace("\u0000", () => edit.name);
+const draftOf = (id: string) => on ? current().find(edit => edit.id === id && edit.kind === "space.write" && edit.asks?.reason === "conflict") : undefined;
+async function reviewDraft(id: string) {
+  const edit = draftOf(id);
+  if (!edit || !spaceNotes(edit.fields.data)) return;
+  const { notes, items } = edit.fields.data;
+  const body = h("textarea", { className: "field", rows: 6, readonly: true, "aria-label": t("keptReviewDraft"), "data-testid": "space-draft-text",
+    value: [notes, ...items.map(item => `[${item.checked ? "x" : " "}] ${item.text}`)].filter(Boolean).join("\n") });
+  const closeIfGone = () => { if (!draftOf(id)) body.closest("dialog")?.dispatchEvent(new Event("cancel")); };
+  listeners.add(closeIfGone);
+  const choice = await ask({ title: t("keptReviewDraft"), message: conflictLine(edit), body, testID: "space-draft",
+    actions: [{ label: t("keptDraftResend"), value: "resend", primary: true }, { label: t("discard"), value: "discard", destructive: true }] })
+    .finally(() => listeners.delete(closeIfGone));
+  if (choice !== "resend" && choice !== "discard") return;
+  if (choice === "discard" && !await ask({ title: t("discardChanges"), confirm: t("discard"), destructive: true, testID: "space-draft-discard" })) return;
+  if (!draftOf(id)) return;
+  await save(list => list.flatMap(other => {
+    if (other.workspace !== edit.workspace || other.id !== id || other.asks?.reason !== "conflict") return [other];
+    if (choice === "discard") return [];
+    const { asks: _, fields: { allow: _allow, ...fields }, ...rest } = other;
+    return [{ ...rest, id: crypto.randomUUID(), fields, fromConflict: true as const }];
+  }));
+  changed();
+  if (choice === "resend" && reachable()) void flushEdits();
 }
 /** Decision 0107 (2d-3): the Host's questions about a Space's kept saves, above its page in its Space (each drawn again as what waits changes; let go once it
  * has left the page). */
@@ -876,6 +913,10 @@ function drawAsks(view: { element: HTMLElement; space: string }) {
   view.element.hidden = !asking.length;
   view.element.replaceChildren(...asking.map(edit => {
     const changedThere = (edit.asks as SpaceAsks).reason === "changed", slot = String(edit.fields.slot);
+    if (edit.asks?.reason === "conflict") return h("div", { className: "delete-asks", role: "group", "data-testid": `space-asks-${slot}` },
+      h("span", { className: "delete-asks-line" }, conflictLine(edit)),
+      h("button", { type: "button", className: "button large secondary", "data-testid": "space-asks-review",
+        onclick: () => void reviewDraft(edit.id).catch(failed) }, t("keptReviewDraft")));
     const line = spacedLatin(t(changedThere ? "keptAsksChanged" : "keptAsksAllow", { title: "\u0000", machine: machineName() })).replace("\u0000", () => edit.name);
     return h("div", { className: "delete-asks", role: "group", "data-testid": `space-asks-${slot}` }, h("span", { className: "delete-asks-line" }, line),
       h("div", { className: "delete-asks-actions" },
