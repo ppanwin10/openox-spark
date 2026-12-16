@@ -336,6 +336,7 @@ test("Merge by difference OA-H5 / PUX-15: without offline edits an unrelated Hos
   const prior = process.env.OPENOX_OFFLINE_EDITS;
   const computer = await computerWith({ ...differenceGates, OPENOX_OFFLINE_EDITS: "0" });
   try {
+    expect((await send(computer, "/api/changes/apply", "POST", { id: crypto.randomUUID(), kind: "todo.create", at: Date.now(), fields: { title: "Away" } })).status).toBe(404);
     const outcome = "Plan a visit", items = [own.goal("g", { title: "Trip", outcome }), own.todo("t", { title: "Tickets" })];
     await mergeBack(computer, ownManifest(items));
     const goal = await goalNamed(computer, "Trip"), todo = await todoNamed(computer, "Tickets");
