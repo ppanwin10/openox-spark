@@ -8,6 +8,8 @@ import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalS
 import { usageLink, usageOpened, usagePage } from "./model-usage";
 import { finishedTasks, routineGroup, routinesNow } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
+import { connectionKey, connectionName, matches, unavailableName } from "./model-selection";
+import { modelLabel } from "./model-picker";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -22,15 +24,16 @@ import { shortDate } from "./combine";
 import { mountConnectors } from "./connectors";
 import { mountPermissions } from "./permissions";
 
-export type ModelChoice = { provider: string; modelId: string; thinkingLevel?: string };
+export type ModelChoice = { provider: string; connectionId?: string; modelId: string; thinkingLevel?: string };
 export type ModelInfo = { id: string; name: string; /** Decision 0090 (gate on): the levels the model supports, when there is a choice to make. */ thinkingLevels?: string[] };
 export type Provider = { id: string; name: string; configured: boolean; custom: boolean; baseUrl: string; models: ModelInfo[];
+  connectionId?: string; alias?: string; canAddKey?: true;
   adc?: { project: string | null; location: string | null; credentialState: "available" | "missing" | "insecure" | "unavailable" | "invalid" };
   /** Decision 0089 (gate on): the provider offers an account sign-in, and whether one is held. `accountOnly` (decision 0091): it takes no pasted key. */
   signIn?: true; account?: "signedIn" | "signInAgain"; accountOnly?: true;
   /** Decision 0090 (gate on): the last evidence about it, its plan where one is reported, and which one it is (a key's last four characters, an email masked). */
   status?: { state: string; at: number }; plan?: string; label?: string; checkable?: true; reports?: true };
-export type Machine = { id: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
+export type Machine = { id: string; connectionId?: string; name: string | null; baseUrl: string; models: string[]; images: boolean; hasKey: boolean };
 export type Settings = { host: { id: string; version: string; platform?: string }; profile: { id: string; name: string }; storage: string; defaultModel: ModelChoice | null;
   providers: Provider[]; machines: Machine[]; contentEpoch?: number; quietDiscovery?: boolean;
   /** Decision 0107 (2d-1): the version of Space pages' bridge (with kept pages). */
@@ -39,6 +42,8 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   providerSignIn?: boolean;
   /** Decision 0090: one model picker with a Reasoning control, grouped by connection and maker. */
   modelChoice?: boolean;
+  modelConnections?: boolean;
+  unavailableDefault?: ModelChoice;
   /** Decision 0090: this computer counts what each connection and model reports, and Models and General open a Usage page. */
   modelUsage?: boolean;
   /** Decision 0094: the agent's own messages; General has a Daily note. */
@@ -64,7 +69,7 @@ export type SettingsTab = "general" | "connections" | "models" | "profile" | "se
 export type Theme = "system" | "light" | "dark";
 type MediaFeature = { id: "transcription" | "speech" | "image"; model: string; state: string };
 type ServedModel = { weights: string; ids: string[]; added: string[]; contextLength: number | null };
-type ServedMachine = { id: string; name: string | null; baseUrl: string; images: boolean; local: boolean; error: string | null; served: ServedModel[] };
+type ServedMachine = { id: string; connectionId?: string; name: string | null; baseUrl: string; images: boolean; local: boolean; error: string | null; served: ServedModel[] };
 type Served = { machines: ServedMachine[]; media: { reachable: boolean; memAvailableBytes: number | null; capabilities: MediaFeature[] } };
 type Approval = { action: string; policy: string; kind: string; label: string; target: string | null };
 
@@ -519,7 +524,8 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
     ...(routines ?? []).map(routine => routineGroup(routine, { live, rerender: renderBody })),
     proactive?.finishedLine ? finishedTasks(proactive.finishedLine, { live, rerender: renderBody }) : null,
     longRun ? longRuns(longRun.minutes, live) : null,
-    group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
+    group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.modelConnections
+      ? modelLabel(settings, settings.defaultModel ?? settings.unavailableDefault ?? null, t("modelChoose")) : settings.defaultModel?.modelId ?? "", () => host.show("models"), "muse-advanced-models"),
       settings.modelUsage ? drill(t("usageTitle"), "", () => { host.show("models"); usageFrom = "general"; usageOpened(); void renderBody(); }, "muse-advanced-usage") : null,
       drill(t(phone ? "whereRunsTitle" : "hostConnections"), "", () => host.show("connections"), "muse-advanced-host"),
       drill(t("settingsProfile"), "", () => host.show("profile"), "muse-advanced-profile"),
@@ -1063,35 +1069,77 @@ function pairDialog(live: () => boolean) {
 }
 
 function machineDialog(machine: Machine, live: () => boolean) {
-  return formDialog({ title: t("editMachine"), testID: "machine-dialog", fields: machineFields(machine), restoreFocus: live,
+  const fields = machineFields(machine).filter(field => !machine.connectionId || !["address", "key"].includes(field.name));
+  return formDialog({ title: t("editMachine"), testID: "machine-dialog", fields, restoreFocus: live,
+    ...(machine.connectionId ? { message: t("modelServerEdit") } : {}),
     submit: async values => {
       if (!live()) throw new Error(t("settingsCallerChanged"));
-      await saved(api(`/api/settings/machines/${encodeURIComponent(machine.id)}`, { method: "PUT", json: values }), false, live);
+      await saved(api(`/api/settings/machines/${encodeURIComponent(machine.id)}`, { method: "PUT", json: { ...values, connectionId: machine.connectionId } }), false, live);
     } });
 }
 
-function keyDialog(provider: Provider, live: () => boolean) {
-  return formDialog({ title: provider.configured ? t("replaceKey") : t("addKey"), message: provider.name, testID: "key-dialog", restoreFocus: live, fields: [
+const targetOf = (provider: { connectionId?: string }) => provider.connectionId ? { json: { connectionId: provider.connectionId } } : {};
+
+async function impact(provider: Provider, live: () => boolean) {
+  if (!provider.connectionId) return "";
+  try {
+    const { items } = await api<{ items: { title: string; model: ModelChoice | null }[] }>("/api/conversations");
+    if (!live()) return null;
+    const chats = items.filter(item => matches(provider, item.model));
+    const names = chats.slice(0, 4).map(item => item.title || t("untitled")).join(locale === "zh-Hans" ? "、" : ", ");
+    return [matches(provider, host.settings()?.defaultModel ?? null) ? t("modelAffectedDefault") : "",
+      names ? t("modelAffectedChats", { names: `${names}${chats.length > 4 ? "…" : ""}` }) : "", t("modelConnectionEffect")].filter(Boolean).join("\n");
+  } catch (error) { if (live()) failed(error); return null; }
+}
+
+async function replaceConfirmed(provider: Provider, live: () => boolean) {
+  const message = await impact(provider, live);
+  return !!message && live() && await ask({ title: t("modelReplaceConfirm", { name: connectionName(host.settings()!, provider) }),
+    message, confirm: t("modelReplaceAction"), destructive: true, testID: "connection-replace-confirm" }) === "confirm" && live();
+}
+
+function renameItems(provider: Provider, live: () => boolean): MenuItem[] {
+  if (!provider.connectionId) return [];
+  const path = `/api/settings/connections/${encodeURIComponent(provider.connectionId)}`;
+  return [{ label: t("rename"), icon: "pencil", testID: "connection-rename", run: () => void formDialog({
+    title: t("modelConnectionAlias"), message: connectionName(host.settings()!, provider), testID: "connection-alias-dialog", restoreFocus: live,
+    fields: [{ name: "alias", label: t("modelConnectionAlias"), value: provider.alias ?? "", maxLength: 60, help: t("modelConnectionAliasHelp"), testID: "connection-alias" }],
+    submit: async values => {
+      if (!live()) throw new Error(t("settingsCallerChanged"));
+      await saved(api(path, { method: "PATCH", json: { alias: String(values.alias).trim() } }), false, live);
+    },
+  }) }];
+}
+
+async function keyDialog(provider: Provider, live: () => boolean, action?: "add" | "replace" | "reconnect") {
+  if (action === "replace" && !await replaceConfirmed(provider, live)) return;
+  const name = action && action !== "add" ? connectionName(host.settings()!, provider) : provider.name;
+  const title = action === "add" ? t("modelAddAnotherKey") : action === "reconnect" ? t("modelReconnect") : provider.configured ? t("replaceKey") : t("addKey");
+  const change = action === "add" ? { action } : action ? { action, connectionId: provider.connectionId, ...(action === "replace" ? { confirm: true } : {}) } : {};
+  return formDialog({ title, message: action === "reconnect" ? t("modelReconnectKey", { name }) : name, testID: "key-dialog", restoreFocus: live, fields: [
     { name: "key", label: t("apiKey"), kind: "password", testID: "provider-key" }],
   submit: async values => {
     if (!live()) throw new Error(t("settingsCallerChanged"));
     if (!String(values.key).trim()) throw new Error(t("apiKeyRequired"));
-    const work = api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "PUT", json: { key: values.key } }).catch(error => {
+    const work = api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "PUT", json: { key: values.key, ...change } }).catch(error => {
       if (museSettings() && error instanceof APIError && error.message === "Enter the provider's API key") throw new Error(t("providerKeyInvalid"));
+      if (error instanceof APIError && error.code === "model_connection_required") throw new Error(action === "reconnect" ? t("modelReconnectKey", { name }) : t("modelChoiceChanged"));
       throw error;
     });
     if (await saved(work, false, live)) toast(t("keySaved"));
   } });
 }
 
-function adcDialog(provider: Provider, live: () => boolean) {
+async function adcDialog(provider: Provider, live: () => boolean) {
+  if (provider.connectionId && !await replaceConfirmed(provider, live)) return;
   return formDialog({ title: t("adcConfigure"), message: t("adcBody"), testID: "adc-dialog", restoreFocus: live, fields: [
     { name: "project", label: t("adcProject"), value: provider.adc?.project ?? "", testID: "adc-project" },
     { name: "location", label: t("adcLocation"), value: provider.adc?.location ?? "", help: t("adcLocationHelp"), testID: "adc-location" },
   ], submit: async values => {
     if (!live()) throw new Error(t("settingsCallerChanged"));
     if (await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/adc`, { method: "PUT",
-      json: { project: String(values.project).trim(), location: String(values.location).trim() } }), false, live)) toast(t("adcSaved"));
+      json: { project: String(values.project).trim(), location: String(values.location).trim(),
+        ...(provider.connectionId ? { connectionId: provider.connectionId, action: "replace", confirm: true } : {}) } }), false, live)) toast(t("adcSaved"));
   } });
 }
 
@@ -1103,41 +1151,48 @@ function adcDescription(adc: NonNullable<Provider["adc"]>) {
 
 function adcControl(provider: Provider, live: () => boolean) {
   return provider.adc?.project ? more(provider.name, "provider-menu", () => [
+    ...renameItems(provider, live),
     { label: t("adcConfigure"), icon: "pencil", testID: "provider-adc-edit", run: () => void adcDialog(provider, live) },
     { label: t("adcDisconnect"), icon: "trash", testID: "provider-adc-remove", destructive: true, run: async () => {
-      if (await ask({ title: t("adcDisconnect"), message: t("adcDisconnectBody"), confirm: t("adcDisconnect"), destructive: true }) !== "confirm" || !live()) return;
-      await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/adc`, { method: "DELETE" }), false, live).catch(error => { if (live()) failed(error); });
+      const effect = await impact(provider, live);
+      if (effect === null || await ask({ title: t("adcDisconnect"), message: effect || t("adcDisconnectBody"), confirm: t("adcDisconnect"), destructive: true }) !== "confirm" || !live()) return;
+      await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/adc`, { method: "DELETE", ...targetOf(provider) }), false, live).catch(error => { if (live()) failed(error); });
     } },
   ]) : button(t("adcConfigure"), "provider-adc-configure", () => void adcDialog(provider, live));
 }
 
 function machineRows(machine: ServedMachine, settings: Settings, live: () => boolean, today: Map<string, number> = new Map()) {
-  const saved = settings.machines.find(entry => entry.id === machine.id);
-  const name = machine.name || new URL(machine.baseUrl).host;
+  const saved = settings.machines.find(entry => entry.id === machine.id && entry.connectionId === machine.connectionId);
+  const provider = settings.providers.find(entry => entry.id === machine.id && entry.connectionId === machine.connectionId);
+  const name = provider?.alias ? connectionName(settings, provider, true) : machine.name || new URL(machine.baseUrl).host;
+  const selector = machine.connectionId ?? machine.id;
   // Decision 0090 (slice C, gate on): the address, then one state from the probe made as this page opened, and today's tokens; Check now in the menu.
   const rich = settings.modelChoice === true;
   const rows: Node[] = [row({ testID: "machine-row",
     title: h("span", { className: "name-line" }, h("strong", {}, name), machine.local ? tag(t("thisMachine"), true) : null),
-    description: rich ? statusLines(machine.baseUrl, machine.error ? t("stateServerDown") : stateText({ status: { state: "working", at: Date.now() }, name }), todayText(today.get(machine.id)), machine.error ? hostText(machine.error) : undefined)
+    description: rich ? statusLines(machine.baseUrl, machine.error ? t("stateServerDown") : stateText({ status: { state: "working", at: Date.now() }, name }), todayText(today.get(selector)), machine.error ? hostText(machine.error) : undefined)
       : machine.error ? h("span", {}, h("span", { className: "mono" }, machine.baseUrl), h("br"), hostText(machine.error)) : machine.baseUrl, mono: !rich && !machine.error,
     control: h("span", { className: "setting-controls" }, rich ? null : tag(t(machine.error ? "machineOffline" : museSettings() ? "machineListed" : "machineOnline"), true), saved ? more(name, "machine-menu", () => [
-      ...rich ? [{ label: t("checkNow"), icon: "reload" as const, testID: "machine-check", run: () => void checkNow(machine.id, live) }] : [],
+      ...rich ? [{ label: t("checkNow"), icon: "reload" as const, testID: "machine-check", run: () => void checkNow(selector, live) }] : [],
+      ...provider ? renameItems(provider, live) : [],
       { label: t("edit"), icon: "pencil", testID: "machine-edit", run: () => void machineDialog(saved, live) },
       { label: t("removeMachine"), icon: "trash", destructive: true, testID: "machine-remove", run: async () => {
-        if (await ask({ title: t("removeMachineTitle", { name }), message: t("removeMachineBody"), confirm: t("remove"), destructive: true }) !== "confirm" || !live()) return;
-        await saved_(api(`/api/settings/machines/${encodeURIComponent(machine.id)}`, { method: "DELETE" }), live);
+        const effect = provider && await impact(provider, live);
+        if (effect === null || await ask({ title: t("removeMachineTitle", { name }), message: effect || t("removeMachineBody"), confirm: t("remove"), destructive: true }) !== "confirm" || !live()) return;
+        await saved_(api(`/api/settings/machines/${encodeURIComponent(machine.id)}`, { method: "DELETE", ...targetOf(machine) }), live);
       } }]) : null) })];
   if (museSettings()) (rows[0] as HTMLElement).dataset.machine = machine.id;
+  if (machine.connectionId) (rows[0] as HTMLElement).dataset.connectionId = machine.connectionId;
   for (const model of machine.served) {
     const shown = model.added[0] ?? model.ids[0]!;
-    const isDefault = settings.defaultModel?.provider === machine.id && model.added.includes(settings.defaultModel.modelId);
+    const isDefault = settings.defaultModel?.provider === machine.id && settings.defaultModel.connectionId === machine.connectionId && model.added.includes(settings.defaultModel.modelId);
     const abilities = [t("capabilityChat"), machine.images ? t("capabilityImages") : null, machine.images && machine.local ? t("capabilityVideo") : null,
       model.contextLength ? t("contextWindow", { count: Math.round(model.contextLength / 1024) }) : null].filter(Boolean).join(" · ");
     const aliases = model.ids.filter(id => id !== shown);
     rows.push(row({ title: model.weights, testID: "served-model", nested: true,
       description: h("span", {}, `${shown} · ${abilities}`, aliases.length ? h("span", { className: "faint" }, ` · ${t("aliasesOf", { names: aliases.join(locale === "zh-Hans" ? "、" : ", ") })}`) : null),
       control: model.added.length ? tag(isDefault ? t("defaultTag") : t("addedTag"), !isDefault)
-        : saved ? button(t("add"), "served-add", () => { if (live()) void saved_(api(`/api/settings/machines/${encodeURIComponent(machine.id)}`, { method: "PUT", json: { models: [...saved.models, shown] } }), live); }) : null }));
+        : saved ? button(t("add"), "served-add", () => { if (live()) void saved_(api(`/api/settings/machines/${encodeURIComponent(machine.id)}`, { method: "PUT", json: { models: [...saved.models, shown], connectionId: machine.connectionId } }), live); }) : null }));
   }
   return rows;
 }
@@ -1167,12 +1222,19 @@ async function checkNow(id: string, valid: () => boolean) {
   if (done && valid()) toast(t("checkedNow"));
 }
 
-function keyMenuItems(provider: Provider, valid: () => boolean): MenuItem[] {
-  return [...host.settings()?.modelChoice && provider.checkable ? [{ label: t("checkNow"), icon: "reload" as const, testID: "provider-check", run: () => void checkNow(provider.id, valid) }] : [],
-    { label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid) },
+function keyMenuItems(provider: Provider, valid: () => boolean, replaceWithSignIn?: () => void): MenuItem[] {
+  return [...host.settings()?.modelChoice && provider.checkable ? [{ label: t("checkNow"), icon: "reload" as const, testID: "provider-check", run: () => void checkNow(connectionKey(provider), valid) }] : [],
+    ...renameItems(provider, valid),
+    ...provider.connectionId ? [{ label: t("modelReconnect"), icon: "key" as const, testID: "connection-reconnect", run: () => void keyDialog(provider, valid, "reconnect") }] : [],
+    ...provider.canAddKey ? [{ label: t("modelAddAnotherKey"), icon: "plus" as const, testID: "provider-key-add", run: () => void keyDialog(provider, valid, "add") }] : [],
+    { label: t("replaceKey"), icon: "key", testID: "provider-key-replace", run: () => void keyDialog(provider, valid, provider.connectionId ? "replace" : undefined) },
+    ...replaceWithSignIn ? [{ label: t("modelReplaceWithSignIn", { name: accountName(provider) }), icon: "user" as const, testID: "provider-replace-sign-in", run: replaceWithSignIn }] : [],
     { label: t("removeKey"), icon: "trash", testID: "provider-key-remove", destructive: true, run: async () => {
-      if (await ask({ title: t("removeKeyTitle", { name: provider.name }), message: t("removeKeyBody"), confirm: t("removeKey"), destructive: true }) !== "confirm" || !valid()) return;
-      await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "DELETE" }), false, valid).catch(error => { if (valid()) failed(error); });
+      const effect = await impact(provider, valid);
+      if (effect === null || !valid()) return;
+      if (await ask({ title: t("removeKeyTitle", { name: connectionName(host.settings()!, provider) }), message: effect || t("removeKeyBody"),
+        ...(effect ? { testID: "connection-remove-confirm" } : {}), confirm: t("removeKey"), destructive: true }) !== "confirm" || !valid()) return;
+      await saved(api(`/api/settings/providers/${encodeURIComponent(provider.id)}/key`, { method: "DELETE", ...targetOf(provider) }), false, valid).catch(error => { if (valid()) failed(error); });
     } }];
 }
 
@@ -1216,18 +1278,25 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     if (!valid()) return;
     try { await saved(api<Settings>("/api/settings"), false, valid); } catch (error) { if (valid()) failed(error); }
   };
-  const startSignIn = (provider: Provider) => {
+  const startSignIn = async (provider: Provider) => {
     if (!valid()) return;
+    const replacing = !!provider.connectionId && !provider.account;
+    if (replacing && !await replaceConfirmed(provider, valid)) return;
     const uses = accountUses[provider.id];
-    openSignInSheet({ provider: provider.id, name: accountName(provider), uses: uses ? t(uses) : "", replaces: provider.configured && !provider.account ? provider.name : null, onComputer: here, done: refresh });
+    openSignInSheet({ provider: provider.id, name: provider.account ? connectionName(settings, provider) : accountName(provider),
+      uses: [uses ? t(uses) : "", provider.account && provider.connectionId ? t("modelReconnectAccount") : ""].filter(Boolean).join(" "),
+      replaces: provider.configured && !provider.account ? connectionName(settings, provider) : null, onComputer: here, done: refresh,
+      ...(provider.connectionId ? { change: replacing ? { action: "replace", connectionId: provider.connectionId, confirm: true } : { action: "reconnect", connectionId: provider.connectionId } } : {}) });
   };
   const signOut = async (provider: Provider) => {
-    const name = accountName(provider), note = signOutNotes[provider.id] ?? signOutNotes.openai!;
-    const choice = await ask({ title: t("doorSignOutTitle", { name }), message: t(note.message), confirm: t("doorSignOut"), destructive: true, testID: "signout-confirm",
+    const name = connectionName(settings, provider), note = signOutNotes[provider.id] ?? signOutNotes.openai!;
+    const effect = await impact(provider, valid);
+    if (effect === null || !valid()) return;
+    const choice = await ask({ title: t("doorSignOutTitle", { name }), message: [t(note.message), effect].filter(Boolean).join("\n"), confirm: t("doorSignOut"), destructive: true, testID: "signout-confirm",
       ...(note.link ? { body: h("a", { href: note.link.href, target: "_blank", rel: "noopener noreferrer", className: "link-button", "data-testid": note.link.testID }, t(note.link.label)) } : {}) });
     if (choice !== "confirm" || !valid()) return;
     let revocation: Revocation | undefined;
-    const work = api<Settings & { revocation: Revocation }>(`/api/settings/providers/${encodeURIComponent(provider.id)}/account`, { method: "DELETE" }).then(result => { revocation = result.revocation; return result; });
+    const work = api<Settings & { revocation: Revocation }>(`/api/settings/providers/${encodeURIComponent(provider.id)}/account`, { method: "DELETE", ...targetOf(provider) }).then(result => { revocation = result.revocation; return result; });
     try { if (await saved(work, false, valid)) toast(t(revocation === "pending" ? "doorSignedOutPending" : "doorSignedOut", { name })); } catch (error) { if (valid()) failed(error); }
   };
   const use = (server: LocalServer) => {
@@ -1238,25 +1307,31 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     void saved(work, false, valid).then(done => { if (done && paired) toast(t("machinePaired", { name: paired.name, count: paired.models.length })); }, error => { if (valid()) failed(error); });
   };
   const connectedRow = (provider: Provider) => {
-    const name = provider.account ? accountName(provider) : provider.name;
+    const name = connectionName(settings, provider, true);
+    const replaceWithSignIn = provider.connectionId && provider.signIn && settings.providers.filter(entry => entry.id === provider.id).length === 1
+      ? () => void startSignIn(provider) : undefined;
     // Decision 0090 (slice C, gate on): the name with its plan, then which one it is, one state and today's tokens.
-    const lines = settings.modelChoice && !provider.adc ? statusLines(provider.label, stateText({ account: provider.account, status: provider.status, name }), todayText(today.get(provider.id))) : null;
+    const lines = settings.modelChoice && !provider.adc ? statusLines(provider.label, stateText({ account: provider.account, status: provider.status, name }), todayText(today.get(connectionKey(provider)))) : null;
     const entry = provider.account ? row({ title: lines ? nameWithPlan(name, provider.plan) : name, description: lines ?? t(provider.account === "signInAgain" ? "doorSignInAgain" : "doorSignedIn"), testID: `provider-${provider.id}`,
       control: h("span", { className: "setting-controls" }, provider.account === "signInAgain" ? button(t("signIn"), `account-sign-in-${provider.id}`, () => startSignIn(provider)) : null,
-        more(name, "provider-menu", () => [{ label: t("doorSignOut"), icon: "trash", testID: "provider-sign-out", destructive: true, run: () => void signOut(provider) }])) })
-      : row({ title: lines ? nameWithPlan(name, provider.plan) : provider.name, testID: `provider-${provider.id}`, description: lines ?? (provider.adc ? adcDescription(provider.adc) : t("providerConfigured")),
-        control: provider.adc ? adcControl(provider, valid) : more(provider.name, "provider-menu", () => keyMenuItems(provider, valid)) });
+        more(name, "provider-menu", () => [...renameItems(provider, valid),
+          ...provider.connectionId ? [{ label: t("modelReconnect"), icon: "reload" as const, testID: "connection-reconnect", run: () => void startSignIn(provider) }] : [],
+          { label: t("doorSignOut"), icon: "trash", testID: "provider-sign-out", destructive: true, run: () => void signOut(provider) }])) })
+      : row({ title: lines ? nameWithPlan(name, provider.plan) : name, testID: `provider-${provider.id}`, description: lines ?? (provider.adc ? adcDescription(provider.adc) : t("providerConfigured")),
+        control: provider.adc ? adcControl(provider, valid) : more(connectionName(settings, provider), "provider-menu", () => keyMenuItems(provider, valid, replaceWithSignIn)) });
     if (guarded) entry.dataset.provider = provider.id;
+    if (provider.connectionId) entry.dataset.connectionId = provider.connectionId;
     return entry;
   };
   const connected = [...settings.providers.filter(provider => !provider.custom && (provider.account || keyHeld(provider))).map(connectedRow),
     ...served.machines.flatMap(machine => machineRows(machine, settings, valid, today))];
-  const accountRows = settings.providers.filter(provider => provider.signIn && !provider.account).sort((a, b) => accountRank(a) - accountRank(b)).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
+  const availableDoors = settings.providers.filter(provider => !settings.modelConnections || !provider.connectionId);
+  const accountRows = availableDoors.filter(provider => provider.signIn && !provider.account).sort((a, b) => accountRank(a) - accountRank(b)).map(provider => row({ title: accountName(provider), testID: `door-account-${provider.id}`,
     description: doorUses[provider.id] ? t(doorUses[provider.id]!) : null, control: button(t("signIn"), `door-sign-in-${provider.id}`, () => startSignIn(provider)) }));
-  const keyRows = keyDoors.map(id => settings.providers.find(provider => provider.id === id)).filter((provider): provider is Provider => !!provider && !keyHeld(provider)).map(provider =>
+  const keyRows = keyDoors.map(id => availableDoors.find(provider => provider.id === id)).filter((provider): provider is Provider => !!provider && !keyHeld(provider)).map(provider =>
     provider.id === "google" ? row({ title: provider.name, description: t("doorGeminiUses"), testID: "door-key-google", control: button(t("doorGetFreeKey"), "door-gemini", () => { if (valid()) openGeminiSheet({ done: refresh }); }) })
       : row({ title: provider.name, description: t("doorKeyUses"), testID: `door-key-${provider.id}`, control: button(t("addKey"), `provider-add-${provider.id}`, () => void addKey(provider, valid)) }));
-  const others = settings.providers.filter(provider => !provider.custom && !provider.accountOnly && !keyDoors.includes(provider.id) && !keyHeld(provider));
+  const others = availableDoors.filter(provider => !provider.custom && !provider.accountOnly && !keyDoors.includes(provider.id) && !keyHeld(provider));
   const moreRow = others.length ? h("button", { type: "button", className: "setting-row link-row", "data-testid": "door-more", onclick: () => { if (valid()) moreServices(others, valid); } },
     h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("doorMore")), h("div", { className: "setting-description" }, t("doorMoreBody"))), icon("chevron", 16)) : null;
   const link = (href: string, name: string, label: StringKey, testID: string) =>
@@ -1317,7 +1392,9 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
   const rich = richSettings();
   const scope = () => h("p", { className: rich ? "settings-footnote" : "settings-intro", "data-testid": "models-scope" }, t(rich ? "modelsScopeShort" : "modelsScope", { host: settings.host.id }));
   const configured = settings.providers.some(provider => provider.configured && provider.models.length);
-  const defaults = group(null, row({ title: t("defaultModel"), description: t("defaultModelBody"), testID: "default-model-row", control: configured
+  const missing = settings.modelConnections && settings.unavailableDefault;
+  const defaults = group(null, row({ title: t(settings.modelConnections ? "modelDefaultForNew" : "defaultModel"),
+    description: missing ? `${unavailableName(missing)} · ${missing.modelId}. ${t("modelUnavailableBody")}` : t("defaultModelBody"), testID: "default-model-row", control: configured
     ? host.modelSelect(settings.defaultModel, choice => {
       if (valid()) void saved(api("/api/settings/default-model", { method: "PUT", json: choice }), true, valid).then(applied => { if (applied) toast(t("saved")); }, error => { if (valid()) failed(error); });
     }, "default-model")

@@ -6,6 +6,7 @@ import { closeOpen, copyText, patchMarkdown, type Resolve } from "./markdown";
 import { firstRun } from "./onboarding";
 import { accountName } from "./model-sign-in";
 import { modelLabel, openModelPicker } from "./model-picker";
+import { connectionIssue, connectionName, offered, providerFor, recentChoices, sameConnection, unavailableName } from "./model-selection";
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
@@ -160,6 +161,7 @@ const state = {
   route: { name: "chat", id: null } as Route,
   view: null as View | null,
   draftModel: null as ModelChoice | null,
+  draftModels: new Map<string, ModelChoice>(),
   drafts: new Map<string, string>(),
   attachments: [] as { path: string; name: string }[],
   uploading: 0,
@@ -237,7 +239,7 @@ let events: EventSource | undefined;
 let main: HTMLElement | undefined;
 let sidebar: HTMLElement | undefined;
 let transcriptRoot: HTMLElement | undefined;
-let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement; after: HTMLButtonElement; afterRow: HTMLElement;
+let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement; after: HTMLButtonElement; afterRow: HTMLElement; modelWarning: HTMLElement | null;
   addMic(): void } | undefined;
 let workbench: { element: HTMLElement; route: WorkbenchRoute } | undefined;
 let searchAnchor: { id: number; source: string; query: string; reference: string; hash: string; release: () => void; failed: boolean;
@@ -598,7 +600,7 @@ function fileLocation() {
 function choiceKey(choice: ModelChoice | null) { return choice ? JSON.stringify([choice.provider, choice.modelId]) : ""; }
 function modelName(choice: ModelChoice | null) {
   if (!choice) return t("noModels");
-  const provider = state.settings?.providers.find(item => item.id === choice.provider);
+  const provider = state.settings ? providerFor(state.settings, choice) : undefined;
   if (state.settings?.features?.phone && ownName(provider)) return provider!.name;
   return provider?.models.find(model => model.id === choice.modelId)?.name ?? choice.modelId;
 }
@@ -609,25 +611,17 @@ const appleModelURL = "http://apple-model.invalid/v1";
 /** The chat's model in "+": on This iPhone, Apple's on-device model says what it's good for. */
 function modelDetail(choice: ModelChoice | null) {
   if (choiceOn()) return chosenName(choice);
-  const provider = choice ? state.settings?.providers.find(item => item.id === choice.provider) : undefined;
+  const provider = state.settings ? providerFor(state.settings, choice) : undefined;
   return state.settings?.features?.phone && provider?.custom && provider.baseUrl === appleModelURL ? `${modelName(choice)} · ${t("appleShortChats")}` : modelName(choice);
 }
 /** Decision 0090 (gate on): the picker with the Reasoning control, grouped by connection and maker; the chip and "+" name the level and, with several connections, the connection. */
 const choiceOn = () => state.settings?.modelChoice === true;
-const chosenName = (choice: ModelChoice | null) => state.settings ? modelLabel(state.settings, choice, t("noModels")) : modelName(choice);
+const chosenName = (choice: ModelChoice | null) => state.settings ? modelLabel(state.settings, choice, t(state.settings.modelConnections ? "modelChoose" : "noModels")) : modelName(choice);
 /** The model in use, the default model, then the models of the last five chats, each once. */
 function recentModels(current: ModelChoice | null) {
-  const settings = state.settings, seen = new Set<string>(), found: ModelChoice[] = [];
-  if (!settings) return found;
-  const add = (choice: ModelChoice | null | undefined) => {
-    if (!choice || seen.has(choiceKey(choice))) return;
-    seen.add(choiceKey(choice));
-    found.push(choice);
-  };
-  add(current);
-  add(settings.defaultModel);
-  for (const chat of [...state.conversations].sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)).slice(0, 5)) add(chat.model);
-  return found;
+  if (!state.settings) return [];
+  const recent = [...state.conversations].sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)).slice(0, 5);
+  return recentChoices(current, state.settings.defaultModel, recent.map(chat => chat.model));
 }
 function modelPicker(current: ModelChoice | null, disabled: boolean | "busy" | "unavailable", onchange: (choice: ModelChoice) => void, testID: string, field?: HTMLElement | null) {
   return openModelPicker({ settings: state.settings!, current, recent: recentModels(current), disabled, testID, ...field !== undefined ? { field } : {}, onChoose: onchange,
@@ -688,14 +682,64 @@ function modelSheet(current: ModelChoice | null, disabled: boolean | "busy" | "u
         label: state.settings?.features?.phone && ownName(provider) ? provider.name : model.name, testID: `model-option-${provider.id}-${model.id}`, checked: chosen(provider.id, model.id), disabled: !!disabled, keepsTyping: true,
         run: () => { if (!chosen(provider.id, model.id)) onchange({ provider: provider.id, modelId: model.id }); } })) }))] });
 }
+const changingModels = new Map<number, Promise<void>>();
+const draftChoice = () => state.settings?.modelConnections
+  ? state.draftModels.get(draftKey()) ?? state.settings.defaultModel ?? state.settings.unavailableDefault ?? null
+  : state.draftModel ?? state.settings?.defaultModel ?? null;
+
+async function changeChatConnection(id: number, previous: ModelChoice | null, choice: ModelChoice) {
+  const origin = state.route, settings = state.settings;
+  const valid = () => state.route === origin && state.settings?.modelConnections && state.settings.profile.id === settings?.profile.id
+    && state.settings.contentEpoch === settings?.contentEpoch && offered(state.settings, choice) && !isBusy() && !state.sending && !readOnly() && !hostAway() && !offlineStart();
+  if (!settings || !valid()) { toast(t("modelChoiceChanged"), "error"); return; }
+  if ((!previous || !sameConnection(previous, choice)) && (state.view?.summary.id !== id || state.view.blocks.length || state.view.summary.lastActivity !== null)) {
+    const name = connectionName(settings, providerFor(settings, choice)!);
+    const result = await ask({ title: t("modelContextTitle", { name }), message: t("modelContextBody", { name }), testID: "model-context-confirm",
+      actions: [{ value: "fresh", label: t("newChat"), primary: true }, { value: "continue", label: t("modelContinueHere") }] });
+    if (!result) return;
+    if (!valid()) { toast(t("modelChoiceChanged"), "error"); return; }
+    if (result === "fresh") {
+      const created = await api<{ id: number }>("/api/conversations", { method: "POST", json: { model: choice } });
+      if (state.route === origin) go(`#/c/${created.id}`);
+      return;
+    }
+    if (result !== "continue") return;
+  }
+  const pending = (changingModels.get(id) ?? Promise.resolve()).then(async () => {
+    if (!valid()) throw new Error(t("modelChoiceChanged"));
+    const summary = await api<Summary>(`/api/conversations/${id}`, { method: "PATCH", json: { model: choice } });
+    if (state.view?.summary.id === id) state.view.summary = summary;
+    state.conversations = state.conversations.map(chat => chat.id === id ? summary : chat);
+    if (shownId() === id) await loadView();
+  });
+  changingModels.set(id, pending);
+  updateComposer();
+  try { await pending; }
+  finally {
+    if (changingModels.get(id) === pending) changingModels.delete(id);
+    if (shownId() === id) { renderConversationHeader(); updateComposer(); }
+  }
+}
+
 /** The open chat's model, whether it can change now, and changing it (a new chat's model is kept until it's sent). */
 function chatModel() {
   const id = state.route.name === "chat" ? state.route.id : null;
   const view = state.view && state.view.summary.id === (id ?? PENDING) ? state.view : null;
   const unavailable = museMode() && id !== null && state.unavailableChats.has(id);
-  const current = view?.summary.model ?? state.draftModel ?? state.settings?.defaultModel ?? null;
-  const disabled: boolean | "busy" | "unavailable" = view?.busy ? "busy" : unavailable ? "unavailable" : false;
+  const exact = state.settings?.modelConnections;
+  const current = exact && id !== null ? (view?.summary ?? state.conversations.find(chat => chat.id === id))?.model ?? null : view?.summary.model ?? draftChoice();
+  const disabled: boolean | "busy" | "unavailable" = view?.busy || exact && state.sending ? "busy"
+    : unavailable || exact && (readOnly() || hostAway() || offlineStart() || id !== null && !view) ? "unavailable" : false;
+  const origin = state.route;
   const change = (choice: ModelChoice) => {
+    if (exact) {
+      if (disabled || state.route !== origin || !state.settings?.modelConnections || !offered(state.settings, choice)) { toast(t("modelChoiceChanged"), "error"); return; }
+      if (id !== null) { void changeChatConnection(id, current, choice).catch(failed); return; }
+      state.draftModels.set(draftKey(), choice);
+      renderConversationHeader();
+      updateComposer();
+      return;
+    }
     if (id === null) { state.draftModel = choice; renderConversationHeader(); return; }
     void api(`/api/conversations/${id}`, { method: "PATCH", json: { model: choice } }).then(() => loadView(), error => { failed(error); renderConversationHeader(); });
   };
@@ -720,12 +764,11 @@ function modelMenu(anchor: HTMLElement) {
     run: () => { if (!chosen(provider.id, model.id)) change({ provider: provider.id, modelId: model.id }); } }))), { className: "attach-menu model-menu" });
 }
 
-const offered = (settings: Settings, choice: ModelChoice | null) => !!choice && settings.providers.some(provider => provider.id === choice.provider && provider.configured
-  && provider.models.some(model => model.id === choice.modelId));
-
 async function loadSettings() {
   const previousEpoch = state.settings?.contentEpoch;
+  const previousProfile = state.settings?.profile.id;
   state.settings = await api<Settings>("/api/settings");
+  if (previousProfile !== state.settings.profile.id || !state.settings.modelConnections) state.draftModels.clear();
   // Decision 0062: an arrangement on its way to the Host stays shown until the Host has it.
   if (arranging) state.settings.appNavigation = arranging;
   if (previousEpoch !== undefined && state.settings.contentEpoch !== undefined && previousEpoch !== state.settings.contentEpoch) {
@@ -779,7 +822,7 @@ async function loadSettings() {
   if (keepCopy && !offlineStart() && !nativeShell()) void keepOfflinePage(keptPages); else if (!keepCopy) void dropOfflinePage();
   // Once a page, kept files nothing will send go.
   if (keepCopy && !swept) { swept = true; void sweepKept(); }
-  if (!offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
+  if (!state.settings.modelConnections && !offered(state.settings, state.draftModel)) state.draftModel = state.settings.defaultModel;
   main?.querySelector(".workspace-context-bar")?.replaceWith(workspaceContext());
   reportAwayNow();
   drawAwaySlot();
@@ -829,7 +872,7 @@ function reloadContent() {
   closeMuseSearch(); clearSearchAnchor();
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null;
   storeReplyProofs();
-  state.drafts.clear(); state.attachmentDrafts.clear(); state.attachments = [];
+  state.drafts.clear(); state.draftModels.clear(); state.attachmentDrafts.clear(); state.attachments = [];
   // Decision 0064: messages waiting for the old workspace go with it; decision 0081: so does this device's copy of it.
   writeQueue([]);
   void wipeCopy({ stop: true });
@@ -3645,7 +3688,8 @@ function renderComposer(id: number | null) {
   // Decision 0120: while the chat works on the person's own request, Send goes to the run and this is the other way: after it finishes.
   const afterButton: HTMLButtonElement = h("button", { type: "button", "data-testid": "send-after", onclick: () => void send(undefined, true) }, t("steerAfter"));
   const afterRow = h("div", { className: "composer-after", hidden: true }, afterButton);
-  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply, after: afterButton, afterRow,
+  const modelWarning = state.settings?.modelConnections ? h("div", { className: "setting-description", hidden: true, role: "status", "data-testid": "model-recovery" }) : null;
+  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply, after: afterButton, afterRow, modelWarning,
     // Decision 0105: the media read after the box was drawn (opening from the copy) adds the microphone where it would have been, keeping what's typed.
     addMic: () => { if (!row.isConnected || row.querySelector('[data-testid="dictate"]')) return; const added = makeMic(); if (added) sendButton.before(added); } };
   if (!cachedSkills() && !skillsRequested) { skillsRequested = true; void loadSkills().then(() => updateComposer(), () => { skillsRequested = false; }); }
@@ -3653,7 +3697,7 @@ function renderComposer(id: number | null) {
   queueMicrotask(resizeComposer);
   const suggestions = h("div", { className: "suggestions", "data-testid": "suggestions" }, ...[t("suggestion1"), t("suggestion2"), t("suggestion3")].map(text =>
     h("button", { type: "button", className: "suggestion", onclick: () => { if (composerRefs) { composerRefs.textarea.value = text; void send(); } } }, text)));
-  box = h("div", { className: "composer", "data-testid": "composer" }, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row, afterRow);
+  box = h("div", { className: "composer", "data-testid": "composer" }, modelWarning, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row, afterRow);
   // Decision 0085: the away chat takes no files (they wait for the computer; its "+" is hidden by its page's style); its banner, or the computer page's,
   // goes above the box.
   awaySlot = h("div", { className: "away-slot", "data-testid": "away-slot", hidden: true });
@@ -3780,6 +3824,32 @@ function queueable() {
 /** Decision 0120: what Send does while the chat works: it goes to the run when the Host offers that for this run, and waits for the chat to be free when it does not. */
 function canSteer() { return steerRun() && queueable() && state.view?.steerable === true; }
 
+function missingChatModel() {
+  return !!state.settings?.modelConnections && !offered(state.settings, chatModel().current);
+}
+
+function showModelRecovery(warning: HTMLElement, missing: boolean, hidden: boolean) {
+  const settings = state.settings;
+  if (hidden || !settings?.modelConnections || hostAway() || offlineStart() || readOnly()) { warning.hidden = true; return; }
+  const { current } = chatModel();
+  const provider = providerFor(settings, current);
+  const issue = provider && connectionIssue(provider);
+  const canChoose = settings.providers.some(item => item.configured && item.models.length);
+  if (!issue && !missing || !current && !canChoose) { warning.hidden = true; return; }
+  const message = missing ? [current ? unavailableName(current) : "", t("modelUnavailableBody")].filter(Boolean).join(". ")
+    : `${connectionName(settings, provider!)} · ${issue}`;
+  warning.hidden = false;
+  const key = JSON.stringify([message, canChoose]);
+  if (warning.dataset.key === key) return;
+  warning.dataset.key = key;
+  warning.replaceChildren(h("span", {}, message), " ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-settings",
+    onclick: () => go("#/settings/models") }, t("errOpenModels")));
+  if (canChoose) warning.append(" ", h("button", { type: "button", className: "link-button", "data-testid": "model-recovery-choose", onclick: () => {
+    const picker = chatModel();
+    modelPicker(picker.current, picker.disabled, picker.change, "recovery-model", composerRefs?.textarea);
+  } }, t(current ? "modelChooseAnother" : "modelChoose")));
+}
+
 function updateComposer() {
   if (!composerRefs) return;
   // Decision 0081: the apps may open the live workspace on their own check, so in an offline start what's being written is kept for it as it changes.
@@ -3792,8 +3862,10 @@ function updateComposer() {
   const ready = !!composerRefs.textarea.value.trim() || (!editing && state.attachments.length > 0);
   const replying = museMode() && state.replyDrafts.has(draftKey());
   const unavailable = museMode() && state.unavailableChats.has(shownId() ?? PENDING);
+  const missing = missingChatModel(), changing = changingModels.has(shownId() ?? PENDING);
+  if (composerRefs.modelWarning) showModelRecovery(composerRefs.modelWarning, missing, unavailable || changing || busy || state.sending);
   const disabled = waiting ? state.uploading > 0 || state.sending
-    : !busy && (unavailable || !ready || state.uploading > 0 || state.sending || replying && quotePreview?.status !== "ready"
+    : !busy && (unavailable || missing || changing || !ready || state.uploading > 0 || state.sending || replying && quotePreview?.status !== "ready"
     || !state.settings?.providers.some(provider => provider.configured));
   const hidden = !busy && !ready && !state.sending;
   const layoutChanged = museMode() && (composerRefs.attach.hidden !== !!editing || composerRefs.send.disabled !== disabled || composerRefs.send.hidden !== hidden);
@@ -4127,8 +4199,11 @@ async function ensureConversation(text: string, busy = true) {
   const isMain = museMode() && state.route.name === "chat" && state.route.main === true;
   const pendingKey = draftKey();
   const chosen = state.pendingServices, temporary = !isMain && !contextRoute() && state.temporaryDraft;
+  const model = draftChoice();
+  if (state.settings?.modelConnections && !offered(state.settings, model)) throw new Error(t("modelChoiceChanged"));
   const created = await api<{ id: number }>(isMain ? "/api/conversations/main" : "/api/conversations",
-    { method: "POST", json: { model: state.draftModel ?? state.settings?.defaultModel ?? undefined, ...(temporary ? { temporary } : {}) } });
+    { method: "POST", json: { model: model ?? undefined, ...(temporary ? { temporary } : {}) } });
+  if (state.draftModels.get(pendingKey) === model) state.draftModels.delete(pendingKey);
   if (isMain) state.mainChatID = created.id;
   if (temporary) { temporaryID = created.id; state.temporaryDraft = false; }
   state.pendingServices = state.pendingServices.filter(domain => !chosen.includes(domain));
@@ -4148,7 +4223,7 @@ async function ensureConversation(text: string, busy = true) {
     if (replyFollow === PENDING) replyFollow = created.id;
   }
   const now = Date.now();
-  if (!temporary) state.conversations = [{ id: created.id, title: text.split("\n")[0]!.slice(0, 80), model: state.draftModel ?? state.settings?.defaultModel ?? null, createdAt: now, lastActivity: now, unread: false, favorite: false, busy },
+  if (!temporary) state.conversations = [{ id: created.id, title: text.split("\n")[0]!.slice(0, 80), model, createdAt: now, lastActivity: now, unread: false, favorite: false, busy },
     ...state.conversations.filter(item => item.id !== created.id)];
   renderSidebarList();
   renderConversationHeader();
@@ -4258,7 +4333,7 @@ async function attachUploads(files: Upload[], shell: boolean) {
 
 function placeholder(text: string, id = PENDING): View {
   const now = Date.now();
-  return { summary: { id, title: text.split("\n")[0]!.slice(0, 80), model: state.draftModel ?? state.settings?.defaultModel ?? null, createdAt: now, lastActivity: now, unread: false, favorite: false, busy: true,
+  return { summary: { id, title: text.split("\n")[0]!.slice(0, 80), model: state.settings?.modelConnections && id !== PENDING ? chatModel().current : draftChoice(), createdAt: now, lastActivity: now, unread: false, favorite: false, busy: true,
     temporary: id === PENDING && state.temporaryDraft },
     blocks: [], busy: true, follow: [], error: null };
 }
@@ -4279,6 +4354,8 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   if (!composerRefs || state.sending) return;
   if (readOnly()) { sayReadOnly(); return; }
   if (museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
+  if (changingModels.has(shownId() ?? PENDING)) return;
+  if (!isBusy() && missingChatModel()) { toast(t("modelUnavailableBody"), "error"); return; }
   const origin = state.route;
   const text = direct ? "" : composerRefs.textarea.value.trim();
   const attachments = direct ? [] : state.attachments;
@@ -5324,11 +5401,13 @@ function downloadedTextCard(path: string) {
 
 function runFailure(message: string) {
   const unverified = message.includes("No source-bound reply was finalized");
-  const provider = state.settings?.providerSignIn ? state.settings.providers.find(item => item.account && item.id === chatModel().current?.provider) : undefined;
+  const settings = state.settings, source = settings ? providerFor(settings, chatModel().current) : undefined;
+  const provider = settings?.providerSignIn && source?.account ? source : undefined;
   // Decision 0090 (slice C2, gate on): a key or a server that failed is named, as its Models row names it.
-  const failing = state.settings?.modelChoice && !provider ? state.settings.providers.find(item => item.id === chatModel().current?.provider) : undefined;
+  const failing = settings?.modelChoice && !provider ? source : undefined;
   // Rich pages: a recognised model problem says what it is and offers its fix (Open Models).
-  const known = !unverified && richPagesOn() ? explain(new Error(message), provider ? { account: accountName(provider) } : failing ? { connection: { name: failing.name, local: failing.custom } } : {}) : undefined;
+  const known = !unverified && richPagesOn() ? explain(new Error(message), provider ? { account: connectionName(settings!, provider) }
+    : failing ? { connection: { name: connectionName(settings!, failing), local: failing.custom } } : {}) : undefined;
   const model = known && ["modelMissing", "keyRejected", "rateLimited", "modelOffline"].includes(known.cause) ? known : undefined;
   return h("div", { className: "muse-run-problem", "data-testid": "run-error", role: "alert" },
     h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
@@ -5723,7 +5802,7 @@ const settingsHost: SettingsHost = {
     state.settings = value;
     setContentEpoch(value.contentEpoch);
     main?.querySelector(".workspace-context-bar")?.replaceWith(workspaceContext());
-    if (defaultChanged || !offered(value, state.draftModel)) state.draftModel = value.defaultModel;
+    if (!value.modelConnections && (defaultChanged || !offered(value, state.draftModel))) state.draftModel = value.defaultModel;
     renderSidebar();
     renderConversationHeader();
     updateComposer();
