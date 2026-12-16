@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import { fixture, type Fixture } from "./fixtures/model-browser";
-import { completions, modelServer, openai, openrouter, responses } from "./fixtures/provider-fakes";
+import { completions, copilotAccess, copilotModels, copilotToken, deviceCode, github, google, granted, modelServer, openai, openrouter, responses } from "./fixtures/provider-fakes";
 
 const on = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_USAGE: "1", OPENOX_COPILOT_SIGNIN: "0" };
 const alone = { browser: false, name: "connections" };
@@ -253,4 +254,132 @@ test("MCA-05/07 mismatched, disabled or refused credentials cannot reach another
     expect(f.hits.map(hit => hit.url)).toEqual([openai.responses, openai.responses]);
     expect((await usage(f)).connections).toMatchObject([{ connectionId: first.connectionId, models: [{ replies: 1, input: 5 }] }]);
   }, on, alone);
+}, 30_000);
+
+test("MCA-02/05 rollback preserves a sole legacy account but never silently changes it", async () => {
+  await fixture(async f => {
+    const sent: string[] = [];
+    f.on(openai.responses, hit => { sent.push(hit.headers.get("authorization")!); return responses("Hello"); });
+    await key(f, "openai", work);
+    await f.json("/api/settings/default-model", "PUT", gpt);
+    const old = await chat(f);
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    const connectionId = (await settings(f)).defaultModel.connectionId, newer = await chat(f);
+    process.env.OPENOX_MODEL_CONNECTIONS = "0";
+    await f.restart();
+    expect((await settings(f)).defaultModel).toEqual(gpt);
+    await refused(f.api(keyPath("openai"), "PUT", { key: personal }));
+    await send(f, old);
+    await send(f, newer);
+    expect(sent).toEqual([`Bearer ${work}`, `Bearer ${work}`]);
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    expect((await settings(f)).defaultModel).toEqual({ ...gpt, connectionId });
+    expect((await usage(f)).connections).toMatchObject([{ connectionId, models: [{ replies: 2 }] }]);
+  }, { ...on, OPENOX_MODEL_CONNECTIONS: "0" }, alone);
+}, 30_000);
+
+test("MCA-05 an orphaned legacy conversation cannot adopt a later account by forking or rerunning", async () => {
+  await fixture(async f => {
+    f.on(openai.responses, () => responses("A reply"));
+    await key(f, "openai", work);
+    const id = await chat(f, gpt);
+    const { entry } = (await send(f, id)).blocks.find((block: any) => block.kind.type === "userText").kind;
+    await f.json(keyPath("openai"), "DELETE");
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    await key(f, "openai", personal);
+    await refused(f.api(`/api/conversations/${id}/messages`, "POST", { text: "no" }));
+    await refused(f.api(`/api/conversations/${id}/branch`, "POST", { entry }));
+    await refused(f.api(`/api/conversations/${id}/rerun`, "POST", { entry }));
+    expect(f.hits).toHaveLength(1);
+  }, { ...on, OPENOX_MODEL_CONNECTIONS: "0" }, alone);
+}, 30_000);
+
+test("MCA-03/05 Goal schedules show the bound connection, not whichever key remains", async () => {
+  await fixture(async f => {
+    await key(f, "openrouter", work);
+    const id = await chat(f, routed);
+    const store = new ScheduleStore(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"), () => {});
+    const schedule = (model: typeof routed & { connectionId?: string }) => store.create({
+      name: "Fixture", prompt: "Check", services: [], condition: null, deadline: null, conversationId: null,
+      recurrence: { type: "daily", hour: 2, minute: 0, timeZone: "UTC" },
+      goal: { id: crypto.randomUUID(), conversationId: id, model, timeZone: "UTC" },
+    }, Date.now(), { key: crypto.randomUUID(), enabled: false });
+    const first = (await schedule(routed)).schedule.id;
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    const a = rows(await settings(f), "openrouter")[0].connectionId;
+    const b = rows(await key(f, "openrouter", personal, { action: "add" }), "openrouter").find((item: any) => item.connectionId !== a).connectionId;
+    const second = (await schedule({ ...routed, connectionId: b })).schedule.id;
+    await f.restart();
+    const read = async (id: string) => (await f.json("/api/schedules")).schedules.find((item: any) => item.id === id);
+    expect(await read(first)).toMatchObject({ modelAvailable: true, goal: { model: { ...routed, connectionId: a } } });
+    expect(await read(second)).toMatchObject({ modelAvailable: true, goal: { model: { ...routed, connectionId: b } } });
+    await f.json(keyPath("openrouter"), "DELETE", { connectionId: a });
+    await f.restart();
+    expect((await read(first)).modelAvailable).toBe(false);
+    expect((await read(second)).modelAvailable).toBe(true);
+    expect(f.hits).toEqual([]);
+  }, { ...on, OPENOX_MODEL_CONNECTIONS: "0" }, alone);
+}, 30_000);
+
+test("MCA-05 reject an implicit Gemini replacement before verification; usage stays independently gated", async () => {
+  await fixture(async f => {
+    f.on(google, () => Response.json({ models: [] }));
+    await key(f, "google", work);
+    await refused(f.api(keyPath("google"), "PUT", { key: personal }));
+    expect(f.hits).toHaveLength(1);
+    f.on(openai.responses, () => responses("Hello"));
+    const connectionId = rows(await key(f, "openai", work), "openai")[0].connectionId;
+    await send(f, await chat(f, { ...gpt, connectionId }));
+    expect(row(await settings(f), connectionId).status.state).toBe("working");
+    expect((await f.api("/api/settings/usage")).status).toBe(404);
+  }, { ...on, OPENOX_MODEL_USAGE: "0" }, alone);
+}, 30_000);
+
+test("MCA-04/07 a check that finishes after removal cannot restore the old report or mark a new key working", async () => {
+  await fixture(async f => {
+    const a = rows(await key(f, "openrouter", work), "openrouter")[0].connectionId;
+    const reply = Promise.withResolvers<Response>();
+    f.on("https://openrouter.ai/api/v1/key", () => reply.promise);
+    const checking = f.api(`/api/settings/connections/${a}/check`, "POST", {});
+    await f.until(async () => f.hits.length, n => n === 1);
+    await f.json(keyPath("openrouter"), "DELETE", { connectionId: a });
+    const b = rows(await key(f, "openrouter", personal), "openrouter")[0].connectionId;
+    reply.resolve(Response.json({ data: { usage_monthly: 37 } }));
+    await refused(checking);
+    expect(row(await settings(f), b).status).toBeUndefined();
+    expect((await usage(f)).reported).toEqual([]);
+  }, on, alone);
+}, 30_000);
+
+test("MCA-07 Copilot honors the authorized model list, refreshes only its own grant and becomes unavailable when disabled", async () => {
+  await fixture(async f => {
+    let issued = 0;
+    f.on(github.device, () => deviceCode());
+    f.on(github.token, () => granted());
+    f.on(github.copilot, () => copilotToken(++issued, issued === 1 ? 60 : 1800));
+    f.on(`${github.api}/models`, () => copilotModels("gemini-3.8-flash"));
+    f.on(`${github.api}/chat/completions`, () => completions("Hello"));
+    const login = await f.json("/api/settings/providers/github-copilot/sign-in", "POST", {});
+    const signed = await f.until(() => f.json(`/api/settings/providers/sign-in/${login.session}`), data => data.state !== "waiting");
+    expect(signed.state).toBe("signedIn");
+    const choice = { provider: "github-copilot", modelId: "gemini-3.8-flash", connectionId: signed.connectionId };
+    await refused(f.api("/api/conversations", "POST", { model: { ...choice, modelId: "gpt-5.6-luna" } }));
+    const id = await chat(f, choice);
+    await send(f, id);
+    expect(f.hits.at(-1)?.headers.get("authorization")).toBe(`Bearer ${copilotAccess(2)}`);
+    const before = f.hits.length;
+    process.env.OPENOX_COPILOT_SIGNIN = "0";
+    await f.restart();
+    await refused(f.api(`/api/conversations/${id}/messages`, "POST", { text: "no" }));
+    await refused(f.api("/api/conversations", "POST", { model: choice }));
+    expect(f.hits).toHaveLength(before);
+    process.env.OPENOX_COPILOT_SIGNIN = "1";
+    await f.restart();
+    expect((await send(f, id)).summary.model).toEqual(choice);
+    expect(issued).toBe(2);
+  }, { ...on, OPENOX_COPILOT_SIGNIN: "1" }, alone);
 }, 30_000);
