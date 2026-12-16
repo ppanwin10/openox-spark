@@ -182,7 +182,9 @@ export const conversationsModule: VMFactory = (context: VMContext) => {
         const text = !first ? "" : typeof first.content === "string" ? first.content : first.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
         if (![titleFrom(text), "New conversation", "", stored[String(id)]].includes(current)) return { renamed: false, title: current };
         const renamed = current !== title;
-        if (renamed) await profile.rename(id, title);
+        if (context.renameSuggested) {
+          if (!await context.renameSuggested(id, current, title)) return { renamed: false, title: (await profile.summary(id)).title };
+        } else if (renamed) await profile.rename(id, title);
         stored[String(id)] = title;
         await saveTitles();
         return { renamed, title };

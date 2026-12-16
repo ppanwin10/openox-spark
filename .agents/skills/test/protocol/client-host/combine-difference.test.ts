@@ -360,6 +360,32 @@ test("Merge by difference OA-H5 / PUX-15: without offline edits an unrelated Hos
   }
 }, 60_000);
 
+test("Merge by difference PUX-15: an older manifest without a field clock preserves both competing names once and merges the independent fields", async () => {
+  const prior = process.env.OPENOX_DEVICE_CONTINUITY;
+  const computer = await computerWith({ ...differenceGates, OPENOX_DEVICE_CONTINUITY: "1" });
+  try {
+    await mergeBack(computer, ownManifest([own.todo("t", { title: "Tickets" }), own.goal("g", { title: "Trip", outcome: "Booked" })]));
+    const todo = await todoNamed(computer, "Tickets");
+    const goal = await goalNamed(computer, "Trip");
+    await changeTodo(computer, todo.id, { title: "Train" });
+    await changeGoal(computer, goal.id, { title: "Current trip" });
+    const manifest = ownManifest([own.todo("t", { title: "Flight", completed: true }),
+      own.goal("g", { title: "Future trip", outcome: "Booked" }, { title: Date.now() + 300_000 })]);
+    await mergeBack(computer, manifest);
+    await nothingNew(computer, manifest);
+    expect(await todosOf(computer)).toMatchObject([{ title: "Train", completed: true }]);
+    const updates = (await computer.host.profile.inbox.list()).notifications.filter(notice => notice.targetUrl === `/#/todos/${todo.id}`);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.body.en).toContain("Flight");
+    expect(updates[0]!.body.en).toContain("Train");
+    expect(await goalsOf(computer)).toMatchObject([{ title: "Current trip" }]);
+    expect((await computer.host.profile.inbox.list()).notifications.some(notice => notice.body.en.includes("Future trip"))).toBe(true);
+  } finally {
+    if (prior === undefined) delete process.env.OPENOX_DEVICE_CONTINUITY; else process.env.OPENOX_DEVICE_CONTINUITY = prior;
+    await closeComputer(computer);
+  }
+}, 60_000);
+
 test("Merge by difference OA-H6 (decision 0105, step 4, 4a) a goal and a to-do deleted here and changed on the device since are neither brought back nor made again; the card says so once; one deleted here and unchanged there isn't mentioned", async () => {
   gate(true);
   const computer = await computerWith();

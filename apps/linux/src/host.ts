@@ -16,7 +16,7 @@ import { Notifications, noticeText, preview, reviewNotice, type Notice, type Not
 import { reviewName } from "./review-card";
 import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
-import { changeFeedEnabled, combineDifferenceEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, combineDifferenceEnabled, editOrderEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -335,6 +335,11 @@ export class Host {
       relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
       answerCard: (request, id, promptId, response) => host.answerCard(request, id, promptId, response),
       applyChatChange: (id, key, at, change) => host.applyChatChange(id, key, at, change),
+      renameSuggested: editOrderEnabled() ? (id, before, title) => host.chatTurn(async () => {
+        if ((await host.profile.chatEdits.times(id)).title !== undefined || (await host.profile.summary(id)).title !== before) return false;
+        if (before !== title) await host.profile.rename(id, title);
+        return true;
+      }) : undefined,
       applyChatDelete: (id, key, seen) => host.applyChatDelete(id, key, seen),
       relayInherit: (from, to) => host.relayChats.inherit(from, to),
       chatReplaced: (from, to) => { host.chatReplaced(from, to); },
@@ -551,7 +556,11 @@ export class Host {
         if (change.favorite !== undefined) await this.profile.setFavorite(id, change.favorite);
         if (change.archived !== undefined) await this.archiveConversation(id, change.archived);
       } finally {
-        if (before) await this.profile.summary(id).then(after => this.profile.chatEdits.record(id, chatChanged(before, chatValues(after)), Date.now()))
+        if (before) await this.profile.summary(id).then(after => {
+          const fields = chatChanged(before, chatValues(after));
+          if (editOrderEnabled() && change.title?.trim() === after.title && !fields.includes("title")) fields.push("title");
+          return this.profile.chatEdits.record(id, fields, Date.now());
+        })
           .catch(error => this.logs.warning("conversation", `change times not kept conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
       }
       return await this.profile.summary(id);
@@ -573,8 +582,11 @@ export class Host {
         : change.archived === false ? "Unarchiving a chat waits for the Host itself." : change.archived === true && summary.mainChat ? "Main chat can't be archived." : undefined);
       if (unavailable) return { result: "refused" as const, reason: unavailable };
       const times = await edits.times(id), fields = chatFields.filter(field => change[field] !== undefined);
-      const taken = fields.filter(field => at > (times[field] ?? -1));
-      const current = chatValues(summary), changing = taken.filter(field => current[field] !== change[field]);
+      const current = chatValues(summary);
+      const conflicts = editOrderEnabled() ? fields.filter(field => times[field] !== undefined && (!at || !times[field] || at === times[field]) && current[field] !== change[field])
+        .map(field => ({ field, here: current[field], other: change[field] })) : [];
+      const taken = fields.filter(field => at > (times[field] ?? -1) && !conflicts.some(conflict => conflict.field === field));
+      const changing = taken.filter(field => current[field] !== change[field]);
       if (changing.includes("archived")) {
         try { await this.archiveConversation(id, change.archived!); }
         catch (error) {
@@ -586,7 +598,8 @@ export class Host {
       if (changing.includes("title")) await this.profile.rename(id, change.title!);
       if (changing.includes("favorite")) await this.profile.setFavorite(id, change.favorite!);
       const after = changing.length ? await this.profile.summary(id) : summary, answer = { result: taken.length === fields.length ? "applied" as const : "merged" as const };
-      await edits.record(id, taken, at, { key, answer });
+      await edits.record(id, taken, at, { key, answer, conflicts });
+      if (conflicts.length) this.emit({ type: "notifications" });
       return { ...answer, item: after };
     });
   }

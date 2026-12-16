@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, type Harness } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { keepAnswer } from "./field-times";
+import { keepAnswer, keepConflicts, type EditConflict } from "./field-times";
 import { OxError } from "./functions";
 
 /** Decision 0105 (step 3, 3d): when a person last changed each of a chat's title, pin, archive and recall (ms, by the chat's id), so a change a device made
@@ -46,10 +46,11 @@ export class ChatEditsStore {
     return applied && Object.hasOwn(applied, key) ? { result: applied[key]!.result } : undefined;
   }
   /** Dates these fields of the chat at `at`, and keeps what a device's change did (`receipt`). Nothing to keep, nothing is written. */
-  async record(chat: number, fields: readonly ChatField[], at: number, receipt?: { key: string; answer: ChatAnswer }) {
+  async record(chat: number, fields: readonly ChatField[], at: number, receipt?: { key: string; answer: ChatAnswer; conflicts?: EditConflict[] }) {
     if (!fields.length && !receipt) return;
     await this.harness.commit(async tx => {
       const state = valid(await tx.doc(ChatEdits)), id = String(chat);
+      if (receipt?.conflicts?.length) await keepConflicts(tx, "chat", id, receipt.key, receipt.conflicts);
       if (fields.length) state.changed[id] = { ...Object.hasOwn(state.changed, id) ? state.changed[id] : {}, ...Object.fromEntries(fields.map(field => [field, at])) };
       if (receipt) keepAnswer(state.applied, receipt.key, { at: Date.now(), ...receipt.answer });
     }, context);
