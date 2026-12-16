@@ -6,7 +6,7 @@ import { Providers, customProviderID, failureState, httpState, isLocalProvider, 
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
+import { computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelUsageEnabled, providerSignInEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -118,6 +118,7 @@ export function machineURL(address: string) {
   let url: URL;
   try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`); } catch { throw new Error("Enter an address such as spark-2:8000 or http://192.168.1.20:11434"); }
   if (!["http:", "https:"].includes(url.protocol)) throw new Error("Use an http:// or https:// address");
+  if (modelConnectionsEnabled() && (url.username || url.password)) throw new Error("Enter an address without credentials.");
   if (url.pathname === "/" || !url.pathname) url.pathname = "/v1";
   url.search = "";
   url.hash = "";
@@ -1249,6 +1250,7 @@ export class Host {
     if (value) {
       const url = new URL(value.baseUrl);
       if (!["http:", "https:"].includes(url.protocol)) throw new Error("Use an http:// or https:// endpoint");
+      if (this.providers.connections && (url.username || url.password || url.search || url.hash)) throw new Error("Enter a server endpoint without credentials, query or fragment.");
       const models = [...new Set(value.models.map(model => model.trim()).filter(Boolean))];
       if (!models.length || models.length > 50 || models.some(model => model.length > 200)) throw new Error("List 1-50 model IDs served by the endpoint");
       const baseUrl = url.toString().replace(/\/+$/, "");

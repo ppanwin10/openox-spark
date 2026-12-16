@@ -60,7 +60,8 @@ export function appFiles(context: VMContext, services: Services) {
     return {
       format: 2,
       providers: providers.catalog().filter(info => addedProvider(providers, info.id)).map(info => providerDefinition(providers, info.id)),
-      ...(stored ? { defaultModel: { providerID: stored.provider, modelID: stored.modelId, ...(stored.thinkingLevel ? { reasoningEffort: stored.thinkingLevel } : {}) } } : {}),
+      ...(stored ? { defaultModel: { providerID: stored.provider, modelID: stored.modelId, ...(providers.connections && stored.connectionId ? { connectionId: stored.connectionId } : {}),
+        ...(stored.thinkingLevel ? { reasoningEffort: stored.thinkingLevel } : {}) } } : {}),
     };
   };
   const defaultModel = () => {
@@ -68,9 +69,10 @@ export function appFiles(context: VMContext, services: Services) {
     if (!effective) return null;
     const { provider, modelId } = effective, key = providers.hasKey(provider), kind = providers.authKind(provider);
     return {
-      configured: stored?.provider === provider && stored.modelId === modelId,
+      configured: stored?.provider === provider && stored.modelId === modelId && (!providers.connections || stored.connectionId === effective.connectionId),
+      ...(effective.connectionId ? { connectionId: effective.connectionId } : {}),
       provider: { id: provider, name: providers.listed(provider)?.name ?? provider },
-      model: { id: modelId, name: providers.models.getModel(provider, modelId)?.name ?? modelId },
+      model: { id: modelId, name: providers.modelFor(effective)?.name ?? modelId },
       thinkingLevel: effective.thinkingLevel ?? null, supportsTools: true,
       authentication: { method: key || kind === "required" ? "apiKey" : "none", status: key ? "ready" : kind === "required" ? "missingCredential" : "notRequired", settingsPath: "Settings > Models" },
     };
@@ -144,7 +146,7 @@ export function appFiles(context: VMContext, services: Services) {
   async function saveProviders(call: FunctionCall, fields: Record<string, unknown>, revision: string) {
     const selection = fields.defaultModel ?? null;
     if (Object.keys(fields).some(key => !["format", "providers", "defaultModel"].includes(key)) || fields.format !== 2) throw invalid("Unsupported provider configuration fields.");
-    if (selection !== null && (!isObject(selection) || Object.keys(selection).some(key => !["providerID", "modelID", "reasoningEffort"].includes(key))
+    if (selection !== null && (!isObject(selection) || Object.keys(selection).some(key => !["providerID", "modelID", "reasoningEffort", ...(providers.connections ? ["connectionId"] : [])].includes(key))
       || typeof selection.providerID !== "string" || typeof selection.modelID !== "string" || !["string", "undefined"].includes(typeof selection.reasoningEffort))) throw invalid("Unsupported default-model fields.");
     const current = providerCatalog();
     if (!same(fields.providers ?? [], current.providers)) {
@@ -153,11 +155,12 @@ export function appFiles(context: VMContext, services: Services) {
     if (same(selection, current.defaultModel)) return;
     let choice: ModelChoice | undefined;
     if (selection) {
-      try { choice = providers.validChoice({ provider: selection.providerID, modelId: selection.modelID, thinkingLevel: selection.reasoningEffort }); }
+      try { choice = providers.validChoice({ provider: selection.providerID, connectionId: selection.connectionId, modelId: selection.modelID, thinkingLevel: selection.reasoningEffort }); }
       catch (error) { throw new OxError("invalid_argument", error instanceof Error ? error.message : String(error), "Choose an existing provider from ox.provider.list and an exact available model ID from ox.provider.get."); }
     }
     await approvals.require(call, "ox.app.setDefaultModel", defaultPolicy("ox.app.setDefaultModel"),
-      { body: "Change the default model for new conversations", args: choice ? { provider: choice.provider, model: choice.modelId, thinkingLevel: choice.thinkingLevel ?? null } : null });
+      { body: "Change the default model for new conversations", args: choice ? { provider: choice.provider, ...(choice.connectionId ? { connectionId: choice.connectionId } : {}),
+        model: choice.modelId, thinkingLevel: choice.thinkingLevel ?? null } : null });
     if (await text(undefined, "providers.json") !== revision) throw changed("Provider configuration changed during approval.");
     await context.updateSettings({ defaultModel: choice });
   }

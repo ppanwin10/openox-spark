@@ -366,7 +366,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }
     if (method === "POST") {
       const body = await payload<{ model?: unknown; temporary?: unknown }>(request);
-      const choice = body.model ? host.providers.validChoice(body.model) : host.defaultModel();
+      const selected = host.providers.connections ? body.model !== undefined : !!body.model;
+      const choice = selected ? host.providers.validChoice(body.model) : host.defaultModel();
       if (!choice) throw new HTTPError(409, "Add a model provider in Settings before starting a conversation", "model_missing");
       return json({ id: await host.profile.create(choice, { temporary: body.temporary === true }) }, { status: 201 });
     }

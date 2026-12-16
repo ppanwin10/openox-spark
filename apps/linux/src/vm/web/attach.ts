@@ -95,7 +95,7 @@ async function modelContent(prepared: Prepared, reference: string, images: boole
 
 export async function acceptsImages(call: FunctionCall, context: VMContext) {
   const { model } = await call.profile.summary(call.conversationId);
-  return !!model && !!context.providers.models.getModel(model.provider, model.modelId)?.input.includes("image");
+  return !!model && !!context.providers.modelFor(model)?.input.includes("image");
 }
 
 export async function attach(call: FunctionCall, context: VMContext) {

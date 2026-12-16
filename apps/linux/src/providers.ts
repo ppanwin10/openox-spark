@@ -112,7 +112,7 @@ export function withUsage<T extends Models>(models: T, count: (message: Assistan
   return new Proxy(models, { get(target, key) {
     const value = Reflect.get(target, key, target);
     if (typeof value !== "function") return value;
-    if (!requests.has(key)) return value.bind(target);
+    if (!requests.has(key) && key !== "streamDeferred" && key !== "fetchDeferred") return value.bind(target);
     return (...args: unknown[]) => {
       const result = value.apply(target, args);
       if (typeof result?.result === "function") { void Promise.resolve(result.result()).then(counted, () => {}); return result; }
@@ -132,7 +132,7 @@ const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|inva
 
 /** Decision 0090 (slice C): what the evidence says about a connection. Only what a reply, Check now or a server's own answer showed; never a guess and never from a timer. */
 export type ConnectionState = "working" | "keyRefused" | "unreachable" | "limit" | "serverDown";
-export type ConnectionStatus = { state: ConnectionState; at: number };
+export type ConnectionStatus = { state: ConnectionState; at: number; modelId?: string; thinkingLevel?: ModelChoice["thinkingLevel"] };
 /** What a failed reply's or request's own words say. */
 export const failureState = (text: string): "keyRefused" | "limit" | "unreachable" | undefined =>
   /\b401\b|\b403\b|unauthori[sz]ed|authentication|invalid[ _-]?(?:api[ _-]?)?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/i.test(text) ? "keyRefused"
@@ -450,7 +450,8 @@ export class Providers {
           const connection = this.credentials.bindings!.require(selection.provider, selection.connectionId);
           const model = this.offered(connection.provider, connection.id).find(entry => entry.id === selection.id);
           if (!model || !this.configured(connection.provider, connection.id)) throw connectionUnavailable();
-          const scoped = this.forConnection(connection, model.id);
+          const requested = (args[1] as { reasoning?: ModelChoice["thinkingLevel"] } | undefined)?.reasoning;
+          const scoped = this.forConnection(connection, model.id, requested && thinkingLevels.includes(requested) ? requested : undefined);
           return Reflect.get(scoped, key).call(scoped, model, ...args);
         };
       }
@@ -459,7 +460,7 @@ export class Providers {
     } });
   }
 
-  private forConnection(connection: ModelConnection, modelId: string) {
+  private forConnection(connection: ModelConnection, modelId: string, thinkingLevel?: ModelChoice["thinkingLevel"]) {
     const ref = slotOf(connection);
     const scoped = createModels({ authContext: this.authContext, credentials: {
       read: () => this.credentials.read(ref), modify: (_, change) => this.credentials.modify(ref, change),
@@ -467,15 +468,16 @@ export class Providers {
     } });
     scoped.setProvider(this.listed(connection.provider)!);
     return withUsage(scoped, message => {
-      this.counted?.({ ...message, provider: ref, model: modelId });
+      if (message.stopReason === "deferred") return;
+      this.counted?.({ ...message, provider: ref, model: modelId, thinkingLevel });
       if (!this.credentials.bindings?.find(connection.provider, connection.id) || message.stopReason === "aborted") return;
       const failed = message.stopReason === "error", error = message.errorMessage ?? "";
-      const previous = this.account(ref), before = this.status(ref)?.state;
+      const previous = this.account(ref), before = this.status(ref);
       if (previous && !failed) this.clearSignInAgain(ref);
       else if (previous && signInRefused(error)) this.markSignInAgain(ref);
       const state = failed ? failureState(error) : "working";
-      if (state) this.setStatus(ref, state === "unreachable" && isLocalProvider(connection.provider) ? "serverDown" : state);
-      if (this.status(ref)?.state !== before || this.account(ref) !== previous || failed && previous) this.onStatus?.();
+      if (state) this.setStatus(ref, state === "unreachable" && isLocalProvider(connection.provider) ? "serverDown" : state, Date.now(), { modelId, thinkingLevel });
+      if (this.status(ref)?.state !== before?.state || before?.modelId !== modelId || before?.thinkingLevel !== thinkingLevel || this.account(ref) !== previous || failed && previous) this.onStatus?.();
     });
   }
 
@@ -652,7 +654,9 @@ export class Providers {
     const { provider, connectionId } = connectionSource(ref);
     return !connectionId || !!this.credentials.bindings?.find(provider, connectionId);
   }
-  setStatus(id: string, state: ConnectionState, at = Date.now()) { if (this.current(id)) this.statuses.set(id, { state, at }); }
+  setStatus(id: string, state: ConnectionState, at = Date.now(), model?: Pick<ModelChoice, "modelId" | "thinkingLevel">) {
+    if (this.current(id)) this.statuses.set(id, { state, at, ...model });
+  }
   /** A replaced or removed key, or a sign-out, starts again from nothing. */
   private forget(id: string) { this.statuses.delete(id); this.reported.delete(id); }
   /** Decision 0090 (slice C2): what a provider reported of a key's plan and use, as of the last read that worked. */
@@ -722,6 +726,12 @@ export class Providers {
     if (choice.connectionId !== undefined) return choice;
     const connection = this.credentials.bindings?.legacy(choice.provider);
     return connection ? { ...choice, connectionId: connection.id } : choice;
+  }
+
+  modelFor(choice: ModelChoice) {
+    if (!this.connections) return this.models.getModel(choice.provider, choice.modelId);
+    const { provider, modelId, connectionId } = this.boundChoice(choice);
+    return connectionId ? this.models.getModel(connectionRef(provider, connectionId), modelId) : undefined;
   }
 
   savedChoice(choice: ModelChoice) {
