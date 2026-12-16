@@ -21,7 +21,7 @@ import { openWhatsNew } from "./onboarding";
 import { openNotifications } from "./notifications";
 import { mountDataControls, type ArchivedChats } from "./data-controls";
 import { copyInfo, copyOn } from "./offline-copy";
-import { editsPending } from "./offline-edits";
+import { editsPending, editsReady } from "./offline-edits";
 import { shortDate } from "./combine";
 import { mountConnectors } from "./connectors";
 import { mountPermissions } from "./permissions";
@@ -597,14 +597,16 @@ async function museDevices(target: HTMLElement, settings: Settings, live: () => 
     device.id === me || device.kind === "local" ? null : group(null, row(richSettings() ? { title: t("revokeAccess"), description: t("revokeBody"), control: revoke } : { title: t("revoke"), control: revoke })));
     return;
   }
-  const info = settings.features?.deviceContinuity && copyOn() ? await copyInfo() : null;
+  const trial = settings.features?.deviceContinuity;
+  const here = trial && nativeShell() ? t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : "thisMachine") : t("thisDevice");
+  const [info] = trial && copyOn() ? await Promise.all([copyInfo(), editsReady()]) : [null];
   if (!live()) return;
   heading(t("devices"), false);
-  swap(target, settings.features?.deviceContinuity ? group(null, row({ title: t("thisDevice"), testID: "device-copy-readiness",
+  swap(target, trial ? group(null, row({ title: here, testID: "device-copy-readiness",
     description: t("deviceCopyStatus", { saved: info ? relativeTime(info.at) : t("dataCopyNone"), count: editsPending() }) })) : null,
   group(t("musePhonesComputers"), ...devices.map(device => {
     // The Host's own computer is always on while you can see this page: "Running", never "never".
-    const entry = drill(device.name, device.id === me ? t("thisDevice") : device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never"),
+    const entry = drill(device.name, device.id === me ? here : device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never"),
       () => { deviceView = device.id; renderBody(); }, `muse-device-${device.id}`);
     entry.classList.add("muse-device-row");
     entry.prepend(h("span", { className: "muse-device-icon", "aria-hidden": "true" }, icon("devices", 16)));

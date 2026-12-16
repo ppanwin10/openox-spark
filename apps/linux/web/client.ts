@@ -237,7 +237,7 @@ export async function uploadFile<T>(path: string, file: Blob, progress: (fractio
 }
 
 /** The iPhone app uploads a file it picked from disk, as `uploadFile` does a page's file; progress comes as `openox-native-upload` events. */
-export async function nativeUpload<T>(id: string, path: string, progress: (fraction: number) => void): Promise<T> {
+export async function nativeUpload<T>(id: string, path: string, progress: (fraction: number) => void, retain = false): Promise<T> {
   if (readOnlyNow) throw new ReadOnlyError();
   const native = nativeShell();
   if (!native?.upload) throw new TypeError("Failed to fetch");
@@ -247,7 +247,9 @@ export async function nativeUpload<T>(id: string, path: string, progress: (fract
   };
   addEventListener("openox-native-upload", listener);
   try {
-    const result = await native.upload(id, path, contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) });
+    const upload = retain ? native.uploadKept : native.upload;
+    if (!upload) throw new Error(t("deviceUploadWait"));
+    const result = await upload.call(native, id, path, contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) });
     if (!result?.status) throw new Error(result?.error || "Failed to fetch");
     const body = (() => { try { return JSON.parse(result.body || "{}") as { error?: string; code?: string }; } catch { return {}; } })();
     if (result.status === 401) unauthorized();
@@ -766,6 +768,7 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   /** Round 5 (build 9): the system's pickers (null: not on this device), then an upload from disk to the Host, or the file let go. */
   pick?(kind: "camera" | "photos" | "videos" | "files"): Promise<NativeFile[] | null>;
   upload?(id: string, path: string, headers: Record<string, string>): Promise<{ status: number; body?: string; error?: string }>;
+  uploadKept?: NativeShell["upload"];
   discard?(id: string): Promise<unknown>;
   /** Decision 0064 (build 11): why the app can't reach the Host it shows, as its own check finds it. */
   probe?(): Promise<{ kind: ProbeKind } | null>;

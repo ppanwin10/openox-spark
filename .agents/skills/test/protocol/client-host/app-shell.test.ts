@@ -292,6 +292,15 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         const queue = (window as unknown as { __picks: ({ id: string; name: string; size: number; type: string; text?: string }[] | null)[] }).__picks = [];
         const known = new Map<string, string>();
         const kept = new Set<string>();
+        const upload = async (id: string, path: string, headers: Record<string, string>) => {
+          calls.uploads.push(id);
+          const send = (sent: number) => dispatchEvent(new CustomEvent("openox-native-upload", { detail: { id, sent, total: 100 } }));
+          send(40);
+          await new Promise(resolve => setTimeout(resolve, 600));
+          const response = await fetch(path, { method: "POST", headers, body: known.get(id) ?? "" });
+          send(100);
+          return { status: response.status, body: await response.text() };
+        };
         const picker = files ? {
           pick(kind: string) {
             calls.picks.push(kind);
@@ -299,22 +308,14 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
             for (const file of next ?? []) known.set(file.id, file.text ?? "");
             return Promise.resolve(next && next.map(({ text: _, ...file }) => file));
           },
-          async upload(id: string, path: string, headers: Record<string, string>) {
-            calls.uploads.push(id);
-            const send = (sent: number) => dispatchEvent(new CustomEvent("openox-native-upload", { detail: { id, sent, total: 100 } }));
-            send(40);
-            await new Promise(resolve => setTimeout(resolve, 600));
-            const response = await fetch(path, { method: "POST", headers, body: known.get(id) ?? "" });
-            send(100);
-            return { status: response.status, body: await response.text() };
-          },
+          upload,
           discard(id: string) { kept.delete(id); calls.discards.push(id); return Promise.resolve(true); },
           ...files === "retained" ? {
             keep(id: string) { kept.add(id); return Promise.resolve(true); },
             kept() { return Promise.resolve([...kept].map(id => ({ id, size: known.get(id)?.length, at: Date.now() }))); },
             async uploadKept(id: string, path: string, headers: Record<string, string>) {
               if (!kept.has(id)) throw new Error("File not retained");
-              const response = await this.upload(id, path, headers);
+              const response = await upload(id, path, headers);
               Reflect.set(window, "__retainedUpload", true);
               return response;
             },
@@ -11482,6 +11483,7 @@ test("PUX-14a encrypted offline text waits for the original model through reload
     expect(await page.getByTestId("queued-cancel").evaluate(button => button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await input.fill("Another draft");
     await page.getByTestId("queued-cancel").tap();
+    await page.locator(".toast").filter({ hasText: "Finish the current draft" }).waitFor();
     expect(await input.inputValue()).toBe("Another draft");
     expect(await page.getByTestId("queued-message").count()).toBe(1);
     await input.fill("");
@@ -11615,19 +11617,19 @@ test("PUX-14b on iPhone, a failed save after upload retains the file without pos
 
 test("PUX-16a two tabs survive rollback: retire the lost reply, hold the other chat and clear it on revocation", async () => {
   await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, api, origin, host, stopHost, startHost }) => {
-    const first = ids.sides[0]!, second = ids.sides[1]!, words = ["Accepted before rollback", "Still on this device"];
-    const one = await open(1280, { phone: true, answer: "yes", hash: `#/c/${first}` });
+    const chats = [ids.sides[0]!, ids.sides[1]!], words = ["From the first tab", "From the second tab"];
+    const one = await open(1280, { phone: true, answer: "yes", hash: `#/c/${chats[0]}` });
     const two = await one.context().newPage();
     await two.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-    await two.goto(`${origin}/#/c/${second}`);
+    await two.goto(`${origin}/#/c/${chats[1]}`);
     const pages = [one, two];
-    let accepted = false;
+    let accepted = -1;
     for (const page of pages) {
       await page.getByTestId("user-message").first().waitFor();
       await page.route("**/api/conversations/*/messages", async route => {
-        if (route.request().url().includes(`/${second}/messages`) || accepted) return route.abort();
+        if (accepted >= 0) return route.abort();
         const response = await route.fetch();
-        if (response.ok()) { accepted = true; stopHost(); }
+        if (response.ok()) { accepted = words.indexOf(route.request().postDataJSON().text); stopHost(); }
         await route.abort();
       });
     }
@@ -11639,20 +11641,29 @@ test("PUX-16a two tabs survive rollback: retire the lost reply, hold the other c
       await page.getByTestId("queued-message").waitFor();
     }));
     await startHost();
-    await until(async () => accepted && !host.profile.busy(first), "received", 45_000);
+    await until(async () => accepted >= 0 && !host.profile.busy(chats[accepted]!), "received", 45_000);
+    const first = chats[accepted]!, second = chats[1 - accepted]!;
     await two.close();
     await one.unroute("**/api/conversations/*/messages");
     process.env.OPENOX_DEVICE_CONTINUITY = "0";
+    const receipts = new Map<string, number>();
+    one.on("response", response => {
+      const id = /\/api\/conversations\/(\d+)\/submissions\//.exec(response.url())?.[1];
+      if (id) receipts.set(id, response.status());
+    });
     await startHost();
     await one.reload();
-    await one.getByTestId("user-message").filter({ hasText: words[0] }).waitFor();
+    await one.getByTestId("composer-input").waitFor();
     await one.evaluate(id => { location.hash = `#/c/${id}`; }, second);
     await one.getByTestId("queued-status").filter({ hasText: "model" }).waitFor();
+    expect(receipts.get(String(first))).toBe(200);
+    expect(receipts.get(String(second))).toBe(404);
     await one.evaluate(id => { location.hash = `#/c/${id}`; }, first);
-    await one.getByTestId("user-message").filter({ hasText: words[0] }).first().waitFor();
+    await one.locator('[data-testid="user-message"]:not(.queued)').filter({ hasText: words[accepted]! }).first().waitFor();
+    await one.getByTestId("queued-message").waitFor({ state: "detached", timeout: 5_000 });
     expect(await one.getByTestId("queued-message").count()).toBe(0);
-    expect((await userTexts(api, first)).filter(value => value === words[0])).toHaveLength(1);
-    expect(await userTexts(api, second)).not.toContain(words[1]!);
+    expect((await userTexts(api, first)).filter(value => value === words[accepted])).toHaveLength(1);
+    expect(await userTexts(api, second)).not.toContain(words[1 - accepted]!);
     const device = await one.evaluate(async () => (await (await fetch("/api/devices")).json()).current);
     expect((await api(`/api/devices/${encodeURIComponent(device)}`, "DELETE")).status).toBe(200);
     await one.reload();

@@ -1583,16 +1583,18 @@ export async function keepSlotRead(space: string, slot: string, snapshot: unknow
 
 /** Decision 0081 point 4: photos and files added to a waiting message (in a browser; the apps keep theirs), encrypted with the copy's key until sent. */
 export const queuedFilesLimit = 25 * 1024 * 1024;
-type KeptFile = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; name: string; type: string; size: number; at: number };
+type KeptFile = Sealed & { size: number; at: number } & ({ metadata: Sealed } | { name: string; type: string });
 /** Keeps a file for a waiting message; its id, which starts with when it was kept. */
-export async function keepFile(file: File) {
+export async function keepFile(file: File, protectName = false) {
   if (!gate || !possible()) throw new Error("This browser can't keep files for later.");
   const id = `${Date.now()}-${crypto.randomUUID()}`, iv = crypto.getRandomValues(new Uint8Array(12)), bytes = await file.arrayBuffer();
   await withDatabase(async db => {
     const key = await cryptoKey(db, true);
     if (!key) throw new Error("No key");
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
-    await call(db, "files", "readwrite", store => store.put({ iv, data, name: file.name, type: file.type, size: file.size, at: Date.now() } satisfies KeptFile, id));
+    const details = { name: file.name, type: file.type };
+    const fields = protectName ? { metadata: await seal(key, JSON.stringify(details)) } : details;
+    await call(db, "files", "readwrite", store => store.put({ iv, data, ...fields, size: file.size, at: Date.now() } satisfies KeptFile, id));
   });
   localStorage.setItem(marker, "1");
   return id;
@@ -1603,7 +1605,10 @@ export async function keptFile(id: string) {
   try {
     return await withDatabase(async db => {
       const key = await cryptoKey(db, false), kept = await call<KeptFile | undefined>(db, "files", "readonly", store => store.get(id));
-      return key && kept ? new File([await crypto.subtle.decrypt({ name: "AES-GCM", iv: kept.iv }, key, kept.data)], kept.name, { type: kept.type }) : null;
+      if (!key || !kept) return null;
+      const details = "metadata" in kept ? JSON.parse(await unseal(key, kept.metadata)) : kept;
+      if (typeof details?.name !== "string" || typeof details.type !== "string") return null;
+      return new File([await crypto.subtle.decrypt({ name: "AES-GCM", iv: kept.iv }, key, kept.data)], details.name, { type: details.type });
     });
   } catch { return null; }
 }
@@ -1670,10 +1675,10 @@ export async function writeWaiting(store: string, items: { files: string[] }[]) 
   if (store !== waitingStore()) throw new Error("Workspace changed");
   if (!items.length) { localStorage.removeItem(store); return; }
   if (!copyOn()) throw new Error("This device cannot keep messages.");
-  const run = generation, key = await withDatabase(db => cryptoKey(db, true));
+  const run = generation, since = Date.now(), key = await withDatabase(db => cryptoKey(db, true));
   if (!key) throw new Error("This device cannot protect messages.");
   const box = await seal(key, JSON.stringify({ store, items }));
-  if (run !== generation || store !== waitingStore()) throw new Error("Workspace changed");
+  if (run !== generation || wipedSince(since) || store !== waitingStore()) throw new Error("Workspace changed");
   const files = items.flatMap(item => item.files.flatMap(path => /^(?:native|kept):[^/]+\//.exec(path)?.[0] ?? []));
   const data = btoa(Array.from(new Uint8Array(box.data), byte => String.fromCharCode(byte)).join(""));
   localStorage.setItem(marker, "1");

@@ -659,6 +659,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             ...(window.webkit.messageHandlers.openoxNativeFiles ? {
               pick(kind) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "pick", kind: String(kind) }); },
               upload(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "upload", id: String(id), path: String(path), headers: headers || {} }); },
+              uploadKept(id, path, headers) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "uploadKept", id: String(id), path: String(path), headers: headers || {} }); },
               discard(id) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "discard", id: String(id) }); },
               keep(id) { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "keep", id: String(id) }); },
               kept() { return window.webkit.messageHandlers.openoxNativeFiles.postMessage({ action: "kept" }); } } : {}),

@@ -826,7 +826,8 @@ async function loadSettings() {
   // Decision 0107 (0105, 2b-2): with the Host's full copy, everything a person can open is kept, in the apps, and in a browser that said yes when asked.
   offerFullCopy(keepCopy && state.settings.features?.fullCopy === true, !!nativeShell(), state.settings);
   setCopyEnabled(keepCopy, [...state.attachments, ...[...state.attachmentDrafts.values()].flat()].map(file => file.path));
-  if (keepCopy && waitingStore() && localStorage.getItem(waitingStore()!)) await loadWaiting();
+  const store = waitingStore();
+  if (keepCopy && store && (protectedQueue || localStorage.getItem(store))) await loadWaiting();
   // Decision 0107 (2d-1): with the Host's full copy, Space pages are kept too, and a browser's worker holds them to run without the Host.
   const keptPages = keepCopy && state.settings.features?.fullCopy === true && state.settings.features?.keptPages === true;
   keepSpacePages(keptPages);
@@ -1625,7 +1626,7 @@ setInterval(() => {
  * carries its own request id, so a send the Host already took isn't taken twice. */
 type Queued = { id: string; chat: number; text: string; files: string[]; at: number; state: "waiting" | "busy" | "failed";
   /** Decision 0081: why it failed, when that's something to say: one of its kept files is gone from this device. */
-  reason?: "fileGone" | "model";
+  reason?: "fileGone" | "model" | "upload";
   expectedModel?: ModelChoice;
   /** The workspace's content epoch when it was written: after a reset (Data controls) its chat is gone, so it's dropped, never sent into the new workspace. */
   epoch: number | null };
@@ -1683,6 +1684,30 @@ async function updateQueued(id: string, change: Partial<Queued> | null) {
   if (protectedQueue?.items.some(item => item.id === id)) await changeWaiting(update);
   else writeQueue(update(readQueue()));
 }
+async function restoreBound(item: Queued) {
+  const key = queueKey();
+  if (!key || !navigator.locks) { toast(t("deviceReadFailed"), "error"); return; }
+  const occupied = () => !!composerRefs?.textarea.value.trim() || state.attachments.length > 0;
+  if (occupied()) { toast(t("deviceDraftBusy"), "info"); return; }
+  try {
+    await navigator.locks.request(key, async () => {
+      if (key !== queueKey() || shownId() !== item.chat || !composerRefs) return;
+      if (occupied()) { toast(t("deviceDraftBusy"), "info"); return; }
+      let prior: Queued | undefined;
+      await changeWaiting(items => {
+        prior = items.find(entry => entry.id === item.id);
+        return items.filter(entry => entry.id !== item.id);
+      });
+      if (!prior || key !== queueKey() || !state.paired || prior.epoch !== (state.settings?.contentEpoch ?? null)) return;
+      queuedElements.delete(item.id);
+      const found = prior.reason === "fileGone" ? await stillKept(prior.files.filter(path => keptPath.test(path))) : prior.files;
+      if (key !== queueKey() || !state.paired || prior.epoch !== (state.settings?.contentEpoch ?? null)) return;
+      putBack(item.chat, [{ text: prior.text, files: prior.files.filter(path => !keptPath.test(path) || found.includes(path)) }]);
+      haptic("selection");
+      redrawQueue();
+    });
+  } catch { toast(t("deviceQueueFailed"), "error"); }
+}
 // Decision 0105 (step 3, 3e): a chat with messages waiting to be sent from here waits for the Host to be deleted.
 chatsQueued(chat => readQueue().some(item => item.chat === chat));
 /** The queue of this workspace as it is now; anything written before a reset is dropped. */
@@ -1698,23 +1723,25 @@ const chatsBusy = new Map<number, boolean>();
 const queuedElements = new Map<string, { signature: string; element: HTMLElement; waitingLabel?: string }>();
 function queuedBubble(item: Queued, resolve: Resolve) {
   const sending = sendingQueued === item.id;
-  const signature = `${item.state}:${item.reason ?? ""}:${sentQueued.has(item.id)}:${hostAway()}:${sending}`, cached = queuedElements.get(item.id);
+  const signature = `${item.state}:${item.reason ?? ""}:${sentQueued.has(item.id)}:${hostAway()}:${sending}:${item.files.join("\n")}`, cached = queuedElements.get(item.id);
   if (cached?.signature === signature) return cached.element;
-  const element = cached?.element ?? userBubble(item.text, item.files, resolve, true);
+  const element = !item.expectedModel && cached ? cached.element : userBubble(item.text, item.files, resolve, true);
   element.dataset.testid = "queued-message";
   element.dataset.queued = item.state;
   element.classList.add("queued");
   element.querySelector(".queued-status")?.remove();
   if (sending) element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" }, h("span", {}, t("connQueueSending"))));
   else if (!sentQueued.has(item.id)) {
-    const busy = item.state === "busy" && !hostAway(), gone = item.state === "failed" && item.reason === "fileGone", changed = item.reason === "model";
-    element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
-      h("span", {}, t(changed ? "deviceRouteChanged" : gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
+    const busy = item.state === "busy" && !hostAway(), gone = item.state === "failed" && item.reason === "fileGone";
+    const review = item.reason === "model" || item.reason === "upload";
+    element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status", "data-protected": item.expectedModel || review ? "" : null },
+      h("span", {}, t(item.reason === "upload" ? "deviceUploadCheck" : review ? "deviceRouteChanged" : gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
       // Trying again can't bring a file back.
-      item.state === "failed" && !gone && !changed ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
+      item.state === "failed" && !gone && !review ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
         onclick: () => void updateQueued(item.id, { state: "waiting" }).then(() => { renderConversation(); void flushQueue(); }, failed) }, t("connQueuedRetry")) : null,
       h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: async () => {
-        if (changed && (composerRefs?.textarea.value.trim() || state.attachments.length)) { toast(t("deviceDraftBusy"), "info"); return; }
+        if (item.expectedModel) { await restoreBound(item); return; }
+        if (review && (composerRefs?.textarea.value.trim() || state.attachments.length)) { toast(t("deviceDraftBusy"), "info"); return; }
         try { await updateQueued(item.id, null); }
         catch { toast(t("deviceQueueFailed"), "error"); return; }
         queuedElements.delete(item.id); haptic("selection");
@@ -1730,7 +1757,7 @@ function queuedBubble(item: Queued, resolve: Resolve) {
           });
         } else for (const path of kept) dropKept(path);
         renderConversation();
-      } }, t(changed ? "deviceRouteReview" : "connQueuedCancel"))));
+      } }, t(review ? "deviceRouteReview" : "connQueuedCancel"))));
   }
   queuedElements.set(item.id, { signature, element });
   return element;
@@ -1751,6 +1778,29 @@ async function flushQueue() {
   const key = queueKey();
   if (key && navigator.locks && state.settings?.features?.offlineCopy === true) { await navigator.locks.request(key, { ifAvailable: true }, async lock => { if (lock) await flushQueueNow(); }); return; }
   await flushQueueNow();
+}
+async function deliverQueued(item: Queued) {
+  const url = `/api/conversations/${item.chat}`;
+  if (!!item.expectedModel !== continuity()) {
+    if (item.expectedModel) {
+      try {
+        const receipt = await api<SubmissionProof>(`${url}/submissions/${item.id}`, { live: true });
+        if (receipt.requestId === item.id && receipt.replayed === true && receipt.inputApplied === false) return;
+      } catch (error) { if (!(error instanceof APIError) || error.status !== 404) throw error; }
+    }
+    throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
+  }
+  if (item.expectedModel && item.files.some(path => keptPath.test(path))) {
+    const live = await api<View>(url, { live: true });
+    const current = live.summary.model;
+    if (!current || !sameConnection(current, item.expectedModel) || current.modelId !== item.expectedModel.modelId ||
+      (current.thinkingLevel ?? "off") !== (item.expectedModel.thinkingLevel ?? "off")) throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
+  }
+  const files: string[] = [];
+  for (const path of item.files) files.push(keptPath.test(path) ? await sendKept(item, path) : path);
+  const proof = await api<SubmissionProof>(`${url}/messages`, { method: "POST",
+    json: { text: item.text, attachments: files, requestId: item.id, expectedModel: item.expectedModel } });
+  if (item.expectedModel && (proof.requestId !== item.id || !(proof.inputApplied === true || proof.replayed === true))) throw new Error(t("mrSendUnknown"));
 }
 async function flushQueueNow() {
   if (flushing || !appShell() || !state.paired || monitor.troubled) return;
@@ -1773,24 +1823,14 @@ async function flushQueueNow() {
       sendingQueued = item.id;
       redrawQueue();
       try {
-        if (!!item.expectedModel !== continuity()) throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
-        if (item.expectedModel && item.files.some(path => keptPath.test(path))) {
-          const live = await api<View>(`/api/conversations/${item.chat}`, { live: true });
-          const current = live.summary.model;
-          if (!current || !sameConnection(current, item.expectedModel) || current.modelId !== item.expectedModel.modelId ||
-            (current.thinkingLevel ?? "off") !== (item.expectedModel.thinkingLevel ?? "off")) throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
-        }
-        const files: string[] = [];
-        for (const path of item.files) files.push(keptPath.test(path) ? await sendKept(item, path) : path);
-        const proof = await api<SubmissionProof>(`/api/conversations/${item.chat}/messages`, { method: "POST",
-          json: { text: item.text, attachments: files, requestId: item.id, expectedModel: item.expectedModel } });
-        if (item.expectedModel && proof.requestId !== item.id) { retry = true; break; }
-        sentQueued.set(item.id, { item, after: viewRequests });
+        await deliverQueued(item);
         await updateQueued(item.id, null);
+        sentQueued.set(item.id, { item, after: viewRequests });
         if (shownId() === item.chat) scheduleView(120);
         scheduleList();
       } catch (error) {
         if (error instanceof FileGoneError) { await updateQueued(item.id, { state: "failed", reason: "fileGone" }); continue; }
+        if (item.expectedModel && readQueue().find(entry => entry.id === item.id)?.reason === "upload") continue;
         if (error instanceof APIError && error.code === "model_route_changed") {
           await updateQueued(item.id, { state: "failed", reason: "model" });
           continue;
@@ -1803,7 +1843,8 @@ async function flushQueueNow() {
         break;
       } finally { sendingQueued = null; }
     }
-  } finally { flushing = false; }
+  } catch (error) { failed(error); }
+  finally { flushing = false; }
   redrawQueue();
   if (retry) { scheduleFlush(flushBackoff); flushBackoff = Math.min(flushBackoff * 2, 60_000); return; }
   flushBackoff = 5_000;
@@ -1917,14 +1958,18 @@ function dropKept(path: string) {
 }
 /** Sends a kept file to the Host; its path there. Once it's there the waiting message keeps that path, so trying again doesn't send it twice. */
 async function sendKept(item: Queued, path: string) {
-  const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
-  const stored = await uploadKept(item.chat, path);
-  await updateQueued(item.id, { files: (readQueue().find(entry => entry.id === item.id)?.files ?? item.files).map(file => file === path ? stored.path : file) });
-  if (kind === "kept") void dropFile(id);
+  if (item.expectedModel) await updateQueued(item.id, { state: "failed", reason: "upload" });
+  const stored = await uploadKept(item.chat, path, !!item.expectedModel);
+  if (!stored?.path) throw new Error(t("deviceUploadCheck"));
+  const queued = readQueue().find(entry => entry.id === item.id);
+  if (!queued) throw new Error(t("deviceReadFailed"));
+  await updateQueued(item.id, { files: queued.files.map(file => file === path ? stored.path : file),
+    ...item.expectedModel ? { state: "waiting", reason: undefined } : {} });
+  if (item.expectedModel || path.startsWith("kept:")) dropKept(path);
   return stored.path;
 }
 /** Uploads a kept file to a chat; what the Host stored. The kept file stays until the caller has the Host's path written down. */
-async function uploadKept(chat: number, path: string): Promise<Entry> {
+async function uploadKept(chat: number, path: string, retain = false): Promise<Entry> {
   const [, kind = "", id = ""] = /^(kept|native):([^/]+)\//.exec(path) ?? [];
   const target = `/api/conversations/${chat}/attachments?name=${encodeURIComponent(keptName(path))}`;
   let stored: Entry;
@@ -1938,7 +1983,7 @@ async function uploadKept(chat: number, path: string): Promise<Entry> {
     // The app can't read its list while the iPhone is locked: that's tried again later, not given up.
     try { list = await native?.kept?.() ?? []; } catch { throw new Error("The app's kept files can't be read right now."); }
     if (!native?.upload || !list.some(file => file.id === id)) throw new FileGoneError();
-    stored = await nativeUpload<Entry>(id, target, () => {});
+    stored = await nativeUpload<Entry>(id, target, () => {}, retain);
   }
   return stored;
 }
@@ -1974,6 +2019,8 @@ async function queueMessage(text: string, attachments: { path: string; name: str
   if (continuity()) {
     const choice = chatModel().current;
     if (!choice?.connectionId) { toast(t("deviceRouteChanged"), "error"); return; }
+    if (item.files.some(path => path.startsWith("native:")) && !nativeShell()?.uploadKept) { toast(t("deviceUploadWait"), "error"); return; }
+    if (!queueItems([item]).length) { toast(t("deviceQueueFailed"), "error"); return; }
     item.expectedModel = choice;
     const editor = composerRefs.textarea, draft = editor.value;
     state.sending = true;
@@ -2033,7 +2080,7 @@ function putBack(chat: number, items: { text: string; files: string[] }[]) {
   const key = String(chat), live = composerRefs && draftKey() === key ? composerRefs : undefined;
   const text = [(live ? live.textarea.value : state.drafts.get(key) ?? "").trim(), ...items.map(item => item.text.trim())].filter(Boolean).join("\n\n");
   const files = [...(live ? state.attachments : state.attachmentDrafts.get(key) ?? [])];
-  for (const path of items.flatMap(item => item.files)) if (!files.some(file => file.path === path)) files.push({ path, name: path.split("/").at(-1) || path });
+  for (const path of items.flatMap(item => item.files)) if (!files.some(file => file.path === path)) files.push({ path, name: keptPath.test(path) ? keptName(path) : path.split("/").at(-1) || path });
   state.drafts.set(key, text);
   state.attachmentDrafts.set(key, files);
   if (live) { live.textarea.value = text; state.attachments = files; resizeComposer(); updateComposer(); }
@@ -4383,7 +4430,7 @@ async function attach(files: File[]) {
   }
   const shell = appShell();
   if (keepingFiles()) {
-    await keepForQueue(files.map(file => ({ name: file.name, size: file.size, keep: async () => `kept:${await keepFile(file)}/${encodeURIComponent(file.name)}` })));
+    await keepForQueue(files.map(file => ({ name: file.name, size: file.size, keep: async () => `kept:${await keepFile(file, continuity())}/${encodeURIComponent(file.name)}` })));
     return;
   }
   await attachUploads(files.map(file => ({ name: file.name, size: file.size,

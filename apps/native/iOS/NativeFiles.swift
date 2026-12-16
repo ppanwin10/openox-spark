@@ -62,7 +62,9 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
                 let files = await pick(body["kind"] as? String ?? "files")
                 if detached { keepLoosePicks() }
                 replyHandler(files ?? NSNull(), nil)
-            case "upload": replyHandler(await upload(id: body["id"] as? String ?? "", path: body["path"] as? String ?? "", headers: body["headers"] as? [String: String] ?? [:]), nil)
+            case "upload", "uploadKept":
+                replyHandler(await upload(id: body["id"] as? String ?? "", path: body["path"] as? String ?? "",
+                                          headers: body["headers"] as? [String: String] ?? [:], retain: body["action"] as? String == "uploadKept"), nil)
             case "discard": discard(body["id"] as? String ?? ""); replyHandler(true, nil)
             case "keep":
                 AppModel.shared.filesInFlight += 1
@@ -304,15 +306,15 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     }
 
     /// POSTs the file from disk to `path` on the page's Host, with the page's cookies and headers: `{ status, body }`, or `{ status: 0, error }`.
-    private func upload(id: String, path: String, headers: [String: String]) async -> [String: Any] {
+    private func upload(id: String, path: String, headers: [String: String], retain: Bool) async -> [String: Any] {
         if picked[id] == nil { _ = restoreKept() }
+        guard !retain || (kept.contains(id) && host.kind != .thisIPhone) else { return ["status": 0, "error": "File not retained"] }
         guard let file = picked[id], let webView, let url = URL(string: path, relativeTo: host.origin)?.absoluteURL, host.owns(url)
         else { return ["status": 0, "error": "That file is no longer available. Choose it again."] }
         if host.kind == .thisIPhone { return await uploadToPhone(id: id, file: file, path: url.path() + (url.query().map { "?\($0)" } ?? ""), headers: headers) }
         var sent = false
         uploading.insert(id)
-        // A kept file stays until it's sent (decision 0081), so a failed attempt can be made again; any other pick is used once.
-        defer { uploading.remove(id); if sent || !kept.contains(id) { discard(id) } }
+        defer { uploading.remove(id); if (sent && !retain) || !kept.contains(id) { discard(id) } }
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"
         for (key, value) in headers where key.lowercased().hasPrefix("x-openox-") { request.setValue(value, forHTTPHeaderField: key) }

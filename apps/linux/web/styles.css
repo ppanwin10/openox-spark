@@ -3951,6 +3951,15 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   color: var(--text-secondary); }
 :root[data-app-shell] .turn.user.queued[data-queued="failed"] .queued-status > span { color: var(--danger); }
 :root[data-app-shell] .queued-status .link-button { font-size: 13px; line-height: 18px; }
+@media (pointer: coarse) {
+  :root[data-app-shell] .queued-status[data-protected] .link-button,
+  [data-testid="device-wait-banner"] .button { min-height: 44px; min-width: 44px; }
+}
+@media (max-width: 540px) {
+  .muse-settings [data-testid="default-model-row"]:has(+ [data-testid="device-model-readiness"]) { flex-wrap: wrap; gap: 8px; }
+  .muse-settings [data-testid="default-model-row"]:has(+ [data-testid="device-model-readiness"]) .setting-text { flex-basis: 100%; }
+  .muse-settings [data-testid="default-model-row"]:has(+ [data-testid="device-model-readiness"]) .setting-control { max-width: 100%; }
+}
 /* Decision 0098: Cancel on a message waiting in line is a finger's size on a phone, without moving the line. */
 @media (pointer: coarse) { :root[data-app-shell] .turn.user.queued[data-waiting] .queued-status .link-button { padding: 8px 6px; margin: -8px -6px; } }
 /* Decision 0100: Keep going and Continue are a finger's size on a phone. */
