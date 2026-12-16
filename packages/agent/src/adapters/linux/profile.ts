@@ -1020,8 +1020,17 @@ export class LinuxProfile {
     });
   }
 
+  chargeComputerInput(id: number, first: boolean) {
+    const guard = this.lives.get(id)?.guard;
+    if (!guard || guard.stopped || guard.paused || guard.workedMs >= guard.limit.workMs) return false;
+    if (first) return guard.steps > 0 && guard.steps <= guard.limit.steps;
+    if (guard.reached()) return false;
+    guard.step();
+    return true;
+  }
+
   private offeredDirectNames(id: number) {
-    const hidden = new Set(this.options.functions?.hiddenFunctions?.() ?? []);
+    const hidden = new Set(this.options.functions?.hiddenFunctions?.(id) ?? []);
     return (this.options.functions?.goalTask?.(id) ? this.directNames.filter(name => goalTaskFunctions.some(permitted => permitted === name)) : this.directNames)
       .filter(name => !hidden.has(name));
   }
@@ -1255,7 +1264,7 @@ export class LinuxProfile {
       } })] : [];
     const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions;
     const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [],
-      ...hidden ? [hook(GenerationTask, { beforeRequest: request => withoutTools(request.messages, hidden()) })] : [],
+      ...hidden ? [hook(GenerationTask, { beforeRequest: (request, api) => withoutTools(request.messages, hidden(api.conversationId)) })] : [],
       // Decision 0120: once every tool of a round has finished, and before the core places what waits, the Host hands the run its steers, so that the next request reads them. A round whose every tool is an answer
       // that ends the run has no next step: the core would place a steer at the run's last boundary and start a run of its own for it, which the Host does not follow, so what waits goes next as a message.
       ...this.options.afterTools ? [hook(GenerationTask, { afterTools: async (_assistant, results, api, hookContext) => {

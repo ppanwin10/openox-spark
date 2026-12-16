@@ -17,6 +17,7 @@ nonisolated struct DesktopOutline {
     }
 
     var app: NSRunningApplication?
+    var checkedWindow: AXUIElement?
     var windowTitle: String?
     var elements: [Element] = []
     var truncated = false
@@ -26,12 +27,14 @@ nonisolated struct DesktopOutline {
 
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
-    static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e") -> DesktopOutline {
+    static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1)
-        guard let window = element(root, kAXFocusedWindowAttribute) ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
+        let focused = element(root, kAXFocusedWindowAttribute)
+        guard let window = focused ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
+        if checked { outline.checkedWindow = focused }
         outline.windowTitle = string(window, kAXTitleAttribute)
         let display = CGDisplayBounds(CGMainDisplayID())
         var visits = 0
@@ -40,7 +43,7 @@ nonisolated struct DesktopOutline {
         func walk(_ node: AXUIElement, depth: Int) {
             guard depth < 40, visits < 4000, !outline.truncated, seen.insert(node).inserted, string(node, kAXRoleAttribute) != kAXApplicationRole else { return }
             visits += 1
-            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)") {
+            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked) {
                 guard outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
@@ -51,8 +54,9 @@ nonisolated struct DesktopOutline {
         return outline
     }
 
-    private static func describe(_ node: AXUIElement, display: CGRect, id: String) -> Element? {
-        guard let role = string(node, kAXRoleAttribute), roles.contains(role), let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool) -> Element? {
+        guard let role = string(node, kAXRoleAttribute), roles.contains(role) || (checked && role == kAXRowRole),
+              let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
         let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
         let text = (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
         let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty }
@@ -60,7 +64,7 @@ nonisolated struct DesktopOutline {
         let editable = role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
         if label.isEmpty, !editable, role != "AXCell" { return nil }
         return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, secure: secure,
-                       enabled: (attribute(node, kAXEnabledAttribute) as? Bool) ?? true,
+                       enabled: (attribute(node, kAXEnabledAttribute) as? Bool) ?? !checked,
                        frame: CGRect(x: (frame.minX - display.minX) / display.width, y: (frame.minY - display.minY) / display.height,
                                      width: frame.width / display.width, height: frame.height / display.height))
     }

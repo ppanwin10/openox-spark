@@ -122,6 +122,7 @@ final class ComputerBridge {
     }
 
     func stopAgent() {
+        agent.invalidatePlan()
         socket?.send(.string(#"{"type":"agent-stop"}"#)) { _ in }
         agentStops += 1
         agentChat = nil
@@ -219,6 +220,7 @@ final class ComputerBridge {
 
     /// The person's own mouse or keys: they pause the agent's work, and after OpenOx unlocked the Mac, the Mac is theirs (decision 0058: no relock).
     private func sendLocalInput() {
+        agent.invalidatePlan()
         MacUnlock.sawLocalInput()
         watchInput()
         guard agentChat != nil || MacUnlock.touched else { return }
@@ -269,6 +271,7 @@ final class ComputerBridge {
         if self.socket === socket { self.socket = nil }
         releaseKeys()
         cancelledCommands.formUnion(runningCommands)
+        agent.invalidatePlan()
         await capture([:])
         remoteOn = false
         controllers = []
@@ -304,15 +307,18 @@ final class ComputerBridge {
         case "capture":
             if message["on"] as? Bool == true, CGPreflightScreenCaptureAccess() { await capture(message) } else { await capture([:]) }
         case "input":
+            agent.invalidatePlan()
             if let event = message["event"] as? [String: Any], AXIsProcessTrusted(), !MacUnlock.typing {
                 input.handle(event)
                 releaseKeysLater()
             }
         case "sessions":
             controllers = message["devices"] as? [String] ?? []
+            if !controllers.isEmpty { agent.invalidatePlan() }
             if controllers.isEmpty { releaseKeys() }
             showIndicators()
         case "agent":
+            if message["on"] as? Bool != true { agent.invalidatePlan() }
             agentChat = message["on"] as? Bool != true ? nil : message["mainChat"] as? Bool == true ? String(localized: "Main chat") : message["chat"] as? String ?? ""
             showIndicators()
         case "awake":
@@ -373,6 +379,7 @@ final class ComputerBridge {
                 var reply = await agent.run(message, locked: locked) { [weak self] in
                     guard let self else { return true }
                     return agentStops != stops || cancelledCommands.contains(id)
+                        || (message["checkedPlan"] != nil && (agentChat == nil || !controllers.isEmpty || locked))
                 }
                 runningCommands.remove(id)
                 cancelledCommands.remove(id)
@@ -472,8 +479,9 @@ final class ComputerBridge {
     private func sendStatus(type: String = "status") {
         guard let socket else { return }
         let bounds = CGDisplayBounds(CGMainDisplayID())
-        let status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
+        var status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
                                      "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved]
+        if DesktopAgent.checkedPlans { status["checkedPlan"] = 1 }
         guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
         if type == "status", key == lastStatus { return }
         lastStatus = key

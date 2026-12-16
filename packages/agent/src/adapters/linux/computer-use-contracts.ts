@@ -16,6 +16,18 @@ const element = Type.Object({
 }, strict);
 
 export const computerUseContracts = {
+  "ox.computer.plan": {
+    description: "After an outline, focus one empty text field by element ID, enter one short line, then optionally select a unique row by exact label without opening it. "
+      + "Use the observation ID from that look. No keys, secure fields, confirmations or final actions. Only verified steps are complete. If interrupted or uncertain, stop and report the prefix; never repeat the input.",
+    inputSchema: Type.Object({ purpose, version: Type.Literal(1), observation: Type.String({ minLength: 1, maxLength: 96 }),
+      steps: Type.Array(Type.Union([
+        Type.Object({ focus: Type.String({ minLength: 1, maxLength: 128 }) }, strict),
+        Type.Object({ type: Type.String({ minLength: 1, maxLength: 256, pattern: "^[^\\u0000-\\u001f\\u007f\\u2028\\u2029]+$" }) }, strict),
+        Type.Object({ select: Type.String({ minLength: 1, maxLength: 160 }) }, strict),
+      ]), { minItems: 2, maxItems: 3 }) }, strict),
+    outputSchema: Type.Object({ state: Type.Union([Type.Literal("verified"), Type.Literal("review"), Type.Literal("uncertain"), Type.Literal("interrupted")]),
+      completed: Type.Integer({ minimum: 0, maximum: 3 }), reason: Type.Optional(Type.String()) }, strict),
+  },
   "ox.computer.observe": {
     description: "See this computer's screen: the app in front, its focused window and an outline of its controls, each with an element ID, role, label, value "
       + "and frame (x, y, width and height as 0–1 fractions of the main display). With screenshot (the default), an image of the screen comes with the result when this chat's model accepts images. "

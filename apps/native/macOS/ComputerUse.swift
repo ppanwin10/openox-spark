@@ -12,13 +12,26 @@ import Security
 /// that app is in front (bringing it back after a card when asked), never in another app's window or in OpenOx itself, never types into a password field,
 /// and doesn't drop on the Trash unless the person approved it. A step stopped at the Mac, or cancelled by the Host, sends nothing more.
 final class DesktopAgent {
+    static let checkedPlans = (Bundle.main.object(forInfoDictionaryKey: "OXComputerPlans") as? String)?.uppercased() == "YES"
     private var input = DesktopInput()
     private var outline = DesktopOutline()
     private var observations = 0
+    private var windowID: String?
+    private var controlIDs: [AXUIElement: String] = [:]
+    private var usedStep: String?
+
+    func invalidatePlan() {
+        windowID = nil
+        controlIDs.removeAll()
+    }
 
     func run(_ message: [String: Any], locked: Bool, stopped: () -> Bool) async -> [String: Any] {
         if locked { return Self.failure("locked") }
         if stopped() { return Self.failure("stopped") }
+        if message["checkedPlan"] != nil {
+            guard Self.checkedPlans, message["checkedPlan"] as? Int == 1, message["screenshot"] as? Bool != true,
+                  CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return Self.failure("unavailable") }
+        } else { invalidatePlan() }
         switch message["op"] as? String {
         case "observe": return await observe(message)
         case "open_app": return await openApp(message["app"] as? String ?? "", resolve: message["resolve"] as? Bool == true)
@@ -33,8 +46,27 @@ final class DesktopAgent {
         if screenshot, !CGPreflightScreenCaptureAccess() { return Self.failure("no_screen") }
         let limit = min(max((message["maxElements"] as? NSNumber)?.intValue ?? 200, 1), 500)
         observations += 1
-        outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e")
+        let checking = message["checkedPlan"] != nil
+        let previous = outline.checkedWindow
+        outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e", checked: checking)
         var data = outline.json
+        if checking, let window = outline.checkedWindow, !outline.truncated, var entries = data["elements"] as? [[String: Any]] {
+            if previous != window || windowID == nil {
+                invalidatePlan()
+                windowID = UUID().uuidString
+            }
+            var fresh: [AXUIElement: String] = [:]
+            for (index, item) in outline.elements.enumerated() where !item.secure && [kAXTextFieldRole, kAXTextAreaRole, kAXRowRole].contains(item.role) {
+                let id = controlIDs[item.element] ?? UUID().uuidString
+                fresh[item.element] = id
+                entries[index]["controlID"] = id
+                entries[index]["focused"] = DesktopOutline.attribute(item.element, kAXFocusedAttribute) as? Bool
+                entries[index]["selected"] = DesktopOutline.attribute(item.element, kAXSelectedAttribute) as? Bool
+            }
+            controlIDs = fresh
+            data["elements"] = entries
+            data["windowID"] = windowID
+        } else { invalidatePlan() }
         let display = CGDisplayBounds(CGMainDisplayID())
         data["display"] = ["width": Int(display.width), "height": Int(display.height)]
         if screenshot, let image = await Self.screenshot(maxWidth: (message["maxWidth"] as? NSNumber)?.intValue ?? 1280,
@@ -80,8 +112,36 @@ final class DesktopAgent {
         return nil
     }
 
+    private func checkPlan(_ message: [String: Any], target: DesktopOutline.Element?, point: CGPoint?, pid: pid_t?) -> Bool {
+        guard let target, let pid, let windowID, let step = message["stepID"] as? String, !step.isEmpty, step != usedStep,
+              message["windowID"] as? String == windowID, message["activate"] == nil,
+              let control = controlIDs[target.element], message["controlID"] as? String == control,
+              let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid, pid != ProcessInfo.processInfo.processIdentifier,
+              let window = outline.checkedWindow else { return false }
+        let current = DesktopOutline.read(app, limit: 150, checked: true)
+        guard !current.truncated, current.checkedWindow == window, current.windowTitle == outline.windowTitle,
+              let item = current.elements.first(where: { $0.element == target.element }), !item.secure, item.enabled,
+              item.role == target.role, item.label == target.label, item.frame == target.frame,
+              current.elements.filter({ $0.role == item.role && $0.label == item.label }).count == 1 else { return false }
+        let field = item.role == kAXTextFieldRole || item.role == kAXTextAreaRole
+        switch message["action"] as? String {
+        case "click":
+            guard let point, Self.element(at: point) == item.element,
+                  field && item.value == "" || (item.role == kAXRowRole && DesktopOutline.attribute(item.element, kAXSelectedAttribute) as? Bool == false) else { return false }
+        case "type":
+            guard field, item.value == "", point == nil, let text = message["text"] as? String, !text.isEmpty, text.utf16.count <= 256,
+                  text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+                  DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == item.element else { return false }
+        default: return false
+        }
+        usedStep = step
+        return true
+    }
+
     private func act(_ message: [String: Any], stopped: () -> Bool) async -> [String: Any] {
         guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
+        let checking = message["checkedPlan"] != nil
+        if checking && message["activate"] != nil { return Self.failure("front_changed") }
         let action = message["action"] as? String ?? ""
         let display = CGDisplayBounds(CGMainDisplayID())
         let checked = (message["pid"] as? NSNumber).map { pid_t($0.int32Value) }
@@ -103,6 +163,7 @@ final class DesktopAgent {
             point = CGPoint(x: x, y: y)
         }
         if let checked, let aim = action == "scroll" ? point ?? CGPoint(x: 0.5, y: 0.5) : point, let refused = Self.owner(at: aim, checked: checked) { return refused }
+        if checking && (!checkPlan(message, target: target, point: point, pid: checked) || stopped()) { return Self.failure("element_gone") }
         // What typing or a key does to the focused control's value is reported with the result (decision 0071).
         var before: String?? = nil
         switch action {
@@ -118,6 +179,11 @@ final class DesktopAgent {
             if stopped() { return Self.failure("stopped") }
             if DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
             before = .some(DesktopOutline.focusedValue())
+            if checking {
+                guard let target, !stopped(), windowID != nil,
+                      DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == target.element,
+                      DesktopOutline.focusedValue() == "" else { return Self.failure("element_gone") }
+            }
             input.handle(["type": "text", "text": text])
         case "press":
             guard let key = message["key"] as? String, !key.isEmpty else { return Self.failure("failed", "Say which key to press.") }
@@ -156,6 +222,9 @@ final class DesktopAgent {
         }
         var data: [String: Any] = ["app": front.map(DesktopOutline.describe) as Any? ?? NSNull(), "window": window.map { ["title": $0] } as Any? ?? NSNull()]
         data["focused"] = DesktopOutline.focusedSummary() as Any? ?? NSNull()
+        if checking, let windowID, let front, DesktopOutline.element(AXUIElementCreateApplication(front.processIdentifier), kAXFocusedWindowAttribute) == outline.checkedWindow {
+            data["windowID"] = windowID
+        }
         if case .some(let value) = before {
             let now = DesktopOutline.focusedValue()
             if value != nil || now != nil { data["changed"] = value != now }

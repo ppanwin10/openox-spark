@@ -405,6 +405,12 @@ export class Computer {
   get agentEnabled() { return computerUseEnabled() && this.host.settings.computerUse === true; }
 
   get agentTask(): AgentTask | null { return this.task; }
+  private checkedVersion = 0;
+  private checkedEpoch = 0;
+  get planEpoch() {
+    return this.checkedVersion === 1 && this.agentEnabled && this.bridge && this.state.accessibility && this.state.screen && !this.state.locked
+      && !this.controllers.length ? this.checkedEpoch : undefined;
+  }
 
   get appPolicy(): AppPolicy { return this.host.settings.computerUseApps ?? { mode: "all", rules: {} }; }
 
@@ -566,6 +572,8 @@ export class Computer {
 
   closed(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge !== socket) return;
+    this.checkedVersion = 0;
+    this.checkedEpoch++;
     this.bridge = null;
     this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false, unlockSaved: false };
     this.frameSizes.clear();
@@ -589,6 +597,9 @@ export class Computer {
       const display = isObject(value.display) && finite(value.display.width) && finite(value.display.height) && value.display.width > 0 && value.display.height > 0
         ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : main ? { width: main.width, height: main.height } : null;
       const before = this.state;
+      const checkedVersion = value.checkedPlan === 1 ? 1 : 0;
+      if (checkedVersion !== this.checkedVersion || value.locked === true || value.accessibility !== true || value.screen !== true) this.checkedEpoch++;
+      this.checkedVersion = checkedVersion;
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
       // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
       if (this.state.locked) { this.unlockedByOx = false; clearTimeout(this.relockTimer); }

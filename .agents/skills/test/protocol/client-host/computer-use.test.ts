@@ -414,9 +414,9 @@ function workDesk(job: DeskJob, alternative = false) {
   const inputs: string[] = [], times: { op: string; at: number }[] = [];
   let revision = 0, readyAt = 0;
   const front = () => ({ app: notes, window: { title: "Workspace" } });
-  const field = () => ({ id: `f${revision}`, label, role: job === "note" ? "AXTextArea" : "AXTextField", value: state.field,
+  const field = () => ({ id: `f${revision}`, controlID: "editor", label, role: job === "note" ? "AXTextArea" : "AXTextField", value: state.field,
     enabled: true, secure: state.secure, focused: state.focused, x: .1, y: .15, width: .3, height: .05 });
-  const row = () => ({ id: `r${revision}`, label: text, role: "AXRow", enabled: true, selected: state.selected === text,
+  const row = () => ({ id: `r${revision}`, controlID: "result", label: text, role: "AXRow", enabled: true, selected: state.selected === text,
     x: alternative ? .55 : .1, y: .4, width: .4, height: .05 });
   const filtered = () => job === "search" && state.field === text && performance.now() >= readyAt;
   const handle = (command: Command): Reply => {
@@ -564,25 +564,21 @@ test("LAP-03/04 unavailable and stale observations, nested or unbounded actions 
 }, 120_000);
 
 test("LAP-07a/08/10/11 no guessing, critical steps, stale window, hidden typing, blind correction or plan-level approval", async () => {
-  await fixture(planGates, async ({ chat, bridge, local }) => {
-    let desk = workDesk("search"), swap = false;
+  for (const trial of ["ask", "secure", "swap", "duplicate", "stuck", "covered"]) await fixture(planGates, async ({ chat, bridge, local }) => {
+    const desk = workDesk("search"), swap = trial === "swap";
+    desk.state.duplicate = trial === "duplicate"; desk.state.secure = trial === "secure";
+    desk.state.stuck = trial === "stuck"; desk.state.covered = trial === "covered";
     await bridge(planBridge, cmd => {
       const reply = desk.handle(cmd);
       if (swap && cmd.op === "act") desk.state.window = "different";
       return reply;
     });
-    for (const trial of ["ask", "secure", "swap", "duplicate", "stuck", "covered"]) {
-      desk = workDesk("search");
-      swap = trial === "swap";
-      desk.state.duplicate = trial === "duplicate"; desk.state.secure = trial === "secure";
-      desk.state.stuck = trial === "stuck"; desk.state.covered = trial === "covered";
-      expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: trial === "ask" ? { [notes.bundleID]: "ask" } : {} })).status).toBe(200);
-      const run = await chat([deskLook, planFor(desk.text, true)], { plain: true });
-      expect(run.prompts).toEqual([]);
-      expect(desk.inputs).toEqual(["stuck", "duplicate"].includes(trial) ? ["focus", "type"] : swap ? ["focus"] : []);
-      expect(parsed(run.results[1]!).state).not.toBe("verified");
-      expect(desk.state.opened).toBe(false);
-    }
+    expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: trial === "ask" ? { [notes.bundleID]: "ask" } : {} })).status).toBe(200);
+    const run = await chat([deskLook, planFor(desk.text, true)], { plain: true });
+    expect(run.prompts).toEqual([]);
+    expect(desk.inputs).toEqual(["stuck", "duplicate"].includes(trial) ? ["focus", "type"] : swap ? ["focus"] : []);
+    expect(parsed(run.results[1]!).state).not.toBe("verified");
+    expect(desk.state.opened).toBe(false);
   });
 }, 120_000);
 
@@ -605,6 +601,13 @@ test("LAP-13/16a a stopped or unacknowledged input is not replayed; the durable 
     const receipt = await readFile(join(data, "computer-plan.json"), "utf8");
     expect(receipt).not.toContain(desk.text);
     expect(JSON.parse(receipt)).toMatchObject({ state: "pending", completed: 1 });
+    const later = workDesk("note");
+    await mac.close();
+    await bridge(planBridge, cmd => later.handle(cmd));
+    const repeat = await chat([deskLook, planFor(later.text)], { plain: true });
+    expect(parsed(repeat.results[1]!)).toMatchObject({ state: "review", completed: 0 });
+    expect(parsed(repeat.results[1]!).reason).toContain("unconfirmed");
+    expect(later.inputs).toEqual([]);
   });
 }, 90_000);
 

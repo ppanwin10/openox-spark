@@ -44,6 +44,8 @@
 	<string>$(OX_PHONE_RECOVERY)</string>
 	<key>OXMacWorkspaceChrome</key>
 	<string>$(OX_MAC_WORKSPACE_CHROME)</string>
+	<key>OXComputerPlans</key>
+	<string>$(OX_COMPUTER_PLANS)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

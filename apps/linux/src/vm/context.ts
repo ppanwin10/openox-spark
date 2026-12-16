@@ -30,6 +30,7 @@ export interface VMPaths {
   bundled: string;
   scratch: string;
 }
+export type ComputerRun = { request: string; owner: string; epoch: number; receipt: string; route(): Promise<string>; correction(): boolean };
 export interface VMContext {
   readonly hostID: string;
   readonly version: string;
@@ -67,6 +68,7 @@ export interface VMContext {
   spaceTask(call: FunctionCall): SpaceScheduleBinding | undefined;
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
   computer?(): Computer | null;
+  computerRun?(id: number): ComputerRun | undefined;
   /** Decision 0084: whether the chat's work came through the relay, where the agent may not use the computer unless the screen gate is on. */
   relayOrigin?(conversationId: number): boolean;
   /** Decision 0084: a change to a chat's own work (a follow-through of it) that arrives through the relay makes the chat relay work. */
@@ -166,7 +168,7 @@ export interface VMModule {
   afterFunction?(call: FunctionCall, result: unknown): Promise<void>;
   beforeModelRequest?(conversationId: number): Promise<void>;
   transientImages?(conversationId: number): TransientImage[];
-  hiddenFunctions?(): readonly string[];
+  hiddenFunctions?(conversation?: number): readonly string[];
 }
 export type VMRoute = (request: Request, url: URL, parts: string[], owner?: string) => Promise<Response>;
 export type VMFactory = (context: VMContext) => VMModule | Promise<VMModule>;

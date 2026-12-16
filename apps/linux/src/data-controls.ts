@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { LinuxProfile, OxError } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
@@ -296,6 +296,7 @@ export class DataControls {
     this.host.commands?.clear();
     // Decision 0100: so are the records of requests that were working.
     await this.host.runs.clear();
+    await rm(join(this.host.paths.data, "computer-plan.json"), { force: true });
   }
 
   private async status(id: string) {

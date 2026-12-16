@@ -594,7 +594,9 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (!relayed) host.relayChats.delete(id);
     // Its name is kept only from here: a request that failed before this point can be made again with the same name.
     if (queueing) host.queue.remember(queueing);
-    host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone).then(result => {
+    const run = !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner)
+      : host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone);
+    run.then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
     }, error => {
       // Another start got in between the check and the send: a message that named itself goes into the line instead of being dropped after its 202.

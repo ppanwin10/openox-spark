@@ -33,7 +33,7 @@ export const planningDirectFunctions = [
 ] as const;
 export const browserJobFunctions = ["ox.web.browser.interact", "ox.web.browser.readText", "ox.web.browser.signIn", "ox.web.browser.humanCheck", "ox.web.browser.waitForUserInteraction",
   "ox.web.browser.extensions.install", "ox.web.browser.extensions.list", "ox.web.browser.extensions.remove"] as const;
-export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app", "ox.computer.unlock"] as const;
+export const computerUseFunctions = ["ox.computer.observe", "ox.computer.act", "ox.computer.open_app", "ox.computer.unlock", "ox.computer.plan"] as const;
 /** Decision 0082 (12b): This iPhone's own tools. */
 export const phoneFunctions = ["ox.phone.needsComputer"] as const;
 /** Decision 0082 (12b): reminders on This iPhone, where the proactive agent (and its planning tools) isn't on. */
