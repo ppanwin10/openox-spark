@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import { fixture, type Fixture } from "./fixtures/model-browser";
-import { completions, copilotAccess, copilotModels, copilotToken, deviceCode, github, google, granted, modelServer, openai, openrouter, responses } from "./fixtures/provider-fakes";
+import { chunk, completions, copilotAccess, copilotModels, copilotToken, deviceCode, github, google, granted, modelServer, openai, openrouter, responses } from "./fixtures/provider-fakes";
 
 const on = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_USAGE: "1", OPENOX_COPILOT_SIGNIN: "0" };
 const alone = { browser: false, name: "connections" };
@@ -382,4 +382,82 @@ test("MCA-07 Copilot honors the authorized model list, refreshes only its own gr
     expect((await send(f, id)).summary.model).toEqual(choice);
     expect(issued).toBe(2);
   }, { ...on, OPENOX_COPILOT_SIGNIN: "1" }, alone);
+}, 30_000);
+
+test("MCA-03 a reasoning change keeps one connection and model total with the actual per-level counts", async () => {
+  await fixture(async f => {
+    f.on(openai.responses, () => responses("Hello"));
+    const connectionId = rows(await key(f, "openai", work), "openai")[0].connectionId;
+    const id = await chat(f, { ...gpt, connectionId });
+    await send(f, id);
+    const low = { ...gpt, connectionId, thinkingLevel: "low" };
+    await f.json(`/api/conversations/${id}`, "PATCH", { model: low });
+    await send(f, id);
+    expect(row(await settings(f), connectionId).status).toMatchObject({ state: "working", modelId: low.modelId, thinkingLevel: "low" });
+    await f.restart();
+    const ledger = (await usage(f)).connections;
+    expect(ledger).toMatchObject([{ connectionId, models: [{ id: gpt.modelId, replies: 2, input: 10, levels: [
+      { thinkingLevel: "high", replies: 1, input: 5 }, { thinkingLevel: "low", replies: 1, input: 5 },
+    ] }] }]);
+  }, on, alone);
+}, 30_000);
+
+test("MCA-02 a Host tool selecting an unambiguous model retains the exact key when the pending change applies", async () => {
+  await fixture(async f => {
+    const source = `return await ox.conversation.setModel({purpose:"Choose the fixture model",selection:{provider:"openai",model:"gpt-5.2",thinkingLevel:"high"}})`;
+    let called = false;
+    f.on(openrouter.chat, () => {
+      if (called) return completions("Done");
+      called = true;
+      const call = { index: 0, id: "call_fixture", type: "function", function: { name: "execute", arguments: JSON.stringify({ purpose: "Change model", source }) } };
+      return new Response(chunk({ role: "assistant", tool_calls: [call] }) + chunk({}, "tool_calls") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    });
+    f.on(openai.responses, () => responses("New choice"));
+    const a = rows(await key(f, "openrouter", work), "openrouter")[0].connectionId;
+    const b = rows(await key(f, "openai", personal), "openai")[0].connectionId;
+    const id = await chat(f, { ...routed, connectionId: a });
+    await send(f, id);
+    expect(f.hits.filter(hit => hit.url === openrouter.chat)).toHaveLength(2);
+    const changed = await f.until(() => view(f, id), current => current.summary.model.connectionId === b);
+    expect(changed.summary.model).toEqual({ ...gpt, connectionId: b });
+    await send(f, id);
+    expect(f.hits.at(-1)?.headers.get("authorization")).toBe(`Bearer ${personal}`);
+  }, on, alone);
+}, 30_000);
+
+test("MCA-05 malformed choices never invoke a default and server credentials cannot become a public endpoint label", async () => {
+  const server = modelServer(["same"]);
+  try {
+    await fixture(async f => {
+      await key(f, "openai", work);
+      for (const model of [false, "", null]) await refused(f.api("/api/conversations", "POST", { model }));
+      const baseUrl = `http://fixture:${personal}@127.0.0.1:${server.port}/v1`;
+      await refused(f.api("/api/settings/providers/custom", "PUT", { baseUrl, models: ["same"] }));
+      expect(JSON.stringify(await settings(f))).not.toContain(personal);
+      expect(f.hits).toEqual([]);
+    }, on, alone);
+  } finally { server.stop(true); }
+}, 30_000);
+
+test("MCA-05 explicit Vertex metadata is single-account, gated and cannot be replaced by a key", async () => {
+  await fixture(async f => {
+    const directory = join(f.host.paths.data, "google-adc"), path = "/api/settings/providers/google-vertex/adc";
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(join(directory, "application_default_credentials.json"), "{}", { mode: 0o600 });
+    const info = { project: "fixture-project", location: "global" };
+    const provider = rows(await f.json(path, "PUT", info), "google-vertex")[0];
+    const choice = { provider: provider.id, connectionId: provider.connectionId, modelId: provider.models[0].id };
+    const id = await chat(f, choice);
+    await refused(f.api(path, "PUT", { ...info, project: "different-project" }));
+    await refused(f.api(keyPath(provider.id), "PUT", { key: work }));
+    process.env.OPENOX_VERTEX_ADC = "0";
+    await f.restart();
+    await refused(f.api("/api/conversations", "POST", { model: choice }));
+    process.env.OPENOX_VERTEX_ADC = "1";
+    await f.restart();
+    expect((await view(f, id)).summary.model).toEqual(choice);
+    await f.json(path, "DELETE", { connectionId: choice.connectionId });
+    expect((await settings(f)).defaultModel).toBeNull();
+    expect(f.hits).toEqual([]);
+  }, { ...on, OPENOX_VERTEX_ADC: "1" }, alone);
 }, 30_000);
