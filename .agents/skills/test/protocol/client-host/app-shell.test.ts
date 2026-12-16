@@ -348,11 +348,12 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       });
       // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
       if (options.mac) await context.addInitScript(() => {
-        const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[], themes: [] as string[] };
+        const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[], themes: [] as string[], rails: [] as boolean[], hosts: 0 };
         Object.defineProperty(window, "__native", { value: calls });
-        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "macos", version: "0.1.0", showHosts() {}, fullControl() {},
+        Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "macos", version: "0.1.0", showHosts() { calls.hosts++; }, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, appZoom(on: boolean) { calls.zoom.push(on); },
           workspaceTheme(theme: string) { calls.themes.push(theme); },
+          desktopLayout(on: boolean) { calls.rails.push(on); },
           ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
           writable: false, configurable: false });
       });
@@ -853,6 +854,23 @@ test("App shell AS-05b on a touch screen a swipe from the left edge opens the si
 }, 120_000);
 
 const desktopGates = { OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" };
+test("MW-03 the Mac bridge knows when the desktop rail can reserve the window controls and Hosts remains accessible", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    const page = await open(1280, { mac: true });
+    await page.getByTestId("desktop-rail").waitFor();
+    const rail = () => page.evaluate(() => Reflect.get(window, "__native").rails.at(-1));
+    expect(await rail()).toBe(true);
+    await page.getByTestId("desktop-switch-host").click();
+    await page.getByTestId("muse-menu").click();
+    await page.getByTestId("desktop-hosts").click();
+    expect(await page.evaluate(() => Reflect.get(window, "__native").hosts)).toBe(2);
+    await page.setViewportSize({ width: 767, height: 660 });
+    await page.getByTestId("app-tabbar").waitFor();
+    expect(await rail()).toBe(false);
+    await page.context().close();
+  }));
+}, 90_000);
+
 test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same draft across the two breakpoints", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, api }) => {
     const space = ids.spaces["Trip planner"];
@@ -876,7 +894,7 @@ test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same dra
     await page.keyboard.press("Escape");
     await tip.waitFor({ state: "hidden" });
     await rail.getByTestId("desktop-chat").focus();
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(process.env.OX_ENGINE === "webkit" ? "Alt+Tab" : "Tab");
     expect(await search.evaluate(node => document.activeElement === node)).toBe(true);
     await tip.waitFor();
     await page.keyboard.press("Escape");
@@ -968,6 +986,7 @@ test("MW-12 the desktop Library uses the existing sections, narrowing switches b
     await choose.click();
     await page.getByTestId("library-section-spaces").click();
     await page.waitForURL("**/#/library/spaces");
+    expect(await choose.locator("span").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     await shot(page, "mw12-narrow");
     await page.context().close();
   }));
@@ -10920,6 +10939,7 @@ test("App shell CF-41a (decision 0107, 2d-2) in the iPhone and Mac apps (their b
       await appTile(app).getByTestId("kept-open").click();
       await until(async () => (await keptCalls(app)).opens.length === 1, `${label}: given to the viewer`);
       const calls = await keptCalls(app), opened = calls.opens[0]!;
+      expect(Reflect.get(opened, "safeSpace") === true).toBe(process.env.OPENOX_SAFE_SPACE === "1");
       expect([label, calls.parts.map(part => [part.id === opened.id, part.index, part.count]), calls.parts.every(part => part.length <= 4 * 1024 * 1024)])
         .toEqual([label, [[true, 0, 2], [true, 1, 2]], true]);
       expect([label, opened.page, opened.policy, opened.name, opened.back]).toEqual([label, { length: kept.text.length, sha256: sha256(kept.text) }, framePolicy, "CF-41 planner", false]);

@@ -747,6 +747,14 @@ test("Phone pages WR-71 (decision 0085): the away chat's page is one chat: the l
         expect(await page.getByTestId("phone-line").innerText()).toBe(zh ? "Percy's MacBook 恢复后就能做这件事。" : "Percy's MacBook can do this once it's back.");
         expect(await page.getByTestId("phone-line-set-up").count()).toBe(0);
         await shot(page, `wr71-away-page-${tag}`);
+        if (process.env.OPENOX_SAFE_SPACE === "1") {
+          expect(await page.locator(".connection-pill").count()).toBe(1);
+          expect(await page.evaluate(() => {
+            const line = document.querySelector(".away-line")!.getBoundingClientRect();
+            const list = document.querySelector(".transcript")!;
+            return list.getBoundingClientRect().top + parseFloat(getComputedStyle(list).paddingTop) >= line.bottom;
+          })).toBe(true);
+        }
         // It answers here.
         await page.getByTestId("composer-input").fill(zh ? "那做番茄炒蛋吧" : "Then tomato and eggs");
         await page.getByTestId("send").tap();
