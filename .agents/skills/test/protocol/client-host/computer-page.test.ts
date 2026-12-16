@@ -20,6 +20,7 @@ const shots = process.env.OPENOX_TEST_ARTIFACTS;
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 
 type Call = { name: string; arguments: Record<string, unknown> };
+type ChartJourney = { request: string; correction: string; writes: string[]; nextCorrections: number[]; editor?: Page };
 type Prompt = { id: string; prompt: string; options: string[] };
 type View = { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
 type Paired = { id: string; cookie: string };
@@ -55,7 +56,7 @@ const answerStep = (command: { op: string }) => command.op === "observe"
   ? { ok: true, data: { app: stepWindow.app, window: { title: stepWindow.title }, display: { width: 1280, height: 800 }, truncated: false, elements: stepWindow.elements } }
   : { ok: true, data: { app: stepWindow.app, window: { title: stepWindow.title } } };
 
-async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>, remote = true, extra: Record<string, string> = {}) {
+async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>, remote = true, extra: Record<string, string> = {}, chart?: ChartJourney) {
   const env: Record<string, string> = { OPENOX_COMPUTER_PAGE: gate ? "1" : "0", OPENOX_REMOTE_CONTROL: remote ? "1" : "0", OPENOX_COMPUTER_USE: "1", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_NATIVE_APPS: "1", OPENOX_PAIR_PAGE: "0",
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_PROACTIVE_AGENT: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0",
@@ -73,8 +74,10 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
   let thinking: Promise<void> | undefined;
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
-    const body = await request.json() as { messages: { role: string; content: unknown }[] };
-    const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes("SCRIPT:"));
+    const body = await request.json() as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+    if (extra.OPENOX_TALK_GUIDE === "1" && extra.OPENOX_COMPUTER_PLANS !== "1" && body.tools?.some(tool => tool.function.name === "ox_computer_plan"))
+      throw new Error("Watch-only guidance offered planned input");
+    const index = body.messages.findLastIndex(message => message.role === "user" && plain(message.content).includes(chart?.request ?? "SCRIPT:"));
     const script = JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}") as { nonce?: string; calls?: Call[] };
     const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
     // With OPENOX_NONBLOCKING_HANDOFFS a card left waiting ends the turn, as its note asks; the turn its answer starts goes on with the script.
@@ -84,9 +87,19 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     if (last?.role === "tool" && plain(last.content).includes('"awaiting_user"'))
       return new Response(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: `WAITING ${script.nonce}` }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
         { headers: { "content-type": "text/event-stream" } });
-    const next = script.calls?.[results.length];
+    let next = script.calls?.[results.length];
+    if (chart) {
+      const corrections = body.messages.slice(index + 1).filter(message => message.role === "user" && plain(message.content).includes(chart.correction));
+      if (results.length === 1) chart.nextCorrections.push(corrections.length);
+      const text = corrections.length ? "Right" : "Left";
+      const first: { elements?: { id: string }[]; observation?: string } | undefined = results[0] ? JSON.parse(results[0]) : undefined;
+      const focus = first?.elements?.[0]?.id;
+      next = (extra.OPENOX_COMPUTER_PLANS === "1"
+        ? [look, call("plan", { version: 1, observation: first?.observation, steps: [{ focus }, { type: text }] })]
+        : [look, call("act", { action: "click", target: { element: focus } }), call("act", { action: "type", text })])[results.length];
+    }
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
-      : { content: `RESULT ${script.nonce} ${JSON.stringify(results)}` };
+      : { content: chart ? "I checked the chart." : `RESULT ${script.nonce} ${JSON.stringify(results)}` };
     const chunk = (value: object, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture",
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
     return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
@@ -108,9 +121,24 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       <label for="legend" style="position:absolute;left:30%;top:34%">Legend position</label>
       <input id="legend" value="Right" style="box-sizing:border-box;position:absolute;left:30%;top:45%;width:30%;height:10%;font:22px system-ui">
       </main>`;
-    const pictures = new Map([[1, await picture(extra.OPENOX_TALK_GUIDE === "1" ? editor : "Built-in", "#2f7d55", 640, 400)],
-      [monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)]]);
-    await painter.close();
+    const pictures = new Map([[monitor, await picture("QA Monitor", "#2d5d8c", 960, 600)],
+      [1, await picture(chart || extra.OPENOX_TALK_GUIDE === "1" ? editor : "Built-in", "#2f7d55", 640, 400)]]);
+    if (chart) {
+      chart.editor = painter;
+      await painter.evaluate(() => {
+        const input = document.querySelector<HTMLInputElement>("#legend")!;
+        input.value = "";
+        const legend = document.createElement("strong");
+        legend.id = "series";
+        legend.textContent = "Series A";
+        legend.style.cssText = "position:absolute;bottom:16px;left:24px";
+        input.addEventListener("input", () => {
+          if (input.value === "Right") { legend.style.left = "auto"; legend.style.right = "24px"; }
+        });
+        input.after(legend);
+      });
+      pictures.set(1, await painter.screenshot({ type: "jpeg" }));
+    } else await painter.close();
 
     host = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
     await host.updateSettings({ remoteControl: true, computerUse: true });
@@ -138,13 +166,30 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
     const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
     socket = bridge;
-    const messages: { type: string; id?: string; op?: string; on?: boolean; displays?: { id: number }[]; event?: { type: string; kind?: string; held?: string[] } }[] = [];
+    const messages: { type: string; id?: string; op?: string; action?: string; element?: string; text?: string; on?: boolean; displays?: { id: number }[]; event?: { type: string; kind?: string; held?: string[] } }[] = [];
+    let outline = 0;
     const holds = new Map<string, (() => void)[]>();
     bridge.addEventListener("message", event => {
       const message = JSON.parse(String(event.data)) as (typeof messages)[number];
       messages.push(message);
       if (message.type !== "command") return;
-      const reply = () => {
+      const reply = async () => {
+        if (chart) {
+          const field = painter.locator("#legend");
+          if (message.op === "observe") outline++;
+          else if (message.op === "act" && message.action === "click" && message.element === `field${outline}`) await field.focus();
+          else if (message.op === "act" && message.action === "type" && message.text && await field.evaluate(node => node === document.activeElement)) {
+            chart.writes.push(message.text);
+            await painter.keyboard.insertText(message.text);
+            pictures.set(1, await painter.screenshot({ type: "jpeg" }));
+          } else { bridge.send(JSON.stringify({ type: "result", id: message.id, ok: false, error: "element_gone" })); return; }
+          const app = { name: "Chart editor", bundleID: "com.example.chart", pid: 131 };
+          const control = { id: `field${outline}`, controlID: "legend", label: "Legend position", role: "AXTextField", enabled: true,
+            focused: await field.evaluate(node => node === document.activeElement), value: await field.inputValue(), x: .3, y: .45, width: .3, height: .1 };
+          bridge.send(JSON.stringify({ type: "result", id: message.id, ok: true, data: { app, window: { title: "Quarterly" }, windowID: "chart",
+            display: hello.display, truncated: false, elements: [control], focused: control.focused ? { ...control, pid: app.pid } : null } }));
+          return;
+        }
         const answer = answerStep({ op: message.op ?? "" });
         bridge.send(JSON.stringify({ type: "result", id: message.id, ...answer,
           ...extra.OPENOX_TALK_GUIDE === "1" ? { data: { ...answer.data, windowID: "chart-window" } } : {} }));
@@ -153,7 +198,7 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       if (held) held.push(reply); else reply();
     });
     await new Promise<void>((resolve, reject) => { bridge.addEventListener("open", () => resolve()); bridge.addEventListener("error", () => reject(new Error("bridge refused"))); });
-    bridge.send(JSON.stringify({ ...hello, ...extra.OPENOX_TALK_GUIDE === "1" ? { checkedPlan: 1 } : {} }));
+    bridge.send(JSON.stringify({ ...hello, ...chart || extra.OPENOX_TALK_GUIDE === "1" ? { checkedPlan: 1 } : {} }));
     let framing = true;
     streaming = setInterval(() => {
       const capture = messages.filter(message => message.type === "capture").at(-1);
@@ -163,7 +208,9 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
 
     const open = async (cookie: string | null, width: number, options: OpenOptions = {}) => {
       const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", hasTouch: options.touch, isMobile: options.touch,
-        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"] });
+        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"],
+        ...chart && shots && width === 390 && process.env.OPENOX_APP_SHELL_CAPTURE === "motion"
+          ? { recordVideo: { dir: join(shots, "motion"), size: { width, height: 844 } } } : {} });
       if (cookie) {
         const [name, ...value] = cookie.split("=");
         await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
@@ -1170,14 +1217,82 @@ const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHIL
   OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test("VT-21a/22/23/24 only point at the unique current control in an unchanged watched frame", async () => {
+for (const plan of [false, true]) for (const viewer of [false, true]) test(`VT-06/11 V4 the paired correction reaches the rendered chart once (${plan ? "checked" : "ordinary"}, ${viewer ? "viewer" : "chat"})`, async () => {
+  const chart: ChartJourney = { request: "Put the legend on the left.", correction: "Keep the bars. Put the legend on the right.", writes: [], nextCorrections: [] };
+  const capture = `vt06-${plan ? "checked" : "ordinary"}-${viewer ? "viewer" : "chat"}`;
+  await fixture(true, async ({ host, mac, phone, api, open, inputs, hold, commands }) => {
+    const id = await titled(api, "Quarterly"), editor = chart.editor!;
+    expect((await api("/api/voice-input", "PUT", { engine: "browser" })).status).toBe(200);
+    const desktop = await open(mac, 1200, { hash: `#/c/${id}`, native: "macos" });
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, dark: true });
+    await simulatedSpeech(page);
+    const bars = () => editor.locator("main > div > div").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+    expect(await bars()).toEqual([95, 180, 120]);
+    expect((await editor.locator("#series").boundingBox())!.x).toBeLessThan(100);
+    const release = hold("observe");
+    try {
+      await desktop.getByTestId("composer-input").fill(chart.request);
+      await desktop.getByTestId("send").click();
+      await until(() => commands().length === 1, "initial observation");
+      if (viewer) {
+        await page.getByTestId("app-computer").tap();
+        await page.getByTestId("viewer-talk").tap();
+      } else {
+        await page.getByTestId("attach").tap();
+        await page.getByTestId("plus-talk").tap();
+      }
+      await page.getByTestId("talk-start").tap();
+      await page.getByTestId("talk-finish").waitFor();
+      await page.evaluate(value => Reflect.get(window, "__speech").heard(value), chart.correction);
+      await page.getByTestId("talk-finish").tap();
+      await page.getByTestId("talk-send").tap();
+      await page.locator('[data-testid="talk-strip"][data-state="waiting"]').waitFor();
+      expect(chart.writes).toEqual([]);
+      await shot(page, `${capture}-waiting`);
+      release();
+      await until(() => !host.profile.busy(id), "the chart request to finish", 25_000);
+      expect(chart.nextCorrections).toEqual([1]);
+      expect(chart.writes).toEqual(["Right"]);
+      expect((await editor.locator("#series").boundingBox())!.x).toBeGreaterThan(480);
+      expect(await bars()).toEqual([95, 180, 120]);
+      expect(inputs()).toEqual([]);
+      expect(commands()).toEqual(plan ? ["observe", "act", "observe", "act", "observe"] : ["observe", "act", "act"]);
+      expect(host.queue.list(id)).toEqual([]);
+      if (viewer) {
+        await until(async () => page.locator(".control-view .desktop-frame").evaluateAll(images => images.some(image => {
+          if (!(image instanceof HTMLImageElement) || !image.complete || image.naturalWidth !== 640) return false;
+          const canvas = document.createElement("canvas");
+          const context = canvas.getContext("2d")!;
+          context.drawImage(image, 480, 350, 160, 50, 0, 0, 160, 50);
+          const pixels = context.getImageData(0, 0, 160, 50).data;
+          return pixels.some((value, index) => index % 4 === 1 && value < 100);
+        })), "the moved legend to appear on the watched display");
+        await shot(page, `${capture}-updated`);
+        await endControl(page);
+      }
+      await page.reload();
+      for (const client of [desktop, page]) {
+        const correction = client.getByTestId("user-message").filter({ hasText: chart.correction });
+        await correction.getByTestId("steer-received").waitFor({ timeout: 5000 });
+        await client.getByTestId("agent-message").filter({ hasText: "I checked the chart." }).waitFor({ timeout: 5000 });
+        expect(await correction.count()).toBe(1);
+        expect(await client.getByTestId("activity-toggle").count()).toBe(1);
+      }
+      await shot(editor, `${capture}-result`);
+      await shot(page, `${capture}-returned`);
+    } finally { release(); await page.context().close(); await desktop.context().close(); }
+  }, true, { ...talkGates, OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_COMPUTER_PLANS: plan ? "1" : "0",
+    OPENOX_FAST_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_RUN_LIMITS: "1", OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1", OPENOX_PROMPT_CLARITY: "1" }, chart);
+}, 120_000);
+
+for (const change of ["picture", "policy", "displays"]) test(`VT-21a/22/23/24 only point at the unique current control in an unchanged watched frame (${change})`, async () => {
   const target = { id: "legend", controlID: "a", role: "AXTextField", label: "Legend position", enabled: true, visible: true, x: .3, y: .45, width: .3, height: .1 };
   stepWindow = { app: { name: "Chart editor", bundleID: "com.example.chart", pid: 131 }, title: "Quarterly",
     elements: [target, { ...target, id: "secret", label: "Password", secure: true },
       { ...target, id: "first", label: "Series", controlID: "b" }, { ...target, id: "second", label: "Series", controlID: "c" },
       { ...target, id: "covered", label: "Covered field", controlID: "d", visible: false }] };
   try {
-    await fixture(true, async ({ api, phone, hold, chat, holdThinking, open, inputs, changePicture, commands, frames }) => {
+    await fixture(true, async ({ api, as, mac, phone, hold, chat, holdThinking, open, inputs, changePicture, commands, frames, send }) => {
       const id = await titled(api, "Quarterly");
       expect((await api("/api/voice-input", "PUT", { engine: "browser" })).status).toBe(200);
       const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, dark: true });
@@ -1197,6 +1312,42 @@ test("VT-21a/22/23/24 only point at the unique current control in an unchanged w
         await until(() => guide.isVisible(), "guide action on the active watch line", 2500);
         await guide.tap();
         const label = page.getByTestId("guide-label");
+        if (change !== "picture") {
+          const path = "/api/computer/guide", name = "Legend position";
+          const reference = async () => (await (await as(phone.cookie, "/api/computer")).json() as { guide?: string }).guide;
+          const prior = await reference();
+          expect(prior).toBeTruthy();
+          await label.fill(name);
+          if (change === "policy") {
+            await page.getByTestId("guide-find").tap();
+            await ring.waitFor({ timeout: 2000 });
+            expect((await as(mac, "/api/computer/agent/apps", "PUT", { mode: "all", rules: { "com.example.chart": "block" } })).status).toBe(200);
+            await ring.waitFor({ state: "detached", timeout: 1200 });
+          } else {
+            const held = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+            await page.route(`**${path}`, async route => {
+              const response = await route.fetch();
+              ready.resolve();
+              await held.promise;
+              await route.fulfill({ response });
+            });
+            await page.getByTestId("guide-find").tap();
+            await ready.promise;
+            const reply = page.waitForResponse(response => response.url().endsWith(path));
+            try {
+              send({ ...hello, type: "status", checkedPlan: 1, displays: displays.map(display => ({ ...display, x: display.x - 120 })) });
+              await guide.waitFor({ state: "detached", timeout: 1200 });
+            } finally { held.resolve(); }
+            expect((await reply).status()).toBe(200);
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+          }
+          expect(await reference()).toBeUndefined();
+          expect((await as(phone.cookie, path, "POST", { reference: prior, label: name })).status).toBe(409);
+          expect(await ring.count()).toBe(0);
+          expect(inputs().length).toBe(before);
+          expect(commands()).toEqual(["observe", "observe"]);
+          return;
+        }
         for (const name of ["Password", "Covered field", "Series", "Other"]) {
           await label.fill(name);
           const response = page.waitForResponse(reply => reply.url().endsWith("/api/computer/guide"));
@@ -1274,6 +1425,9 @@ test("VT-11/12/14 watching targets the working chat only; editing the transcript
       expect(inputs().length).toBe(before);
       expect(await modeOf(page)).toBe("watching");
       await shot(page, "vt11-viewer-review");
+      const identity = strip.locator(".talk-title");
+      expect(await identity.innerText()).toContain(hostName);
+      expect(await identity.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
       await page.getByTestId("talk-close").tap();
       await page.getByTestId("viewer-talk").tap();
       await page.getByTestId("talk-start").tap();

@@ -84,6 +84,41 @@ test("VT-02/06/09 review before steering on desktop and phone, keep drafts and r
   }, speech);
 }, 120_000);
 
+test("VT-08/09 interrupting a finished review keeps the words on this page without sending or replacing the typed draft", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    await f.json("/api/voice-input", "PUT", { engine: "browser" });
+    const chat = await newChat(f);
+    const page = await open(f, f.mac, 860, chat);
+    try {
+      await simulatedSpeech(page);
+      await box(page).fill("An unrelated draft");
+      await page.getByTestId("attach").click();
+      await page.getByTestId("plus-talk").click();
+      await page.getByTestId("talk-start").click();
+      await page.getByTestId("talk-finish").waitFor();
+      await page.evaluate(() => Reflect.get(window, "__speech").heard("Keep the bars."));
+      await page.getByTestId("talk-finish").click();
+      const words = page.getByTestId("talk-words");
+      await words.fill("Keep all three bars.");
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("offline"));
+        window.dispatchEvent(new Event("openox-background"));
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(await words.isVisible()).toBe(true);
+      expect(await words.inputValue()).toBe("Keep all three bars.");
+      expect(await box(page).inputValue()).toBe("An unrelated draft");
+      expect(await page.getByTestId("talk-send").count()).toBe(0);
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(1);
+      expect(model.requests).toHaveLength(0);
+      await shot(page, "vt08-interrupted");
+      await page.getByTestId("talk-close").click();
+      expect(await words.count()).toBe(0);
+    } finally { await page.context().close(); }
+  }, speech);
+}, 90_000);
+
 test("VT-03/04/05/19 one capture owner, explicit start, interruption, silence, permission denial and no background restart", async () => {
   await fixture(async f => {
     await useModel(f);
