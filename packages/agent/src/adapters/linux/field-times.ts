@@ -35,6 +35,15 @@ export function confirmFieldTimes(edits: Edits, item: Dated, values: Record<stri
   const fields = Object.fromEntries(Object.keys(values).map(field => [field, Math.max(fieldTime(edits, item, field), times[field] ?? 0)]));
   edits.changed[item.id] = { revision: item.revision, fields };
 }
+export function fieldsToApply<T extends object>(edits: Edits, item: Dated, revision: number, at: number, patch: T, datedAs?: Record<string, string>) {
+  const current = item.revision === revision, updatedAt = Date.parse(item.updatedAt), fields = Object.entries(patch);
+  const accepted = fields.filter(([field]) => {
+    const latest = fieldTime(edits, item, datedAs?.[field] ?? field);
+    return at > latest || current && latest <= updatedAt;
+  });
+  const explicit = accepted.map(([field]) => datedAs?.[field] ?? field);
+  return { taken: Object.fromEntries(accepted) as T, explicit, changed: accepted.length > 0, moved: !current || accepted.length < fields.length };
+}
 /** A new item: every field dated at `at`. */
 export function dateNew(edits: Edits, id: string, fields: readonly string[], at: number) {
   edits.changed[id] = { revision: 1, fields: Object.fromEntries(fields.map(field => [field, at])) };

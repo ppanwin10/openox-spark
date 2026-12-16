@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { cancelNotice, enqueueNotice, InboxState, type InboxDraft } from "./inbox";
 import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo, type TodoPatch } from "./todo-contracts";
-import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 
 const recordSchema = Type.Object({
   todo: todoSchema, reminderId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
@@ -205,9 +205,7 @@ export class TodoStore {
       if (receipt) { const kept = this.found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept.todo), changed: false }; }
       const record = this.found(state, id);
       if (!record) return { result: "gone", changed: false };
-      const moved = record.todo.revision !== revision;
-      const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, record.todo, datedAs[field] ?? field))) as typeof patch : patch;
-      const explicit = Object.keys(taken).map(field => datedAs[field] ?? field), changed = explicit.length > 0;
+      const { moved, taken, explicit, changed } = fieldsToApply(edits, record.todo, revision, at, patch, datedAs);
       if (changed && record.todo.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
       if (changed) await this.change(tx, record, taken, Date.now(), { edits, at, explicit }, options);
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });

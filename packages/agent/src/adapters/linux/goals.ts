@@ -4,7 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { goalActivityLimit, goalDraftSchema, goalPatchSchema, goalSchema, type Goal, type GoalPatch } from "./goal-contracts";
-import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
+import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 import { requireTodoLinks } from "./todos";
 import { discoveryChatVisible, discoverySignals, signalHash } from "./discovery-signals";
 
@@ -166,9 +166,7 @@ export class GoalStore {
       if (receipt) { const kept = found(state, receipt.id); return { result: receipt.result, item: kept && Value.Clone(kept), changed: false }; }
       const goal = found(state, id);
       if (!goal) return { result: "gone", changed: false };
-      const moved = goal.revision !== revision;
-      const taken = moved ? Object.fromEntries(Object.entries(patch).filter(([field]) => at > fieldTime(edits, goal, field))) as typeof patch : patch;
-      const explicit = Object.keys(taken), changed = explicit.length > 0;
+      const { moved, taken, explicit, changed } = fieldsToApply(edits, goal, revision, at, patch);
       if (changed && goal.revision >= Number.MAX_SAFE_INTEGER) current(goal, revision);
       if (changed) await this.change(tx, goal, taken, Date.now(), { edits, at, explicit });
       keepReceipt(edits, key, { at: Date.now(), result: moved ? "merged" : "applied", id });
