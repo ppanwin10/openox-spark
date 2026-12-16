@@ -1,10 +1,12 @@
-import type { AuthEvent, AuthInteraction, AuthPrompt } from "@earendil-works/pi-ai";
+import type { AuthEvent, AuthInteraction, AuthPrompt, Credential } from "@earendil-works/pi-ai";
 import { HTTPError } from "./http";
 import type { Logger } from "./logs";
 import { accountLogin, copilotProviderID, type Providers } from "./providers";
+import { slotOf, type ConnectionChange } from "./model-connections";
 
 export type SignInState = "waiting" | "signedIn" | "failed" | "cancelled";
 export interface SignInView {
+  connectionId?: string;
   session: string; provider: string; state: SignInState; authUrl: string | null; opened: boolean; needsCode: boolean; replaces: "key" | null;
   /** Decision 0091: GitHub Copilot's device code, while the person has yet to enter it; `expiresIn` is the seconds left. Never GitHub's secret device code. */
   device?: { code: string; uri: string; expiresIn: number };
@@ -15,10 +17,11 @@ export type Revocation = "confirmed" | "pending" | "notOffered";
 
 export interface SignInDeps {
   providers: Providers; logs: Logger;
-  openURL(url: string): Promise<void>; deviceID(): Promise<string>; changed(): void;
+  openURL(url: string): Promise<void>; deviceID(): Promise<string>; changed(): Promise<void>;
 }
 
 interface Session {
+  connectionId?: string; saving?: boolean;
   id: string; owner: string; provider: string; state: SignInState; authUrl: string | null; opened: boolean; replaces: "key" | null; code?: string; reason?: string;
   device?: { code: string; uri: string; expiresAt: number };
   controller: AbortController; manual?: { resolve(value: string): void; reject(error: Error): void }; ready(): void;
@@ -90,6 +93,7 @@ export class SignIns {
 
   private view(session: Session): SignInView {
     return { session: session.id, provider: session.provider, state: session.state, authUrl: session.authUrl, opened: session.opened,
+      ...(session.connectionId ? { connectionId: session.connectionId } : {}),
       needsCode: session.state === "waiting" && !!session.manual, replaces: session.replaces,
       ...(session.device && session.state === "waiting" ? { device: { code: session.device.code, uri: session.device.uri, expiresIn: Math.max(0, Math.round((session.device.expiresAt - Date.now()) / 1000)) } } : {}),
       ...(session.code ? { code: session.code } : {}), ...(session.reason ? { reason: session.reason } : {}) };
@@ -107,18 +111,19 @@ export class SignIns {
   }
 
   private stop(session: Session) {
-    if (session.state !== "waiting") return;
+    if (session.state !== "waiting" || session.saving) return;
     session.state = "cancelled";
     session.controller.abort(new Error("Login cancelled"));
     session.manual?.reject(new Error("Login cancelled"));
     this.finish(session);
   }
 
-  async start(owner: string, providerId: string): Promise<SignInView> {
+  async start(owner: string, providerId: string, change: ConnectionChange = {}): Promise<SignInView> {
     if (!accountLogin(providerId)) throw new HTTPError(404, "That provider has no account sign-in");
+    const providers = this.deps.providers, target = providers.checkSignIn(providerId, change);
     for (const other of this.sessions.values()) if (other.provider === providerId) this.stop(other);
     const session: Session = { id: crypto.randomUUID(), owner, provider: providerId, state: "waiting", authUrl: null, opened: false,
-      replaces: this.deps.providers.hasKey(providerId) ? "key" : null, controller: new AbortController(), ready: () => {} };
+      connectionId: target?.id, replaces: providers.hasKey(target ? slotOf(target) : providerId) ? "key" : null, controller: new AbortController(), ready: () => {} };
     const ready = new Promise<void>(resolve => { session.ready = resolve; });
     this.sessions.set(session.id, session);
     const deviceID = await (this.deviceIDPromise ??= this.deps.deviceID());
@@ -151,12 +156,17 @@ export class SignIns {
         : prompt.type === "text" && providerId === copilotProviderID ? Promise.resolve("")
         : Promise.reject(new Error("This sign-in asked for something the Host cannot answer")),
     };
-    this.deps.providers.models.login(providerId, "oauth", interaction, { agentName: "OpenOx", getDeviceId: () => deviceID }).then(() => this.checkModels(providerId)).then(() => {
+    providers.signInModels(providerId).login(providerId, "oauth", interaction, { agentName: "OpenOx", getDeviceId: () => deviceID }).then(async credential => {
+      await this.checkModels(providerId, credential);
+      if (!providers.connections || session.state !== "waiting") return;
+      session.saving = true;
+      session.connectionId = await providers.saveSignIn(providerId, credential, change, session.controller.signal);
+    }).then(async () => {
       if (session.state !== "waiting") return;
+      await this.deps.changed().catch(() => this.deps.logs.warning("sign-in", "Could not save the default model"));
       session.state = "signedIn";
       this.finish(session);
       this.deps.logs.info("sign-in", `signed in provider=${providerId}`);
-      this.deps.changed();
     }, error => {
       if (session.controller.signal.aborted || session.state === "cancelled") session.state = "cancelled";
       else {
@@ -173,11 +183,11 @@ export class SignIns {
   get(owner: string, id: string) { return this.view(this.lookup(owner, id)); }
 
   /** Decision 0091: a GitHub account that signs in but has no Copilot model turned on has nothing to use, so nothing is kept. */
-  private async checkModels(providerId: string) {
+  private async checkModels(providerId: string, credential: Credential) {
     if (providerId !== copilotProviderID) return;
-    const offered = (await this.deps.providers.accountCredential(providerId))?.availableModelIds;
+    const offered = credential.type === "oauth" ? credential.availableModelIds : undefined;
     if (!Array.isArray(offered) || offered.length) return;
-    await this.deps.providers.removeAccount(providerId);
+    if (!this.deps.providers.connections) await this.deps.providers.removeAccount(providerId);
     throw new Refused("noModels", "This GitHub account has no Copilot models turned on. If a company or school manages the plan, ask its owner to turn some on.");
   }
 
@@ -198,12 +208,14 @@ export class SignIns {
   }
 
   /** Removes the account from this Host at once; ChatGPT is also asked to end the sign-in, once now and twice more in the background. */
-  async signOut(providerId: string): Promise<Revocation> {
-    const credential = await this.deps.providers.accountCredential(providerId);
+  async signOut(providerId: string, connectionId?: unknown): Promise<Revocation> {
+    if (!accountLogin(providerId)) throw new HTTPError(404, "That provider has no account sign-in");
+    const target = this.deps.providers.connections?.require(providerId, connectionId);
+    const credential = await this.deps.providers.accountCredential(target ? slotOf(target) : providerId);
     if (!credential) throw new HTTPError(404, "No account is signed in for that provider");
-    await this.deps.providers.removeAccount(providerId);
+    await this.deps.providers.removeAccount(providerId, target?.id ?? connectionId);
     this.deps.logs.info("sign-in", `signed out provider=${providerId}`);
-    this.deps.changed();
+    await this.deps.changed();
     if (providerId !== "openai") return "notOffered";
     const attempt = async (n: number) => {
       const done = await revokeChatGPT(credential).catch(() => false);

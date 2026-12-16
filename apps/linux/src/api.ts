@@ -9,6 +9,7 @@ import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./con
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
+import { connectionConflict, slotOf, type ConnectionChange } from "./model-connections";
 import { periods, type Period } from "./model-usage";
 import { chatChangeUnavailable, machineURL } from "./host";
 import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./http";
@@ -67,7 +68,7 @@ async function signInRoute(host: Host, request: Request, parts: string[], owner:
   const method = request.method;
   if (parts[0] === "local-servers" && parts.length === 1 && method === "GET") return json({ servers: await host.localServers() });
   if (parts[0] !== "providers" || !parts[1]) return undefined;
-  if (parts.length === 3 && parts[2] === "sign-in" && method === "POST") return json(await host.signIns.start(owner, parts[1]), { status: 201 });
+  if (parts.length === 3 && parts[2] === "sign-in" && method === "POST") return json(await host.signIns.start(owner, parts[1], await payload<ConnectionChange>(request)), { status: 201 });
   if (parts[1] === "sign-in" && parts[2]) {
     if (parts.length === 3 && method === "GET") return json(host.signIns.get(owner, parts[2]));
     if (parts.length === 3 && method === "DELETE") return json(host.signIns.cancel(owner, parts[2]));
@@ -77,8 +78,8 @@ async function signInRoute(host: Host, request: Request, parts: string[], owner:
     }
   }
   if (parts.length === 3 && parts[2] === "account" && method === "DELETE") {
-    const revocation = await host.signIns.signOut(parts[1]);
-    if (host.settings.defaultModel?.provider === parts[1] && !host.providers.configured(parts[1])) await host.updateSettings({ defaultModel: undefined });
+    const revocation = await host.signIns.signOut(parts[1], (await payload<ConnectionChange>(request)).connectionId);
+    if (!host.providers.connections && host.settings.defaultModel?.provider === parts[1] && !host.providers.configured(parts[1])) await host.updateSettings({ defaultModel: undefined });
     return json({ ...(await settings(host)), revocation });
   }
   return undefined;
@@ -303,6 +304,7 @@ async function settings(host: Host) {
 }
 
 async function settingsBody(host: Host) {
+  const connections = host.providers.connections, effective = host.defaultModel(), stored = host.settings.defaultModel;
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     // Decision 0107 (2d-1): the version of Space pages' bridge, so a device reads again a page it kept with another.
     ...(keptPagesEnabled() ? { pageBridge: host.pageBridge } : {}),
@@ -317,12 +319,17 @@ async function settingsBody(host: Host) {
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
     ...(modelChoiceEnabled() ? { modelChoice: true } : {}),
+    ...(connections ? { modelConnections: true, ...(!effective && stored ? { unavailableDefault: {
+      provider: stored.provider, modelId: stored.modelId, connectionId: stored.connectionId, thinkingLevel: stored.thinkingLevel } } : {}) } : {}),
     ...(proactiveMessagesEnabled() ? { proactiveMessages: true } : {}),
     ...(host.usage ? { modelUsage: true } : {}),
-    defaultModel: host.defaultModel() ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
+    defaultModel: effective ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID),
-    machines: localMachines(host.settings).map(machine => ({ id: machine.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
-      hasKey: host.providers.hasKey(machine.id) })) };
+    machines: localMachines(host.settings).map(machine => {
+      const connection = connections?.active(machine.id)[0];
+      return { id: machine.id, connectionId: connection?.id, name: machine.name ?? null, baseUrl: machine.baseUrl, models: machine.models, images: !!machine.images,
+        hasKey: host.providers.hasKey(connection ? slotOf(connection) : machine.id) };
+    }) };
 }
 
 /** The text the respond route gives a card as the person's answer, as the card reads it (`Profile.respond` trims it). A number or a list becomes text here, so the relay's refusals compare this and not the raw value in the request (decision 0119). */
@@ -832,6 +839,12 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
   }
   // Decision 0090 (slice C): Check now for a key or a server.
   if (parts[0] === "connections" && parts.length === 3 && parts[2] === "check" && method === "POST" && modelChoiceEnabled()) return json(await host.checkConnection(decodeURIComponent(parts[1]!)));
+  if (parts[0] === "connections" && parts.length === 2 && method === "PATCH" && host.providers.connections) {
+    const body = await payload<{ alias?: unknown }>(request);
+    await host.providers.renameConnection(parts[1]!, body.alias);
+    await host.modelSettingsChanged();
+    return json(await settings(host));
+  }
   if (parts[0] === "default-model" && method === "PUT") {
     await host.updateSettings({ defaultModel: host.providers.choose(await payload(request), host.settings.defaultModel) });
     return json(await settings(host));
@@ -852,54 +865,56 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
   if (parts[0] === "machines" && parts.length === 2 && (method === "PUT" || method === "DELETE")) {
     const machine = localMachines(host.settings).find(entry => entry.id === parts[1]);
     if (!machine) throw new HTTPError(404, "Machine not found");
-    if (method === "DELETE") { await host.removeMachine(machine.id); return json(await settings(host)); }
-    const body = await payload<{ address?: unknown; name?: unknown; key?: unknown; images?: unknown; models?: unknown }>(request);
+    if (method === "DELETE") { await host.removeMachine(machine.id, (await payload<ConnectionChange>(request)).connectionId); return json(await settings(host)); }
+    const body = await payload<{ address?: unknown; name?: unknown; key?: unknown; images?: unknown; models?: unknown; connectionId?: unknown }>(request);
     const key = typeof body.key === "string" && body.key.trim() ? body.key.trim() : undefined;
     const address = typeof body.address === "string" ? body.address.trim() : "";
     await host.saveMachine(machine.id, { baseUrl: address && address !== machine.baseUrl ? machineURL(address) : machine.baseUrl,
       models: Array.isArray(body.models) ? body.models.map(String) : machine.models, name: typeof body.name === "string" ? body.name : machine.name,
-      images: typeof body.images === "boolean" ? body.images : machine.images }, key);
-    if (key) await host.providers.setKey(machine.id, key);
+      images: typeof body.images === "boolean" ? body.images : machine.images }, key, body.connectionId);
+    if (key && !host.providers.connections) await host.providers.setKey(machine.id, key);
     return json(await settings(host));
   }
   if (parts[0] === "providers" && parts[1] === customProviderID && method === "PUT") {
-    const body = await payload<{ baseUrl?: unknown; models?: unknown; name?: unknown; key?: unknown; images?: unknown; tools?: unknown }>(request);
+    const body = await payload<{ baseUrl?: unknown; models?: unknown; name?: unknown; key?: unknown; images?: unknown; tools?: unknown; connectionId?: unknown }>(request);
     const models = Array.isArray(body.models) ? body.models.map(String) : String(body.models ?? "").split(/[\n,]/);
     await host.setCustomProvider({ baseUrl: String(body.baseUrl ?? ""), models, name: typeof body.name === "string" ? body.name : undefined, images: body.images === true,
       ...(body.tools === false ? { tools: false } : {}) },
-      typeof body.key === "string" ? body.key.trim() : undefined);
-    if (typeof body.key === "string" && body.key.trim()) await host.providers.setKey(customProviderID, body.key);
+      typeof body.key === "string" ? body.key.trim() : undefined, body.connectionId);
+    if (!host.providers.connections && typeof body.key === "string" && body.key.trim()) await host.providers.setKey(customProviderID, body.key);
     return json(await settings(host));
   }
   if (parts[0] === "providers" && parts[1] === customProviderID && method === "DELETE") {
-    await host.providers.setKey(customProviderID, null).catch(() => {});
-    await host.setCustomProvider(undefined);
+    await host.setCustomProvider(undefined, undefined, (await payload<ConnectionChange>(request)).connectionId);
     return json(await settings(host));
   }
   if (parts[0] === "providers" && parts[1] === vertexProviderID && parts[2] === "adc" && parts.length === 3) {
     if (!host.providers.usesADC(vertexProviderID)) throw new HTTPError(404, "Google Cloud ADC is disabled on this Host.");
     if (!["GET", "PUT", "DELETE"].includes(method)) throw new HTTPError(405, "Method not allowed");
     try {
-      if (method === "PUT") await host.providers.setADC(await payload(request));
-      else if (method === "DELETE") await host.providers.setADC(null);
+      if (method !== "GET") {
+        const { connectionId, action, confirm, ...value } = await payload<ConnectionChange & Record<string, unknown>>(request);
+        if (!host.providers.connections && (connectionId !== undefined || action !== undefined || confirm !== undefined)) throw connectionConflict();
+        await host.providers.setADC(method === "PUT" ? value : null, { connectionId, action, confirm });
+      }
     } catch (error) {
       if (error instanceof OxError) throw new HTTPError(error.code === "unavailable" ? 503 : 400, error.message);
       throw error;
     }
     if (method === "GET") return json(host.providers.adcInfo());
     host.logs.info("settings", `provider ADC ${method === "PUT" ? "configured" : "disconnected"} provider=${vertexProviderID}`);
-    host.emit({ type: "settings" });
+    await host.modelSettingsChanged();
     return json(await settings(host));
   }
   if (parts[0] === "providers" && parts[1] && parts[2] === "key") {
     if (method === "PUT") {
-      const body = await payload<{ key?: unknown }>(request);
-      if (providerSignInEnabled() && parts[1] === "google" && typeof body.key === "string" && body.key.trim()) await verifyGeminiKey(body.key.trim());
-      await host.providers.setKey(parts[1], typeof body.key === "string" ? body.key : "");
-    } else if (method === "DELETE") await host.providers.setKey(parts[1], null);
+      const { key, action, connectionId, confirm } = await payload<ConnectionChange & { key?: unknown }>(request);
+      if (providerSignInEnabled() && parts[1] === "google" && typeof key === "string" && key.trim()) await verifyGeminiKey(key.trim());
+      await host.providers.setKey(parts[1], typeof key === "string" ? key : "", { action, connectionId, confirm });
+    } else if (method === "DELETE") await host.providers.setKey(parts[1], null, await payload<ConnectionChange>(request));
     else throw new HTTPError(405, "Method not allowed");
     host.logs.info("settings", `provider key ${method === "PUT" ? "saved" : "removed"} provider=${parts[1]}`);
-    host.emit({ type: "settings" });
+    await host.modelSettingsChanged();
     return json(await settings(host));
   }
   if (parts[0] === "memory") {

@@ -41,6 +41,7 @@ export interface GoalTaskBinding { id: string; conversationId: number; model: Mo
 export const goalTaskSchema = Type.Object({
   id: identity, conversationId: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   model: Type.Object({ provider: Type.String({ minLength: 1, maxLength: 500 }), modelId: Type.String({ minLength: 1, maxLength: 500 }),
+    connectionId: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
     thinkingLevel: Type.Optional(Type.Union(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(value => Type.Literal(value)))) }, strict),
   timeZone: Type.String({ minLength: 1, maxLength: 100 }),
 }, strict);

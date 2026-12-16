@@ -1,7 +1,8 @@
 import { readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { writeJSON } from "./config";
+import { modelConnectionsEnabled, writeJSON } from "./config";
+import { connectionSource } from "./model-connections";
 
 /** Decision 0090: the usage ledger. What each connection and model reported, counted per local day by this computer: replies and tokens, and nothing else (no message, chat, key or token). */
 export const periods = ["today", "week", "month", "all"] as const;
@@ -104,7 +105,11 @@ export class UsageLedger {
       }
     }
     return { since: this.startedAt, period, from: first ?? earliest ?? null, to: today,
-      connections: Object.keys(found).sort().map(id => ({ id, models: Object.keys(found[id]!).sort().map(model => ({ id: model, ...found[id]![model]! })) })), reported: [] as never[] };
+      connections: Object.keys(found).sort().map(id => {
+        const source = connectionSource(id);
+        const identity = source.connectionId ? { ...source, id: source.connectionId } : { id, ...(modelConnectionsEnabled() ? { legacy: true } : {}) };
+        return { ...identity, models: Object.keys(found[id]!).sort().map(model => ({ id: model, ...found[id]![model]! })) };
+      }), reported: [] as never[] };
   }
 
   /** Empties the counts and starts again from now. */

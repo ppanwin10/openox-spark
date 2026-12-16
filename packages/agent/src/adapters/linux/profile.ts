@@ -98,7 +98,7 @@ export function siteScoped(args: unknown) {
 }
 const oxCause = (error: unknown): OxError | undefined => error instanceof OxError ? error : error instanceof Error ? oxCause(error.cause) : undefined;
 
-export interface ModelChoice { provider: string; modelId: string; thinkingLevel?: ModelThinkingLevel }
+export interface ModelChoice { provider: string; connectionId?: string; modelId: string; thinkingLevel?: ModelThinkingLevel }
 /** Decision 0082: what the agent on This iPhone is told about where it runs. */
 const phoneWhere = "You run on the person's iPhone (This iPhone), and only while the app is open: you stop when they leave it. ";
 /** Decision 0085: on an away space's core, the agent stands in for the person's computer while it can't be reached. */
@@ -117,6 +117,10 @@ export interface LinuxProfileOptions {
   profileID: string;
   hostID: string;
   models: Models;
+  modelConnections?: {
+    reference(choice: ModelChoice): string;
+    source(ref: string): Pick<ModelChoice, "provider" | "connectionId">;
+  };
   functions?: HostFunctions;
   onChange?(conversationID: number): void;
   onSettled?(conversationID: number, outcome: RunOutcome, requestID: string, request?: string): void;
@@ -1798,11 +1802,18 @@ export class LinuxProfile {
     return this.runtime.conversations.reference(id as ConversationId);
   }
 
+  private modelReference(choice: ModelChoice) {
+    return { provider: this.options.modelConnections?.reference(choice) ?? choice.provider, modelId: choice.modelId };
+  }
+  private selection(model: { provider: string; modelId: string }, thinkingLevel?: ModelThinkingLevel): ModelChoice {
+    const source = this.options.modelConnections?.source(model.provider) ?? { provider: model.provider };
+    return { ...source, modelId: model.modelId, ...(thinkingLevel ? { thinkingLevel } : {}) };
+  }
+
   private summaryOf(item: PresentedConversation): ConversationSummary {
     const id = item.reference.conversationID;
     const created = typeof item.metadata.createdAt === "number" ? (item.metadata.createdAt + referenceSeconds) * 1000 : item.lastMessageAt ?? 0;
-    const model = item.agent?.model ? { provider: item.agent.model.provider, modelId: item.agent.model.modelId,
-      ...(item.agent.thinkingLevel ? { thinkingLevel: item.agent.thinkingLevel } : {}) } : null;
+    const model = item.agent?.model ? this.selection(item.agent.model, item.agent.thinkingLevel) : null;
     return { id, title: item.presentation?.title ?? "", model, createdAt: Math.round(created), lastActivity: item.lastMessageAt ?? null,
       unread: item.unread, favorite: item.favorite, busy: this.busy(id), temporary: item.metadata.temporary === true,
       ...(typeof item.metadata.backgroundGoal === "string" || item.metadata.discoveryRun === true ? { background: true as const } : {}),
@@ -1998,7 +2009,7 @@ export class LinuxProfile {
       const existing = rows[0];
       if (existing) {
         const current = await this.choiceOf(existing.id), expected = options.expectedModel;
-        if (expected && (current?.provider !== expected.provider || current?.modelId !== expected.modelId || (current?.thinkingLevel ?? "off") !== (expected.thinkingLevel ?? "off"))) {
+        if (expected && (current?.provider !== expected.provider || current?.connectionId !== expected.connectionId || current?.modelId !== expected.modelId || (current?.thinkingLevel ?? "off") !== (expected.thinkingLevel ?? "off"))) {
           throw new OxError("conflict", "Main chat already uses another model. Open it before sending; its model was not changed.");
         }
         return { id: existing.id, created: false };
@@ -2010,10 +2021,11 @@ export class LinuxProfile {
   async create(choice?: ModelChoice, options: { temporary?: boolean; lineage?: number[]; mainChat?: true; backgroundGoal?: string; discoveryRun?: true; parent?: number } = {}) {
     if (options.mainChat && options.temporary) throw new OxError("invalid_argument", "Main chat cannot be temporary.");
     if (options.backgroundGoal && (options.mainChat || options.temporary)) throw new OxError("invalid_argument", "A background Goal check is not a Main or temporary conversation.");
-    if (choice && !this.options.models.getModel(choice.provider, choice.modelId)) throw new Error(`Model ${choice.provider}/${choice.modelId} is not available`);
+    const model = choice && this.modelReference(choice);
+    if (model && !this.options.models.getModel(model.provider, model.modelId)) throw new Error("Choose an available model for this conversation");
     const files = this.runtime.registry.snapshot().extension("ox-profile-files")!;
     const conversation = await this.runtime.harness.createConversation({ ownership: { kind: "ownerless" },
-      agent: { ...(choice ? { model: { provider: choice.provider, modelId: choice.modelId } } : {}), ...(choice?.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}),
+      agent: { ...(model ? { model } : {}), ...(choice?.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}),
         ...(options.backgroundGoal ? { modelTools: this.extension.tools!.filter(tool => goalTaskFunctions.some(name => directToolName(name) === tool.name)) } : {}),
         extensions: [this.extension, files] },
       init: async (tx, id) => {
@@ -2287,7 +2299,7 @@ export class LinuxProfile {
 
   private async choiceOf(id: number): Promise<ModelChoice | undefined> {
     const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
-    return agent?.model ? { provider: agent.model.provider, modelId: agent.model.modelId, ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel as ModelThinkingLevel } : {}) } : undefined;
+    return agent?.model ? this.selection(agent.model, agent.thinkingLevel as ModelThinkingLevel | undefined) : undefined;
   }
 
   /** A fork is an ordinary chat of the person's: it is no child of the chat that handed its source a task (decision 0106), unless it replaces that source (`keepFamily`, an edited message run again).
@@ -2303,7 +2315,7 @@ export class LinuxProfile {
       if (record?.entry !== undefined) resolved.set(mark.request, record.entry as number);
     }
     const conversation = await source.fork(entryID as EntryId, { ownership: { kind: "ownerless" },
-      ...(choice ? { agent: { model: { provider: choice.provider, modelId: choice.modelId }, ...(choice.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}) } } : {}),
+      ...(choice ? { agent: { model: this.modelReference(choice), ...(choice.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}) } } : {}),
       init: async (tx, forkID) => {
         const metadata = await tx.doc(ConversationApplicationMetadata, forkID);
         if (typeof metadata.fields.backgroundGoal === "string") delete (await tx.doc(AgentDoc, forkID)).modelTools;
@@ -2441,11 +2453,12 @@ export class LinuxProfile {
 
   async setModel(id: number, choice: ModelChoice) {
     if (this.busy(id)) throw new Error("Stop the running turn before changing models");
-    if (!this.options.models.getModel(choice.provider, choice.modelId)) throw new Error(`Model ${choice.provider}/${choice.modelId} is not available`);
+    const model = this.modelReference(choice);
+    if (!this.options.models.getModel(model.provider, model.modelId)) throw new Error("Choose an available model for this conversation");
     const conversation = await this.handle(id);
     await conversation.commit(async tx => {
       const agent = await tx.doc(AgentDoc, id as ConversationId);
-      agent.model = { provider: choice.provider, modelId: choice.modelId };
+      agent.model = model;
       if (choice.thinkingLevel && choice.thinkingLevel !== "off") agent.thinkingLevel = choice.thinkingLevel; else delete agent.thinkingLevel;
     }, context);
     this.changed(id);
