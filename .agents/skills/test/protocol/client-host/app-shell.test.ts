@@ -29,7 +29,7 @@ const replies: Record<string, string> = {
 };
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
-type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean;
+type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean; touch?: boolean;
   /** Decision 0081: the page's service worker may run (it keeps the offline page). */
   serviceWorkers?: boolean;
   /** Decision 0107 (2b-2b): this browser hasn't answered whether to keep a full copy (other pages have said no, as they have seen the first run). */
@@ -224,7 +224,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
 
     const open = async (width: number, options: OpenOptions = {}) => {
       const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: options.serviceWorkers ? "allow" : "block",
-        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: width < 1100, isMobile: width < 600,
+        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: options.touch ?? width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // Decision 0107 (2d-2): the apps' viewer of a kept Space page, for the bridge below.
@@ -536,6 +536,14 @@ test("App shell AS-01 with the gate off, the rail, the phone tab bar with ≡ an
     expect(await desktop.getByTestId("muse-search-open").isVisible()).toBe(true);
     expect(await desktop.getByTestId("muse-main-chat").isVisible()).toBe(true);
     expect(await desktop.locator('[data-testid="app-tabbar"], [data-testid="app-header"]').count()).toBe(0);
+    if (shots) {
+      await desktop.getByTestId("composer-input").fill("Draft only");
+      for (const width of [1280, 1024, 768]) {
+        await desktop.setViewportSize({ width, height: 820 });
+        await shot(desktop, `mw01-legacy-${width}`);
+        expect(await desktop.getByTestId("composer-input").inputValue()).toBe("Draft only");
+      }
+    }
     await desktop.context().close();
   });
 }, 120_000);
@@ -840,12 +848,41 @@ test("App shell AS-05b on a touch screen a swipe from the left edge opens the si
   });
 }, 120_000);
 
+test("MG-01/03 the sidebar row stays fixed on hover and search and Library show keyboard focus", async () => {
+  await gatesOn({ OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "0" }, () => fixture(true, async ({ open, ids }) => {
+    const page = await open(1280, { dark: true });
+    const row = page.getByTestId(`conversation-${ids.sides[0]}`);
+    await page.getByTestId(`app-row-space-${ids.spaces["Trip planner"]}`).waitFor();
+    await page.getByTestId("composer-input").waitFor();
+    const label = row.locator(".row-title");
+    const width = () => label.evaluate(element => element.getBoundingClientRect().width);
+    const before = await width();
+    expect(before).toBeGreaterThan(0);
+    await row.hover();
+    const after = await width();
+    await page.getByTestId("app-search").press("Enter");
+    await page.getByTestId("muse-search-input").waitFor();
+    const search = await page.locator(".muse-search-head").evaluate(element => getComputedStyle(element).outlineWidth);
+    await shot(page, "mg01-search");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("app-row-library").press("Enter");
+    const title = page.getByTestId("library-phone-title");
+    await title.press("Enter");
+    await page.getByTestId("library-section-spaces").waitFor();
+    await page.keyboard.press("ArrowDown");
+    const menu = await page.locator(".menu-item:focus").evaluate(element => getComputedStyle(element).outlineWidth);
+    await shot(page, "mg01-library-menu");
+    await page.keyboard.press("Escape");
+    expect(await title.evaluate(element => document.activeElement === element)).toBe(true);
+    expect({ width: after, search, menu }).toEqual({ width: before, search: "2px", menu: "2px" });
+    await page.context().close();
+  }));
+}, 90_000);
+
 test("MW-10/11 pointer presses keep their size and the next page does not start transparent; touch retains feedback", async () => {
-  const previous = process.env.OPENOX_UI_POLISH;
-  try {
-    for (const enabled of [false, true]) {
-      process.env.OPENOX_UI_POLISH = enabled ? "1" : "0";
-      await fixture(true, async ({ open }) => {
+  for (const enabled of [false, true]) {
+    await gatesOn({ OPENOX_UI_POLISH: enabled ? "1" : "0", OPENOX_DESKTOP_SHELL: "0" }, () =>
+      fixture(true, async ({ open }) => {
         for (const width of [1280, 390]) {
           const phone = width === 390;
           const page = await open(width, { dark: phone, language: phone ? "zh" : "en" });
@@ -856,7 +893,8 @@ test("MW-10/11 pointer presses keep their size and the next page does not start 
           await page.mouse.down();
           const scale = await toggle.evaluate(async element => {
             await Promise.all(element.getAnimations().map(animation => animation.finished));
-            return new DOMMatrix(getComputedStyle(element).transform).a;
+            const transform = getComputedStyle(element).transform;
+            return transform === "none" ? 1 : new DOMMatrix(transform).a;
           });
           await page.mouse.move(width - 10, 220);
           await page.mouse.up();
@@ -875,10 +913,7 @@ test("MW-10/11 pointer presses keep their size and the next page does not start 
           await shot(page, `mw10-${width}-${enabled ? "on" : "off"}`);
           await page.context().close();
         }
-      });
-    }
-  } finally {
-    if (previous === undefined) delete process.env.OPENOX_UI_POLISH; else process.env.OPENOX_UI_POLISH = previous;
+      }));
   }
 }, 120_000);
 
@@ -11032,6 +11067,7 @@ test("App shell PUX-15b / CF-47: a conflicting save stays reviewable across relo
       const page = await keepingBrowser(open, "#/todos", width, retry ? {} : { language: "zh", dark: true });
       const sent = changesSent(page);
       await todoRow(page, todo.title).waitFor();
+      expect(await page.pageErrors()).toEqual([]);
       await visit(page, [route]);
       await until(() => keptHere(page, space), "the Space and slot kept", 30_000);
       stopHost();
@@ -11087,6 +11123,7 @@ test("App shell PUX-15b / CF-47: a conflicting save stays reviewable across relo
       expect(saved.snapshot.data).toEqual(retry ? { notes: draft, items } : { notes: other, items: [] });
       expect(sent.filter(change => change.id === pending!.id)).toHaveLength(1);
       expect(new Set(sent.slice(2).map(change => change.id)).size).toBe(retry ? 2 : 0);
+      expect(await page.pageErrors()).toEqual([]);
       await page.context().close();
     }
   });
@@ -11796,6 +11833,7 @@ test("App shell PUX-15b / OE-06: a shortened memory suggestion names the complet
       await notice.getByTestId("toast-action").click();
       const name = await page.getByTestId("file-title").innerText();
       expect((await host.profile.textSnapshot(name)).text).toBe(edited);
+      expect(await page.pageErrors()).toEqual([]);
       await page.context().close();
     }
   });
