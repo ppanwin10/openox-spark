@@ -39,6 +39,7 @@ type OpenOptions = { language?: "en" | "zh"; dark?: boolean; hash?: string; heig
   savedPageBridge?: boolean;
   /** The iPhone app's pickers (build 9): `window.__picks` holds what each pick returns; uploads go to the Host from the page, with progress events. */
   nativeFiles?: boolean | "retained";
+  recordDesktop?: boolean;
   /** `window.__frames`: how often the shown screen pictures were decoded or drawn elsewhere, and the lock check's copies decoded (at most at once, in all). */
   watchFrames?: boolean;
   /** `window.__hold`: while `on`, decoding a picture that isn't shown waits until `release()`. */
@@ -225,7 +226,8 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
     const open = async (width: number, options: OpenOptions = {}) => {
       const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: options.serviceWorkers ? "allow" : "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: options.touch ?? width < 1100, isMobile: width < 600,
-        reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
+        reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
+        ...options.recordDesktop && shots ? { recordVideo: { dir: join(shots, "motion"), size: { width, height: options.height ?? 800 } } } : {} });
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.stack ?? error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // Decision 0107 (2d-2): the apps' viewer of a kept Space page, for the bridge below.
       if (options.keptViewer) await context.addInitScript(() => {
@@ -1003,6 +1005,61 @@ test("MW-12 the desktop Library uses the existing sections, narrowing switches b
     await page.context().close();
   }));
 }, 120_000);
+
+test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, Goals and Library at the reference size", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    const metrics = [];
+    for (const look of [{ language: "en", dark: true }, { language: "en", dark: false }, { language: "zh", dark: true }] as const) {
+      const mode = look.language === "zh" ? "zh" : look.dark ? "dark" : "light";
+      const page = await open(1200, { ...look, height: 800, recordDesktop: mode === "dark" && process.env.OPENOX_APP_SHELL_CAPTURE === "motion" });
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const rail = page.getByTestId("desktop-rail"), input = page.getByTestId("composer-input");
+      const capture = async (state: string) => {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await shot(page, `mw13-${mode}-${state}`);
+      };
+      await rail.waitFor();
+      await input.waitFor();
+      await capture("chat");
+      await input.fill("Keep this draft");
+      await page.getByTestId("agent-presence-avatar").click();
+      const panel = page.getByTestId("muse-agent");
+      await panel.getByTestId("muse-agent-body").waitFor();
+      await capture("panel");
+      const name = await panel.getByTestId("muse-agent-name").evaluate(element => getComputedStyle(element).fontSize);
+      const tabs = await panel.locator(".muse-agent-tabs").boundingBox();
+      await rail.getByTestId("muse-search-open").click();
+      const search = page.getByTestId("muse-search");
+      await search.getByRole("option").first().waitFor();
+      await capture("search");
+      await page.keyboard.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await page.getByTestId("muse-agent-close").click();
+      expect(await input.inputValue()).toBe("Keep this draft");
+      for (const kind of ["feed", "ideas", "goals", "library"]) {
+        await rail.getByTestId(`desktop-${kind}`).click();
+        const content = kind === "library" ? page.getByTestId("library-page")
+          : page.locator(`[data-testid="${kind === "goals" ? "goals-page" : `discovery-page-${kind}`}"][aria-busy="false"]`);
+        await content.waitFor();
+        await capture(kind);
+        if (kind !== "feed") continue;
+        await page.evaluate(() => { location.hash = "#/settings/general"; });
+        const dialog = page.getByTestId("settings");
+        await dialog.getByTestId("settings-tab-general").waitFor();
+        await capture("settings");
+        metrics.push({ name, tabs: tabs?.height, width: (await dialog.boundingBox())?.width, radius: await dialog.evaluate(node => getComputedStyle(node).borderRadius) });
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+      }
+      await rail.getByTestId("desktop-chat").click();
+      expect(await input.inputValue()).toBe("Keep this draft");
+      expect(errors).toEqual([]);
+      await page.context().close();
+    }
+    expect(metrics).toEqual(Array(3).fill({ name: "21px", tabs: 36, width: 800, radius: "32px" }));
+  }));
+}, 180_000);
 
 const edgePage = (aware: boolean) => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
   <style>body{margin:0;background:#173d37;color:white;font:16px system-ui}main{box-sizing:border-box;height:100dvh;display:flex;flex-direction:column;
