@@ -35,6 +35,11 @@ test("PUX-05 a correction sent during approval stays with the original request t
       model.release();
       const approval = page.getByTestId("pending-approval");
       await approval.waitFor({ timeout: 10_000 });
+      if (phone) {
+        const targets = approval.locator(".request-options button");
+        expect(await targets.count()).toBeGreaterThanOrEqual(2);
+        expect(await targets.evaluateAll(items => Math.min(...items.map(item => item.getBoundingClientRect().height)))).toBeGreaterThanOrEqual(44);
+      }
       await box(page).fill("keep the bars");
       await button(page, "send").click();
       await page.getByTestId("queued-cancel").click();
@@ -69,7 +74,7 @@ test("PUX-05 a correction sent during approval stays with the original request t
       expect(await page.getByTestId("steer-received").count()).toBe(1);
       await page.context().close();
     }
-  }, { ...on, OPENOX_PROMPT_CLARITY: "1" }, { name: "steer-approval" });
+  }, { ...on, OPENOX_PROMPT_CLARITY: "1", OPENOX_SAFE_SPACE: "1" }, { name: "steer-approval" });
 }, 120_000);
 
 test("PUX-06/07 the model receives the question, Space receipt and test scope rules only when enabled", async () => {

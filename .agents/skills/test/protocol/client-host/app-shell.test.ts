@@ -852,6 +852,183 @@ test("App shell AS-05b on a touch screen a swipe from the left edge opens the si
   });
 }, 120_000);
 
+const desktopGates = { OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" };
+test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same draft across the two breakpoints", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, api }) => {
+    const space = ids.spaces["Trip planner"];
+    expect((await api("/api/settings/app-navigation", "PUT", { tabs: ["goals", "feed", `space:${space}`, "ideas"],
+      others: ["computer", "connectors", "library", `space:${ids.spaces["Finance tracker"]}`, `space:${ids.spaces["Running plan"]}`] })).status).toBe(200);
+    const page = await open(1280, { dark: true, height: 820 });
+    const rail = page.getByTestId("desktop-rail"), sidebar = page.getByTestId("muse-sidebar");
+    const input = page.getByTestId("composer-input"), toggle = page.getByTestId("app-menu-button");
+    await input.fill("Still editing the April plan");
+    expect(await rail.isVisible()).toBe(true);
+    await rail.getByTestId(`desktop-space-${space}`).waitFor();
+    expect(await rail.locator("a").evaluateAll(links => links.map(link => link.getAttribute("href")).slice(0, 5)))
+      .toEqual(["#/main", "#/goals", "#/feed", `#/spaces/${space}`, "#/ideas"]);
+    const search = rail.getByTestId("muse-search-open");
+    await search.hover();
+    const tip = rail.getByRole("tooltip");
+    await tip.waitFor({ timeout: 1500 });
+    expect(await tip.innerText()).toContain("Search");
+    expect(await tip.evaluate(node => getComputedStyle(node).transform)).toBe("none");
+    await shot(page, "mw05-hint");
+    await page.keyboard.press("Escape");
+    await tip.waitFor({ state: "hidden" });
+    await rail.getByTestId("desktop-chat").focus();
+    await page.keyboard.press("Tab");
+    expect(await search.evaluate(node => document.activeElement === node)).toBe(true);
+    await tip.waitFor();
+    await page.keyboard.press("Escape");
+    await page.mouse.move(550, 460);
+    for (const width of [1280, 1024, 1023, 900, 899, 768, 767, 1280]) {
+      await page.setViewportSize({ width, height: 820 });
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect({ width, rail: await rail.isVisible(), list: await sidebar.isVisible(), tabs: await page.getByTestId("app-tabbar").isVisible() })
+        .toEqual({ width, rail: width >= 768, list: width >= 1024, tabs: width < 768 });
+      if (width >= 768) expect(await rail.boundingBox()).toMatchObject({ x: 0, width: 78 });
+      if (width >= 1024) expect(await sidebar.boundingBox()).toMatchObject({ x: 78, width: 238 });
+      if (width === 768 || width === 1023) {
+        expect(await toggle.innerText()).toContain("Chats");
+        await toggle.click();
+        expect(await sidebar.isVisible()).toBe(true);
+        expect(await sidebar.evaluate(node => node.hasAttribute("inert"))).toBe(false);
+        await page.keyboard.press("Escape");
+        expect(await sidebar.isVisible()).toBe(false);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(await input.inputValue()).toBe("Still editing the April plan");
+      if ([1280, 1023, 768, 767].includes(width)) await shot(page, `mw06-${width}`);
+    }
+    await rail.getByTestId("desktop-feed").click();
+    await page.getByTestId("feed-prompt").waitFor();
+    await shot(page, "mw04-feed");
+    await rail.getByTestId("desktop-chat").click();
+    expect(await input.inputValue()).toBe("Still editing the April plan");
+    await page.context().close();
+    for (const width of [390, 1024]) {
+      const touch = await open(width, { touch: true, language: "zh" });
+      await touch.getByTestId("app-header").waitFor();
+      expect(await touch.getByTestId("desktop-rail").count()).toBe(0);
+      expect(await touch.getByTestId("app-tabbar").isVisible()).toBe(width === 390);
+      expect((await touch.getByTestId("app-menu-button").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await touch.context().close();
+    }
+  }));
+}, 150_000);
+
+test("MW-08/09 desktop density, enabled and empty send states, Stop and the agent panel fit the chat", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids }) => {
+    const page = await open(1280, { dark: true, height: 820 });
+    const input = page.getByTestId("composer-input"), send = page.getByTestId("send"), box = page.getByTestId("composer");
+    await page.getByTestId(`conversation-${ids.sides[0]}`).waitFor();
+    expect(await send.isVisible()).toBe(true);
+    expect(await send.isDisabled()).toBe(true);
+    expect(await send.boundingBox()).toMatchObject({ width: 32, height: 32 });
+    expect(await page.getByTestId(`conversation-${ids.sides[0]}`).boundingBox()).toMatchObject({ height: 36 });
+    expect(await box.boundingBox()).toMatchObject({ width: 768, height: 58, x: 414, y: 746 });
+    await shot(page, "mw08-composer");
+    await input.fill("Slow task 5");
+    expect(await send.isEnabled()).toBe(true);
+    await send.click();
+    await page.locator('[data-testid="send"][data-state="stop"]').waitFor();
+    await shot(page, "mw09-stop");
+    await send.click();
+    await page.locator('[data-testid="send"][data-state="send"]').waitFor();
+    await page.getByTestId("agent-presence-avatar").click();
+    const panel = page.getByTestId("muse-agent");
+    await panel.waitFor();
+    expect(await panel.boundingBox()).toMatchObject({ width: 359, x: 921 });
+    const reduced = (await box.boundingBox())!;
+    expect(reduced.x).toBeCloseTo(332, 0);
+    expect(reduced.x + reduced.width).toBeCloseTo(905, 0);
+    await shot(page, "mw09-panel");
+    await page.getByTestId("muse-agent-close").click();
+    await page.context().close();
+  }));
+}, 90_000);
+
+test("MW-12 the desktop Library uses the existing sections, narrowing switches back to the title menu", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    const page = await open(1280, { language: "zh", dark: true, hash: "#/library/spaces" });
+    const library = page.getByTestId("library-sidebar"), choose = page.getByTestId("library-phone-title");
+    await page.getByTestId("library-page").waitFor();
+    expect(await library.isVisible()).toBe(true);
+    expect(await library.boundingBox()).toMatchObject({ x: 78, width: 239 });
+    expect(await choose.isVisible()).toBe(false);
+    await shot(page, "mw12-library");
+    const categories = await library.locator("a").evaluateAll(items => items.map(link => link.getAttribute("href")!));
+    expect(categories).toHaveLength(6);
+    for (const hash of categories.slice(1)) {
+      await library.locator(`a[href="${hash}"]`).click();
+      await library.locator(`a[aria-current="page"][href="${hash}"]`).waitFor();
+      expect(new URL(page.url()).hash).toBe(hash);
+    }
+    await page.setViewportSize({ width: 860, height: 680 });
+    await choose.click();
+    await page.getByTestId("library-section-spaces").click();
+    await page.waitForURL("**/#/library/spaces");
+    await shot(page, "mw12-narrow");
+    await page.context().close();
+  }));
+}, 120_000);
+
+const edgePage = (aware: boolean) => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>body{margin:0;background:#173d37;color:white;font:16px system-ui}main{box-sizing:border-box;height:100dvh;display:flex;flex-direction:column;
+  justify-content:space-between;padding:var(--top,0) 0 var(--bottom,0)}button{min-height:44px;color:inherit;background:#285950;border:0}</style></head>
+  <body><main><button id="first">Lesson 1 · 24 points · Sound</button><button id="last">Next lesson</button></main>
+  <script>for(const button of document.querySelectorAll("button"))button.onclick=()=>button.dataset.pressed="1";
+  ${aware ? `addEventListener("message",e=>{if(e.source===parent&&e.data?.type==="ox-viewport"){
+    for(const side of ["top","bottom"])document.body.style.setProperty("--"+side,e.data[side]+"px");}});
+    parent.postMessage({type:"ox-page",viewport:"insets"},"*");` : ""}</script></body></html>`;
+
+test("PUX-09/10 all four edges of a live or kept Space remain usable after a resize, with and without page insets", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_DESKTOP_SHELL: "0" }, () => keptPagesFixture(async ({ host, api, open, stopHost }) => {
+    const legacy = await readingSpace(host, api, "Edge controls", "", edgePage(false));
+    const aware = await readingSpace(host, api, "Inset controls", "", edgePage(true));
+    const path = (id: string) => `#/spaces/${id}`;
+    const page = await keepingBrowser(open, path(legacy.id), 390);
+    await page.addStyleTag({ content: ":root[data-app-shell]{--safe-top:59px;--safe-bottom:34px}" });
+    const testEdges = async (kept: boolean, fills: boolean, width: number, height: number) => {
+      await page.setViewportSize({ width, height });
+      const frame = page.locator(kept ? keptFrame : anyFrame).first();
+      const first = frame.contentFrame().locator("#first"), last = frame.contentFrame().locator("#last");
+      await first.waitFor();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const edges = await page.evaluate(() => {
+        const edge = (selector: string) => [...document.querySelectorAll(selector)].map(node => node.getBoundingClientRect()).filter(box => box.height);
+        const upper = edge(".app-menu-button, .app-avatar, .space-bar, .connection-pill, .kept-line"), lower = edge(".app-tabbar");
+        return { start: Math.max(...upper.map(rect => rect.bottom)), end: Math.min(innerHeight, ...lower.map(rect => rect.top)) };
+      });
+      const top = (await first.boundingBox())!, bottom = (await last.boundingBox())!;
+      await shot(page, `pux09-${kept ? "kept" : "live"}-${fills ? "aware" : "plain"}-${width}`);
+      expect(top.y).toBeGreaterThanOrEqual(edges.start - 1);
+      expect(top.y - edges.start).toBeLessThan(20);
+      expect(bottom.y + bottom.height).toBeLessThanOrEqual(edges.end + 1);
+      if (!kept && fills) expect((await frame.boundingBox())!.y).toBe(0);
+      for (const [control, box] of [[first, top], [last, bottom]] as const) {
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        expect(await control.getAttribute("data-pressed")).toBe("1");
+        await control.evaluate(element => element.removeAttribute("data-pressed"));
+      }
+    };
+    await testEdges(false, false, 390, 844);
+    await testEdges(false, false, 844, 390);
+    await until(() => keptHere(page, legacy), "legacy page saved", 30_000);
+    await visit(page, [path(aware.id)]);
+    await testEdges(false, true, 320, 568);
+    await testEdges(false, true, 430, 900);
+    await until(() => keptHere(page, aware), "inset page saved", 30_000);
+    stopHost();
+    await until(() => hostAwayNow(page), "Host away", 20_000);
+    for (const space of [legacy, aware]) {
+      await visit(page, ["#/main", path(space.id)]);
+      await testEdges(true, space === aware, 390, 844);
+    }
+    await page.context().close();
+  }));
+}, 180_000);
+
 test("MG-01/03 the sidebar row stays fixed on hover and search and Library show keyboard focus", async () => {
   await gatesOn({ OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "0" }, () => fixture(true, async ({ open, ids }) => {
     const page = await open(1280, { dark: true });

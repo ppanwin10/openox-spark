@@ -894,6 +894,11 @@ mac("AQ-06 the question card in a coding chat: with the Run card above it and th
         await phone.getByTestId("run-card").waitFor({ state: "visible", timeout: 20_000 });
         expect(await phone.getByTestId("choice-option").allInnerTexts()).toEqual(options);
         await shot(phone, `aq-06-question-${language}-${width}`);
+        const first = await card.locator(".request-prompt").evaluate(element => {
+          const rect = element.getBoundingClientRect(), bar = document.querySelector('[data-testid="run-card"]')!.getBoundingClientRect();
+          return { below: rect.top >= bar.bottom, visible: element.contains(document.elementFromPoint(rect.left + 12, rect.top + 8)) };
+        });
+        expect({ width, ...first }).toEqual({ width, below: true, visible: true });
         expect(await reachable(phone)).toEqual([ok("button"), ok("button"), ok("button"), ok("button"), ok("input"), ok("button")]);
         expect(await unnamed(phone, "[data-testid=pending-choice]")).toEqual([]);
         expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -920,7 +925,7 @@ mac("AQ-06 the question card in a coding chat: with the Run card above it and th
       expect(await answeredFits(small)).toBe(true);
       expect(await small.evaluate(sideways)).toBe(false);
       await shot(small, "aq-06-answered-en-320");
-    }, { HOME: repo.home, ...on, OPENOX_CODING_ASK: "1" });
+    }, { HOME: repo.home, ...on, OPENOX_CODING_ASK: "1", OPENOX_SAFE_SPACE: "1" });
   } finally { await cleanUp(repo.home); }
 }, 300_000);
 
