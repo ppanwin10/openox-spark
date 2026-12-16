@@ -24,7 +24,7 @@ export const shots = process.env.OPENOX_TEST_ARTIFACTS;
 export const simulatedSpeech = (page: Page) => page.evaluate(() => {
   const state = { starts: 0, aborts: 0, denied: false, heard(_text: string, _final = true) {} };
   Reflect.set(window, "__speech", state);
-  Reflect.set(window, "SpeechRecognition", class {
+  const ScriptedRecognition = class {
     onresult?: (event: object) => void;
     onerror?: (event: object) => void;
     onend?: () => void;
@@ -35,7 +35,8 @@ export const simulatedSpeech = (page: Page) => page.evaluate(() => {
     }
     stop() { this.onend?.(); }
     abort() { state.aborts++; this.onend?.(); }
-  });
+  };
+  Object.defineProperty(window, "SpeechRecognition", { value: ScriptedRecognition, configurable: true });
 });
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 
@@ -49,8 +50,9 @@ export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: 
   Object.assign(process.env, env);
   const fake = fakeProviders(), opened: string[] = [];
   const data = await mkdtemp(join(tmpdir(), `ox-${options.name ?? "models"}-`));
-  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
-  const browser: Browser | undefined = options.browser === false ? undefined : await chromium.launch({ headless: true });
+  const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../../apps/linux/node_modules/playwright-core");
+  const engine = process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium;
+  const browser: Browser | undefined = options.browser === false ? undefined : await engine.launch({ headless: true });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
     const start = async (port = 0) => {
@@ -86,7 +88,8 @@ export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: 
     const open = async (cookie: string, width: number, openOptions: OpenOptions = {}) => {
       if (!browser) throw new Error("This fixture has no browser");
       const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", hasTouch: openOptions.touch, isMobile: openOptions.touch,
-        locale: openOptions.language === "zh" ? "zh-CN" : "en-US", colorScheme: openOptions.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"] });
+        locale: openOptions.language === "zh" ? "zh-CN" : "en-US", colorScheme: openOptions.dark ? "dark" : "light",
+        permissions: engine === engines.chromium ? ["clipboard-read", "clipboard-write"] : [] });
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
       // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy).

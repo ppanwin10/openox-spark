@@ -104,8 +104,9 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
     return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
-  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await chromium.launch({ headless: true });
+  const engines = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const engine = process.env.OX_ENGINE === "webkit" ? engines.webkit : engines.chromium;
+  const browser = await engine.launch({ headless: true });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined, socket: WebSocket | undefined, streaming: ReturnType<typeof setInterval> | undefined;
   let closed = false;
   try {
@@ -208,7 +209,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
 
     const open = async (cookie: string | null, width: number, options: OpenOptions = {}) => {
       const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 860 }, serviceWorkers: "block", hasTouch: options.touch, isMobile: options.touch,
-        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", permissions: ["clipboard-read", "clipboard-write"],
+        locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light",
+        permissions: engine === engines.chromium ? ["clipboard-read", "clipboard-write"] : [],
         ...chart && shots && width === 390 && process.env.OPENOX_APP_SHELL_CAPTURE === "motion"
           ? { recordVideo: { dir: join(shots, "motion"), size: { width, height: 844 } } } : {} });
       if (cookie) {
