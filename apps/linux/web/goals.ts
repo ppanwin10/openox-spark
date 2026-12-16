@@ -4,7 +4,7 @@ import { api, APIError, ask, clearInfoToasts, closeMenu, failed, formDialog, get
 import { h, icon, pagePreview } from "./dom";
 import { fromLabel, goalLabels } from "./combine-labels";
 import { scheduleCard, type PageHost, type ScheduleRow } from "./capabilities";
-import { hostText, locale, t } from "./i18n";
+import { hostText, region, t } from "./i18n";
 import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from "./scheduled-tasks";
 import { markdown } from "./markdown";
 import { jumpBehavior } from "./overlay-kit";
@@ -329,7 +329,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
         const days = new Map<string, { label: string; entries: ReturnType<typeof activityOf> }>();
         for (const entry of activityOf(goal)) {
           const at = new Date(entry.at), key = at.toDateString();
-          if (!days.has(key)) days.set(key, { label: at.toLocaleDateString(locale, { month: "short", day: "numeric" }), entries: [] });
+          if (!days.has(key)) days.set(key, { label: at.toLocaleDateString(region(), { month: "short", day: "numeric" }), entries: [] });
           days.get(key)!.entries.push(entry);
         }
         view.dialog.append(

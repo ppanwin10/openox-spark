@@ -9,7 +9,7 @@ import { connectionIssue, connectionName, offered, providerFor, recentChoices, s
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awayOpen, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
-import { hostText, locale, spacedLatin, t, type StringKey } from "./i18n";
+import { fileSize, hostText, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
@@ -497,6 +497,7 @@ async function sendMessageReply(text: string, ref: MessageRef) {
 }
 
 function size(bytes: number) {
+  if (uiPolish()) return fileSize(bytes);
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -1896,7 +1897,7 @@ const keptName = (path: string) => { try { return decodeURIComponent(path.slice(
 const keepingFiles = () => appShell() && state.settings?.features?.offlineCopy === true && (hostAway() || offlineStart()) && state.route.name === "chat" && state.route.id !== null
   && (!!nativeShell()?.keep || copyOn());
 async function keptSizes() { return await keptFilesSize() + (await nativeShell()?.kept?.().catch(() => []) ?? []).reduce((sum, file) => sum + file.size, 0); }
-const limitText = (total: number) => t("queueFilesLimit", { size: `${(total / 1024 / 1024).toFixed(1)} MB` });
+const limitText = (total: number) => t("queueFilesLimit", { size: uiPolish() ? fileSize(total) : `${(total / 1024 / 1024).toFixed(1)} MB` });
 /** Files being kept right now (going live waits for them). */
 let keepingNow = 0;
 async function keepForQueue(files: { name: string; size: number; keep(): Promise<string>; drop?(): void }[]) {
@@ -5499,7 +5500,7 @@ const stepsText = (count: number) => count === 1 ? t("step") : t("steps", { coun
 /** The clock time of a moment, with its weekday when it was in the past week and its date before that, so that a day is never read as a time of today. */
 function clockText(at: number) {
   const midnight = new Date().setHours(0, 0, 0, 0), day: Intl.DateTimeFormatOptions = at >= midnight ? {} : midnight - at < 6 * 86_400_000 ? { weekday: "short" } : { month: "short", day: "numeric" };
-  return new Intl.DateTimeFormat(locale, { ...day, hour: "numeric", minute: "2-digit" }).format(at);
+  return new Intl.DateTimeFormat(region(), { ...day, hour: "numeric", minute: "2-digit" }).format(at);
 }
 /** Decision 0100: a pause or a run cut short offers its button while it is the newest thing in its chat; once anything follows, a tap could repeat what was done since. */
 function goingOnOffered(note: FollowNote) {
@@ -5900,10 +5901,11 @@ function fileThumb(entry: Entry) {
 function fileRow(entry: Entry, parent: string, label: (segment: string, index: number) => string) {
   const depth = parent ? parent.split("/").length : 0;
   const name = label(entry.name, depth);
+  const fileName = h("span", { className: "file-name", translate: uiPolish() ? "no" : null }, name);
   const main = entry.kind === "directory"
-    ? h("a", { href: filesHash(entry.path), className: "file-main", "data-testid": "file-row" }, fileThumb(entry), h("span", { className: "file-text" }, h("span", { className: "file-name" }, name)))
+    ? h("a", { href: filesHash(entry.path), className: "file-main", "data-testid": "file-row" }, fileThumb(entry), h("span", { className: "file-text" }, fileName))
     : h("a", { href: fileURL(entry.path), target: "_blank", rel: "noopener noreferrer", className: "file-main", "data-testid": "file-row" }, fileThumb(entry),
-      h("span", { className: "file-text" }, h("span", { className: "file-name" }, name), h("span", { className: "file-meta" }, `${size(entry.size)} · ${relativeTime(entry.modified)}`)));
+      h("span", { className: "file-text" }, fileName, h("span", { className: "file-meta" }, `${size(entry.size)} · ${relativeTime(entry.modified)}`)));
   const managed = entry.kind === "directory" && /^conversations(\/\d+)?$/.test(entry.path);
   const actions = managed ? h("span", { className: "icon-spacer" }) : h("button", { type: "button", className: "icon-button", "aria-label": `${t("moreOptions")}: ${entry.name}`, title: t("moreOptions"),
     "aria-haspopup": "menu", "data-testid": "file-menu", onclick: (event: Event) => fileMenu(entry, parent, event.currentTarget as HTMLElement) }, icon("more"));

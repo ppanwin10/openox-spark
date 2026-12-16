@@ -2,7 +2,7 @@ import { api, ask, failed, formDialog, menu, relativeTime, sheet, toast, type Me
 import { h, icon, type IconName } from "./dom";
 import { runsOn } from "./always-on";
 import { markdown } from "./markdown";
-import { hostText, locale, t, type StringKey } from "./i18n";
+import { hostText, locale, region, t, type StringKey } from "./i18n";
 
 export type ServiceRow = { id: string; kind: string; domain: string; name: string; description?: string; faviconUrl?: string | null; repository: string;
   available: boolean; unavailableReason?: string; supportsLogin: boolean; alwaysApproved: string[] };
@@ -26,8 +26,8 @@ const when = (value: number | string | null | undefined, timeZone?: unknown) => 
   const milliseconds = time(value);
   if (milliseconds === null) return "";
   const date = new Date(milliseconds), now = Date.now(), zone = typeof timeZone === "string" && timeZone ? { timeZone } : {};
-  if (milliseconds <= now) return relativeTime(milliseconds) || date.toLocaleString(locale, zone);
-  return date.toLocaleString(locale, milliseconds - now < 6 * 86_400_000 ? { weekday: "short", hour: "numeric", minute: "2-digit", ...zone }
+  if (milliseconds <= now) return relativeTime(milliseconds) || date.toLocaleString(region(), zone);
+  return date.toLocaleString(region(), milliseconds - now < 6 * 86_400_000 ? { weekday: "short", hour: "numeric", minute: "2-digit", ...zone }
     : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }), ...zone });
 };
 const hue = (text: string) => [...text].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 360, 7);
@@ -285,13 +285,13 @@ export async function skillsContent(options: { live(): boolean; refresh(): void;
 const weekdays = (values: unknown) => {
   const days = (Array.isArray(values) ? values : []).map(value => typeof value === "number" ? value : ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
     .indexOf(String(value).toLowerCase())).filter(day => day >= 0 && day <= 7);
-  const formatter = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  const formatter = new Intl.DateTimeFormat(region(), { weekday: "short", timeZone: "UTC" });
   return days.map(day => formatter.format(new Date(Date.UTC(2023, 0, 1 + (day % 7))))).join(locale === "zh-Hans" ? "、" : ", ");
 };
 const clock = (recurrence: Recurrence) => {
   const hour = Number(recurrence.hour ?? String(recurrence.time ?? "").split(":")[0]), minute = Number(recurrence.minute ?? String(recurrence.time ?? "").split(":")[1] ?? 0);
   if (!Number.isFinite(hour)) return String(recurrence.time ?? "");
-  const text = new Date(2023, 0, 1, hour, Number.isFinite(minute) ? minute : 0).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  const text = new Date(2023, 0, 1, hour, Number.isFinite(minute) ? minute : 0).toLocaleTimeString(region(), { hour: "numeric", minute: "2-digit" });
   const zone = typeof recurrence.timeZone === "string" ? recurrence.timeZone : "";
   return zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `${text} (${zone})` : text;
 };
@@ -343,7 +343,7 @@ const dateTime = (value: number | string | null | undefined, zone?: unknown) => 
   const milliseconds = time(value);
   if (milliseconds === null) return "";
   const other = typeof zone === "string" && zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? zone : null;
-  const text = new Date(milliseconds).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short", ...(other ? { timeZone: other } : {}) });
+  const text = new Date(milliseconds).toLocaleString(region(), { dateStyle: "medium", timeStyle: "short", ...(other ? { timeZone: other } : {}) });
   return other ? `${text} (${other})` : text;
 };
 
@@ -561,7 +561,7 @@ export async function editSchedule(schedule?: ScheduleRow, protectDraft = false,
   const runAt = h("input", { className: "field", type: "datetime-local", min: localInput(Date.now()), value: localInput(kind === "once" && stored !== null && stored > Date.now() ? stored : soon) });
   const clockTime = h("input", { className: "field", type: "time",
     value: kind === "daily" || kind === "weekly" ? `${pad(Number(recurrence.hour))}:${pad(Number(recurrence.minute))}` : "09:00" });
-  const dayNames = new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" });
+  const dayNames = new Intl.DateTimeFormat(region(), { weekday: "long", timeZone: "UTC" });
   const day = h("select", { className: "field" }, ...[1, 2, 3, 4, 5, 6, 7].map(index => h("option", { value: String(index) }, dayNames.format(new Date(Date.UTC(2023, 0, index))))));
   day.value = String(kind === "weekly" ? Number(recurrence.weekday) : new Date().getDay() + 1);
   const condition = h("textarea", { className: "field", rows: 2 });

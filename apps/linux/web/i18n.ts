@@ -6763,6 +6763,12 @@ const zh: Strings = {
 const savedLanguage = (() => { try { return localStorage.getItem("ox.language"); } catch { return null; } })();
 export const languagePreference: "auto" | "en" | "zh-Hans" = savedLanguage === "en" || savedLanguage === "zh-Hans" ? savedLanguage : "auto";
 export const locale = languagePreference !== "auto" ? languagePreference : /^zh\b/i.test(navigator.language) ? "zh-Hans" : "en";
+export const region = () => document.documentElement.hasAttribute("data-ui-polish") ? navigator.language : locale;
+export function fileSize(bytes: number) {
+  const scale = bytes < 1024 ? 0 : bytes < 1024 ** 2 ? 1 : bytes < 1024 ** 3 ? 2 : 3;
+  const number = new Intl.NumberFormat(region(), { maximumFractionDigits: 1 }).format(bytes / 1024 ** scale);
+  return `${number}\u00a0${["B", "KB", "MB", "GB"][scale]}`;
+}
 const strings = locale === "zh-Hans" ? zh : en;
 export type StringKey = keyof Strings;
 export function t(key: StringKey, values: Record<string, string | number> = {}) {

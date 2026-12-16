@@ -4178,6 +4178,22 @@ button.away-banner-text { cursor: pointer; }
   --bubble: light-dark(#2559B8, #0474EA); --bubble-text: #FFF;
 }
 :root[data-desktop-shell]:has(.desktop-library) { --desktop-list: 239px; }
+:root[data-ui-polish] {
+  --focus: light-dark(#2962CD, #4591F7); --text-secondary: light-dark(#626365, #B0B1B5);
+  --danger: light-dark(#AD3226, #FF978A);
+}
+:root[data-ui-polish][data-auto-accent] {
+  --accent: light-dark(#2559B8, #4591F7); --accent-text: light-dark(#285FBE, #82BDFF);
+  --primary-text: #FFF; --primary-bg: var(--accent);
+}
+:root[data-ui-polish][data-auto-accent] :is(.library-controls, .feed-prompt-actions) .button.primary { color: var(--primary-text); }
+:root[data-ui-polish] :is(.file-meta, .library-file-name small, .muse-count, .app-badge, .data-copy-meta) { font-variant-numeric: tabular-nums; }
+:root[data-ui-polish] :is(.muse-goals-title, .settings-head, .library-heading, .dialog) :is(h1, h2, h3) { text-wrap: balance; overflow-wrap: anywhere; }
+:root[data-ui-polish] .inline-image img { width: 360px; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: var(--surface); }
+:root[data-ui-polish] .page-thumb { aspect-ratio: 16 / 9; }
+:root[data-desktop-shell][data-ui-polish] .chat-row-wrap:nth-child(n+51):not(:focus-within, :has(.chat-waiting)) {
+  content-visibility: auto; contain-intrinsic-block-size: auto 36px;
+}
 :root[data-desktop-shell] .shell.muse-shell.app-shell[data-page][data-agent] {
   --list-width: 0px; --panel-width: 0px;
   display: grid; grid-template-columns: var(--desktop-rail) var(--list-width) minmax(0, 1fr) var(--panel-width);
@@ -4222,7 +4238,7 @@ button.away-banner-text { cursor: pointer; }
 :root[data-desktop-shell] .app-menu-button { width: 36px; height: 36px; box-shadow: none; background: var(--surface); border: 0; }
 :root[data-desktop-shell] .app-menu-button[data-chats] { display: flex; gap: 6px; width: fit-content; max-width: 96px; border-radius: 18px; padding: 0 12px;
   font: 500 14px/20px var(--font); }
-:root[data-desktop-shell] .app-sidebar-scroll { padding: 12px; }
+:root[data-desktop-shell] .app-sidebar-scroll { padding: 12px; -webkit-mask-image: none; mask-image: none; }
 :root[data-desktop-shell] .desktop-list-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 :root[data-desktop-shell] .desktop-list-head .icon-button { width: 30px; height: 30px; }
 :root[data-desktop-shell] .app-search { min-width: 0; height: 35px; border: 1px solid var(--outline); border-radius: 18px; padding: 0 12px;

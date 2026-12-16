@@ -1,6 +1,6 @@
 import { api, failed, toast } from "./client";
 import { h } from "./dom";
-import { hostText, locale, t } from "./i18n";
+import { hostText, locale, region, t } from "./i18n";
 
 /** Decisions 0094 and 0102: the agent's own messages as Settings shows them: one switch, a time, and Send one now; the note also has a city for the weather. */
 export type Routine = { kind: "morning-note" | "evening-wrap-up"; name: string; enabled: boolean; time: string; timeZone: string; city: string | null; language: "en" | "zh-Hans"; scheduleId: string | null;
@@ -20,7 +20,7 @@ const words = {
 } as const;
 
 const writing = () => locale.startsWith("zh") ? "zh-Hans" : "en";
-const when = (routine: Routine) => new Intl.DateTimeFormat(locale, { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: routine.timeZone }).format(routine.nextFireAt!);
+const when = (routine: Routine) => new Intl.DateTimeFormat(region(), { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: routine.timeZone }).format(routine.nextFireAt!);
 
 function status(routine: Routine) {
   const word = words[routine.kind];

@@ -1,6 +1,6 @@
 import type { Space } from "@openox/agent/linux";
 import { menu, nativeShell, sheet, toast, type MenuItem } from "./client";
-import { appShellOn, haptic, liftMenu, type LiftChoice } from "./overlay-kit";
+import { appShellOn, haptic, liftMenu, polished, type LiftChoice } from "./overlay-kit";
 import { h, icon, type IconName } from "./dom";
 import { spacedLatin, t } from "./i18n";
 import { spaceIcon } from "./space-icon";
@@ -454,7 +454,7 @@ export function renderSidebar(element: HTMLElement, host: ShellHost, where: Wher
     h("button", { type: "button", className: "app-row app-row-action", "data-testid": testID, onclick: () => { haptic("selection"); host.closeSidebar(); run(); } },
       icon(glyph, 22), h("span", { className: "app-row-label" }, label)));
   const body = h("div", { className: "app-sidebar-scroll" },
-    h("h2", { className: "app-sidebar-title", "data-testid": "app-sidebar-title", "data-muse-agent-name": "" }, host.agentName()),
+    h("h2", { className: "app-sidebar-title", "data-testid": "app-sidebar-title", "data-muse-agent-name": "", translate: polished() ? "no" : null }, host.agentName()),
     host.whereLine?.() ?? null,
     section("tabs", t("museMoreTabs"), h("nav", { className: "app-rows", "aria-label": t("museMoreTabs") }, ...tabs.map(entry => row(host, where, entry, entry.id !== "chat")))),
     // Decision 0062: as in Muse, the rest of the pages and the Spaces sit under a divider, with no heading (they're not all Spaces).
@@ -550,7 +550,7 @@ export function appHeader(host: ShellHost) {
       h("button", { type: "button", className: "app-avatar", "data-testid": "agent-presence-avatar", "aria-label": t("museOpenAgent"), title: t("museOpenAgent"),
         onclick: () => { haptic("light"); host.openAgent(); } }, h("img", { src: host.avatar(), alt: "", width: 52, height: 52, "data-muse-avatar": "" })),
       h("div", { className: "app-glass app-name-pill", role: "status" },
-        h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "" }, host.agentName()), status)), computer);
+        h("span", { className: "agent-presence-name", "data-testid": "agent-presence-name", "data-muse-agent-name": "", translate: polished() ? "no" : null }, host.agentName()), status)), computer);
   const update = () => {
     const back = host.back?.() ?? null;
     const desktop = document.documentElement.hasAttribute("data-desktop-shell");

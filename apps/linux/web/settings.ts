@@ -4,7 +4,7 @@ import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, host
 import { h, icon, pagePreview, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { polished } from "./overlay-kit";
-import { hostText, languagePreference, locale, spacedLatin, t, type StringKey } from "./i18n";
+import { hostText, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
 import { finishedTasks, routineGroup, routinesNow } from "./routines";
@@ -233,8 +233,11 @@ const accents = [
 ];
 export function applyMuseAccent(enabled: boolean) {
   const root = document.documentElement;
-  if (!enabled) { root.style.removeProperty("--accent"); root.style.removeProperty("--primary-text"); return; }
   const selected = accents.find(accent => accent.id === stored("ox.muse-accent")) ?? accents[0]!;
+  const automatic = enabled && polished() && selected.id === "auto";
+  root.toggleAttribute("data-auto-accent", automatic);
+  themeColors(root.dataset.theme, enabled && polished());
+  if (!enabled || automatic) { root.style.removeProperty("--accent"); root.style.removeProperty("--primary-text"); return; }
   root.style.setProperty("--accent", selected.color);
   root.style.setProperty("--primary-text", selected.text);
 }
@@ -247,8 +250,12 @@ export function applyTheme(theme: Theme = (stored("ox.theme") as Theme | null) ?
   const shell = nativeShell();
   if (shell?.platform === "macos") shell.workspaceTheme?.(theme === "light" || theme === "dark" ? theme : "system");
   root.lang = locale === "zh-Hans" ? "zh-CN" : "en";
+  themeColors(root.dataset.theme, polished());
+}
+function themeColors(theme: string | undefined, workspace: boolean) {
   for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
-    meta.content = theme === "dark" || (theme === "system" && meta.media.includes("dark")) ? "#0A0A0A" : "#FFFFFF";
+    const dark = theme === "dark" || (!theme && meta.media.includes("dark"));
+    meta.content = dark ? workspace ? "#181818" : "#0A0A0A" : "#FFFFFF";
   }
 }
 
@@ -777,7 +784,7 @@ export async function pairingDialog(features: Settings["features"], live: () => 
       reachable ? h("div", { className: "qr", "data-testid": "pairing-qr", "data-link": value.url, "data-qr": pairQR(value.url, page) },
         qrCode(pairQR(value.url, page), t("pairQrLabel"))) : null,
       guided ? phoneGuide(reachable ? value.url : null, setup, page) : reachable ? h("p", { className: "muted small" }, t(value.appScan ? "appPairScan" : "pairScan")) : null,
-      code, h("p", { className: "muted small" }, t("pairCodeBody", { time: new Date(value.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }) }))] };
+      code, h("p", { className: "muted small" }, t("pairCodeBody", { time: new Date(value.expiresAt).toLocaleTimeString(region(), { hour: "numeric", minute: "2-digit" }) }))] };
   };
   const dialog = (content: HTMLElement) => formDialog({ title: t("pairDevice"), testID: "pairing-dialog", confirm: t("done"), cancel: false, content,
     startAtTop: features?.computerPage === true });
@@ -930,7 +937,7 @@ async function connections(target: HTMLElement, settings: Settings, live: () => 
 
 /** Decision 0105 (step 4, 4a-2): when This iPhone last combined into a computer: its time if that was today, else its date. */
 const lastCombined = (at: number) => new Date(at).toDateString() === new Date().toDateString()
-  ? t("whereCombineLastToday", { time: new Intl.DateTimeFormat(locale === "zh-Hans" ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(at)) })
+  ? t("whereCombineLastToday", { time: new Intl.DateTimeFormat(polished() ? region() : locale === "zh-Hans" ? "zh-CN" : "en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(at)) })
   : t("whereCombineLast", { date: shortDate(at) });
 
 /** Settings design (owner request 2026-12-01): three plain groups; every action sits in its row; status is a value; details live in one info sheet. */

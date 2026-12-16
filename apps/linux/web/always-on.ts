@@ -2,7 +2,7 @@
 import type { Snapshot } from "./connection";
 import { cardChip, cardHead, setChip } from "./computer-card";
 import { h, icon } from "./dom";
-import { locale, spacedLatin, t } from "./i18n";
+import { region, spacedLatin, t } from "./i18n";
 
 export type ReadinessRow = { id: "login" | "power" | "awake" | "lid" | "away"; ok: boolean; approval?: true };
 export type Readiness = { computer: string; kind: "laptop" | "desktop" | null; label: "notChecked" | "pauses" | "wontRestart" | "alwaysOn";
@@ -29,7 +29,7 @@ export function askingReadiness() {
   return (answer: Readiness | null | undefined) => { if (asked === turn && answer !== undefined) setReadiness(answer); };
 }
 
-const clock = (at: string | number) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+const clock = (at: string | number) => new Date(at).toLocaleTimeString(region(), { hour: "numeric", minute: "2-digit" });
 
 /** W1, W2: the state after the computer's name, or null when nothing can be claimed (just "On {computer}"). The connection comes first: an asleep or
  * unreachable Host says so, whatever its readiness was. */

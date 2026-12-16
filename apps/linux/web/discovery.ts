@@ -5,7 +5,7 @@ import type { PageHost } from "./capabilities";
 import { h, icon, itemIcon, pagePreview } from "./dom";
 import { fileURL } from "./file-viewer";
 import { zoomable } from "./mermaid";
-import { hostText, locale, t, type StringKey } from "./i18n";
+import { hostText, region, t, type StringKey } from "./i18n";
 import { markdown } from "./markdown";
 import { appShellOn } from "./overlay-kit";
 
@@ -290,7 +290,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
           href: item.provenance === "connectorUpdate" ? "#/settings/services" :
             `#/${item.provenance === "publicWatch" ? "automations" : item.provenance === "chatQuote" || item.provenance === "chatSuggestion" ? "c" : "goals"}/${encodeURIComponent(item.originId)}` },
           t(item.provenance === "trackedGoal" ? "quietGoalStep" : item.provenance === "goalFinding" ? "quietFinding" : item.provenance === "publicWatch" ? "quietWatch" : item.provenance === "connectorUpdate" ? "quietConnector" : "quietChat",
-            { time: new Date(item.observedAt).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }) })) : null, body,
+            { time: new Date(item.observedAt).toLocaleString(region(), { dateStyle: "short", timeStyle: "short" }) })) : null, body,
         sources.length ? h("div", { className: "discovery-sources" }, ...sources.map(source => h("a", { href: source.url, target: "_blank",
           rel: "noopener noreferrer", referrerpolicy: "no-referrer", title: local ? source.url : t("discoverySourceNote") }, source.name))) : null,
         item.imagePath ? h("img", { src: fileURL(item.imagePath), alt: item.name, loading: "lazy", className: "discovery-image" }) : item.imageMissing ? h("p", { className: "muted small" }, t("discoveryImageMissing")) : null,

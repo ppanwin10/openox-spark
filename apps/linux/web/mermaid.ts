@@ -540,7 +540,8 @@ function openDiagram(button: HTMLElement) {
     }
   } });
   const description = button.querySelector("[data-testid=diagram-description]")?.textContent || t("diagram");
-  const full = h("img", { src: image.getAttribute("src") ?? "", alt: description, draggable: "false", "data-testid": "diagram-image" });
+  const full = h("img", { src: image.getAttribute("src") ?? "", alt: description, draggable: "false", "data-testid": "diagram-image",
+    ...document.documentElement.hasAttribute("data-ui-polish") ? { width: image.getAttribute("width"), height: image.getAttribute("height") } : {} });
   const stage = h("div", { className: "diagram-stage", tabindex: "0", role: "group", "aria-label": t("diagram"), "data-testid": "diagram-stage" }, full);
   const copy = h("button", { type: "button", className: "icon-button outlined", "aria-label": t("copyCode"), title: t("copyCode"), "data-testid": "diagram-copy" }, icon("copy", 20));
   copy.addEventListener("click", () => copyText(copy, source, 20));

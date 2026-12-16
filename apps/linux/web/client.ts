@@ -1,5 +1,5 @@
 import { h, icon, loader, type IconName } from "./dom";
-import { hostText, locale, t } from "./i18n";
+import { hostText, region, t } from "./i18n";
 import { awayLine, explain, fixLabel, runFix } from "./explain";
 import { appShellOn, haptic, kitSheet, moveMenuFocus, phoneKit, polished, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
 import { HostAwayError, isNetworkError, NotCopiedError, type ProbeKind } from "./connection";
@@ -742,9 +742,9 @@ export function relativeTime(milliseconds: number | null) {
   const date = new Date(milliseconds);
   const now = new Date();
   if (now.getTime() - milliseconds < 60_000) return t("justNow");
-  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
-  if (now.getTime() - milliseconds < 6 * 86_400_000) return date.toLocaleDateString(locale, { weekday: "short" });
-  return date.toLocaleDateString(locale, { month: "short", day: "numeric", ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString(region(), { hour: "numeric", minute: "2-digit" });
+  if (now.getTime() - milliseconds < 6 * 86_400_000) return date.toLocaleDateString(region(), { weekday: "short" });
+  return date.toLocaleDateString(region(), { month: "short", day: "numeric", ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
 /** Decision 0042: a browser signed in as the Host machine's own entry can ask the Host to open its console. */

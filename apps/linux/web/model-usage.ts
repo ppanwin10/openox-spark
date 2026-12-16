@@ -1,6 +1,6 @@
 import { api, ask, failed, toast } from "./client";
 import { h, icon } from "./dom";
-import { locale, t, type StringKey } from "./i18n";
+import { region, t, type StringKey } from "./i18n";
 import { accountRank } from "./model-sign-in";
 import { plainName } from "./model-makers";
 import { connectionsOf, levelLabel } from "./model-picker";
@@ -20,10 +20,10 @@ let period: (typeof periods)[number][0] = "week";
 const resetWords: Record<NonNullable<Report["resets"]>, StringKey> = { daily: "reportedResetsDaily", weekly: "reportedResetsWeekly", monthly: "reportedResetsMonthly" };
 
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-const number = (value: number) => new Intl.NumberFormat(locale).format(value);
-const money = (value: number) => new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(value);
-const when = (at: number) => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(at);
-const clock = (at: number) => new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(at);
+const number = (value: number) => new Intl.NumberFormat(region()).format(value);
+const money = (value: number) => new Intl.NumberFormat(region(), { style: "currency", currency: "USD" }).format(value);
+const when = (at: number) => new Intl.DateTimeFormat(region(), { dateStyle: "medium" }).format(at);
+const clock = (at: number) => new Intl.DateTimeFormat(region(), { timeStyle: "short" }).format(at);
 const replies = (count: number) => count === 1 ? t("usageReplyOne") : t("usageReplies", { n: number(count) });
 const tokensOf = (row: Counts) => row.input + row.cacheWrite + row.cacheRead + row.output;
 const sum = (rows: Counts[]): Counts => rows.reduce((total, row) => ({ replies: total.replies + row.replies, unreported: total.unreported + row.unreported, input: total.input + row.input,

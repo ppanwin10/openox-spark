@@ -3,7 +3,8 @@ import { answerFullCopy, copyInfo, copyOn, fullCopyAnswer, wipeCopy } from "./of
 import { editsPending } from "./offline-edits";
 import { richDescribe } from "./explain";
 import { h, icon, loader } from "./dom";
-import { hostText, spacedLatin, t, type StringKey } from "./i18n";
+import { fileSize, hostText, spacedLatin, t, type StringKey } from "./i18n";
+import { polished } from "./overlay-kit";
 import type { Settings } from "./settings";
 import { memoryHash } from "./review";
 import { combinedList, type CombineHost } from "./combine";
@@ -43,7 +44,7 @@ function deviceCopy(host: string, fullCopy: boolean, machine: string): Node[] {
   const app = nativeShell();
   const meta = h("div", { className: "setting-description data-copy-meta", "data-testid": "data-copy-meta" }, t("dataCopyNone"));
   const show = () => void copyInfo().then(info => {
-    meta.textContent = info ? t("dataCopyMeta", { size: sizeText(info.bytes), time: relativeTime(info.at) }) : t("dataCopyNone");
+    meta.textContent = info ? t("dataCopyMeta", { size: polished() ? fileSize(info.bytes) : sizeText(info.bytes), time: relativeTime(info.at) }) : t("dataCopyNone");
     clear.hidden = !info;
   });
   const clear = h("button", { type: "button", className: "button secondary small", "data-testid": "data-copy-clear", hidden: true, onclick: async () => {

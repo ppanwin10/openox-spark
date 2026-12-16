@@ -1,7 +1,8 @@
 import { api, APIError, ask, download, failed, formDialog, getContentEpoch, sheet, toast } from "./client";
 import { highlight } from "./code";
 import { h, icon, type IconName } from "./dom";
-import { hostText, spacedLatin, t } from "./i18n";
+import { fileSize, hostText, spacedLatin, t } from "./i18n";
+import { polished } from "./overlay-kit";
 import { markdown, type Resolve } from "./markdown";
 import { copiedFile, copyFile, fullCopyOffered, keepAnswer, keptPageData, keptPagesOffered, keptPageTile, keptSpacePage, keptSpaceRead, offlineStart, onCopyWiped,
   pageShown } from "./offline-copy";
@@ -819,7 +820,7 @@ export function openFile(path: string) {
     page = undefined;
     actions.replaceChildren(downloadLink());
     body.replaceChildren(h("div", { className: "file-card", "data-testid": "file-card" }, icon("file", 40), h("strong", {}, name),
-      found ? h("p", {}, size(found.size)) : null, note ? h("p", {}, note) : null,
+      found ? h("p", {}, polished() ? fileSize(found.size) : size(found.size)) : null, note ? h("p", {}, note) : null,
       h("div", { className: "file-card-actions" },
         open && h("a", { href: kind === "page" ? pageURL(path) : fileURL(path), target: "_blank", rel: "noopener noreferrer", className: "button secondary", "data-testid": "file-open",
           "data-new-tab": "true" }, t("open")),

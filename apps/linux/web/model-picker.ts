@@ -4,7 +4,7 @@ import { t, type StringKey } from "./i18n";
 import { accountRank } from "./model-sign-in";
 import { connectionIssue, connectionKey, connectionName, matches, providerFor, selectable, selectionFor, unavailableName } from "./model-selection";
 import { makerOf, plainName } from "./model-makers";
-import { haptic, phoneKit, refocus, typingField } from "./overlay-kit";
+import { haptic, phoneKit, polished, refocus, typingField } from "./overlay-kit";
 import type { ModelChoice, ModelInfo, Provider, Settings } from "./settings";
 
 /** Decisions 0090 and 0091: one model picker for the Default model row and each chat's chip, grouped by where a model runs (its connection) and, for a gateway,
@@ -106,7 +106,7 @@ export function openModelPicker(options: PickerOptions) {
     return h("button", { type: "button", className: "setting-row model-row", disabled: !!disabled || !!extra.dim, "aria-pressed": String(chosen),
       "data-connection-id": connection.provider.connectionId ?? null,
       "data-testid": `${extra.recent ? "model-recent" : "model-option"}-${connection.provider.id}-${model.id}`, onclick: () => pick(connection, model, extra.recent) },
-    h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, plainName(connection.provider.id, model)), sub ? h("div", { className: "setting-description" }, sub) : null),
+    h("div", { className: "setting-text" }, h("div", { className: "setting-title", translate: polished() ? "no" : null }, plainName(connection.provider.id, model)), sub ? h("div", { className: "setting-description" }, sub) : null),
     chosen ? icon("check", 18) : null);
   };
   const more = (key: string, count: number, testKey: string) => h("button", { type: "button", className: "model-showall", "data-testid": `model-showall-${slug(testKey)}`,

@@ -1,6 +1,6 @@
 import { copiedAvatar, copyOn, keepAvatar, offlineStart } from "./offline-copy";
 import { readFailure, richDescribe } from "./explain";
-import { appShellOn } from "./overlay-kit";
+import { appShellOn, polished } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, pagePreview, type IconName } from "./dom";
@@ -10,7 +10,7 @@ import { isNetworkError } from "./connection";
 import { editMemory } from "./review";
 import { memoryWaiting } from "./offline-edits";
 import { editIdentityDocument } from "./identity-document";
-import { hostText, locale, t, type StringKey } from "./i18n";
+import { hostText, locale, region, t, type StringKey } from "./i18n";
 import { loadNotices, loadTodoList, reminderAt } from "./personal-agent";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
 import { openMuseSearch as openSearch, type SearchHost } from "./search";
@@ -69,7 +69,7 @@ type Identity = { available: boolean; documentAvailable?: boolean; agent: AgentI
 const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch"
   ? t("museReadFailed") : hostText(error instanceof Error ? error.message : String(error));
 const describe = (error: unknown) => richDescribe(error, legacyDescribe);
-const when = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+const when = (value: string) => new Date(value).toLocaleString(region(), { dateStyle: "medium", timeStyle: "short" });
 const unknownSave = (error: unknown) => !(error instanceof APIError) || error.status >= 500;
 function validAgent(value: AgentIdentity) {
   if (!value || typeof value.name !== "string" || !value.name.trim() || value.name.length > 100
@@ -420,7 +420,7 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
           if (host.identityAvailable()) void openIdentityEditor(host, true).catch(failed);
           else host.openAgent("identity");
         } }, icon("pencil", 18))),
-    h("strong", { className: "muse-agent-name", "data-testid": "muse-agent-name" }, host.identityAvailable() && agent ? agent.name : t("appName")),
+    h("strong", { className: "muse-agent-name", "data-testid": "muse-agent-name", translate: polished() ? "no" : null }, host.identityAvailable() && agent ? agent.name : t("appName")),
     connectionLine(host),
     h("span", { className: "muse-agent-identity-status", hidden: true, "data-testid": "muse-identity-status" }));
   const tabs: { id: AgentTab; name: IconName; label: string }[] = [

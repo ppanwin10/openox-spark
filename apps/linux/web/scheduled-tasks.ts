@@ -2,7 +2,7 @@
 import { api, ask, failed, sheet } from "./client";
 import { asleepRunText, runsOn } from "./always-on";
 import { h, icon } from "./dom";
-import { locale, t } from "./i18n";
+import { region, t } from "./i18n";
 import { recurrenceText, type ScheduleRow } from "./capabilities";
 
 export type ReminderTodo = { id: string; title: string; revision: number; dueAt: string | null; timeZone: string | null; reminder: string | null;
@@ -17,8 +17,8 @@ export function onShowScheduledTasks(open: () => void) { showPanel = open; }
 const millis = (value: number | string | null | undefined) => value === null || value === undefined ? null : typeof value === "number" ? value : Date.parse(value);
 const zoneOf = (task: ScheduledTask) => task.kind === "reminder" ? task.todo.timeZone ?? undefined
   : typeof task.schedule.recurrence === "object" && typeof task.schedule.recurrence.timeZone === "string" ? task.schedule.recurrence.timeZone : undefined;
-const clock = (at: number, timeZone?: string) => new Date(at).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", ...(timeZone ? { timeZone } : {}) });
-const day = (at: number, timeZone?: string) => new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric", ...(timeZone ? { timeZone } : {}) });
+const clock = (at: number, timeZone?: string) => new Date(at).toLocaleTimeString(region(), { hour: "numeric", minute: "2-digit", ...(timeZone ? { timeZone } : {}) });
+const day = (at: number, timeZone?: string) => new Date(at).toLocaleDateString(region(), { month: "short", day: "numeric", year: "numeric", ...(timeZone ? { timeZone } : {}) });
 export const dateAt = (at: number, timeZone?: string) => t("taskAt", { date: day(at, timeZone), time: clock(at, timeZone) });
 
 export const taskID = (task: ScheduledTask) => task.kind === "reminder" ? task.todo.id : task.schedule.id;
@@ -50,7 +50,7 @@ export function taskNext(task: ScheduledTask) {
   const at = task.kind === "reminder" ? millis(task.todo.dueAt) : millis(task.schedule.nextFireAt);
   if (at === null) return taskWhen(task);
   const zone = zoneOf(task), year = new Date().getFullYear() === new Date(at).getFullYear();
-  return `${new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric", ...(year ? {} : { year: "numeric" }), ...(zone ? { timeZone: zone } : {}) })}, ${clock(at, zone)}`;
+  return `${new Date(at).toLocaleDateString(region(), { month: "short", day: "numeric", ...(year ? {} : { year: "numeric" }), ...(zone ? { timeZone: zone } : {}) })}, ${clock(at, zone)}`;
 }
 function status(task: ScheduledTask) {
   if (task.kind === "reminder") return t(task.todo.completed || task.todo.reminder === "queued" ? "taskEnded" : "taskScheduled");
@@ -70,7 +70,7 @@ function runs(task: ScheduledTask): { at: number; outcome: string; asleepAt?: nu
 const runTime = (at: number) => {
   const now = new Date(), date = new Date(at), today = now.toDateString() === date.toDateString();
   const week = Date.now() - at < 6 * 86_400_000;
-  return today ? clock(at) : week ? `${date.toLocaleDateString(locale, { weekday: "short" })} ${clock(at)}` : `${day(at)} ${clock(at)}`;
+  return today ? clock(at) : week ? `${date.toLocaleDateString(region(), { weekday: "short" })} ${clock(at)}` : `${day(at)} ${clock(at)}`;
 };
 const outcomeLabel = (outcome: string) => t(outcome === "failed" ? "outcomeFailed" : outcome === "cancelled" ? "outcomeCancelled" : "outcomeSucceeded");
 
