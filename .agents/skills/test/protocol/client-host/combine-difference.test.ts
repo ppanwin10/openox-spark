@@ -1009,6 +1009,41 @@ test("Merge by difference OA-H13 (decision 0105, step 4, 4b) a chat's title, pin
   } finally { await stop(phone); await closeComputer(computer); }
 }, 180_000);
 
+test("Merge by difference PUX-15 / OA-H13: a newer phone edit matching the Host protects that field from an intervening offline rename without another content change", async () => {
+  const gates = ["OPENOX_OFFLINE_COPY", "OPENOX_OFFLINE_EDITS"], saved = gates.map(key => [key, process.env[key]] as const);
+  const computer = await computerWith({ ...differenceGates, OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" });
+  const phone = await startPhone("own-equal-fields");
+  try {
+    const chat = await chatOn(phone, "Plans", "Where to stay?"), goal = await goalOn(phone, { title: "Trip", outcome: "Booked" });
+    const todo = await todoOn(phone, { title: "Tickets" });
+    await phoneMerge(phone, computer);
+    const here = await chatHere(computer, "Plans"), hostGoal = await goalNamed(computer, "Trip"), hostTodo = await todoNamed(computer, "Tickets");
+    await read(computer, `/api/conversations/${here}`, "PATCH", { title: "Hotel" });
+    const renamedGoal = await changeGoal(computer, hostGoal.id, { title: "Rome" }), renamedTodo = await changeTodo(computer, hostTodo.id, { title: "Train" });
+    await Bun.sleep(20);
+    const at = Date.now();
+    await Bun.sleep(20);
+    await read(phone, `/api/conversations/${chat}`, "PATCH", { title: "Hotel" });
+    await changeGoal(phone, goal.id, { title: "Rome" });
+    await changeTodo(phone, todo.id, { title: "Train" });
+    const equal = await phoneMerge(phone, computer);
+    expect(equal.receipt.difference.nothing).toBe(true);
+    expect((await phoneMerge(phone, computer)).nothing).toBe(true);
+    const titles = [];
+    for (const target of [{ kind: "chat.update", item: String(here) }, { kind: "goal.update", item: hostGoal.id, revision: hostGoal.revision },
+      { kind: "todo.update", item: hostTodo.id, revision: hostTodo.revision }]) {
+      const answer = await read(computer, "/api/changes/apply", "POST", { ...target, id: crypto.randomUUID(), fields: { title: "Earlier" }, at });
+      titles.push(answer.item.title);
+    }
+    expect(titles).toEqual(["Hotel", "Rome", "Train"]);
+    expect([await goalsOf(computer), await todosOf(computer)]).toEqual([[renamedGoal], [renamedTodo]]);
+  } finally {
+    for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await stop(phone);
+    await closeComputer(computer);
+  }
+}, 60_000);
+
 test("Merge by difference OA-H14 (decision 0105, step 4, 4b) at the write: an idle chat is appended to, held without waiting; one replying here, and one whose turn finished after the preview, go to branches, never next to a reply; a message sent while the step holds a chat lands after the part; the Host stopped after a part's entries, before the ledger: at start the mark is recorded from the chat's own entries, nothing appended twice", async () => {
   gate(true);
   let computer = await computerWith(waitingGates);
