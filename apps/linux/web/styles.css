@@ -4252,7 +4252,7 @@ button.away-banner-text { cursor: pointer; }
   border-right: 1px solid var(--outline); box-shadow: none; transform: none; transition: none; }
 :root[data-desktop-shell] .shell.app-shell[data-list-column][data-collapsed="false"] > .sidebar.app-sidebar { visibility: visible; }
 :root[data-desktop-shell] .shell.app-shell[data-list-column][data-collapsed="true"] > .sidebar.app-sidebar { visibility: hidden; }
-:root[data-desktop-shell] .shell.app-shell:not([data-list-column]) > .sidebar.app-sidebar { position: absolute; inset: 0 auto 0 var(--desktop-rail); z-index: 42;
+:root[data-desktop-shell] .shell.app-shell:not([data-list-column]) > .sidebar.app-sidebar { position: absolute; grid-area: auto; inset: 0 auto 0 var(--desktop-rail); z-index: 42;
   width: var(--desktop-list); visibility: hidden; }
 :root[data-desktop-shell] .shell.app-shell:not([data-list-column])[data-drawer="open"] > .sidebar.app-sidebar { visibility: visible; }
 :root[data-desktop-shell] .shell.app-shell[data-drawer="open"] > .scrim { display: block; position: absolute; inset: 0; z-index: 41; visibility: visible;
