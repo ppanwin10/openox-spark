@@ -4185,7 +4185,9 @@ button.away-banner-text { cursor: pointer; }
 .talk-heading, .talk-actions:not(:empty) { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .talk-actions { justify-content: flex-end; flex-wrap: wrap; }
 .talk-actions:empty { display: none; }
-.talk-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-title { flex: 1; font-weight: 600; line-height: 18px; }
+.talk-title > span { display: block; font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+.talk-heading > :is(button, svg) { flex: none; }
 .talk-heading [data-testid="talk-stop-task"] { color: var(--danger); }
 .talk-heading [hidden] { display: none; }
 .talk-strip [role="status"] { color: var(--text-secondary); }

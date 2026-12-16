@@ -5,11 +5,12 @@ import { claimMicrophone, recognizer } from "./voice";
 
 type Receipt = { id: string; chat: number; title: string; host: string; engine: "browser"; target: "chat" | "task";
   state: "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown" };
-let current: { root: HTMLElement; close(): void } | undefined;
+let current: { root: HTMLElement; close(): void; interrupt(): void } | undefined;
 
 export function closeTalk(within?: HTMLElement) {
   if (current && (!within || within.contains(current.root))) current.close();
 }
+export function interruptTalk() { current?.interrupt(); }
 export const talkAvailable = () => document.documentElement.hasAttribute("data-voice-steer")
   && !document.documentElement.hasAttribute("data-host-away") && window.isSecureContext && !document.hidden;
 
@@ -56,6 +57,14 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
     root.dataset.state = next;
     status.textContent = text;
     actions.replaceChildren(...buttons);
+  }
+  function interrupt() {
+    if (words.hidden || !turn || stopping || !live()) { close(); return; }
+    revision++;
+    clearTimeout(poll);
+    cut();
+    if (submitted) unconfirmed();
+    else state("review", t("talkUnsent"));
   }
   function unconfirmed() {
     if (!live()) return;
@@ -109,14 +118,16 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
   }
   async function send() {
     if (!turn || submitted || !live() || !talkAvailable() || !words.value.trim() || turn.state !== "ready") return;
-    revision++; clearTimeout(poll);
+    const at = ++revision;
+    clearTimeout(poll);
     submitted = true;
     words.readOnly = true;
     state("checking", t("previewLoading"));
     try {
-      refresh(await api<Receipt>(path(turn), { method: "POST", json: { version: 1, text: words.value.trim() }, live: true, signal: AbortSignal.timeout(12_000) }));
+      const receipt = await api<Receipt>(path(turn), { method: "POST", json: { version: 1, text: words.value.trim() }, live: true, signal: AbortSignal.timeout(12_000) });
+      if (at === revision) refresh(receipt);
     } catch (error) {
-      if (!live()) return;
+      if (!live() || at !== revision) return;
       if (error instanceof APIError && error.code === "talk_full") {
         submitted = false; words.readOnly = false;
         review(t("talkFull"));
@@ -182,12 +193,13 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
     timer = setTimeout(finish, 30_000);
     try { mic.start(); } catch { cut(); state("failed", t("voiceInputFailed")); }
   }
-  current = { root, close };
+  current = { root, close, interrupt };
   if (chat === undefined) parent.append(root); else parent.prepend(root);
   root.addEventListener("keydown", event => { event.stopPropagation(); if (event.key === "Escape") { event.preventDefault(); close(); } });
   for (const event of ["keyup", "paste", "beforeinput", "input"]) root.addEventListener(event, e => e.stopPropagation());
-  document.addEventListener("visibilitychange", () => { if (document.hidden) close(); }, options);
-  for (const event of ["pagehide", "offline", "openox-background"]) window.addEventListener(event, close, options);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) interrupt(); }, options);
+  window.addEventListener("pagehide", close, options);
+  for (const event of ["offline", "openox-background"]) window.addEventListener(event, interrupt, options);
   try {
     const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: 1, ...chat === undefined ? { watch: true } : { chat } },
       live: true, signal: AbortSignal.timeout(5000) });
@@ -196,7 +208,7 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
     turn = opened;
     root.dataset.chat = String(turn.chat);
     stopButton.hidden = opened.target !== "task";
-    title.textContent = `${turn.title || t("untitled")} · ${turn.host}`;
+    title.replaceChildren(turn.title || t("untitled"), h("span", {}, turn.host));
     if (!recognizer()) { state("failed", t("talkUnavailable")); return; }
     const begin = button("start", t("talkStart"), () => void start(), true);
     state("ready", t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }), begin);

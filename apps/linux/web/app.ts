@@ -73,7 +73,7 @@ async function openForLivePage() {
   } finally { livePageCheck = false; }
 }
 import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, loadMedia, readAloudButton } from "./voice";
-import { closeTalk, openTalk, talkAvailable } from "./talk";
+import { closeTalk, interruptTalk, openTalk, talkAvailable } from "./talk";
 import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary, openNoticeDetails, personalTimeline, refreshNoticeDetails, renderPersonal, validNotice, type PersonalSummary } from "./personal-agent";
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
 import { closeAutomationsView, loadWatchSummary, renderAutomations, type WatchSummary } from "./automations";
@@ -804,7 +804,8 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
   document.documentElement.toggleAttribute("data-safe-space", safeSpace());
   document.documentElement.toggleAttribute("data-voice-steer", appShell() && !offlineStart() && !readOnly() && state.settings.features?.voiceSteer === true);
-  if (!talkAvailable()) closeTalk();
+  if (!document.documentElement.hasAttribute("data-voice-steer")) closeTalk();
+  else if (!talkAvailable()) interruptTalk();
   document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
   // Decision 0082: a phone's core serves this page (This iPhone's own or an away space's: the core's phone mode, as phone.ts has it).
   document.documentElement.toggleAttribute("data-phone", state.settings?.features?.phone === true);
@@ -1586,7 +1587,7 @@ function drawConnection(snapshot = monitor.snapshot()) {
   // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
   // Decision 0081: "2" when it has a second line (the copy's time, or decision 0105 (3a)'s count of the changes waiting), which needs more room.
   if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-lines") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
-  if (away) { root.dataset.hostAway = env.machine; closeTalk(); } else delete root.dataset.hostAway;
+  if (away) { root.dataset.hostAway = env.machine; interruptTalk(); } else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
   root.style.setProperty("--conn-answer-kept", JSON.stringify(updating ? t("fastOpenWait") : say("editCardWaits", env)));
   // Decision 0107 (2c): what a file or a page says while it waits for the Host follows (in a moment while updating, then when it's back).

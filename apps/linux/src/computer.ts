@@ -16,7 +16,8 @@ type Size = { width: number; height: number };
 type Display = Size & { id: number; name: string; x: number; y: number; main: boolean };
 /** A JPEG; `display` is absent from a bridge that reports no displays. */
 type Frame = Size & { data: string; display?: number; stamp?: string };
-type Guide = { reference: string; task: AgentTask; display: number; stamp: string; expires: number;
+type GuideFrame = { display: number; stamp: string; epoch: number };
+type Guide = GuideFrame & { reference: string; task: AgentTask; expires: number; timer: ReturnType<typeof setTimeout>;
   resolve(label: string): Promise<(Point & Size) | undefined> };
 type EndReason = "stopped" | "off" | "revoked" | "bridge";
 type Point = { x: number; y: number };
@@ -410,25 +411,31 @@ export class Computer {
 
   get agentTask(): AgentTask | null { return this.task; }
   guideFrame() {
-    if (!talkGuideEnabled() || this.planEpoch === undefined) return;
+    const epoch = this.planEpoch;
+    if (!talkGuideEnabled() || epoch === undefined || ![...this.viewers.values()].some(viewer => !viewer.preview && !viewer.control)) return;
     const main = this.state.displays.find(display => display.main);
     const frame = main && this.latest.get(main.id);
-    if (main && frame?.stamp) return { display: main.id, stamp: frame.stamp };
+    if (main && frame?.stamp) return { display: main.id, stamp: frame.stamp, epoch };
   }
-  offerGuide(task: AgentTask, frame: { display: number; stamp: string }, resolve: Guide["resolve"]) {
-    if (this.task !== task || this.guideFrame()?.stamp !== frame.stamp) return;
-    this.guide = { ...frame, task, reference: crypto.randomUUID(), expires: performance.now() + 6_000, resolve };
+  offerGuide(task: AgentTask, frame: GuideFrame, resolve: Guide["resolve"]) {
+    if (this.task !== task || frame.epoch !== this.planEpoch || this.guideFrame()?.stamp !== frame.stamp) return;
+    const lifetime = 6_000;
+    clearTimeout(this.guide?.timer);
+    const timer = setTimeout(() => this.clearGuide(), lifetime);
+    timer.unref?.();
+    this.guide = { ...frame, task, reference: crypto.randomUUID(), expires: performance.now() + lifetime, timer, resolve };
     this.agentChanged();
   }
   private currentGuide(owner: string) {
     const mark = this.guide;
-    return mark && mark.expires > performance.now() && this.watchedTask(owner) === mark.task &&
+    return mark && mark.expires > performance.now() && mark.epoch === this.planEpoch && this.watchedTask(owner) === mark.task &&
       this.guideFrame()?.stamp === mark.stamp && !this.host.profile.pendingPrompt(mark.task.conversation) ? mark : undefined;
   }
-  private clearGuide() {
+  private clearGuide(announce = true) {
     if (!this.guide) return;
+    clearTimeout(this.guide.timer);
     this.guide = undefined;
-    this.broadcast();
+    if (announce) this.broadcast();
   }
   watchedTask(owner: string) {
     return computerTakeOverEnabled() && this.bridge && this.agentEnabled && this.enabled && !this.state.locked && this.state.screen &&
@@ -492,6 +499,7 @@ export class Computer {
     clearInterval(this.watching);
     this.task = null;
     task.stop.abort(by);
+    this.clearGuide();
     this.sync();
     this.agentChanged();
     this.relock();
@@ -527,9 +535,9 @@ export class Computer {
 
   private endAgent() {
     clearInterval(this.watching);
-    this.guide = undefined;
     const task = this.task;
     this.task = null;
+    this.clearGuide();
     if (task) this.host.logs.info("computer", `agent ended conversation=${task.conversation}`);
     this.sync();
     this.agentChanged();
@@ -610,6 +618,7 @@ export class Computer {
     this.checkedVersion = 0;
     this.checkedEvents = false;
     this.checkedEpoch++;
+    this.clearGuide(false);
     this.bridge = null;
     this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false, unlockSaved: false };
     this.frameSizes.clear();
@@ -634,7 +643,12 @@ export class Computer {
         ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : main ? { width: main.width, height: main.height } : null;
       const before = this.state;
       const checkedVersion = value.checkedPlan === 1 ? 1 : 0;
-      if (checkedVersion !== this.checkedVersion || value.locked === true || value.accessibility !== true || value.screen !== true) this.checkedEpoch++;
+      if (checkedVersion !== this.checkedVersion || value.locked === true || value.accessibility !== true || value.screen !== true ||
+        checkedVersion === 1 && (before.display?.width !== display?.width || before.display?.height !== display?.height ||
+          JSON.stringify(before.displays) !== JSON.stringify(displays))) {
+        this.checkedEpoch++;
+        this.clearGuide(false);
+      }
       this.checkedVersion = checkedVersion;
       this.checkedEvents = value.checkedEvents === true;
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
@@ -834,6 +848,8 @@ export class Computer {
       const policy = appPolicy(await payload(request));
       if (!policy) throw new HTTPError(400, "Send a mode (all or allowlist) and rules that map app bundle IDs to allow, ask or block.");
       await this.host.updateSettings({ computerUseApps: policy });
+      this.checkedEpoch++;
+      this.clearGuide();
       this.host.logs.info("computer", `app policy mode=${policy.mode} rules=${Object.keys(policy.rules).length}`);
       return json(policy);
     }
