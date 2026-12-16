@@ -996,8 +996,8 @@ export class Host {
 
   defaultModel(): ModelChoice | undefined {
     const stored = this.settings.defaultModel;
-    if (this.providers.connections) return stored ? this.providers.savedChoice(stored) : undefined;
-    if (stored?.connectionId || this.providers.connectionsLocked) return undefined;
+    if (this.providers.connections || this.providers.connectionsLocked) return stored ? this.providers.savedChoice(stored) : undefined;
+    if (stored?.connectionId) return undefined;
     if (stored && this.providers.configured(stored.provider) && this.providers.models.getModel(stored.provider, stored.modelId)) return stored;
     return this.providers.available()[0];
   }

@@ -909,8 +909,8 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
   if (parts[0] === "providers" && parts[1] && parts[2] === "key") {
     if (method === "PUT") {
       const { key, action, connectionId, confirm } = await payload<ConnectionChange & { key?: unknown }>(request);
-      if (providerSignInEnabled() && parts[1] === "google" && typeof key === "string" && key.trim()) await verifyGeminiKey(key.trim());
-      await host.providers.setKey(parts[1], typeof key === "string" ? key : "", { action, connectionId, confirm });
+      await host.providers.setKey(parts[1], typeof key === "string" ? key : "", { action, connectionId, confirm },
+        providerSignInEnabled() && parts[1] === "google" ? verifyGeminiKey : undefined);
     } else if (method === "DELETE") await host.providers.setKey(parts[1], null, await payload<ConnectionChange>(request));
     else throw new HTTPError(405, "Method not allowed");
     host.logs.info("settings", `provider key ${method === "PUT" ? "saved" : "removed"} provider=${parts[1]}`);

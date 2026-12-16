@@ -198,6 +198,7 @@ class FileCredentials implements CredentialStore {
   private needsSignIn = new Set<string>();
   private index?: ModelConnections;
   private readonly enabled = modelConnectionsEnabled();
+  get bindings() { return this.index; }
   get connections() { return this.enabled ? this.index : undefined; }
   get locked() { return !!this.index && !this.enabled; }
   constructor(path: string, adcFile?: string) { this.path = path; this.adcFile = adcFile; }
@@ -220,7 +221,8 @@ class FileCredentials implements CredentialStore {
       if (Object.hasOwn(this.values, provider)) values[slotOf(entry)] = this.values[provider]!;
       return entry;
     });
-    await this.write(values, new ModelConnections(entries));
+    if (entries.length) await this.write(values, new ModelConnections(entries));
+    else this.index = new ModelConnections([]);
   }
   private raw: string | null = null;
   /** Decision 0085: on an iPhone, another core (an away space's) can change the Keychain's keys, so each read and each change starts from what it holds now. */
@@ -248,8 +250,8 @@ class FileCredentials implements CredentialStore {
   }
   private slot(ref: string) {
     if (!this.index) return ref;
-    if (this.locked) return undefined;
     const { provider, connectionId } = connectionSource(ref);
+    if (this.locked && !this.index.find(provider)) return undefined;
     const connection = this.index.find(provider, connectionId);
     if (connection) return slotOf(connection);
     if (connectionId) throw connectionUnavailable();
@@ -406,18 +408,20 @@ export class Providers {
     this.credentials = credentials;
     this.authContext = { env: async () => undefined, fileExists: async path => credentials.adcFileExists(path) };
     const models = builtinModels({ credentials, authContext: this.authContext });
-    this.models = modelConnectionsEnabled() ? this.connectedModels(models) : modelUsageEnabled() ? withUsage(models, message => this.counted?.(message)) : models;
+    this.models = modelConnectionsEnabled() || credentials.locked ? this.connectedModels(models) : modelUsageEnabled() ? withUsage(models, message => this.counted?.(message)) : models;
     this.builtins = new Map(models.getProviders().map(provider => [provider.id, provider]));
   }
 
   get connections() { return this.credentials.connections; }
   get connectionsLocked() { return this.credentials.locked; }
   get profileConnections() {
-    if (!this.connections && !this.connectionsLocked) return undefined;
+    if (!this.credentials.bindings) return undefined;
     return {
       reference: (choice: ModelChoice) => {
-        if (!this.connections) throw connectionUnavailable();
-        return slotOf(this.connections.require(choice.provider, choice.connectionId));
+        const bindings = this.credentials.bindings!;
+        if (this.connectionsLocked) return slotOf(bindings.require(choice.provider));
+        if (!choice.connectionId) throw connectionUnavailable();
+        return slotOf(bindings.require(choice.provider, choice.connectionId));
       },
       source: (ref: string) => {
         const { provider, connectionId } = connectionSource(ref);
@@ -428,22 +432,22 @@ export class Providers {
   }
 
   profileModel(ref: string, modelId: string) {
-    if (!this.connections) return this.models.getModel(ref, modelId);
-    const { provider, connectionId } = this.profileConnections!.source(ref);
-    return connectionId ? this.models.getModel(connectionRef(provider, connectionId), modelId) : undefined;
+    const { provider, connectionId } = connectionSource(ref);
+    const id = connectionId ?? this.credentials.bindings?.legacy(provider)?.id;
+    return id ? this.models.getModel(connectionRef(provider, id), modelId) : undefined;
   }
 
   private connectedModels(models: MutableModels): MutableModels {
     return new Proxy(models, { get: (target, key) => {
       if (key === "getModel") return (ref: string, id: string) => {
-        const { provider, connectionId } = connectionSource(ref), connection = this.connections?.find(provider, connectionId);
+        const { provider, connectionId } = connectionSource(ref), connection = this.credentials.bindings?.find(provider, connectionId);
         if (!connection || !this.configured(provider, connection.id)) return undefined;
         const model = this.offered(provider, connection.id).find(entry => entry.id === id);
         return model ? { ...model, connectionId: connection.id } : undefined;
       };
       if (requests.has(key) || key === "streamDeferred" || key === "fetchDeferred" || key === "cancelDeferred") {
         return (selection: Model<Api> & { connectionId?: string }, ...args: unknown[]) => {
-          const connection = this.connections!.require(selection.provider, selection.connectionId);
+          const connection = this.credentials.bindings!.require(selection.provider, selection.connectionId);
           const model = this.offered(connection.provider, connection.id).find(entry => entry.id === selection.id);
           if (!model || !this.configured(connection.provider, connection.id)) throw connectionUnavailable();
           const scoped = this.forConnection(connection, model.id);
@@ -464,7 +468,7 @@ export class Providers {
     scoped.setProvider(this.listed(connection.provider)!);
     return withUsage(scoped, message => {
       this.counted?.({ ...message, provider: ref, model: modelId });
-      if (!this.connections?.find(connection.provider, connection.id) || message.stopReason === "aborted") return;
+      if (!this.credentials.bindings?.find(connection.provider, connection.id) || message.stopReason === "aborted") return;
       const failed = message.stopReason === "error", error = message.errorMessage ?? "";
       const previous = this.account(ref), before = this.status(ref)?.state;
       if (previous && !failed) this.clearSignInAgain(ref);
@@ -591,7 +595,8 @@ export class Providers {
   }
 
   configured(providerId: string, connectionId?: string) {
-    if (this.connectionsLocked || this.connections && (!this.listed(providerId) || !this.connections.find(providerId, connectionId))) return false;
+    const bindings = this.credentials.bindings;
+    if (bindings && (!this.listed(providerId) || !bindings.find(providerId, connectionId) || this.connectionsLocked && !bindings.find(providerId))) return false;
     if (this.usesADC(providerId)) {
       const info = this.credentials.adcInfo();
       return !!info?.project && !!info.location && info.credentialState === "available";
@@ -643,7 +648,11 @@ export class Providers {
 
   /** Decision 0090 (gate on): what the evidence last said about a connection, in memory only: after a restart a key is Not checked yet. */
   status(id: string) { return this.statuses.get(id); }
-  setStatus(id: string, state: ConnectionState, at = Date.now()) { this.statuses.set(id, { state, at }); }
+  private current(ref: string) {
+    const { provider, connectionId } = connectionSource(ref);
+    return !connectionId || !!this.credentials.bindings?.find(provider, connectionId);
+  }
+  setStatus(id: string, state: ConnectionState, at = Date.now()) { if (this.current(id)) this.statuses.set(id, { state, at }); }
   /** A replaced or removed key, or a sign-out, starts again from nothing. */
   private forget(id: string) { this.statuses.delete(id); this.reported.delete(id); }
   /** Decision 0090 (slice C2): what a provider reported of a key's plan and use, as of the last read that worked. */
@@ -653,6 +662,7 @@ export class Providers {
   }); }
   /** A check answered: the provider's own parser reads the report from the body. Where there is no usable one, the last report stays and is marked out of date. */
   readReport(id: string, body: unknown, at = Date.now()) {
+    if (!this.current(id)) return;
     const report = reportParsers[connectionSource(id).provider]?.(body, at);
     if (report) this.reported.set(id, report); else this.staleReport(id);
   }
@@ -708,11 +718,17 @@ export class Providers {
       provider: provider.id, modelId: model.id, ...(provider.connectionId ? { connectionId: provider.connectionId } : {}) })));
   }
 
+  boundChoice(choice: ModelChoice): ModelChoice {
+    if (choice.connectionId !== undefined) return choice;
+    const connection = this.credentials.bindings?.legacy(choice.provider);
+    return connection ? { ...choice, connectionId: connection.id } : choice;
+  }
+
   savedChoice(choice: ModelChoice) {
-    if (this.connectionsLocked) return undefined;
-    const connectionId = choice.connectionId ?? this.connections?.legacy(choice.provider)?.id;
-    if (this.connections && !connectionId) return undefined;
-    try { return this.validChoice({ ...choice, connectionId }, { clamp: true }); }
+    const bound = this.boundChoice(choice);
+    if (this.credentials.bindings && !bound.connectionId) return undefined;
+    if (this.connectionsLocked && this.credentials.bindings?.find(choice.provider)?.id !== bound.connectionId) return undefined;
+    try { return this.validChoice(this.connectionsLocked ? { ...bound, connectionId: undefined } : bound, { clamp: true }); }
     catch { return undefined; }
   }
 
@@ -744,7 +760,7 @@ export class Providers {
     return this.validChoice({ ...value, thinkingLevel: previous.thinkingLevel }, { clamp: true });
   }
 
-  async setKey(providerId: string, key: string | null, change: ConnectionChange = {}) {
+  async setKey(providerId: string, key: string | null, change: ConnectionChange = {}, verify?: (key: string) => Promise<void>) {
     if (this.usesADC(providerId)) throw new OxError("invalid_argument", "This provider uses Google Cloud ADC, not an API key. Use its ADC setup in Models settings.");
     const provider = this.models.getProvider(providerId);
     if (!provider || !this.eligible(provider)) throw new Error("Unknown provider");
@@ -766,6 +782,7 @@ export class Providers {
     const trimmed = key.trim();
     if (!trimmed || trimmed.length > 4_096 || /\s/.test(trimmed)) throw new Error("Enter the provider's API key");
     this.credentials.checkChange(providerId, change, "api_key");
+    if (verify) await verify(trimmed);
     if (this.connections) {
       await this.credentials.save(providerId, { type: "api_key", key: trimmed }, change);
       if (typeof change.connectionId === "string") this.forget(connectionRef(providerId, change.connectionId));
