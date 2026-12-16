@@ -44,6 +44,9 @@ test("MCA-02/04/05 upgrade, cancel add, add and rename two independent keys; con
     await f.json(keyPath, "PUT", { key: work });
     await f.json("/api/settings/default-model", "PUT", { provider: "openrouter", modelId, thinkingLevel: "high" });
     const chat = await f.json("/api/conversations", "POST", {});
+    f.on(openrouter.chat, () => completions("Saved before the upgrade"));
+    await f.json(`/api/conversations/${chat.id}/messages`, "POST", { text: "fixture conversation" });
+    await f.until(() => f.json(`/api/conversations/${chat.id}`), view => !view.busy);
     await f.json(`/api/conversations/${chat.id}`, "PATCH", { title: "Project notes" });
     process.env.OPENOX_MODEL_CONNECTIONS = "1";
     await f.restart();
@@ -69,10 +72,12 @@ test("MCA-02/04/05 upgrade, cancel add, add and rename two independent keys; con
     expect(await page.getByTestId("door-account-openrouter").count()).toBe(0);
     expect(await page.locator("body").innerText()).not.toContain(work);
     await shot(page, "mca-connected-en-1280");
+    expect(await page.getByTestId("default-model").locator(".model-name").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await connected(page, a).getByTestId("provider-menu").click();
     await page.getByTestId("provider-key-remove").click();
     const warning = page.getByTestId("connection-remove-confirm");
     expect(await warning.innerText()).toContain("Project notes");
+    await shot(page, "mca-remove-en-1280");
     await warning.getByTestId("dialog-confirm").click();
     await connected(page, a).waitFor({ state: "detached" });
     expect(await connected(page, b).innerText()).toContain("Personal");
@@ -181,9 +186,13 @@ test("MCA-06 changing the default on a paired device leaves the active chat and 
       await models.getByTestId("default-model").tap();
       await models.getByTestId("model-search").fill("Personal gpt-5.2");
       await option(models, b).tap();
+      await models.getByTestId("default-model-sheet").waitFor({ state: "detached" });
       await models.getByTestId("default-model").filter({ hasText: "Personal" }).tap();
       await models.getByTestId("model-reasoning-low").tap();
       expect((await f.until(() => settings(f), value => value.defaultModel?.thinkingLevel === "low")).defaultModel).toEqual(selection(b, "low"));
+      await models.keyboard.press("Escape");
+      await models.getByTestId("default-model-sheet").waitFor({ state: "detached" });
+      await shot(models, "mca-default-en-390");
       await page.getByTestId("composer-input").fill("correction");
       await page.locator('[data-testid="send"][data-state="send"]').click();
       const queued = await f.until(() => f.json(`/api/conversations/${id}`), value => value.queued?.length === 1);
@@ -213,6 +222,7 @@ test("MCA-07 refuse Work, keep the draft and require an explicit context choice 
     await page.getByTestId("send").click();
     await page.getByTestId("run-error-title").filter({ hasText: "Work" }).first().waitFor();
     await page.getByTestId("composer-input").fill("keep my draft");
+    await shot(page, "mca-recovery-en-1280");
     const choose = async () => {
       await picker(page);
       await page.getByTestId("model-search").fill("gpt-5.2");
@@ -223,6 +233,7 @@ test("MCA-07 refuse Work, keep the draft and require an explicit context choice 
     await choose();
     const warning = page.getByTestId("model-context-confirm");
     expect(await warning.innerText()).toContain("Personal");
+    await shot(page, "mca-context-en-1280");
     await warning.getByTestId("dialog-cancel").click();
     expect(await chosen(f, id)).toEqual(selection(a));
     expect(await page.getByTestId("composer-input").inputValue()).toBe("keep my draft");
