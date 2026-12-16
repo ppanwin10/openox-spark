@@ -334,8 +334,9 @@ export function toast(message: string, kind: "info" | "error" = "info", detail?:
 }
 
 const lingering = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
-export function clearInfoToasts() {
+export function clearInfoToasts(message?: string) {
   for (const element of feedbackRegion?.querySelectorAll<HTMLElement>(".toast.info") ?? []) {
+    if (message !== undefined && element.dataset.message !== message) continue;
     clearTimeout(lingering.get(element)); element.remove();
   }
 }
