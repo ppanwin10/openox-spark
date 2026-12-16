@@ -3761,7 +3761,40 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .app-sidebar .conversation-row { -webkit-user-select: none; user-select: none; }
 :root[data-app-shell] :is(.app-row, .app-sidebar .conversation-row), :root[data-app-shell] :is(.app-row, .app-sidebar .conversation-row) * { -webkit-user-drag: none; }
 :root[data-app-shell] .chat-pin { display: inline-flex; flex: none; color: var(--text-tertiary, var(--text-secondary)); }
-@media (hover: hover) and (pointer: fine) { :root[data-app-shell] .chat-row-wrap:hover > .conversation-row { padding-right: 44px; } }
+@media (hover: hover) and (pointer: fine) {
+  :root[data-app-shell]:not([data-ui-polish]) .chat-row-wrap:hover > .conversation-row,
+  :root[data-ui-polish] .app-sidebar .app-row-wrap:has(> .app-row-more) > :is(.conversation-row, .app-row) { padding-right: 44px; }
+}
+:root[data-ui-polish] .library-phone-title { border-radius: 10px; flex: 0 1 auto; }
+:root[data-ui-polish] :is(.muse-sidebar-search label, .library-search label):focus-within,
+:root[data-ui-polish] :is(.muse-viewer-address, .library-phone-title):focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px; }
+:root[data-ui-polish] :is(.menu-item:focus-visible, .muse-search-head:focus-within) { outline: 2px solid var(--focus); outline-offset: -3px; }
+:root[data-ui-polish] .muse-search-head:focus-within { border-radius: 24px 24px 12px 12px; }
+:root[data-ui-polish] :is(button, .app-row, .app-tab, .conversation-row) { touch-action: manipulation; }
+:root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji) {
+  transition: transform 150ms ease-out; }
+:root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji):active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji, .connection-pill):active { transform: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .app-row-more, .conversation-row, .icon-button,
+    .button, .menu-item, .plus-sheet .plus-tile, .press-emoji, .connection-pill, .library-phone-title, .muse-agent-tabs button) { transition: none; }
+  :root[data-ui-polish] :is(.app-circle, .app-search):hover { background: color-mix(in srgb, var(--app-glass-strong), var(--text) 5%); }
+  :root[data-ui-polish] :is(.app-row, .app-tab, .conversation-row, .library-phone-title, .muse-agent-tabs button:not([aria-selected="true"])):hover { background: var(--app-row-selected); }
+  :root[data-ui-polish] .app-avatar:hover img { filter: brightness(1.06); }
+  :root[data-ui-polish] .app-avatar:active img { filter: brightness(.94); }
+  :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .app-row-more, .conversation-row, .icon-button,
+    .menu-item, .plus-sheet .plus-tile, .press-emoji, .connection-pill:not([data-tone="back"]), .library-phone-title):active:not(:disabled) {
+    transform: none; background: color-mix(in srgb, var(--surface), var(--text) 9%); }
+  :root[data-ui-polish] .button:not(:disabled):active { opacity: 1; }
+  :root[data-ui-polish] .button:is(.primary, .accent):not(:disabled):hover { background: color-mix(in srgb, var(--primary-bg), white 9%); }
+  :root[data-ui-polish] .button:is(.primary, .accent):not(:disabled):active { background: var(--accent-pressed); }
+  :root[data-ui-polish] .button.secondary:not(:disabled, .pressed):hover { background: color-mix(in srgb, var(--surface-secondary), white 2.5%); box-shadow: none; }
+  :root[data-ui-polish] .button.secondary:not(:disabled, .pressed):active { background: color-mix(in srgb, var(--surface-secondary), black 6%); }
+  :root[data-ui-polish] .composer .send-button:not(:disabled):hover { background: var(--accent); }
+}
 :root[data-app-shell] .press-lift.row-lift { display: flex; align-items: center; padding: 0 14px; box-sizing: border-box; border-radius: 999px; background: light-dark(#FFFFFF, #3A3A3E);
   box-shadow: 0 10px 30px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); color: var(--text); font: 500 16px/22px var(--font); transform-origin: left center; }
 :root[data-app-shell] .row-lift-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

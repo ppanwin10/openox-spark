@@ -149,6 +149,7 @@ const wide = window.matchMedia("(min-width: 900px)");
 const spaciousChat = window.matchMedia("(min-width: 1280px)");
 let automaticAgentPanel = false;
 const touch = window.matchMedia("(pointer: coarse)");
+const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
 const mentionPattern = /(?:^|[\s\u3000-\u9fff\uff00-\uffef])@([^\s@]{0,40})$/;
 const state = {
   paired: false,
@@ -214,6 +215,7 @@ const reviewKeepOn = () => reviewCardOn() && state.settings?.features?.reviewKee
 const codingAskOn = () => state.settings?.features?.codingAsk === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
+const uiPolish = () => appShell() && state.settings?.features?.uiPolish === true;
 /** Decision 0080: where OpenOx runs and whether it keeps working while the person is away. */
 const alwaysOn = () => appShell() && state.settings?.features?.alwaysOn === true;
 async function loadReadiness() {
@@ -738,6 +740,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
+  document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
   document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
   // Decision 0082: a phone's core serves this page (This iPhone's own or an away space's: the core's phone mode, as phone.ts has it).
   document.documentElement.toggleAttribute("data-phone", state.settings?.features?.phone === true);
@@ -1710,6 +1713,7 @@ function flushWaiting() {
 /** Decision 0105 (step 3, 3a): the To-dos and Goals pages show the changes waiting, and a line while the Host is away; the pill counts them. 3b: the Memory
  * page and the agent's MEMORY card too. */
 function redrawEditPages() {
+  if (!main?.isConnected) return;
   const quiet = !document.querySelector("dialog[open], .menu");
   if (state.route.name === "todos" && quiet) void renderPersonal(pageHost, "todos", state.route.id);
   if (state.route.name === "review" && state.route.tab === "memory" && state.route.id === null && quiet) void renderReview(pageHost, null, "memory");
@@ -2036,7 +2040,7 @@ async function mayFill() {
   if (state.deviceID === "local-host") return false;
   const shell = nativeShell();
   if (shell) return shell.platform === "macos" || (await shell.network?.().catch(() => null))?.fill === true;
-  return matchMedia("(hover: hover) and (pointer: fine)").matches && (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData !== true;
+  return finePointer.matches && (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData !== true;
 }
 /** Decision 0107 (2c): the files a full copy keeps as they're opened: larger ones where this device fills, none on the Host's own computer, read while the Host
  * answers. */
@@ -5896,8 +5900,13 @@ function route() {
     if (layout === "context") { clearChatView(); renderChat(); }
     else if (layout !== "restored") renderMain();
     if (state.route.name === "chat" && state.route.id !== null && state.view) void loadView();
-    // App shell: a new page fades and rises in (none with reduced motion).
-    if (appShell() && main && !reducedMotion.matches) { main.classList.remove("app-enter"); void main.offsetWidth; main.classList.add("app-enter"); }
+    if (appShell() && main) {
+      main.classList.remove("app-enter");
+      if (!reducedMotion.matches && !(uiPolish() && finePointer.matches)) {
+        void main.offsetWidth;
+        main.classList.add("app-enter");
+      }
+    }
   }
   renderSidebar();
 }

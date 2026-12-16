@@ -226,7 +226,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       const context = await browser.newContext({ viewport: { width, height: options.height ?? (width < 600 ? 844 : width < 1100 ? 768 : 860) }, serviceWorkers: options.serviceWorkers ? "allow" : "block",
         locale: options.language === "zh" ? "zh-CN" : "en-US", colorScheme: options.dark ? "dark" : "light", hasTouch: options.touch ?? width < 1100, isMobile: width < 600,
         reducedMotion: options.reducedMotion ? "reduce" : "no-preference" });
-      if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
+      if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.stack ?? error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // Decision 0107 (2d-2): the apps' viewer of a kept Space page, for the bridge below.
       if (options.keptViewer) await context.addInitScript(() => {
         type Opened = { id: string; page: string; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
@@ -391,8 +391,11 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       const [name, ...value] = cookie.split("=");
       await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
       // Decision 0107 (2b-2b): as it has seen the first run, this browser has said whether to keep a full copy (no: 0081's copy). Unless `asked`, or `answer`.
-      await context.addInitScript(({ release, asked, answer }) => { localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release);
-        if (!asked) if (localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", answer ?? "no"); }, { release: latestRelease, asked: options.asked === true, answer: options.answer ?? null });
+      await context.addInitScript(({ release, asked, answer, origin }) => {
+        if (window !== window.top || location.origin !== origin) return;
+        localStorage.setItem("ox.onboarded", "1"); localStorage.setItem("ox.whatsNew", release);
+        if (!asked && localStorage.getItem("ox.fullCopy") === null) localStorage.setItem("ox.fullCopy", answer ?? "no");
+      }, { release: latestRelease, asked: options.asked === true, answer: options.answer ?? null, origin });
       const page = await context.newPage();
       await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       // Two connectors, Gmail connected, in the directory's own shape.
@@ -862,7 +865,10 @@ test("MG-01/03 the sidebar row stays fixed on hover and search and Library show 
     const after = await width();
     await page.getByTestId("app-search").press("Enter");
     await page.getByTestId("muse-search-input").waitFor();
-    const search = await page.locator(".muse-search-head").evaluate(element => getComputedStyle(element).outlineWidth);
+    const search = await page.locator(".muse-search-head").evaluate(element => {
+      const style = getComputedStyle(element);
+      return { width: style.outlineWidth, inside: parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth) };
+    });
     await shot(page, "mg01-search");
     await page.keyboard.press("Escape");
     await page.getByTestId("app-row-library").press("Enter");
@@ -874,7 +880,8 @@ test("MG-01/03 the sidebar row stays fixed on hover and search and Library show 
     await shot(page, "mg01-library-menu");
     await page.keyboard.press("Escape");
     expect(await title.evaluate(element => document.activeElement === element)).toBe(true);
-    expect({ width: after, search, menu }).toEqual({ width: before, search: "2px", menu: "2px" });
+    expect({ width: after, search, menu }).toEqual({ width: before, search: { width: "2px", inside: true }, menu: "2px" });
+    expect(await page.pageErrors()).toEqual([]);
     await page.context().close();
   }));
 }, 90_000);
