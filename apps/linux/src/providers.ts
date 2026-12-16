@@ -524,7 +524,7 @@ export class Providers {
     if (!this.saved.has(definition.id) && this.saved.size >= 50) throw new Error("This Host keeps at most 50 saved providers");
     const previous = this.saved.get(definition.id);
     const endpoint = (value: ProviderDefinition) => JSON.stringify([value.url, value.api, value.auth]);
-    if (this.connectionsLocked || this.connections && previous && endpoint(previous) !== endpoint(definition)) throw connectionConflict();
+    if (this.connectionsLocked || this.connections && (previous ? endpoint(previous) !== endpoint(definition) : this.connections.active(definition.id).length)) throw connectionConflict();
     if (!this.connections && (!previous || endpoint(previous) !== endpoint(definition))) await this.credentials.delete(definition.id);
     this.register(structuredClone(definition));
     try { await this.persistDefinitions(); }
