@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
-import { fixture, shot, type Fixture } from "./fixtures/model-browser";
+import { fixture, shot, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, useModel, view, working, type Model } from "./fixtures/held-model";
 
 // Decision 0120 (SR-P1): the chat's composer while the run is the person's own, on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark, with a fake provider as
@@ -18,6 +18,113 @@ const fits = (page: Page) => page.evaluate(() => {
   const after = document.querySelector<HTMLElement>(".composer-after")!.getBoundingClientRect();
   return { inside: after.left >= composer.left - 1 && after.right <= composer.right + 1 && after.bottom <= composer.bottom + 1, scroll: document.documentElement.scrollWidth <= innerWidth };
 });
+
+const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1",
+  OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+
+test("VT-02/06/09 review before steering on desktop and phone, keep drafts and resolve a lost reply without reposting", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    await f.json("/api/voice-input", "PUT", { engine: "browser" });
+    for (const phone of [false, true]) {
+      oneStep(model);
+      const chat = await working(f, model, "Make a chart");
+      const page = await open(f, phone ? f.phone : f.mac, phone ? 390 : 1280, chat, { language: phone ? "zh" : "en", dark: phone, touch: phone });
+      try {
+        const errors: string[] = [];
+        page.on("pageerror", error => errors.push(error.message));
+        await simulatedSpeech(page);
+        await box(page).fill("Draft stays separate");
+        const start = page.getByTestId("talk-start"), send = page.getByTestId("talk-send");
+        if (phone) await page.getByTestId("attach").tap();
+        const trigger = page.getByTestId(phone ? "plus-talk" : "chat-talk");
+        expect(await trigger.count()).toBe(1);
+        await trigger.click();
+        await start.waitFor();
+        expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+        expect(await page.getByTestId("talk-strip").innerText()).toContain(phone ? "语音服务" : "speech service");
+        await shot(page, `vt02-${phone ? "phone" : "wide"}`);
+        await start.click();
+        await page.getByTestId("talk-finish").waitFor();
+        await page.evaluate(() => Reflect.get(window, "__speech").heard("move the legend", false));
+        expect(await send.count()).toBe(0);
+        await page.evaluate(() => Reflect.get(window, "__speech").heard("Move the legend"));
+        await page.getByTestId("talk-finish").click();
+        const transcript = page.getByTestId("talk-words");
+        expect(await transcript.inputValue()).toBe("Move the legend");
+        const phrase = phone ? "保留柱形，图例放到右侧。" : "Keep the bars and place the legend on the right.";
+        await transcript.fill(phrase);
+        expect(await box(page).inputValue()).toBe("Draft stays separate");
+        expect(f.host.queue.list(chat)).toEqual([]);
+        await shot(page, `vt02-review-${phone ? "phone" : "wide"}`);
+        expect(await page.getByTestId("talk-strip").evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().bottom < innerHeight)).toBe(true);
+        if (phone) expect(await send.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        let posts = 0;
+        await page.route("**/api/talk/*", async route => {
+          if (route.request().method() !== "POST") return route.continue();
+          posts++;
+          if (phone) return route.continue();
+          await route.fetch();
+          return route.abort();
+        });
+        await send.click();
+        await page.locator('[data-testid="talk-strip"][data-state="waiting"]').waitFor();
+        expect(posts).toBe(1);
+        expect(await page.getByTestId("talk-withdraw").isVisible()).toBe(true);
+        expect(f.host.queue.list(chat).map(item => item.text)).toEqual([phrase]);
+        model.release();
+        await page.locator('[data-testid="talk-strip"][data-state="read"]').waitFor();
+        expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBe(false);
+        expect(await said(page)).toContain(phrase);
+        expect(posts).toBe(1);
+        expect(await box(page).inputValue()).toBe("Draft stays separate");
+        expect(errors).toEqual([]);
+      } finally { model.release(); await page.context().close(); }
+    }
+  }, speech);
+}, 120_000);
+
+test("VT-03/04/05/19 one capture owner, explicit start, interruption, silence, permission denial and no background restart", async () => {
+  await fixture(async f => {
+    await useModel(f);
+    await f.json("/api/voice-input", "PUT", { engine: "browser" });
+    const chat = await newChat(f);
+    const page = await open(f, f.mac, 1280, chat), second = await open(f, f.phone, 1024, chat);
+    await simulatedSpeech(page); await simulatedSpeech(second);
+    await box(page).waitFor();
+    expect(await page.getByTestId("chat-talk").count()).toBe(1);
+    await page.getByTestId("chat-talk").click();
+    await page.getByTestId("talk-start").waitFor();
+    await second.getByTestId("chat-talk").click();
+    await second.getByTestId("talk-status").filter({ hasText: /already open/i }).waitFor();
+    expect(await second.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+    await page.getByTestId("talk-start").click();
+    await page.getByTestId("talk-finish").waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { value: true, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Reflect.get(window, "__speech").heard("late command");
+      Reflect.deleteProperty(document, "hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(await page.evaluate(() => [Reflect.get(window, "__speech").aborts, Reflect.get(window, "__speech").starts])).toEqual([1, 1]);
+    expect(await page.getByTestId("talk-send").count()).toBe(0);
+    await page.getByTestId("talk-strip").waitFor({ state: "detached" });
+    await page.getByTestId("chat-talk").click();
+    await page.getByTestId("talk-start").click();
+    await page.getByTestId("talk-finish").click();
+    await page.getByTestId("talk-status").filter({ hasText: /catch that|no speech/i }).waitFor();
+    await page.getByTestId("talk-close").click();
+    await page.evaluate(() => { Reflect.get(window, "__speech").denied = true; });
+    await page.getByTestId("chat-talk").click();
+    await page.getByTestId("talk-start").click();
+    await page.getByTestId("talk-status").filter({ hasText: /microphone/i }).waitFor();
+    await shot(page, "vt03-denied");
+    expect(await page.getByTestId("talk-send").count()).toBe(0);
+    expect((await view(f, chat)).blocks.filter((block: { kind: { type: string } }) => block.kind.type === "userText")).toHaveLength(0);
+    await page.context().close(); await second.context().close();
+  }, speech);
+}, 120_000);
 
 test("PUX-05 a correction sent during approval stays with the original request through a second tool and reload", async () => {
   await fixture(async f => {

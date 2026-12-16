@@ -21,6 +21,22 @@ export type Fixture = {
 };
 
 export const shots = process.env.OPENOX_TEST_ARTIFACTS;
+export const simulatedSpeech = (page: Page) => page.evaluate(() => {
+  const state = { starts: 0, aborts: 0, denied: false, heard(_text: string, _final = true) {} };
+  Reflect.set(window, "__speech", state);
+  Reflect.set(window, "SpeechRecognition", class {
+    onresult?: (event: object) => void;
+    onerror?: (event: object) => void;
+    onend?: () => void;
+    start() {
+      state.starts++;
+      state.heard = (text, final = true) => this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal: final })] });
+      if (state.denied) { this.onerror?.({ error: "not-allowed" }); this.onend?.(); }
+    }
+    stop() { this.onend?.(); }
+    abort() { state.aborts++; this.onend?.(); }
+  });
+});
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 
 export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: Record<string, string> = {}, options: { browser?: boolean; name?: string } = {}) {

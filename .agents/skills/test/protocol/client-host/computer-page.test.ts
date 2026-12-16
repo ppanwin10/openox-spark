@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
+import { simulatedSpeech } from "./fixtures/model-browser";
 import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0054, the Computer page (CP-01–CP-06, CP-09/10): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
@@ -172,7 +173,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     };
     const chat = async (id: number, calls: Call[], answer: (prompt: Prompt) => Promise<string | null>) => {
       const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls })).toString("base64");
-      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`, requestId: crypto.randomUUID() })).status).toBe(202);
+      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `SCRIPT:${script}`,
+        ...extra.OPENOX_VOICE_STEER === "1" ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
       const seen = new Set<string>();
       for (const deadline = Date.now() + 90_000; Date.now() < deadline; await Bun.sleep(40)) {
         if (closed) return [];
@@ -1148,6 +1150,51 @@ test("Computer page CP-19 (decision 0088) on the Host computer: one line naming 
 // Decision 0092 (TO-01–TO-11): taking over the computer from the agent, and the chat's computer icon, with the owner's gates.
 // The owner's Host hands cards back without blocking the turn (decision 0076); the blocking way is checked too.
 const takeOverGates = { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1", OPENOX_NONBLOCKING_HANDOFFS: "1" };
+test("VT-11/12/14 watching targets the working chat only; editing the transcript sends no remote keys and Done ends capture", async () => {
+  await fixture(true, async ({ host, api, open, phone, inputs, hold, chat }) => {
+    expect((await api("/api/voice-input", "PUT", { engine: "browser" })).status).toBe(200);
+    const another = await titled(api, "Chart"), current = await titled(api, "Chart");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${another}`, native: "ios", touch: true, dark: true });
+    await simulatedSpeech(page);
+    const release = hold("observe");
+    const run = chat(current, [look, look], async () => { throw new Error("Unexpected card"); });
+    try {
+      await until(async () => (await agentOf(api))?.state === "working", "agent working");
+      await page.getByTestId("app-computer").tap();
+      await page.getByTestId("control-view").waitFor();
+      await until(async () => (await lineOf(page))?.state === "working", "watch line");
+      await live(page);
+      expect(await page.getByTestId("viewer-talk").count()).toBe(1);
+      const before = inputs().length;
+      await page.getByTestId("viewer-talk").tap();
+      const strip = page.getByTestId("talk-strip");
+      await page.getByTestId("talk-start").waitFor();
+      expect(await strip.getAttribute("data-chat")).toBe(String(current));
+      expect(await strip.getAttribute("data-chat")).not.toBe(String(another));
+      expect(await page.getByTestId("control-agent-action").isVisible()).toBe(true);
+      await page.getByTestId("talk-start").tap();
+      await page.getByTestId("talk-finish").waitFor();
+      await page.evaluate(() => Reflect.get(window, "__speech").heard("Keep the bars."));
+      await page.getByTestId("talk-finish").tap();
+      await page.getByTestId("talk-words").pressSequentially(" Edit locally.");
+      expect(await page.getByTestId("talk-words").inputValue()).toContain("Edit locally.");
+      expect(inputs().length).toBe(before);
+      expect(await modeOf(page)).toBe("watching");
+      await shot(page, "vt11-viewer-review");
+      await page.getByTestId("talk-close").tap();
+      await page.getByTestId("viewer-talk").tap();
+      await page.getByTestId("talk-start").tap();
+      await page.getByTestId("talk-finish").waitFor();
+      await page.getByTestId("control-end").tap();
+      await strip.waitFor({ state: "detached" });
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").aborts)).toBe(1);
+      expect(inputs().length).toBe(before);
+      expect(host.profile.busy(current)).toBe(true);
+    } finally { release(); await run; await page.context().close(); }
+  }, true, { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1",
+    OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+    OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" });
+}, 135_000);
 const takeOverModes = [["handoffs", takeOverGates], ["blocking", { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1" }]] as const;
 /** The step the card paused: blocking, it waited for the answer and says paused; with handoffs (decision 0076) it handed the card off and the turn ended. */
 const pausedStep = (way: (typeof takeOverModes)[number][0], result: string | undefined) => way === "blocking"
