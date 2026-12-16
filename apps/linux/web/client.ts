@@ -37,6 +37,14 @@ let hostAway = () => false;
 let quietError: (error: unknown, unverified?: string) => boolean = () => false;
 export function watchConnection(away: () => boolean, quiet: (error: unknown, unverified?: string) => boolean) { hostAway = away; quietError = quiet; }
 
+export let pendingPagePaint: Promise<void> | undefined;
+export function pausePageReads() {
+  pendingPagePaint ??= new Promise<void>(resolve => requestAnimationFrame(() => {
+    pendingPagePaint = undefined;
+    resolve();
+  }));
+}
+
 /** The method of a request `api` couldn't complete, for an error it threw: a read that failed stays quiet, a change says so (decision 0064). */
 const failedMethods = new WeakMap<object, string>();
 export const failedMethod = (error: unknown) => typeof error === "object" && error ? failedMethods.get(error) : undefined;
@@ -164,6 +172,7 @@ async function reach<T>(path: string, init: APIInit): Promise<T> {
     ...(lighterViews && method === "GET" && chatViewPath.test(path) ? { "x-openox-view": "page" } : {}),
     ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };
   const sent = json === undefined ? await phoneBody(rest.body, headers) : JSON.stringify(json);
+  if (method === "GET" && pendingPagePaint) await pendingPagePaint;
   const at = method === "GET" ? copy?.number() : undefined;
   let unanswered: unknown;
   const response = await fetch(path, { ...rest, credentials: "same-origin", headers, body: sent }).catch((error: unknown) => {

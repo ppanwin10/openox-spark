@@ -1606,10 +1606,24 @@ test("PUX-01a a reload with pending reads recovers the same chat without probing
       expect(sends).toBe(0);
       expect(errors).toEqual([]);
       await shot(page, `pux01a-${width}`);
+      const composer = page.getByTestId("composer-input");
+      await composer.click();
+      await composer.fill("Keep my draft");
+      const confirmation = page.waitForEvent("dialog", { timeout: 5_000 });
+      await page.evaluate(() => {
+        window.addEventListener("beforeunload", event => { event.preventDefault(); event.returnValue = ""; }, { once: true });
+        setTimeout(() => location.reload(), 0);
+      });
+      const dialog = await confirmation;
+      expect(dialog.type()).toBe("beforeunload");
+      await dialog.dismiss();
       await page.route(`${origin}/api/notifications?summary=1`, route => route.fulfill({ status: 503, json: { error: "Offline" } }), { times: 1 });
       const checked = page.waitForResponse(`${origin}/api/health`, { timeout: 5_000 });
       host.emit({ type: "notifications" });
       expect((await checked).ok()).toBe(true);
+      expect(await composer.inputValue()).toBe("Keep my draft");
+      expect(sends).toBe(0);
+      expect(errors).toEqual([]);
       await page.context().close();
     }
   });

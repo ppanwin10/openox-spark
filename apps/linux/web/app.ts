@@ -11,7 +11,7 @@ import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOf
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
 import { fileSize, hostText, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { failedMethod, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
+import { failedMethod, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
@@ -816,6 +816,8 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-native-app", museMode() && state.settings?.features?.nativeApps === true && !!nativeShell());
   if (document.documentElement.hasAttribute("data-app-shell") !== appShell()) {
     document.documentElement.toggleAttribute("data-app-shell", appShell());
+    if (appShell()) window.addEventListener("beforeunload", pausePageReads);
+    else window.removeEventListener("beforeunload", pausePageReads);
     // The iPhone app (build 7+) lets the page reach under the status bar; the page keeps its controls clear of it.
     nativeShell()?.edgeToEdge?.(appShell());
     if (appShell()) trackInput();
@@ -1200,6 +1202,7 @@ async function loadView() {
       const requested = ++viewRequests;
       const view = searched ? searched.load ? await searched.load() : (await api<{ target: { view: View } }>(`/api/search/targets/${searched.reference}`)).target.view
         : await api<View>(`/api/conversations/${id}`);
+      if (pendingPagePaint) await pendingPagePaint;
       if (state.route.name !== "chat" || state.route.id !== id || searched !== (searchAnchor?.id === id && !searchAnchor.failed ? searchAnchor : undefined)) return;
       viewCache.delete(id);
       viewCache.set(id, view);
@@ -1444,6 +1447,7 @@ let healthCheck: Promise<Check> | undefined, lastFound = 0;
 /** Asks the Host itself, then the apps' own probe when it doesn't answer (build 11). A 502–504 is a proxy in front of a Host that isn't running. */
 function checkHost() {
   return healthCheck ??= (async (): Promise<Check> => {
+    if (pendingPagePaint) await pendingPagePaint;
     const started = Date.now();
     let kind: ProbeKind;
     try {
@@ -2259,7 +2263,7 @@ function catchUp(source: EventSource, changed: [string, number][], build: boolea
     source.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
   }
   // An update of the Host changes nothing in the workspace: its build is asked, as when the page comes back into view (0060).
-  if (build && buildNamed()) void fetch("/api/health", { credentials: "same-origin" }).then(response => noteHostBuild(response), () => {});
+  if (build) void checkHostBuild();
 }
 
 function connectEvents() {
@@ -5471,9 +5475,14 @@ function refreshWhenSafe() {
   location.reload();
 }
 document.addEventListener("openox-update", refreshWhenSafe);
+async function checkHostBuild() {
+  if (!buildNamed()) return;
+  if (pendingPagePaint) await pendingPagePaint;
+  await fetch("/api/health", { credentials: "same-origin" }).then(noteHostBuild, () => {});
+}
 // Coming back into view, the page asks the Host first, so an update shows as soon as the app is opened.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && buildNamed()) void fetch("/api/health", { credentials: "same-origin" }).then(response => noteHostBuild(response), () => {});
+  if (document.visibilityState === "visible") void checkHostBuild();
   refreshWhenSafe();
 });
 
@@ -6461,6 +6470,7 @@ document.addEventListener("click", event => {
   openFile(path);
 });
 window.addEventListener("pagehide", () => {
+  if (appShell()) pausePageReads();
   if (temporaryID !== null) void fetch(`/api/conversations/${temporaryID}`, { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => {});
 });
 spaciousChat.addEventListener("change", syncAutomaticAgentPanel);
