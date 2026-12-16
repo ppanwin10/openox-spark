@@ -5,7 +5,7 @@ import { lastUser, newChat, useModel, view, working } from "./fixtures/held-mode
 
 // Decision 0098 (SW-P1–SW-P6): the chat's composer and the bubble of a message that waits, on the Mac browser and a paired phone, at 1280 and 390, English light and
 // Chinese dark, with a fake provider as the scripted model. A reply the test holds keeps the chat working.
-const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1" };
+const on = { OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "0" };
 const box = (page: Page) => page.getByTestId("composer-input");
 const button = (page: Page, state: "send" | "stop") => page.locator(`[data-testid="send"][data-state="${state}"]`);
 const messages = (chat: number) => `/api/conversations/${chat}/messages`;
