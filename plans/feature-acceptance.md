@@ -79,6 +79,16 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | LAP-02a | Enable `OPENOX_COMPUTER_PLANS` with fast computer use, outline only, route pinning, steering, run limits and a versioned bridge. Observe, focus one empty field, type one line, optionally select a matching row. | Verify each condition from a new outline of the same window. Only ordinary direct messages qualify. No plan on an unqualified bridge or stale observation. |
 | LAP-07a/16a | Change identity, lose control, limit steps or drop an acknowledgement during a plan. Repeat the request. | Discard the remaining actions. Record the verified prefix only. No automatic replay, alternate click, password, implicit approval or screenshot. |
 
+## Foreground speech (VT)
+
+| Case | Journey | Evidence required |
+| --- | --- | --- |
+| VT-01–05 | Open Talk with and without `OPENOX_VOICE_STEER`, device recognition and its prerequisites. Try English and Chinese, silence, permission failure, Cancel, backgrounding and a second client. | Only Start can request a microphone. One owner, finish and review before sending. Preserve attachments, typed drafts and ordinary dictation. |
+| VT-06–10 | Speak during a held task; combine typed and spoken corrections, fill the queue, change the route, stop, cancel, restart, lose the response or begin a second request. | Target the exact user run, preserve order and count, deliver once at a tool boundary. Never run unread words as another request, answer a card or replay uncertain input. |
+| VT-11–15 | Enter from an authorized watch-only viewer. Change task, control, lock or display. | Identify the actual computer task, not a title. No extra screen access, input or automatic hand-back. Stop and takeover remain reachable. |
+| VT-16–20 | Qualify interruptions, echo, silence, playback cancellation, recognition quality and ordinary typing fallback. | Do not enable continuous listening or automatic sends on an unqualified path. |
+| VT-21–25 | Try guidance with a fresh, ambiguous, sensitive, moved or missing control. | Only proven view geometry can carry a temporary mark. No action, extra picture or grant. |
+
 ## Feature map
 
 J06 / EB-02: in opt-in public evidence chat, allow a model to correct a malformed itinerary query but do not keep invoking it indefinitely on the same rejected trip. Three itinerary mismatches on the same user turn before any source is captured should settle as a clear, saved no-verified-fare result, without a search, invented citation or claim that flights do not exist. A fresh request, or a valid query after one or two refusals, must still work.

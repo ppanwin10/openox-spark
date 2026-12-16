@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
@@ -111,6 +111,128 @@ const viewThroughRelay = async (f: Fixture) => {
     return (await handleAPI(f.host, request, new URL(request.url))).json() as Promise<any>;
   };
 };
+
+const speechGates = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1",
+  OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+type Turn = { id: string; state: string; target: "task" | "chat"; chat: number };
+const talk = (f: Fixture, chat: number) => f.json<Turn>("/api/talk", "POST", { version: 1, chat });
+const sendPhrase = (f: Fixture, turn: Turn, text: string) => f.api(`/api/talk/${turn.id}`, "POST", { version: 1, text });
+const speechState = (f: Fixture, turn: Turn) => f.json<Turn>(`/api/talk/${turn.id}`);
+const chooseSpeech = (f: Fixture) => f.json("/api/voice-input", "PUT", { engine: "browser" });
+
+test("VT-06/07/09 reviewed speech shares the typed boundary once, can be withdrawn and never goes in the queue file", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f);
+    await chooseSpeech(f);
+    const chat = await working(f, model, "Keep the bars.");
+    try {
+      const before = await steer(f, chat, "Use the original colors");
+      expect(before.response.status).toBe(202);
+      const first = await talk(f, chat);
+      expect(first).toMatchObject({ target: "task", chat, state: "ready" });
+      expect((await f.api("/api/talk", "POST", { version: 1, chat })).status).toBe(409);
+      const phrase = "Put the legend on the right.";
+      expect(await (await sendPhrase(f, first, phrase)).json()).toMatchObject({ state: "waiting" });
+      expect(await (await sendPhrase(f, first, phrase)).json()).toMatchObject({ state: "waiting" });
+      expect((await sendPhrase(f, first, "Changed after admission")).status).toBe(409);
+      await f.host.queue.flush();
+      const disk = await readFile(join(f.host.paths.data, "queued-messages.json"), "utf8");
+      expect(disk).toContain("Use the original colors");
+      expect(disk).not.toContain(phrase);
+      expect(JSON.stringify((await view(f, chat)).queued)).not.toContain(phrase);
+      const cancel = await talk(f, chat);
+      expect((await sendPhrase(f, cancel, "Leave this out")).status).toBe(202);
+      expect(await f.json(`/api/talk/${cancel.id}`, "DELETE")).toMatchObject({ state: "cancelled" });
+      for (const part of ["Keep axes", "Keep labels", "Keep dates"]) expect((await steer(f, chat, part)).response.status).toBe(202);
+      const last = await talk(f, chat);
+      expect((await sendPhrase(f, last, "Sixth")).status).toBe(409);
+      expect((await speechState(f, last)).state).toBe("ready");
+      expect(model.work).toHaveLength(1);
+      model.release();
+      expect((await idle(f, chat)).busy).toBe(false);
+      expect(model.work).toHaveLength(2);
+      const delivered = afterTool(model.work[1]!).map(message => words(message).split("\n")[0]);
+      expect(delivered).toEqual(["Use the original colors", phrase, "Keep axes", "Keep labels", "Keep dates"]);
+      expect(await speechState(f, first)).toMatchObject({ state: "read" });
+      expect(await (await sendPhrase(f, first, phrase)).json()).toMatchObject({ state: "read" });
+      expect(said(await view(f, chat)).filter(value => value === phrase)).toHaveLength(1);
+    } finally { model.release(); }
+  }, speechGates, alone);
+}, 90_000);
+
+test("VT-08 a late phrase and an unread correction cannot start or reach a replacement run in the same chat", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, () => undefined);
+    await chooseSpeech(f);
+    const chat = await working(f, model, "First request");
+    const early = await talk(f, chat);
+    expect((await sendPhrase(f, early, "Do not start a new request")).status).toBe(202);
+    const late = await talk(f, chat);
+    model.release();
+    expect((await idle(f, chat)).busy).toBe(false);
+    expect((await speechState(f, early)).state).toBe("review");
+    model.hold();
+    try {
+      await f.json(messages(chat), "POST", { text: "Second request" });
+      expect(await f.until(async () => model.work.length, count => count === 2)).toBe(2);
+      expect((await sendPhrase(f, late, "Do not replace")).status).toBe(409);
+      expect((await speechState(f, late)).state).toBe("review");
+      expect(f.host.queue.list(chat)).toEqual([]);
+    } finally { model.release(); }
+    expect(said(await idle(f, chat))).toEqual(["First request", "Second request"]);
+    expect(model.work).toHaveLength(2);
+  }, speechGates, alone);
+}, 90_000);
+
+test("VT-01/02/04/10 explicit device recognition, idle receipt, route change and no viewer by label", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, () => undefined);
+    const chat = await newChat(f);
+    expect((await f.api("/api/talk", "POST", { version: 1, chat })).status).toBe(409);
+    await chooseSpeech(f);
+    expect((await f.api("/api/talk", "POST", { version: 1, watch: true, chat })).status).toBe(400);
+    expect((await f.api("/api/talk", "POST", { version: 1, watch: true })).status).toBe(409);
+    const first = await talk(f, chat);
+    expect(first.target).toBe("chat");
+    expect((await sendPhrase(f, first, " ")).status).toBe(400);
+    const text = "记录周三去图书馆。";
+    expect((await sendPhrase(f, first, text)).status).toBe(202);
+    expect((await speechState(f, first)).state).toBe("sent");
+    expect((await sendPhrase(f, first, text)).status).toBe(200);
+    expect(said(await idle(f, chat))).toEqual([text]);
+    const stale = await talk(f, chat);
+    await f.json(messages(chat), "POST", { text: "Intervening work" });
+    expect((await idle(f, chat)).busy).toBe(false);
+    expect((await sendPhrase(f, stale, "Stale when idle")).status).toBe(409);
+    const changed = await talk(f, chat);
+    await f.json("/api/voice-input", "PUT", { engine: "auto" });
+    expect((await sendPhrase(f, changed, "Wrong speech route")).status).toBe(409);
+    expect(model.work).toHaveLength(2);
+    expect(said(await view(f, chat))).toEqual([text, "Intervening work"]);
+    process.env.OPENOX_VOICE_STEER = "0";
+    expect((await f.api("/api/talk", "POST", { version: 1, chat })).status).toBe(404);
+  }, speechGates, alone);
+}, 90_000);
+
+test("VT-08/10 losing the run before delivery or restarting the Host never drains speech as typed work", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f);
+    await chooseSpeech(f);
+    const chat = await working(f, model);
+    const spoken = await talk(f, chat);
+    try {
+      expect((await sendPhrase(f, spoken, "Do not replay after a restart")).status).toBe(202);
+      await f.json(`/api/conversations/${chat}/stop`, "POST", {});
+    } finally { model.release(); }
+    expect((await idle(f, chat)).busy).toBe(false);
+    expect((await speechState(f, spoken)).state).toBe("review");
+    await f.restart();
+    expect((await f.api(`/api/talk/${spoken.id}`)).status).toBe(404);
+    expect((await sendPhrase(f, spoken, "Do not replay after a restart")).status).toBe(404);
+    expect(f.host.queue.list(chat)).toEqual([]);
+    expect(said(await view(f, chat))).not.toContain("Do not replay after a restart");
+  }, speechGates, alone);
+}, 90_000);
 
 test("SR-01 with the gate off, or without the first gate, a message that asks for steering is treated as 0098 treats it, and nothing new exists", async () => {
   // Off: it waits as an ordinary message, with no mark, and goes next as the person's own message.
