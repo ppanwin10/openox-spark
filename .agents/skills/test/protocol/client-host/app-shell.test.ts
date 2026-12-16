@@ -11412,6 +11412,104 @@ async function editsFixture(work: (fixture: Fixture) => Promise<void>) {
   try { await fullCopyFixture(work); }
   finally { if (prior === undefined) delete process.env.OPENOX_OFFLINE_EDITS; else process.env.OPENOX_OFFLINE_EDITS = prior; }
 }
+const continuityGates = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+  OPENOX_DEVICE_CONTINUITY: "1", OPENOX_SAFE_SPACE: "1" };
+
+test("PUX-13a the selected Host route and this device's saved data are not an independent model grant", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open }) => {
+    for (const phone of [false, true]) {
+      const page = await open(phone ? 390 : 1280, { hash: "#/settings/models", phone: true, native: phone, language: phone ? "zh" : "en", dark: phone, answer: "yes" });
+      await page.getByTestId("default-model-row").waitFor();
+      const route = page.getByTestId("device-model-readiness");
+      expect(await route.count()).toBe(1);
+      expect(await route.innerText()).toContain("Fixture");
+      expect(await route.innerText()).toContain(phone ? "尚未验证" : "not verified");
+      await shot(page, `pux13-model-${phone ? "phone" : "browser"}`);
+      await page.evaluate(() => { location.hash = "#/settings/security"; });
+      await page.getByTestId("device-copy-readiness").waitFor();
+      expect(await page.getByTestId("device-copy-readiness").innerText()).toContain(phone ? "待同步" : "pending");
+      await shot(page, `pux13-saved-${phone ? "phone" : "browser"}`);
+      await page.context().close();
+    }
+  }));
+}, 120_000);
+
+test("PUX-14a encrypted offline text waits for the original model through reload, with a different phone choice and a route change", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ host, origin, open, ids, api, modelBase, stopHost, startHost }) => {
+    const one = host.defaultModel()!;
+    expect(one.connectionId).toBeDefined();
+    await host.saveMachine("custom", { name: "Fixture", baseUrl: modelBase, models: [one.modelId, "alternate"] }, undefined, one.connectionId);
+    const chat = ids.sides[0]!, route = `#/c/${chat}`, text = "Private offline note " + crypto.randomUUID();
+    const page = await open(390, { hash: route, native: true, phone: true, away: true });
+    await page.getByTestId("user-message").first().waitFor();
+    await page.evaluate(() => Reflect.get(window, "__away").set({ on: true, model: true, offered: true }));
+    await until(async () => { await background(page); return keeps(await storedCopy(page), `/api/conversations/${chat}`); }, "chat saved", 20_000);
+    const saved = await (await fetch(`${origin}/offline.html`)).text();
+    stopHost();
+    await until(() => hostAwayNow(page), "Host away", 20_000);
+    await until(() => page.evaluate(() => Reflect.get(window, "__away").state.active === true), "separate phone route offered", 20_000);
+    const input = page.getByTestId("composer-input");
+    await input.fill(text);
+    await page.getByTestId("send").tap();
+    await until(async () => await page.getByTestId("queued-message").count() === 1 || await page.evaluate(() => Reflect.get(window, "__away").calls.some((entry: string[]) => entry[0] === "chat")), "message disposition");
+    expect(await page.evaluate(() => Reflect.get(window, "__away").calls.some((entry: string[]) => entry[0] === "chat"))).toBe(false);
+    expect((await storedPlainly(page)).stored.some(value => value.includes(text))).toBe(false);
+    await page.route(`${origin}/`, request => request.fulfill({ contentType: "text/html", body: saved }), { times: 1 });
+    await page.reload();
+    await page.getByTestId("queued-message").filter({ hasText: text }).waitFor();
+    await host.updateChat(chat, { model: { ...one, modelId: "alternate" } });
+    await startHost();
+    await page.reload();
+    await page.locator('[data-testid="queued-message"][data-queued="failed"]').waitFor({ timeout: 45_000 });
+    expect(await page.getByTestId("queued-status").innerText()).toContain("model");
+    expect(await page.getByTestId("queued-retry").count()).toBe(0);
+    expect(await userTexts(api, chat)).not.toContain(text);
+    await shot(page, "pux14-review");
+    await page.getByTestId("queued-cancel").tap();
+    await until(async () => await input.inputValue() === text, "original text returned to the editor");
+    expect(await userTexts(api, chat)).not.toContain(text);
+    await page.context().close();
+  }));
+}, 150_000);
+
+test("PUX-14a a matching route delivers once through a lost acknowledgement and a subsequent model change", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, host, modelBase, api, stopHost, startHost }) => {
+    const choice = host.defaultModel()!, chat = ids.sides[1]!;
+    await host.saveMachine("custom", { name: "Fixture", baseUrl: modelBase, models: [choice.modelId, "alternate"] }, undefined, choice.connectionId);
+    const text = "Waiting for the first connection " + crypto.randomUUID();
+    const page = await open(1280, { phone: true, answer: "yes", hash: `#/c/${chat}` });
+    await page.getByTestId("user-message").first().waitFor();
+    let taken = false;
+    const submissions: string[] = [];
+    await page.route(`**/api/conversations/${chat}/messages`, async route => {
+      const body = route.request().postDataJSON();
+      if (body.text !== text) return route.continue();
+      submissions.push(body.requestId);
+      if (taken) return route.continue();
+      const result = await route.fetch();
+      if (!result.ok()) return route.fulfill({ response: result });
+      stopHost();
+      taken = true;
+      await route.abort();
+    });
+    stopHost();
+    await until(() => hostAwayNow(page), "unreachable", 20_000);
+    await page.getByTestId("composer-input").fill(text);
+    await page.getByTestId("send").click();
+    await page.getByTestId("queued-message").waitFor();
+    expect((await storedPlainly(page)).stored.some(value => value.includes(text))).toBe(false);
+    await startHost();
+    await until(async () => taken && !host.profile.busy(chat), "accepted before the reply was lost", 40_000);
+    await host.updateChat(chat, { model: { ...choice, modelId: "alternate" } });
+    await startHost();
+    await page.getByTestId("queued-message").waitFor({ state: "detached", timeout: 55_000 });
+    expect(submissions.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(submissions).size).toBe(1);
+    expect((await userTexts(api, chat)).filter(value => value === text)).toHaveLength(1);
+    await page.context().close();
+  }));
+}, 150_000);
+
 type SentChange = { id: string; kind: string; item?: string; revision?: number; at: number; fields: Record<string, unknown> };
 /** Every change the page sends the Host to apply, as it's sent. */
 const changesSent = (page: Page) => {
