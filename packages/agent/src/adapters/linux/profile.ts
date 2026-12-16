@@ -2815,10 +2815,11 @@ export class LinuxProfile {
     return conversation;
   }
 
-  async ready(id: number) {
+  async ready(id: number, verifyModel?: MessageSubmission["verifyModel"]) {
     await this.handle(id);
     if (this.busy(id)) throw new Error("This conversation is still working; stop it or wait for it to finish");
     const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
+    verifyModel?.(agent?.model, agent?.thinkingLevel);
     if (!agent?.model || !this.options.models.getModel(agent.model.provider, agent.model.modelId)) throw new Error("Choose an available model for this conversation");
   }
 
@@ -2865,7 +2866,7 @@ export class LinuxProfile {
     const run = this.run(id, text, attachments, requestID, origin, submission, planning).then((outcome): RunOutcome =>
       guard?.paused && outcome.outcome !== "completed" ? { outcome: "cancelled", stopped: true, paused: guard.paused } : outcome);
     this.sending.set(id, run);
-    const settle = () => {
+    const settle = (notify = true) => {
       if (timer) clearInterval(timer);
       if (this.sending.get(id) === run) { this.sending.delete(id); this.sendingSince.delete(id); this.origins.delete(id); }
       for (const runs of this.skillRuns.values()) runs.delete(id);
@@ -2877,7 +2878,7 @@ export class LinuxProfile {
       live.closeHandoff = undefined;
       live.partial = undefined;
       live.steps.clear();
-      this.changed(id);
+      if (notify) this.changed(id);
     };
     run.then(async outcome => {
       // Decision 0075: a stop that cut the request short is kept with the chat, before the chat is free again (so it comes before anything sent next).
@@ -2887,8 +2888,8 @@ export class LinuxProfile {
       // Decision 0072: after the person's own request (not a scheduled run or a continuation), in the background.
       const history = this.history();
       if (history && !(origin && ("schedule" in origin || "continuation" in origin))) void history.after(id, outcome.outcome).catch(error => this.options.onReport?.(error));
-    }, settle);
-    this.changed(id);
+    }, () => settle(!submission?.verifyModel));
+    if (!submission?.verifyModel) this.changed(id);
     return run;
   }
 
@@ -2935,6 +2936,7 @@ export class LinuxProfile {
     try {
       const conversation = await this.handle(id);
       const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
+      submission?.verifyModel?.(agent?.model, agent?.thinkingLevel);
       if (!agent?.model || !this.options.models.getModel(agent.model.provider, agent.model.modelId)) throw new Error("Choose an available model for this conversation");
       if (agent.modelTools && !this.options.functions?.goalTask?.(id)) {
         const metadata = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
@@ -2954,6 +2956,7 @@ export class LinuxProfile {
         admitted = true;
         submission.admitted({ requestId: admission.requestId, status: admission.status, replayed: admission.replayed, inputApplied: admission.inputApplied });
         if (admission.replayed) return { outcome: "cancelled" };
+        if (submission.verifyModel) { this.changed(id); await submission.begin?.(); }
         if (local) return { outcome: "completed", text: local.text };
         result = await this.runtime.resumeExisting(this.reference(id), admission.submission as SubmissionId);
       } else {
@@ -3015,6 +3018,7 @@ export class LinuxProfile {
     } catch (error) {
       if (submission && !admitted) {
         live.follow = previous!.follow; live.error = previous!.error;
+        if (submission.verifyModel) throw error;
         submission.refused(error);
         return { outcome: "cancelled" };
       }

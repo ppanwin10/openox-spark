@@ -22,7 +22,7 @@ import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
-import { fastOpenEnabled, keptPagesEnabled, keptWritesEnabled, offlineEditsEnabled } from "./config";
+import { deviceContinuityEnabled, fastOpenEnabled, keptPagesEnabled, keptWritesEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
 import { framePolicy, keptPage, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
@@ -318,6 +318,7 @@ async function settingsBody(host: Host) {
       ...(uiPolishEnabled() ? { uiPolish: true } : {}),
       ...(desktopShellEnabled() ? { desktopShell: true } : {}),
       ...(safeSpaceEnabled() ? { safeSpace: true } : {}),
+      ...(deviceContinuityEnabled() ? { deviceContinuity: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
     ...(providerSignInEnabled() ? { providerSignIn: true } : {}),
@@ -411,7 +412,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   const markRelay = async () => {
     if (relayed && !host.relayChats.has(id) && await host.profile.summary(id).then(() => true, () => false)) host.relayChats.add(id);
   };
-  if (method === "POST" && (action === "messages" || action === "rerun" || action === "respond")) await markRelay();
+  if (method === "POST" && (action === "rerun" || action === "respond")) await markRelay();
   if (["message-source", "reactions", "submissions"].includes(action ?? "")) return messageActionRoute(host, request, url, id, parts.slice(1), owner);
   if (method === "GET" && action === "export" && parts.length === 2) {
     if (host.profile.busy(id)) throw new HTTPError(409, "This conversation is still working");
@@ -549,11 +550,16 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   if (method === "POST" && action === "messages") {
     const timeZone = clientTimeZone(request);
-    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown; queue?: unknown; steer?: unknown }>(request,
+    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown; expectedModel?: unknown; queue?: unknown; steer?: unknown }>(request,
       museParityEnabled() ? messageActionLimits.messageBodyBytes : undefined);
     // The request was handled from its headers on, and its body may have come later, after a message at home made the chat the person's own: a message from away marks the chat when it arrives.
-    await markRelay();
-    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined)) return messageSubmission(host, request, id, body, owner, timeZone, () => { if (!relayed) host.ownChat(id); });
+    if (body?.expectedModel === undefined) await markRelay();
+    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined || body.expectedModel !== undefined)) {
+      return messageSubmission(host, request, id, body, owner, timeZone, () => {
+        if (!relayed) host.ownChat(id);
+        else if (body.expectedModel !== undefined) host.relayChats.add(id);
+      });
+    }
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const attachments = Array.isArray(body.attachments) ? body.attachments.filter((path): path is string => typeof path === "string").slice(0, 10) : [];
     if (body.skill !== undefined && typeof body.skill !== "string") throw new HTTPError(400, "Choose a skill");
