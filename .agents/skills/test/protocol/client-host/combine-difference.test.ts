@@ -360,6 +360,27 @@ test("Merge by difference OA-H5 / PUX-15: without offline edits an unrelated Hos
   }
 }, 60_000);
 
+test("Merge by difference PUX-15: an older manifest without a field clock preserves both competing names once and merges the independent fields", async () => {
+  const prior = process.env.OPENOX_DEVICE_CONTINUITY;
+  const computer = await computerWith({ ...differenceGates, OPENOX_DEVICE_CONTINUITY: "1" });
+  try {
+    await mergeBack(computer, ownManifest([own.todo("t", { title: "Tickets" })]));
+    const todo = await todoNamed(computer, "Tickets");
+    await changeTodo(computer, todo.id, { title: "Train" });
+    const manifest = ownManifest([own.todo("t", { title: "Flight", completed: true })]);
+    await mergeBack(computer, manifest);
+    await nothingNew(computer, manifest);
+    expect(await todosOf(computer)).toMatchObject([{ title: "Train", completed: true }]);
+    const updates = (await computer.host.profile.inbox.list()).notifications.filter(notice => notice.targetUrl === `/#/todos/${todo.id}`);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.body.en).toContain("Flight");
+    expect(updates[0]!.body.en).toContain("Train");
+  } finally {
+    if (prior === undefined) delete process.env.OPENOX_DEVICE_CONTINUITY; else process.env.OPENOX_DEVICE_CONTINUITY = prior;
+    await closeComputer(computer);
+  }
+}, 60_000);
+
 test("Merge by difference OA-H6 (decision 0105, step 4, 4a) a goal and a to-do deleted here and changed on the device since are neither brought back nor made again; the card says so once; one deleted here and unchanged there isn't mentioned", async () => {
   gate(true);
   const computer = await computerWith();

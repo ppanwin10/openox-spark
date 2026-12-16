@@ -1059,6 +1059,88 @@ test("Offline edits PUX-15 / OE-H5 / OE-H21: two devices choose the same value; 
   });
 });
 
+async function continuity(enabled: boolean, work: Parameters<typeof fixture>[1]) {
+  const prior = process.env.OPENOX_DEVICE_CONTINUITY;
+  process.env.OPENOX_DEVICE_CONTINUITY = enabled ? "1" : "0";
+  try { await fixture(true, work); }
+  finally { if (prior === undefined) delete process.env.OPENOX_DEVICE_CONTINUITY; else process.env.OPENOX_DEVICE_CONTINUITY = prior; }
+}
+const notices = async (api: Fixture["api"]) => (await (await api("/api/notifications")).json() as {
+  notifications: { id: string; targetUrl: string; body: { en: string }; delivery: { status: string } }[];
+}).notifications;
+
+test("Offline edits PUX-15: tied device edits keep both alternatives in the local Inbox, apply independent fields and deduplicate through restart", async () => {
+  for (const enabled of [false, true]) await continuity(enabled, async ({ api, apply, create, read, restart }) => {
+    const goal = await create("goals", { title: "Trip", outcome: "Plan a visit" }), todo = await create("todos", { title: "Tickets" }), chat = await cardChat(api);
+    const at = await later();
+    const edits = (title: string, extra = false) => [
+      { id: crypto.randomUUID(), kind: "goal.update", item: goal.id, revision: 1, at, fields: { title, ...extra ? { completed: true } : {} } },
+      { id: crypto.randomUUID(), kind: "todo.update", item: todo.id, revision: 1, at, fields: { title } },
+      chatChange(chat, { title, ...extra ? { favorite: true } : {} }, at),
+    ];
+    const left = edits("Morning train"), right = edits("Evening flight", true);
+    for (const change of [left[0]!, right[1]!, left[2]!]) await apply(change);
+    const competing = [right[0]!, left[1]!, right[2]!];
+    for (const change of competing) expect((await apply(change)).result).toBe("merged");
+    expect([await read("goals", goal.id), await read("todos", todo.id), await chatOf(api, chat)]).toMatchObject([
+      { title: "Morning train", completed: true }, { title: "Evening flight" }, { title: "Morning train", favorite: true },
+    ]);
+    const choices = await notices(api);
+    expect(choices.map(notice => notice.targetUrl).sort()).toEqual(enabled ? [`/#/c/${chat}`, `/#/goals/${goal.id}`, `/#/todos/${todo.id}`] : []);
+    for (const choice of choices) {
+      expect(choice.body.en).toContain("Morning train");
+      expect(choice.body.en).toContain("Evening flight");
+      expect(choice.delivery.status).toBe("in_app");
+    }
+    await restart();
+    for (const change of competing) await apply(change);
+    await apply(chatChange(chat, { title: "Morning train" }, at));
+    expect(await notices(api)).toEqual(choices);
+  });
+}, 60_000);
+
+test("Offline edits PUX-15: a missing or future clock on a competing edit cannot win by reconnect time or lose the competing text", async () => {
+  await continuity(true, async ({ api, apply, create, patch, read }) => {
+    const goal = await create("goals", { title: "Trip", outcome: "Plan a visit" });
+    await patch("goals", goal.id, { title: "Current trip", outcome: "A weekend", expectedRevision: goal.revision });
+    const older = { kind: "goal.update", item: goal.id, revision: goal.revision };
+    const alternatives = [{ ...older, id: crypto.randomUUID(), at: 0, fields: { title: "Unknown date" } },
+      { ...older, id: crypto.randomUUID(), at: Date.now() + 300_000, fields: { outcome: `${"A longer visit ".repeat(95)}with a final stop` } }];
+    for (const change of alternatives) await apply(change);
+    expect(await read("goals", goal.id)).toMatchObject({ title: "Current trip", outcome: "A weekend", revision: 2 });
+    const text = (await notices(api)).map(notice => notice.body.en).join(" ");
+    for (const alternative of ["Unknown date", "Current trip", "A weekend", "with a final stop"]) expect(text).toContain(alternative);
+  });
+});
+
+test("Offline edits PUX-15: choosing an inferred chat title explicitly protects it from a later automatic rename", async () => {
+  for (const enabled of [false, true]) await continuity(enabled, async ({ api, restart }) => {
+    const chat = await cardChat(api);
+    await said(api, chat, "Trip plan");
+    await renamed(api, chat, "Trip plan");
+    await restart();
+    await said(api, chat, script(`return await ox.conversation.rename({ purpose: "Name", title: "Agent title" });`));
+    expect((await chatOf(api, chat)).title).toBe(enabled ? "Trip plan" : "Agent title");
+  });
+}, 60_000);
+
+test("Offline edits PUX-15: an unattended run cannot replace plan fields; a user-requested update and background notes still work", async () => {
+  for (const enabled of [false, true]) await continuity(enabled, async ({ host, api, create, read }) => {
+    const chat = await cardChat(api), goal = await create("goals", { title: "Owner trip", outcome: "Plan a visit" }), todo = await create("todos", { title: "Owner tickets" });
+    for (const id of ["ox.goal.update", "ox.todo.update"]) expect((await api("/api/permissions", "PUT", { scope: "action", id, policy: "allow" })).status).toBe(200);
+    const background = (source: string) => (host as unknown as { submitTask(person: false, id: number, text: string): Promise<unknown> }).submitTask(false, chat, script(source));
+    const goalEdit = (fields: object, revision: number) => `return await ox.goal.update(${JSON.stringify({ purpose: "Plan", id: goal.id, expectedRevision: revision, ...fields })});`;
+    await background(goalEdit({ title: "Background trip" }, 1));
+    await background(`return await ox.todo.update({ purpose: "Plan", id: "${todo.id}", expectedRevision: 1, title: "Background tickets" });`);
+    expect([(await read("goals", goal.id))?.title, (await read("todos", todo.id))?.title])
+      .toEqual(enabled ? ["Owner trip", "Owner tickets"] : ["Background trip", "Background tickets"]);
+    const revision = enabled ? 1 : 2;
+    await background(goalEdit({ notes: "Progress" }, revision));
+    await said(api, chat, script(goalEdit({ title: "Requested trip" }, revision + 1)));
+    expect(await read("goals", goal.id)).toMatchObject({ title: "Requested trip", notes: "Progress" });
+  });
+}, 60_000);
+
 test("Offline edits OE-H22 (decision 0105, 3d) a change to a chat deleted meanwhile, or replaced at the Mac by a message edited and run again, says it's gone (the chat that replaced it isn't changed); Main chat's archive, unarchiving, a temporary chat, a title blank or over 200 characters, a chat's model, and an archive whose daily task has no Main chat to move to (and no model to start one) are refused, and nothing changes; with the gate off there's no apply route, the settings don't offer it, and the chat menus' changes are dated nowhere", async () => {
   await fixture(true, async ({ host, api, apply }) => {
     const chat = await cardChat(api), main = await mainChat(api), gone = await newChat(api);
