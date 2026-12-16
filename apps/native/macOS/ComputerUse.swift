@@ -7,6 +7,43 @@ import OpenDirectory
 import ScreenCaptureKit
 import Security
 
+private final class InputReadiness {
+    private let events = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private let observer: AXObserver
+    private let node: AXUIElement
+    private let notification: CFString
+
+    init?(pid: pid_t, item: DesktopOutline.Element, typing: Bool) {
+        var created: AXObserver?
+        guard AXObserverCreate(pid, { _, _, _, context in
+            if let context { Unmanaged<InputReadiness>.fromOpaque(context).takeUnretainedValue().events.continuation.yield(()) }
+        }, &created) == .success, let created else { return nil }
+        observer = created
+        let focus = !typing && item.role != kAXRowRole
+        node = focus ? AXUIElementCreateApplication(pid) : item.element
+        notification = (focus ? kAXFocusedUIElementChangedNotification : typing ? kAXValueChangedNotification : kAXSelectedChildrenChangedNotification) as CFString
+        guard AXObserverAddNotification(created, node, notification, Unmanaged.passUnretained(self).toOpaque()) == .success else { return nil }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+    }
+
+    func wait() async {
+        let continuation = events.continuation
+        let timeout = Task {
+            try await Task.sleep(for: .milliseconds(120))
+            continuation.yield(())
+        }
+        defer { timeout.cancel() }
+        var iterator = events.stream.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    func stop() {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        AXObserverRemoveNotification(observer, node, notification)
+        events.continuation.finish()
+    }
+}
+
 /// Decision 0049, agent computer use: the Host's `ox.computer.*` tools reach the Mac through these bridge commands.
 /// The Host decides what may run (rules, app policy, cards and hand-over). Each step names the app it was checked against, and the bridge acts only while
 /// that app is in front (bringing it back after a card when asked), never in another app's window or in OpenOx itself, never types into a password field,
@@ -19,8 +56,11 @@ final class DesktopAgent {
     private var windowID: String?
     private var controlIDs: [AXUIElement: String] = [:]
     private var usedStep: String?
+    private var readiness: InputReadiness?
 
     func invalidatePlan() {
+        readiness?.stop()
+        readiness = nil
         windowID = nil
         controlIDs.removeAll()
     }
@@ -163,6 +203,11 @@ final class DesktopAgent {
             point = CGPoint(x: x, y: y)
         }
         if let checked, let aim = action == "scroll" ? point ?? CGPoint(x: 0.5, y: 0.5) : point, let refused = Self.owner(at: aim, checked: checked) { return refused }
+        let events = checking && message["waitForChange"] as? Bool == true
+        if events, let target, let checked {
+            readiness = InputReadiness(pid: checked, item: target, typing: action == "type")
+        }
+        defer { readiness?.stop(); readiness = nil }
         if checking && (!checkPlan(message, target: target, point: point, pid: checked) || stopped()) { return Self.failure("element_gone") }
         // What typing or a key does to the focused control's value is reported with the result (decision 0071).
         var before: String?? = nil
@@ -213,7 +258,18 @@ final class DesktopAgent {
         default:
             return Self.failure("failed", "Unknown action.")
         }
-        try? await Task.sleep(for: .milliseconds(250))
+        if events, let target {
+            let arrived: Bool
+            if action == "type" {
+                arrived = DesktopOutline.focusedValue() == message["text"] as? String
+            } else {
+                let attribute = target.role == kAXRowRole ? kAXSelectedAttribute : kAXFocusedAttribute
+                arrived = DesktopOutline.attribute(target.element, attribute) as? Bool == true
+            }
+            if !arrived && !stopped() { await readiness?.wait() }
+        } else {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
         let front = NSWorkspace.shared.frontmostApplication
         let window = front.flatMap { app -> String? in
             let root = AXUIElementCreateApplication(app.processIdentifier)

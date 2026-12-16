@@ -70,6 +70,7 @@ final class ComputerBridge {
             MainActor.assumeIsolated {
                 MacUnlock.lockedAgain()
                 self?.locked = true
+                self?.agent.invalidatePlan()
                 self?.watchInput()
                 self?.sendStatus()
             }
@@ -481,7 +482,7 @@ final class ComputerBridge {
         let bounds = CGDisplayBounds(CGMainDisplayID())
         var status: [String: Any] = ["version": 1, "display": ["width": Int(bounds.width), "height": Int(bounds.height)], "displays": Self.displays(),
                                      "screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(), "locked": locked, "unlockSaved": MacUnlock.saved]
-        if DesktopAgent.checkedPlans { status["checkedPlan"] = 1 }
+        if DesktopAgent.checkedPlans { status["checkedPlan"] = 1; status["checkedEvents"] = true }
         guard let state = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys), let key = String(data: state, encoding: .utf8) else { return }
         if type == "status", key == lastStatus { return }
         lastStatus = key

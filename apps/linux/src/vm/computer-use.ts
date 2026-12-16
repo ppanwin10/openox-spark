@@ -1,7 +1,7 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerPlansEnabled, createJSON, remoteAccessScreenEnabled } from "../config";
+import { computerEventsEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -627,6 +627,7 @@ export const computerUseModule: VMFactory = context => {
       }));
       holders.set(conversation, call);
       const run = context.computerRun?.(conversation);
+      if (latest?.conversation === conversation && call.name !== "ox.computer.plan") delete latest.evidence;
       if (run && unresolved.has(run) && call.name !== "ox.computer.observe" && call.name !== "ox.computer.plan")
         throw new OxError("invalid_state", "A prior input may have happened. Stop and check with the person. Do not repeat it.");
       return await handler(call);
@@ -889,7 +890,8 @@ export const computerUseModule: VMFactory = context => {
       const perform = (trash: boolean) => send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
         ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
         ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}), pid: checked.pid, ...cardAnswered ? { activate: true } : {}, ...trash ? { trash: true } : {},
-        ...planned ? { checkedPlan: 1, stepID: planned.stepID, windowID: planned.windowID, controlID: planned.controlID } : {} });
+        ...planned ? { checkedPlan: 1, stepID: planned.stepID, windowID: planned.windowID, controlID: planned.controlID,
+          ...computerEventsEnabled() && computer.planEvents ? { waitForChange: true } : {} } : {} });
       const trash = action === "drag" && found?.kind === (trusted ? "trash" : "delete");
       // Decision 0093: with the gate, each critical kind is a permission: Allow runs (recorded as allowed), Block refuses, Ask shows the card.
       const permission = trusted && found?.kind ? approvals.policy(`ox.computer.${found.kind}`, permissionOf(found.kind).fallback) : undefined;

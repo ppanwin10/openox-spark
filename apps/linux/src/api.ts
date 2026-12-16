@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
-import { desktopShellEnabled, modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled } from "./config";
+import { computerPlansEnabled, desktopShellEnabled, modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -594,7 +594,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (!relayed) host.relayChats.delete(id);
     // Its name is kept only from here: a request that failed before this point can be made again with the same name.
     if (queueing) host.queue.remember(queueing);
-    const run = !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner)
+    const run = computerPlansEnabled() && !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner)
       : host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone);
     run.then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);

@@ -407,6 +407,8 @@ export class Computer {
   get agentTask(): AgentTask | null { return this.task; }
   private checkedVersion = 0;
   private checkedEpoch = 0;
+  private checkedEvents = false;
+  get planEvents() { return this.planEpoch !== undefined && this.checkedEvents; }
   get planEpoch() {
     return this.checkedVersion === 1 && this.agentEnabled && this.bridge && this.state.accessibility && this.state.screen && !this.state.locked
       && !this.controllers.length ? this.checkedEpoch : undefined;
@@ -573,6 +575,7 @@ export class Computer {
   closed(socket: ServerWebSocket<BridgeSocket>) {
     if (this.bridge !== socket) return;
     this.checkedVersion = 0;
+    this.checkedEvents = false;
     this.checkedEpoch++;
     this.bridge = null;
     this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false, unlockSaved: false };
@@ -600,6 +603,7 @@ export class Computer {
       const checkedVersion = value.checkedPlan === 1 ? 1 : 0;
       if (checkedVersion !== this.checkedVersion || value.locked === true || value.accessibility !== true || value.screen !== true) this.checkedEpoch++;
       this.checkedVersion = checkedVersion;
+      this.checkedEvents = value.checkedEvents === true;
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
       // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
       if (this.state.locked) { this.unlockedByOx = false; clearTimeout(this.relockTimer); }
