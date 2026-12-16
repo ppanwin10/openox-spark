@@ -179,7 +179,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 }
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
-  fast?: boolean; outlineOnly?: boolean; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
+  fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
@@ -187,6 +187,9 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
+    OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
+    ...options.plans ? { OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+      OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_LIMITS: "1", OPENOX_RUN_LIMIT_STEPS: String(options.steps ?? 300), OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" } : {},
     OPENOX_FAST_COMPUTER_USE: options.fast ? "1" : "0", OPENOX_LEARNED_SKILLS: options.history ? "1" : "0", OPENOX_SKILLS_FROM_HISTORY: options.history ? "1" : "0",
     OPENOX_FOLLOW_THROUGH_UNTIL_DONE: options.until ? "1" : "0", OPENOX_COMPUTER_TRUST: options.trust ? "1" : "0" };
   const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -225,6 +228,9 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     if (script.waits?.[results.length]) await Bun.sleep(script.waits[results.length]!);
     // A script can branch on a flag the test sets, as a real model would on what it sees.
     const next = (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
+    if (next?.name === "ox_computer_plan" && next.arguments.observation === "latest") {
+      next.arguments.observation = results.map(result => parsed(result).observation).filter(Boolean).at(-1);
+    }
     // `fail`: once its steps are done, the model refuses the request, as a provider does with an error.
     if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
     const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
@@ -289,9 +295,11 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       return made;
     };
     const chat = async (calls: Call[], chatOptions: ChatOptions = {}): Promise<Chat> => {
-      const id = chatOptions.conversation ?? ((await (await api("/api/conversations", "POST", { model: { provider: "custom", modelId: "fixture" } })).json()) as { id: number }).id;
+      const model = options.plans ? opened.defaultModel() : { provider: "custom", modelId: "fixture" };
+      const id = chatOptions.conversation ?? ((await (await api("/api/conversations", "POST", { model })).json()) as { id: number }).id;
       const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls, ...chatOptions.waits ? { waits: chatOptions.waits } : {} })).toString("base64");
-      expect((await api(`/api/conversations/${id}/messages`, "POST", { text: `${chatOptions.say ? `${chatOptions.say}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
+      const send = options.plans && chatOptions.plain ? local : api;
+      expect((await send(`/api/conversations/${id}/messages`, "POST", { text: `${chatOptions.say ? `${chatOptions.say}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
       const prompts: Prompt[] = [];
       for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
         const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
@@ -496,6 +504,109 @@ test("LAP-01/02/23 measure direct, combined and batched actions against the actu
     }
   });
 }, 180_000);
+
+const planGates = { plans: true, fast: true, outlineOnly: true, shell: true, rich: true, trust: true };
+const planBridge = { ...ready, checkedPlan: 1 };
+const planFor = (text: string, select = false, observation = "latest") => call("plan", { version: 1, observation,
+  steps: [{ focus: "f1" }, { type: text }, ...select ? [{ select: text }] : []] });
+const offeredPlan = (request: { tools?: { function: { name: string } }[] }) => request.tools?.some(tool => tool.function.name === "ox_computer_plan") === true;
+
+test("LAP-02a one plan checks the field and unique dynamic row, with no intermediate model call or screenshot", async () => {
+  await fixture(planGates, async ({ chat, requests, bridge }) => {
+    let desk = workDesk("note");
+    const mac = await bridge(planBridge, cmd => desk.handle(cmd));
+    for (const job of ["search", "note", "chart"] as const) for (const alternative of [false, true]) {
+      desk = workDesk(job, alternative);
+      const before = mac.commands.length, count = requests.length, start = performance.now();
+      const result = await chat([deskLook, planFor(desk.text, job === "search")], { plain: true });
+      expect(offeredPlan(requests[count + 1])).toBe(true);
+      expect(parsed(result.results[1]!)).toMatchObject({ state: "verified", completed: job === "search" ? 3 : 2 });
+      expect(requests.length - count).toBe(3);
+      desk.verify();
+      const commands = mac.commands.slice(before);
+      expect(commands.every(cmd => cmd.screenshot !== true)).toBe(true);
+      const inputs = commands.filter(cmd => cmd.op === "act");
+      expect(inputs.every(cmd => cmd.windowID === "first" && cmd.activate !== true)).toBe(true);
+      expect(new Set(inputs.map(cmd => cmd.stepID)).size).toBe(inputs.length);
+      expect(inputs.map(cmd => cmd.element)).toEqual(job === "search" ? ["f1", "f2", "r3"] : ["f1", "f2"]);
+      if (process.env.OPENOX_TEST_TIMINGS === "1") console.log("LAP sample", JSON.stringify({ job, alternative, mode: "checked", requests: requests.length - count,
+        firstMs: Math.round(desk.times.find(event => event.op === "act")!.at - start), verifiedMs: Math.round(desk.times.at(-1)!.at - start),
+        bridgeCalls: commands.length, requestBytes: requests.slice(count).reduce((n, request) => n + Buffer.byteLength(JSON.stringify(request)), 0) }));
+    }
+  });
+}, 120_000);
+
+test("LAP-03/04 unavailable and stale observations, nested or unbounded actions and indirect messages cannot dispatch", async () => {
+  await fixture(planGates, async ({ chat, bridge, requests }) => {
+    let desk = workDesk("search");
+    const old = await bridge(ready, cmd => desk.handle(cmd));
+    await chat([deskLook, planFor(desk.text)], { plain: true });
+    expect(requests.some(offeredPlan)).toBe(false);
+    expect(desk.inputs).toEqual([]);
+    await old.close();
+    const mac = await bridge(planBridge, cmd => desk.handle(cmd));
+    const first = await chat([deskLook], { plain: true });
+    const observation = parsed(first.results[0]!).observation;
+    expect(observation).toBeString();
+    const earlier = requests.length;
+    await chat([deskLook, planFor("Do not send")]);
+    expect(requests.slice(earlier).some(offeredPlan)).toBe(false);
+    for (const args of [{ observation }, { extra: true }, { steps: [{ focus: "f1" }, { type: "one\ntwo" }] },
+      { steps: [{ focus: "f1" }, { type: "typed" }, { select: "Send" }, { select: "Next" }] },
+      { steps: [{ focus: "f1" }, { type: "typed" }, { select: "Send", run: "other" }] }, { steps: [{ focus: "f1" }, { type: "x".repeat(257) }] }]) {
+      desk = workDesk("search");
+      const plan = planFor(desk.text);
+      await chat([deskLook, { ...plan, arguments: { ...plan.arguments, ...args } }], { plain: true });
+      expect(desk.inputs).toEqual([]);
+    }
+    expect(mac.commands.some(cmd => cmd.op === "act")).toBe(false);
+  });
+}, 120_000);
+
+test("LAP-07a/08/10/11 no guessing, critical steps, stale window, hidden typing, blind correction or plan-level approval", async () => {
+  await fixture(planGates, async ({ chat, bridge, local }) => {
+    let desk = workDesk("search"), swap = false;
+    await bridge(planBridge, cmd => {
+      const reply = desk.handle(cmd);
+      if (swap && cmd.op === "act") desk.state.window = "different";
+      return reply;
+    });
+    for (const trial of ["ask", "secure", "swap", "duplicate", "stuck", "covered"]) {
+      desk = workDesk("search");
+      swap = trial === "swap";
+      desk.state.duplicate = trial === "duplicate"; desk.state.secure = trial === "secure";
+      desk.state.stuck = trial === "stuck"; desk.state.covered = trial === "covered";
+      expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: trial === "ask" ? { [notes.bundleID]: "ask" } : {} })).status).toBe(200);
+      const run = await chat([deskLook, planFor(desk.text, true)], { plain: true });
+      expect(run.prompts).toEqual([]);
+      expect(desk.inputs).toEqual(["stuck", "duplicate"].includes(trial) ? ["focus", "type"] : swap ? ["focus"] : []);
+      expect(parsed(run.results[1]!).state).not.toBe("verified");
+      expect(desk.state.opened).toBe(false);
+    }
+  });
+}, 120_000);
+
+test("LAP-13/16a a stopped or unacknowledged input is not replayed; the durable receipt contains no typed words", async () => {
+  for (const stop of [false, true]) await fixture(planGates, async ({ chat, bridge, data }) => {
+    const desk = workDesk("search");
+    let mac: Bridge;
+    mac = await bridge(planBridge, cmd => {
+      const reply = desk.handle(cmd);
+      if (cmd.op === "act" && cmd.action === "type") {
+        if (!stop) return "close";
+        mac.send({ type: "agent-stop" });
+        return undefined;
+      }
+      return reply;
+    });
+    const result = await chat([deskLook, planFor(desk.text, true), planFor(desk.text, true)], { plain: true });
+    expect(desk.inputs).toEqual(["focus", "type"]);
+    expect(parsed(result.results[1]!)).toMatchObject({ state: "uncertain", completed: 1 });
+    const receipt = await readFile(join(data, "computer-plan.json"), "utf8");
+    expect(receipt).not.toContain(desk.text);
+    expect(JSON.parse(receipt)).toMatchObject({ state: "pending", completed: 1 });
+  });
+}, 90_000);
 
 test("LAP-01 compare the same verified note edit using direct calls, act-and-look and a fixed batch", async () => {
   await fixture({ fast: true, outlineOnly: true }, async ({ bridge, chat, requests }) => {

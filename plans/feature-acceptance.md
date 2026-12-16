@@ -76,6 +76,8 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | LAP-06–10 | Filter for a unique row, edit a disposable note and change a chart. Delay, duplicate and omit readiness signals; swap focus or obscure a target. | Correct result without extra input, no unverified selection or capture, bounded waiting. |
 | LAP-11–16 | Require approval, deny, take over, steer or stop between two inputs. Lose a reply and reconnect. | No later stale effect or bypass; hand back explicitly. Keep the receipt or report uncertainty. |
 | LAP-17–24 | Compare cold and warm delivery and supported complete segments one factor at a time. Recheck the correct result across clients after rollback. | Separate app delay, inference and viewer timing. Record unsupported options as off. No live model or device claim from scripted trials. |
+| LAP-02a | Enable `OPENOX_COMPUTER_PLANS` with fast computer use, outline only, route pinning, steering, run limits and a versioned bridge. Observe, focus one empty field, type one line, optionally select a matching row. | Verify each condition from a new outline of the same window. Only ordinary direct messages qualify. No plan on an unqualified bridge or stale observation. |
+| LAP-07a/16a | Change identity, lose control, limit steps or drop an acknowledgement during a plan. Repeat the request. | Discard the remaining actions. Record the verified prefix only. No automatic replay, alternate click, password, implicit approval or screenshot. |
 
 ## Feature map
 
