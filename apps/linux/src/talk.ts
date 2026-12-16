@@ -114,8 +114,16 @@ export class TalkTurns {
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new HTTPError(400, "Choose a speech destination.");
       return this.start(body, owner);
     }
-    const turn = parts.length === 1 && queueID(parts[0]) ? this.turns.get(parts[0]) : undefined;
+    const stopping = parts.length === 2 && parts[1] === "stop" && request.method === "POST";
+    const turn = (parts.length === 1 || stopping) && queueID(parts[0]) ? this.turns.get(parts[0]) : undefined;
     if (!turn || turn.owner !== owner || turn.epoch !== this.host.contentEpoch || turn.profile !== this.host.settings.profile.id) throw missing();
+    if (stopping) {
+      const body = await payload<{ version?: unknown }>(request, 1024);
+      if (body?.version !== 1 || Object.keys(body).length !== 1) throw new HTTPError(400, "Stop takes no message.");
+      if (!turn.run || this.host.talkRun(turn.chat) !== turn.run || this.turns.get(turn.id) !== turn || !voiceSteerEnabled()) throw stale();
+      const running = await this.host.stopConversation(turn.chat);
+      return json({ stopped: running && this.host.ownRun(turn.chat) !== turn.run });
+    }
     if (request.method === "DELETE") {
       if (turn.state === "ready" || turn.state === "waiting") this.finish(turn, "cancelled");
       return reply(turn);

@@ -25,11 +25,13 @@ export async function openTalk(parent: HTMLElement, chat?: number) {
     h("button", { type: "button", className: `button ${primary ? "primary" : "secondary"}`, "data-testid": `talk-${id}`, onclick: run }, label);
   const closeButton = h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "talk-close",
     onclick: () => close() }, icon("close", 18));
+  const stopButton = button("stop-task", t("browserStopTask"), () => void stopTask());
+  stopButton.hidden = true;
   const root = h("section", { className: "talk-strip", role: "region", "aria-label": t("talk"), "data-testid": "talk-strip" },
-    h("div", { className: "talk-heading" }, icon("mic", 17), title, closeButton), status, words, actions);
+    h("div", { className: "talk-heading" }, icon("mic", 17), title, stopButton, closeButton), status, words, actions);
   let turn: Receipt | undefined, timer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setTimeout> | undefined;
   let recognition: InstanceType<NonNullable<ReturnType<typeof recognizer>>> | undefined, release: (() => void) | undefined;
-  let submitted = false, revision = 0;
+  let submitted = false, stopping = false, revision = 0;
   const live = () => current?.root === root && root.isConnected && !lifetime.signal.aborted;
   const path = (ticket: Receipt) => `/api/talk/${encodeURIComponent(ticket.id)}`;
   const cancel = (ticket: Receipt) => api<Receipt>(path(ticket), { method: "DELETE", live: true, keepalive: true });
@@ -62,7 +64,7 @@ export async function openTalk(parent: HTMLElement, chat?: number) {
     state("unknown", t("talkUnknown"), button("check", t("mrCheckResult"), () => void check()));
   }
   function refresh(ticket: Receipt) {
-    if (!live() || ticket.id !== turn?.id || ticket.chat !== turn.chat) return;
+    if (!live() || stopping || ticket.id !== turn?.id || ticket.chat !== turn.chat) return;
     turn = ticket;
     clearTimeout(poll);
     if (ticket.state === "ready" && !submitted) {
@@ -95,6 +97,16 @@ export async function openTalk(parent: HTMLElement, chat?: number) {
     state("checking", t("previewLoading"));
     try { refresh(await cancel(ticket)); } catch { await check(); }
   }
+  async function stopTask() {
+    if (!turn || turn.target !== "task" || stopping || !live()) return;
+    revision++; stopping = true; stopButton.hidden = true;
+    clearTimeout(poll); cut();
+    state("stopping", t("talkStopping"));
+    try {
+      const result = await api<{ stopped: boolean }>(`${path(turn)}/stop`, { method: "POST", json: { version: 1 }, live: true, signal: AbortSignal.timeout(10_000) });
+      if (live()) state(result.stopped ? "stopped" : "unknown", t(result.stopped ? "talkStopped" : "talkStopUnknown"));
+    } catch { if (live()) state("unknown", t("talkStopUnknown")); }
+  }
   async function send() {
     if (!turn || submitted || !live() || !talkAvailable() || !words.value.trim() || turn.state !== "ready") return;
     revision++; clearTimeout(poll);
@@ -125,13 +137,15 @@ export async function openTalk(parent: HTMLElement, chat?: number) {
     state("checking", t("previewLoading"));
     clearTimeout(poll);
     await check();
-    if (!live() || turn.state !== "ready" || root.dataset.state !== "checking" || !talkAvailable()) return;
+    if (!live() || stopping || turn.state !== "ready" || root.dataset.state !== "checking" || !talkAvailable()) return;
     const Engine = recognizer();
     if (!Engine) { state("unavailable", t("talkUnavailable")); return; }
     release = claimMicrophone(close);
     if (!release) { state("unavailable", t("talkBusy")); return; }
     let final = "", interim = "";
-    const mic = recognition = new Engine();
+    let mic: InstanceType<typeof Engine>;
+    try { mic = recognition = new Engine(); }
+    catch { cut(); state("failed", t("voiceInputFailed")); return; }
     mic.lang = document.documentElement.lang || navigator.language;
     mic.interimResults = true; mic.continuous = false;
     const finish = () => {
@@ -180,6 +194,7 @@ export async function openTalk(parent: HTMLElement, chat?: number) {
     if (opened.engine !== "browser" || opened.state !== "ready" || chat !== undefined && opened.chat !== chat) { state("failed", t("talkChanged")); return; }
     turn = opened;
     root.dataset.chat = String(turn.chat);
+    stopButton.hidden = opened.target !== "task";
     title.textContent = `${turn.title || t("untitled")} · ${turn.host}`;
     if (!recognizer()) { state("failed", t("talkUnavailable")); return; }
     const begin = button("start", t("talkStart"), () => void start(), true);

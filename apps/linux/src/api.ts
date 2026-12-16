@@ -650,11 +650,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     return json({ id: rerun.id }, { status: 202 });
   }
   if (method === "POST" && action === "stop") {
-    host.holdQueue(id);
-    const wasRunning = await host.profile.stop(id);
-    // Decision 0106: the children a chat's agent started stop with it.
-    await host.conversationStopped(id);
-    return json({ wasRunning });
+    return json({ wasRunning: await host.stopConversation(id) });
   }
   if (method === "POST" && action === "respond") {
     const body = relayedAnswer !== undefined ? relayedAnswer : await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);

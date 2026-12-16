@@ -4178,6 +4178,8 @@ button.away-banner-text { cursor: pointer; }
 .talk-actions { justify-content: flex-end; flex-wrap: wrap; }
 .talk-actions:empty { display: none; }
 .talk-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-heading [data-testid="talk-stop-task"] { color: var(--danger); }
+.talk-heading [hidden] { display: none; }
 .talk-strip [role="status"] { color: var(--text-secondary); }
 .talk-strip[data-state="listening"] .talk-heading > svg { color: var(--danger); }
 .talk-strip textarea { resize: vertical; width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--outline);

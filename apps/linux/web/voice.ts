@@ -31,10 +31,13 @@ let transcribing = false;
 export function cancelDictation() { active?.cancel(); }
 /** A recording is starting, running or being transcribed. */
 export const dictating = () => !!active || starting || transcribing;
+let reviewingSpeech = false;
 export function claimMicrophone(cancel: () => void) {
   if (dictating()) return;
+  playing?.stop();
+  reviewingSpeech = true;
   const claim = active = { cancel };
-  return () => { if (active === claim) active = null; };
+  return () => { if (active === claim) { active = null; reviewingSpeech = false; } };
 }
 
 type RecordMode = { kind: "tap" } | { kind: "hold"; gesture: HoldGesture };
@@ -352,6 +355,7 @@ export function readAloudButton(text: () => string) {
   const idle = () => { button.replaceChildren(icon("speaker", 18)); button.setAttribute("aria-label", t("readAloud")); button.title = t("readAloud"); delete button.dataset.state; };
   button.addEventListener("click", () => {
     if (playing?.button === button) { playing.stop(); return; }
+    if (reviewingSpeech) { toast(t("talkPlaybackWait")); return; }
     playing?.stop();
     const chunks = speechChunks(speakable(text()));
     if (!chunks.length) return;
@@ -409,6 +413,7 @@ export function readAloudButton(text: () => string) {
           button.dataset.state = "playing";
           button.replaceChildren(icon("stop", 16));
           await player.play();
+          if (controller.signal.aborted) return;
           await new Promise<void>((resolve, reject) => {
             player.onended = () => resolve();
             player.onerror = () => reject(new Error(t("error")));
