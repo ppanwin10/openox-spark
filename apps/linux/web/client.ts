@@ -203,7 +203,11 @@ async function reach<T>(path: string, init: APIInit): Promise<T> {
   }
   // A chat the Host no longer has, or one deleted here, goes from this device's copy.
   if (/^\/api\/conversations\/\d+$/.test(path) && (method === "GET" && response.status === 404 || method === "DELETE" && response.ok)) copy?.forget(path);
-  if (!response.ok) throw new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
+  if (!response.ok) {
+    const error = new APIError(response.status, body.error ?? `${t("error")} (${response.status})`, typeof body.code === "string" ? body.code : undefined);
+    failedMethods.set(error, method);
+    throw error;
+  }
   if (keep) remember(path, body);
   if (method === "GET") { copy?.record(path, body, at, live === true); if (typeof body === "object" && body !== null) answered.add(body); }
   return body as T;
