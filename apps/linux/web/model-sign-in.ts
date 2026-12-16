@@ -1,6 +1,7 @@
 import { api, APIError, sheet, toast } from "./client";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
+export { accountName } from "./model-selection";
 
 /** Decisions 0087 and 0089: the sheets for adding a model by signing in to an account, or with a free Gemini key. */
 export type SignInView = { session: string; provider: string; state: "waiting" | "signedIn" | "failed" | "cancelled"; authUrl: string | null; opened: boolean; needsCode: boolean;
@@ -14,8 +15,6 @@ const base = "/api/settings/providers";
 const pollMs = 700;
 const lostAfter = 30;
 
-/** What a provider's sign-in is called to a person: OpenAI's account sign-in is ChatGPT's. */
-export const accountName = (provider: { id: string; name: string }) => provider.id === "openai" ? "ChatGPT" : provider.name;
 /** The accounts a person is most likely to have come first; one the page does not know yet follows. */
 const accountOrder = ["openai", "github-copilot", "openrouter"];
 export const accountRank = (provider: { id: string }) => { const at = accountOrder.indexOf(provider.id); return at < 0 ? accountOrder.length : at; };
@@ -43,7 +42,8 @@ async function clipboardText() {
 const closeButton = (testID: string, close: () => void) =>
   h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), "data-testid": testID, onclick: close }, icon("close", 20));
 
-export function openSignInSheet(options: { provider: string; name: string; uses: string; replaces: string | null; onComputer: boolean; done(): void | Promise<void> }) {
+export function openSignInSheet(options: { provider: string; name: string; uses: string; replaces: string | null; onComputer: boolean; done(): void | Promise<void>;
+  change?: { action: "reconnect" | "replace"; connectionId: string; confirm?: true } }) {
   let session: SignInView | null = null, stage: "before" | "starting" | "waiting" | "failed" = "before", failure = "", finished = false, lost = 0, lasts = 15;
   let timer: ReturnType<typeof setTimeout> | undefined, paste: HTMLElement | undefined;
   const device = deviceSignIn(options.provider);
@@ -85,7 +85,7 @@ export function openSignInSheet(options: { provider: string; name: string; uses:
   const start = async () => {
     stage = "starting"; render();
     let started: SignInView;
-    try { started = await api<SignInView>(`${base}/${encodeURIComponent(options.provider)}/sign-in`, { method: "POST", json: {} }); }
+    try { started = await api<SignInView>(`${base}/${encodeURIComponent(options.provider)}/sign-in`, { method: "POST", json: options.change ?? {} }); }
     catch (error) { if (view.open()) fail(t("acctFailed", { reason: error instanceof Error ? hostText(error.message) : "" }), null); return; }
     session = started;
     if (started.device) lasts = Math.max(1, Math.round(started.device.expiresIn / 60));

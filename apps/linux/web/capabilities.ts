@@ -131,7 +131,7 @@ export function repositoryRow(repository: RepositoryRow, refresh: () => void) {
 export function keepFocus(root: ParentNode) {
   const active = document.activeElement instanceof HTMLElement && root.contains(document.activeElement) ? document.activeElement : null;
   const control = active?.dataset.testid;
-  const scope = (["skill", "schedule", "machine", "provider"] as const).flatMap(key => {
+  const scope = (["skill", "schedule", "connection-id", "machine", "provider"] as const).flatMap(key => {
     const value = active?.closest<HTMLElement>(`[data-${key}]`)?.getAttribute(`data-${key}`);
     return value == null ? [] : [`[data-${key}="${CSS.escape(value)}"] `];
   })[0] ?? "";

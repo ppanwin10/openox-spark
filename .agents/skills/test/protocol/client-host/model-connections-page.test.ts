@@ -1,0 +1,259 @@
+import { expect, test } from "bun:test";
+import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import { fixture, noSideScroll, shot, unnamed, type Fixture } from "./fixtures/model-browser";
+import { completions, openrouter } from "./fixtures/provider-fakes";
+
+const enabled = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_USAGE: "1", OPENOX_COPILOT_SIGNIN: "0", OPENOX_CONNECTION_CHECK_MS: "0" };
+const work = "fixture-work-1543", personal = "fixture-home-1543";
+const modelId = "openai/gpt-5.2", keyPath = "/api/settings/providers/openrouter/key";
+const selection = (connectionId: string, thinkingLevel = "high") => ({ provider: "openrouter", modelId, connectionId, thinkingLevel });
+const settings = (f: Fixture) => f.json("/api/settings");
+const connections = (data: any) => data.providers.filter((provider: any) => provider.id === "openrouter" && provider.configured);
+const chosen = async (f: Fixture, id: number) => (await f.json(`/api/conversations/${id}`)).summary.model;
+const connected = (page: Page, id: string) => page.locator(`[data-testid="provider-openrouter"][data-connection-id="${id}"]`);
+const option = (page: Page, id: string, recent = false) =>
+  page.locator(`[data-testid="model-${recent ? "recent" : "option"}-openrouter-${modelId}"][data-connection-id="${id}"]`);
+const activate = async (page: Page, touch: boolean, id: string) => touch ? page.getByTestId(id).tap() : page.getByTestId(id).click();
+async function picker(page: Page, touch = false) {
+  await page.getByTestId("composer-input").focus();
+  await activate(page, touch, "attach");
+  await activate(page, touch, touch ? "plus-model" : "attach-model");
+  await page.getByTestId("plus-model-sheet").waitFor();
+}
+async function name(page: Page, id: string, alias: string) {
+  await connected(page, id).getByTestId("provider-menu").click();
+  await page.getByTestId("connection-rename").click();
+  await page.getByTestId("connection-alias").fill(alias);
+  await page.getByTestId("connection-alias-dialog").getByTestId("dialog-confirm").click();
+  await connected(page, id).filter({ hasText: alias }).waitFor();
+}
+async function pair(f: Fixture) {
+  const a = connections(await f.json(keyPath, "PUT", { key: work }))[0].connectionId;
+  const both = await f.json(keyPath, "PUT", { key: personal, action: "add" });
+  const b = connections(both).find((entry: any) => entry.connectionId !== a).connectionId;
+  for (const [id, alias] of [[a, "Work"], [b, "Personal"]]) await f.json(`/api/settings/connections/${id}`, "PATCH", { alias });
+  await f.json("/api/settings/default-model", "PUT", selection(a));
+  return { a, b };
+}
+const report = (f: Fixture) => f.on("https://openrouter.ai/api/v1/key", hit => Response.json({
+  data: { usage_monthly: hit.headers.get("authorization") === `Bearer ${work}` ? 2 : 7 },
+}));
+
+test("MCA-02/04/05 upgrade, cancel add, add and rename two independent keys; confirm removal of the exact one", async () => {
+  await fixture(async f => {
+    await f.json(keyPath, "PUT", { key: work });
+    await f.json("/api/settings/default-model", "PUT", { provider: "openrouter", modelId, thinkingLevel: "high" });
+    const chat = await f.json("/api/conversations", "POST", {});
+    f.on(openrouter.chat, () => completions("Saved before the upgrade"));
+    await f.json(`/api/conversations/${chat.id}/messages`, "POST", { text: "fixture conversation" });
+    await f.until(() => f.json(`/api/conversations/${chat.id}`), view => !view.busy);
+    await f.json(`/api/conversations/${chat.id}`, "PATCH", { title: "Project notes" });
+    process.env.OPENOX_MODEL_CONNECTIONS = "1";
+    await f.restart();
+    const a = connections(await settings(f))[0].connectionId;
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/models" });
+    await name(page, a, "Work");
+    const add = async () => {
+      await connected(page, a).getByTestId("provider-menu").click();
+      await page.getByTestId("provider-key-add").click();
+      await page.getByTestId("provider-key").fill(personal);
+    };
+    await add();
+    await page.getByTestId("key-dialog").getByTestId("dialog-cancel").click();
+    expect(connections(await settings(f))).toHaveLength(1);
+    await add();
+    await page.getByTestId("key-dialog").getByTestId("dialog-confirm").click();
+    const both = await f.until(() => settings(f), data => connections(data).length === 2);
+    const b = connections(both).find((entry: any) => entry.connectionId !== a).connectionId;
+    await name(page, b, "Personal");
+    expect(await page.getByTestId("default-model").innerText()).toContain("Work");
+    expect((await settings(f)).defaultModel).toEqual(selection(a));
+    expect(await chosen(f, chat.id)).toEqual(selection(a));
+    expect(await page.getByTestId("door-account-openrouter").count()).toBe(0);
+    expect(await page.locator("body").innerText()).not.toContain(work);
+    await shot(page, "mca-connected-en-1280");
+    expect(await page.getByTestId("default-model").locator(".model-name").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await connected(page, a).getByTestId("provider-menu").click();
+    await page.getByTestId("provider-key-remove").click();
+    const warning = page.getByTestId("connection-remove-confirm");
+    expect(await warning.innerText()).toContain("Project notes");
+    await shot(page, "mca-remove-en-1280");
+    await warning.getByTestId("dialog-confirm").click();
+    await connected(page, a).waitFor({ state: "detached" });
+    expect(await connected(page, b).innerText()).toContain("Personal");
+    expect((await settings(f)).defaultModel).toBeNull();
+    expect(await page.getByTestId("default-model-row").innerText()).toContain("Unavailable");
+    expect(await chosen(f, chat.id)).toEqual(selection(a));
+  }, { ...enabled, OPENOX_MODEL_CONNECTIONS: "0" });
+}, 90_000);
+
+test("MCA-03 shared narrow picker keeps search, Recent, reasoning, usage and the next chat separate", async () => {
+  await fixture(async f => {
+    const { a, b } = await pair(f);
+    const sent: string[] = [];
+    report(f);
+    f.on(openrouter.chat, hit => {
+      const body = JSON.parse(hit.body);
+      sent.push(`${hit.headers.get("authorization")} ${body.reasoning?.effort ?? body.reasoning_effort}`);
+      return completions("Reply", { prompt_tokens: 16, completion_tokens: 4 });
+    });
+    const page = await f.open(f.phone, 390, { hash: "#/side", language: "zh", dark: true, touch: true });
+    await picker(page, true);
+    await page.getByTestId("model-search").fill("Personal gpt-5.2");
+    expect(await option(page, a).count()).toBe(0);
+    await option(page, b).tap();
+    await picker(page, true);
+    await page.getByTestId("model-reasoning-low").tap();
+    expect(await option(page, b, true).getAttribute("aria-pressed")).toBe("true");
+    expect(await option(page, a, true).getAttribute("aria-pressed")).toBe("false");
+    expect(await unnamed(page, '[data-testid="plus-model-sheet"]')).toEqual([]);
+    await shot(page, "mca-picker-zh-390");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("composer-input").fill("first");
+    await page.getByTestId("send").tap();
+    await page.getByTestId("agent-message").last().waitFor();
+    const id = Number(new URL(page.url()).hash.split("/").at(-1));
+    expect(await chosen(f, id)).toEqual(selection(b, "low"));
+    expect((await settings(f)).defaultModel).toEqual(selection(a));
+    await page.goto(`${f.origin}/#/side`);
+    await picker(page, true);
+    expect(await option(page, a, true).getAttribute("aria-pressed")).toBe("true");
+    await option(page, b, true).tap();
+    await picker(page, true);
+    expect(await page.getByTestId("model-reasoning-low").getAttribute("aria-pressed")).toBe("true");
+    await option(page, a, true).tap();
+    await page.getByTestId("composer-input").fill("second");
+    await page.getByTestId("send").tap();
+    await page.getByTestId("agent-message").last().waitFor();
+    expect(sent).toEqual([`Bearer ${personal} low`, `Bearer ${work} high`]);
+    await page.goto(`${f.origin}/#/settings/models`);
+    await page.getByTestId("usage-row").tap();
+    for (const [id, alias, amount] of [[a, "Work", "2.00"], [b, "Personal", "7.00"]]) {
+      const card = page.locator(`.settings-group[data-connection-id="${id}"]`);
+      expect(await card.innerText()).toContain(alias);
+      expect(await card.getByTestId("usage-reported-month").innerText()).toContain(amount);
+    }
+    expect(await noSideScroll(page)).toBe(true);
+    await shot(page, "mca-usage-zh-390");
+  }, enabled);
+}, 90_000);
+
+test("MCA-05 a single-account key offers reconnect and an explicit replacement, never an add or silent substitution", async () => {
+  await fixture(async f => {
+    await f.json("/api/settings/providers/openai/key", "PUT", { key: work });
+    const before = (await settings(f)).defaultModel.connectionId;
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/models" });
+    const menu = page.getByTestId("provider-openai").getByTestId("provider-menu");
+    await menu.click();
+    expect(await page.getByTestId("provider-key-add").count()).toBe(0);
+    await page.getByTestId("connection-reconnect").click();
+    await page.getByTestId("provider-key").fill(work);
+    await page.getByTestId("key-dialog").getByTestId("dialog-confirm").click();
+    await page.getByTestId("key-dialog").waitFor({ state: "detached" });
+    expect((await settings(f)).defaultModel.connectionId).toBe(before);
+    await menu.click();
+    await page.getByTestId("provider-key-replace").click();
+    await page.getByTestId("connection-replace-confirm").getByTestId("dialog-cancel").click();
+    expect(await page.getByTestId("key-dialog").count()).toBe(0);
+    expect((await settings(f)).defaultModel.connectionId).toBe(before);
+    await menu.click();
+    await page.getByTestId("provider-key-replace").click();
+    await page.getByTestId("connection-replace-confirm").getByTestId("dialog-confirm").click();
+    await page.getByTestId("provider-key").fill(personal);
+    await page.getByTestId("key-dialog").getByTestId("dialog-confirm").click();
+    await page.getByTestId("key-dialog").waitFor({ state: "detached" });
+    expect((await settings(f)).defaultModel).toBeNull();
+    expect(await page.getByTestId("provider-openai").getAttribute("data-connection-id")).not.toBe(before);
+  }, enabled);
+}, 90_000);
+
+test("MCA-06 changing the default on a paired device leaves the active chat and waiting correction on Work", async () => {
+  await fixture(async f => {
+    const { a, b } = await pair(f);
+    const { id } = await f.json("/api/conversations", "POST", {});
+    const sent: string[] = [], held = Promise.withResolvers<Response>();
+    f.on(openrouter.chat, hit => {
+      const body = JSON.parse(hit.body);
+      sent.push(`${hit.headers.get("authorization")} ${body.reasoning?.effort ?? body.reasoning_effort}`);
+      return sent.length === 1 ? held.promise : completions("Reply");
+    });
+    const page = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+    const models = await f.open(f.phone, 390, { hash: "#/settings/models", touch: true });
+    try {
+      await page.getByTestId("composer-input").fill("hold");
+      await page.getByTestId("send").click();
+      expect(await f.until(async () => sent.length, n => n > 0)).toBe(1);
+      await models.getByTestId("default-model").tap();
+      await models.getByTestId("model-search").fill("Personal gpt-5.2");
+      await option(models, b).tap();
+      await models.getByTestId("default-model-sheet").waitFor({ state: "detached" });
+      await models.getByTestId("default-model").filter({ hasText: "Personal" }).tap();
+      await models.getByTestId("model-reasoning-low").tap();
+      expect((await f.until(() => settings(f), value => value.defaultModel?.thinkingLevel === "low")).defaultModel).toEqual(selection(b, "low"));
+      await models.keyboard.press("Escape");
+      await models.getByTestId("default-model-sheet").waitFor({ state: "detached" });
+      await shot(models, "mca-default-en-390");
+      await page.getByTestId("composer-input").fill("correction");
+      await page.locator('[data-testid="send"][data-state="send"]').click();
+      const queued = await f.until(() => f.json(`/api/conversations/${id}`), value => value.queued?.length === 1);
+      expect(queued.summary.model).toEqual(selection(a));
+      expect(queued.queued[0].text).toBe("correction");
+    } finally { held.resolve(completions("First reply")); }
+    expect(await f.until(async () => sent.length, n => n === 2)).toBe(2);
+    const next = await f.open(f.mac, 1280, { hash: "#/side" });
+    await next.getByTestId("composer-input").fill("next chat");
+    await next.getByTestId("send").click();
+    await next.getByTestId("agent-message").last().waitFor();
+    expect(sent).toEqual([`Bearer ${work} high`, `Bearer ${work} high`, `Bearer ${personal} low`]);
+  }, { ...enabled, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "0" });
+}, 90_000);
+
+test("MCA-07 refuse Work, keep the draft and require an explicit context choice before using Personal", async () => {
+  await fixture(async f => {
+    const { a, b } = await pair(f);
+    const id = (await f.json("/api/conversations", "POST", { model: selection(a) })).id;
+    const calls: string[] = [];
+    f.on(openrouter.chat, hit => {
+      calls.push(hit.headers.get("authorization")!);
+      return calls.at(-1) === `Bearer ${work}` ? Response.json({ error: { message: "Invalid API key" } }, { status: 401 }) : completions("Personal reply");
+    });
+    const page = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+    await page.getByTestId("composer-input").fill("old context");
+    await page.getByTestId("send").click();
+    await page.getByTestId("run-error-title").filter({ hasText: "Work" }).first().waitFor();
+    await page.getByTestId("composer-input").fill("keep my draft");
+    await shot(page, "mca-recovery-en-1280");
+    const choose = async () => {
+      await picker(page);
+      await page.getByTestId("model-search").fill("gpt-5.2");
+      expect(await option(page, a).isDisabled()).toBe(true);
+      await option(page, b).click();
+      await page.getByTestId("model-context-confirm").waitFor();
+    };
+    await choose();
+    const warning = page.getByTestId("model-context-confirm");
+    expect(await warning.innerText()).toContain("Personal");
+    await shot(page, "mca-context-en-1280");
+    await warning.getByTestId("dialog-cancel").click();
+    expect(await chosen(f, id)).toEqual(selection(a));
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("keep my draft");
+    await choose();
+    await warning.getByTestId("dialog-action-fresh").click();
+    await page.waitForURL(url => url.hash.startsWith("#/c/") && url.hash !== `#/c/${id}`);
+    const fresh = Number(new URL(page.url()).hash.split("/").at(-1));
+    const blank = await f.json(`/api/conversations/${fresh}`);
+    expect(blank.summary.model).toEqual(selection(b));
+    expect(blank.messages).toEqual([]);
+    await page.goto(`${f.origin}/#/c/${id}`);
+    await page.getByTestId("run-error-title").first().waitFor();
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("keep my draft");
+    await choose();
+    await warning.getByTestId("dialog-action-continue").click();
+    expect(await f.until(() => chosen(f, id), model => model.connectionId === b)).toEqual(selection(b));
+    expect(calls).toEqual([`Bearer ${work}`]);
+    await page.getByTestId("send").click();
+    await page.getByTestId("agent-message").filter({ hasText: "Personal reply" }).waitFor();
+    expect(calls).toEqual([`Bearer ${work}`, `Bearer ${personal}`]);
+    expect((await settings(f)).defaultModel).toEqual(selection(a));
+  }, enabled);
+}, 90_000);
