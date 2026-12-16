@@ -761,6 +761,7 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */
   appZoom?(on: boolean): void;
+  workspaceTheme?(theme: "light" | "dark" | "system"): void;
   /** Round 5 (build 9): the system's pickers (null: not on this device), then an upload from disk to the Host, or the file let go. */
   pick?(kind: "camera" | "photos" | "videos" | "files"): Promise<NativeFile[] | null>;
   upload?(id: string, path: string, headers: Record<string, string>): Promise<{ status: number; body?: string; error?: string }>;

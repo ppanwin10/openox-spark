@@ -46,8 +46,19 @@ struct MacRootView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        if AppModel.workspaceChrome {
+            content
+                .preferredColorScheme(model.workspaceTheme?.host == model.store.selectedID ? model.workspaceTheme?.scheme : nil)
+                .toolbarBackground(Color.workspaceBackground, for: .windowToolbar)
+                .toolbarBackground(.visible, for: .windowToolbar)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         RootView()
-            .frame(minWidth: 720, minHeight: 520)
+            .frame(minWidth: AppModel.workspaceChrome ? 768 : 720, minHeight: 520)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { HostsToolbarMenu() }
             }

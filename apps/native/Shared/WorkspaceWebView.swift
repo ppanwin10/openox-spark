@@ -547,6 +547,14 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         }
         #else
         if action == "app-zoom", !isPopup { setAppZoom(body["on"] as? Bool == true) }
+        if action == "workspace-theme", AppModel.workspaceChrome, !isPopup, let webView, model.webView === webView, model.store.selectedID == host.id {
+            switch body["theme"] as? String {
+            case "system": model.workspaceTheme = nil
+            case "dark": model.workspaceTheme = (host.id, .dark)
+            case "light": model.workspaceTheme = (host.id, .light)
+            default: Log.workspace.warning("invalid workspace appearance")
+            }
+        }
         #endif
     }
 
@@ -607,6 +615,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #else
         let platform = "macos"
         let platformScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"
+            + (AppModel.workspaceChrome ? "\n            workspaceTheme(theme) { handler.postMessage({ action: \"workspace-theme\", theme }); }," : "")
         #endif
         return """
         (() => {

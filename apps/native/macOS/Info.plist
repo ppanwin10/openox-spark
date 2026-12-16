@@ -42,6 +42,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>OXPhoneRecovery</key>
 	<string>$(OX_PHONE_RECOVERY)</string>
+	<key>OXMacWorkspaceChrome</key>
+	<string>$(OX_MAC_WORKSPACE_CHROME)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

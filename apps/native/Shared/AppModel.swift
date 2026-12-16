@@ -87,6 +87,8 @@ final class AppModel {
     #if os(macOS)
     /// Decision 0063: the workspace's app shell asks that the app itself not zoom (a trackpad pinch, smart zoom, View › Zoom); each new page lets it zoom again.
     var appZoom = true
+    static let workspaceChrome = (Bundle.main.object(forInfoDictionaryKey: "OXMacWorkspaceChrome") as? String)?.uppercased() == "YES"
+    var workspaceTheme: (host: UUID, scheme: ColorScheme?)?
     let localHost = LocalHost()
     var consoleURL: URL?
     @ObservationIgnored var showMainWindow: (() -> Void)?

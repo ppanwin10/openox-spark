@@ -233,6 +233,8 @@ export function applyTheme(theme: Theme = (stored("ox.theme") as Theme | null) ?
   const root = document.documentElement;
   if (theme === "light" || theme === "dark") root.dataset.theme = theme;
   else delete root.dataset.theme;
+  const shell = nativeShell();
+  if (shell?.platform === "macos") shell.workspaceTheme?.(theme === "light" || theme === "dark" ? theme : "system");
   root.lang = locale === "zh-Hans" ? "zh-CN" : "en";
   for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
     meta.content = theme === "dark" || (theme === "system" && meta.media.includes("dark")) ? "#0A0A0A" : "#FFFFFF";

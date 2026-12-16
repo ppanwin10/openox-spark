@@ -1,5 +1,6 @@
 OX_NATIVE_BUNDLE_ID = com.openox.agent
 OX_PHONE_RECOVERY = NO
+OX_MAC_WORKSPACE_CHROME = NO
 // Decision 0082: This iPhone (a Host inside the iPhone app); YES only for internal builds.
 OX_PHONE_HOST = NO
 // Decision 0085: keep chatting on this iPhone while a computer is away (needs OX_PHONE_HOST). Off unless a build sets it.
