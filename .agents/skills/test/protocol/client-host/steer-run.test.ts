@@ -120,6 +120,75 @@ const sendPhrase = (f: Fixture, turn: Turn, text: string) => f.api(`/api/talk/${
 const speechState = (f: Fixture, turn: Turn) => f.json<Turn>(`/api/talk/${turn.id}`);
 const chooseSpeech = (f: Fixture) => f.json("/api/voice-input", "PUT", { engine: "browser" });
 
+const taskGates = { ...speechGates, OPENOX_RUN_SIGNALS: "1" };
+
+test("NXW-12a a direct correction stays with its displayed request and exact route, or waits for review", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, () => undefined);
+    const chat = await working(f, model), path = `/api/conversations/${chat}/queued`;
+    const { queueTarget, summary } = await view(f, chat);
+    const message = { id: crypto.randomUUID(), text: "Correct this task only", attachments: [], steer: true, target: queueTarget, expectedModel: summary.model };
+    try {
+      expect(queueTarget).toBeString();
+      expect((await (await viewThroughRelay(f))(chat)).queueTarget).toBeUndefined();
+      const { token } = await f.host.devices.add("Relay check", "cli");
+      const request = new Request(f.origin + path, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(message) });
+      requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
+      expect((await handleAPI(f.host, request, new URL(request.url))).status).toBe(403);
+      expect((await fetch(f.origin + path, { method: "POST", body: JSON.stringify(message) })).status).toBe(401);
+      expect((await f.api(path, "POST", { ...message, expectedModel: { ...summary.model, connectionId: crypto.randomUUID() } })).status).toBe(409);
+      expect((await f.api(path, "POST", { ...message, attachments: ["conversations/999/other.txt"] })).status).toBe(400);
+      expect((await f.api(path, "POST", { ...message, target: crypto.randomUUID() })).status).toBe(409);
+      expect((await view(f, chat)).queued).toEqual([]);
+      const pair = await Promise.all([f.api(path, "POST", message), f.api(path, "POST", message)]);
+      expect(pair.map(row => row.status).sort()).toEqual([200, 202]);
+      expect((await f.api(path, "POST", { ...message, text: "Something else" })).status).toBe(409);
+      expect((await view(f, chat)).queued).toHaveLength(1);
+      await f.host.queue.flush();
+      const disk = JSON.parse(await readFile(join(f.host.paths.data, "queued-messages.json"), "utf8"));
+      expect(disk.items[0].held).toBe(true);
+      expect(disk.items[0].resumeOnRoute).not.toBe(true);
+    } finally { model.release(); }
+    const done = await idle(f, chat, v => v.queued?.[0]?.held === true);
+    expect(done.queued).toMatchObject([{ id: message.id, text: message.text, held: true }]);
+    expect(model.work).toHaveLength(1);
+    expect((await f.api(path, "POST", { ...message, id: crypto.randomUUID() })).status).toBe(409);
+    expect(await f.json(path + "/" + message.id, "DELETE")).toEqual({ text: message.text, files: [] });
+    expect(said(await view(f, chat))).toEqual(["first"]);
+  }, taskGates, alone);
+}, 60_000);
+
+test("NXW-12b a checked correction cannot cross to a replacement task, a pending choice or an older Host", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, () => undefined);
+    const chat = await working(f, model), { queueTarget, summary } = await view(f, chat);
+    model.release();
+    expect((await idle(f, chat)).busy).toBe(false);
+    model.hold();
+    const post = (target: string) => f.api(`/api/conversations/${chat}/queued`, "POST",
+      { id: crypto.randomUUID(), text: "Late correction", attachments: [], steer: true, target, expectedModel: summary.model });
+    try {
+      await f.json(messages(chat), "POST", { text: "Second task" });
+      const second = await f.until(() => view(f, chat), v => v.queueTarget && model.work.length === 2);
+      expect(second.queueTarget).toBeString();
+      expect(second.queueTarget).not.toBe(queueTarget);
+      expect((await post(queueTarget)).status).toBe(409);
+      model.plan = () => run(`return await ox.user.choose({purpose:"Pick one",body:"Which route?",options:["Park","River"]});`);
+      model.release();
+      const choice = await f.until(() => view(f, chat), v => !!v.pendingPrompt);
+      expect(choice.pendingPrompt.options).toEqual(["Park", "River"]);
+      expect(choice.queueTarget).toBeUndefined();
+      expect((await post(second.queueTarget)).status).toBe(409);
+      const previous = process.env.OPENOX_DEVICE_CONTINUITY;
+      try {
+        process.env.OPENOX_DEVICE_CONTINUITY = "0";
+        expect((await post(second.queueTarget)).status).toBe(404);
+      } finally { process.env.OPENOX_DEVICE_CONTINUITY = previous; }
+      expect((await view(f, chat)).queued).toEqual([]);
+    } finally { model.release(); await f.api(`/api/conversations/${chat}/stop`, "POST", {}); }
+  }, taskGates, alone);
+}, 60_000);
+
 test("VT-06/07/09 reviewed speech shares the typed boundary once, can be withdrawn and never goes in the queue file", async () => {
   await fixture(async f => {
     const model = await useRouted(f);

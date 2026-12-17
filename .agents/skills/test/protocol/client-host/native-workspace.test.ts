@@ -3,15 +3,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
-import { callTool, lastUser, newChat, useModel, view } from "./fixtures/held-model";
+import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture } from "./fixtures/model-browser";
 
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_VOICE_INPUT: "1", OPENOX_LOCAL_SPEECH: "1",
+  OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_STEER_RUN: "1",
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–11,13: paired native chat, files, decisions and exact model selection", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13: paired native chat, files, decisions, active work and exact models", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
@@ -50,11 +51,14 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–11,13: paired nat
       };
       const document = join(work, "行程 + #.txt");
       await writeFile(document, "Take the river path after lunch.");
-      const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
-        connection: f.host.settings.profile.id })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
-      const result = await new Response(client.stdout).text();
-      expect(await client.exited).toBe(0);
-      const main = Number(result.trim());
+      const journey = async (busy?: number) => {
+        const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
+          connection: f.host.settings.profile.id, busy })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+        const result = await new Response(client.stdout).text();
+        expect(await client.exited).toBe(0);
+        return result.trim();
+      };
+      const main = Number(await journey());
       expect((await f.json("/api/conversations/main")).id).toBe(main);
       const renamed = await view(f, side);
       expect(renamed.summary.title).toBe("Sunday by the lake");
@@ -98,6 +102,22 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–11,13: paired nat
       await page.getByTestId("reply-source").filter({ hasText: "Answer 5" }).waitFor();
       await page.goto(`${f.origin}/#/file/route.md`);
       await page.getByTestId("file-markdown").getByText("Museum").waitFor();
+      await page.context().close();
+      const task = await working(f, model, "Plan the walk");
+      model.plan = request => lastUser(request) === "Plan the walk" && request.messages.at(-1)?.role === "user"
+        ? callTool("execute", { purpose: "Check the route", source: `return "river";` }) : undefined;
+      try {
+        await journey(task);
+        const waiting = await view(f, task);
+        expect(waiting.queued).toMatchObject([{ text: "Use the north gate", steer: true }, { text: "Then plan lunch" }]);
+        expect(model.requests).toHaveLength(8);
+      } finally { model.release(); }
+      const complete = await f.until(() => view(f, task), value => !value.busy && !value.queued.length && model.requests.length === 10);
+      expect(complete).toMatchObject({ busy: false, queued: [], error: null });
+      expect(model.requests).toHaveLength(10);
+      expect(lastUser(model.requests[8]!)).toStartWith("Use the north gate");
+      expect(lastUser(model.requests[9]!)).toBe("Then plan lunch");
+      expect(JSON.stringify(complete.blocks)).not.toContain("Unused correction");
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);

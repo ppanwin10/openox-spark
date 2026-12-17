@@ -9,6 +9,7 @@ struct WorkspaceJourney {
         let connection: String
         let side: Int
         let document: String
+        let busy: Int?
     }
 
     static func main() async throws {
@@ -31,6 +32,10 @@ struct WorkspaceJourney {
         } catch WorkspaceClient.Issue.notPaired {}
 
         let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+        if let busy = input.busy {
+            try await active(client, peer: peer, id: busy)
+            return
+        }
         let initial = try await client.index()
         precondition(initial.main == nil && initial.chats.map(\.id) == [input.side])
         let original = try await client.chat(input.side)
@@ -258,5 +263,25 @@ struct WorkspaceJourney {
         try await peer.changeModel(to: home, replacing: high, in: chat)
         let updated = try await client.chat(chat)
         precondition(updated.summary.model == home)
+    }
+
+    static func active(_ client: WorkspaceClient, peer: WorkspaceClient, id: Int) async throws {
+        let chat = try await client.chat(id)
+        guard let target = chat.queueTarget, let model = chat.summary.model else { throw WorkspaceClient.Issue.incompatible }
+        let unused = UUID()
+        try await client.enqueue("Unused correction", files: [], target: target, in: id, model: model, request: unused, steer: true)
+        let other = try await peer.chat(id)
+        guard let first = other.queued?.first, first.id == unused.uuidString.lowercased(), first.steer == true else {
+            throw WorkspaceClient.Issue.unconfirmed
+        }
+        try await peer.takeBack(first, in: id)
+        let refreshed = try await client.chat(id)
+        precondition(refreshed.queued?.isEmpty == true)
+        let correction = UUID()
+        try await client.enqueue("Use the north gate", files: [], target: target, in: id, model: model, request: correction, steer: true)
+        try await client.enqueue("Use the north gate", files: [], target: target, in: id, model: model, request: correction, steer: true)
+        try await peer.enqueue("Then plan lunch", files: [], target: target, in: id, model: model, request: UUID(), steer: false)
+        let waiting = try await client.chat(id)
+        precondition(waiting.queued?.map(\.text) == ["Use the north gate", "Then plan lunch"])
     }
 }
