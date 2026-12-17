@@ -125,6 +125,8 @@ struct WorkspaceJourney {
             if !chat.busy { break }
         }
         precondition(!chat.busy && chat.pendingPrompt == nil)
+        let activity = chat.requests.compactMap { $0.steps.isEmpty ? nil : $0.steps }
+        precondition(activity.count == 1 && activity[0].contains { $0.purpose == "Save my procedure" && $0.state == .succeeded })
         guard let savedNote = chat.blocks.compactMap(\.learned).last, savedNote.name == details.name else { throw WorkspaceClient.Issue.incompatible }
         try await client.undoSkill(savedNote.entry, in: id)
         _ = try await peer.write("PATCH", "conversations/\(input.side)", ["title": "Sunday by the lake"]) as WorkspaceClient.Summary
@@ -140,6 +142,8 @@ struct WorkspaceJourney {
         try await client.markRead(id)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
         try await messages(client, peer: peer, input: input, model: route)
+        try await documents(client, peer: peer)
+        try await models(client, peer: peer, chat: input.side, original: route)
         print(id)
     }
 
@@ -158,6 +162,8 @@ struct WorkspaceJourney {
         let first = try await client.attach(url, to: chat, model: model)
         let second = try await client.attach(url, to: chat, model: model)
         precondition(first.name == url.lastPathComponent && second.name == "行程 + # (2).txt")
+        let uploaded = try await peer.document(second.path)
+        precondition(uploaded.text == "Take the river path after lunch." && !uploaded.editable)
         do {
             try await client.send("Wrong chat", to: input.side, model: model, requestID: UUID(), attachments: [second])
             preconditionFailure("Cross-chat attachment")
@@ -209,5 +215,48 @@ struct WorkspaceJourney {
             try await peer.answer(pending, in: chat, option: "Markdown")
             preconditionFailure("Answered the same question twice")
         } catch WorkspaceClient.Issue.replaced {}
+    }
+
+    static func documents(_ client: WorkspaceClient, peer: WorkspaceClient) async throws {
+        let original = try await client.document("route.md")
+        precondition(original.editable && original.text == "# Morning\nPark")
+        let empty = try await peer.document("empty.txt")
+        precondition(!empty.editable && empty.text.isEmpty)
+        do {
+            _ = try await peer.document("too-much.txt")
+            preconditionFailure("Opened a truncated file as if it was complete")
+        } catch WorkspaceClient.Issue.preview {}
+        try await peer.saveDocument(original, text: "# Morning\nMuseum")
+        do {
+            try await client.saveDocument(original, text: "Late change")
+            preconditionFailure("Overwrote an edit from another device")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        let fresh = try await client.document(original.path)
+        precondition(fresh.text == "# Morning\nMuseum")
+    }
+
+    static func models(_ client: WorkspaceClient, peer: WorkspaceClient, chat: Int, original: WorkspaceClient.Model) async throws {
+        let offered = try await client.models()
+        let options = offered.choices.filter { $0.modelId == "openai/gpt-5.2" && $0.provider == "openrouter" }
+        guard let work = options.first(where: { $0.connection.contains("Work") }),
+              let personal = options.first(where: { $0.connection.contains("Personal") }) else { throw WorkspaceClient.Issue.incompatible }
+        let high = work.model(level: "high"), home = personal.model(level: nil)
+        precondition(high.connectionId != home.connectionId && high.thinkingLevel == "high")
+        try await client.changeModel(to: high, replacing: original, in: nil)
+        let stayed = try await peer.chat(chat), changed = try await peer.models()
+        precondition(stayed.summary.model == original && changed.current == high)
+        do {
+            try await peer.changeModel(to: home, replacing: original, in: nil)
+            preconditionFailure("Changed the default from a stale picker")
+        } catch WorkspaceClient.Issue.route {}
+        try await peer.changeModel(to: original, replacing: high, in: nil)
+        try await client.changeModel(to: high, replacing: original, in: chat)
+        do {
+            try await peer.changeModel(to: home, replacing: original, in: chat)
+            preconditionFailure("Applied a choice to a different chat route")
+        } catch WorkspaceClient.Issue.route {}
+        try await peer.changeModel(to: home, replacing: high, in: chat)
+        let updated = try await client.chat(chat)
+        precondition(updated.summary.model == home)
     }
 }

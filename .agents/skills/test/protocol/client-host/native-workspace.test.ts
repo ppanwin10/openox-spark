@@ -11,7 +11,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–10: paired clients share chats, files, replies, receipts and decisions on the same account", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–11,13: paired native chat, files, decisions and exact model selection", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
@@ -27,6 +27,17 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–10: paired client
       expect(original.busy).toBe(false);
       await f.json("/api/goals", "POST", { title: "Museum visit", outcome: "Plan the afternoon" }, { "idempotency-key": crypto.randomUUID() });
       await f.json("/api/skills", "POST", { name: "review-notes", description: "Use when reviewing notes.", instructions: "Check the supplied notes against the original text." });
+      await f.host.profile.writeFile("route.md", "# Morning\nPark");
+      await f.host.profile.writeFile("empty.txt", "");
+      await f.host.profile.writeFile("too-much.txt", "a".repeat(1_048_577));
+      const accountPath = "/api/settings/providers/openrouter/key";
+      await f.json(accountPath, "PUT", { key: crypto.randomUUID() });
+      const settings = await f.json<{ providers: { id: string; configured: boolean; connectionId: string }[] }>(accountPath, "PUT", { key: crypto.randomUUID(), action: "add" });
+      const accounts = settings.providers.filter(provider => provider.id === "openrouter" && provider.configured);
+      expect(accounts).toHaveLength(2);
+      for (const [index, account] of accounts.entries()) {
+        await f.json(`/api/settings/connections/${account.connectionId}`, "PATCH", { alias: index ? "Personal" : "Work" });
+      }
       let called = false;
       model.plan = request => {
         if (lastUser(request).includes("Choose a format") && request.messages.at(-1)?.role === "user") {
@@ -48,6 +59,10 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–10: paired client
       const renamed = await view(f, side);
       expect(renamed.summary.title).toBe("Sunday by the lake");
       expect(renamed.blocks).toEqual(original.blocks);
+      expect(renamed.summary.model).toMatchObject({ provider: "openrouter", modelId: "openai/gpt-5.2", connectionId: accounts[1]!.connectionId });
+      expect(renamed.summary.model.thinkingLevel).toBeUndefined();
+      expect((await f.json("/api/settings")).defaultModel.provider).toBe("deepseek");
+      expect(await (await f.api("/api/files/content?path=route.md")).text()).toBe("# Morning\nMuseum");
       const chat = await f.until(() => view(f, main), item => !item.busy);
       expect(chat.busy).toBe(false);
       const other = (await f.json<{ items: { id: number }[] }>("/api/conversations")).items.filter(row => row.id !== side && row.id !== main);
@@ -81,6 +96,8 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–10: paired client
       await page.getByText("Answer 5", { exact: true }).first().tap();
       await reacted.getByTestId("message-reply").tap();
       await page.getByTestId("reply-source").filter({ hasText: "Answer 5" }).waitFor();
+      await page.goto(`${f.origin}/#/file/route.md`);
+      await page.getByTestId("file-markdown").getByText("Museum").waitFor();
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
