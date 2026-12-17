@@ -508,7 +508,8 @@ mac("CR-19 two commands that want the internet at once are asked about one at a 
       const chat = await begin(`out.both = await Promise.all(["a", "b"].map(name => ox.code.run({ purpose: "Run it", folder: "Project", command: "curl -s -m 5 http://127.0.0.1:${server.port}/" + name, network: true }).then(result => result.output, error => error.code)));`);
       await watch(chat, async () => results.length > 0 && !(await f.json<any>(`/api/conversations/${chat}`)).busy);
       expect(cards.map(card => card.prompt.split("\n")[0])).toEqual(["Run a command", "Use the internet for a command", "Run a command", "Use the internet for a command"]);
-      expect([cards[1]!.detail.includes("/a"), cards[3]!.detail.includes("/b")]).toEqual([true, true]);
+      const commands = hits.map(path => `curl -s -m 5 http://127.0.0.1:${server.port}${path}`);
+      expect(cards.map(card => JSON.parse(card.detail).command)).toEqual(commands.flatMap(command => [command, command]));
       expect(JSON.parse(/R:(.*):R/s.exec(results.at(-1)!)![1]!).both).toEqual(["ok", "ok"]);
       expect(hits.sort()).toEqual(["/a", "/b"]);
     });
