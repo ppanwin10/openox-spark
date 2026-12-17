@@ -40,6 +40,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-03 | Reopen the same Host’s Settings, identity, personal preferences and voice workflows. | Correct Host and scopes, available handoffs, no automatic microphone, model swap or new secret storage. |
 | NXW-03a | Pause automatic help in Main, then open native Settings and toggle it twice. Select a skill and read it. | Current state, not the launch value. Each tap persists once. Instructions and the skill’s actual on/off state are visible. |
 | NXW-03b | Use the largest Dynamic Type in iPhone chat, the drawer, and the Voice menu. Also check the Mac preview. | Input and Send remain separate; no clipping or competing controls. Roomy button insets and full-row tap targets. |
+| NXW-04 | With native chat open, change a preference on a second client; post a learned skill receipt and undo it. Interrupt or revoke the session. | Original Host events refresh visible data without replacing the draft. Display the original procedure and Undo action, never an invented chat message. Drop private data on revocation. |
 
 ## Conversational Settings (NAC)
 

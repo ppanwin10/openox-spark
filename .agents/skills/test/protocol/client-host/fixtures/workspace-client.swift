@@ -73,7 +73,16 @@ struct WorkspaceJourney {
         let engine = try await client.voiceEngine(in: id)
         precondition(engine == "auto")
         precondition(saved.automaticHelp == true)
-        try await client.setAutomaticHelp(false)
+        let event = try await client.events()
+        var updates = event.makeAsyncIterator()
+        let opening = try await updates.next()
+        precondition(opening == "ready")
+        try await reopened.setAutomaticHelp(false)
+        var changed = false
+        for _ in 0..<8 {
+            if try await updates.next() == "settings" { changed = true; break }
+        }
+        precondition(changed)
         let paused = try await client.automaticHelp()
         precondition(paused == false)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }

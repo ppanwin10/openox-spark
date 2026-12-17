@@ -27,7 +27,7 @@ test.if(process.platform === "darwin")("NWP-01–05: a paired Swift client and a
       await f.json("/api/goals", "POST", { title: "Museum visit", outcome: "Plan the afternoon" }, { "idempotency-key": crypto.randomUUID() });
       await f.json("/api/skills", "POST", { name: "review-notes", description: "Use when reviewing notes.", instructions: "Check the supplied notes against the original text." });
       const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, side,
-        connection: f.host.settings.profile.id })]), stdout: "pipe", stderr: "inherit" });
+        connection: f.host.settings.profile.id })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
       const result = await new Response(client.stdout).text();
       expect(await client.exited).toBe(0);
       const main = Number(result.trim());
