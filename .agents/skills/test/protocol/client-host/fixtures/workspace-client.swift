@@ -10,6 +10,7 @@ struct WorkspaceJourney {
         let side: Int
         let document: String
         let busy: Int?
+        let multipart: Int?
     }
 
     static func main() async throws {
@@ -32,6 +33,22 @@ struct WorkspaceJourney {
         } catch WorkspaceClient.Issue.notPaired {}
 
         let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+        if let id = input.multipart {
+            let value = try await client.chat(id)
+            let body = value.requests.flatMap(\.body)
+            let parts = body.compactMap { value.target(for: $0) }
+            precondition(parts.count == 2, "The second answer part must retain its own actions")
+            precondition(parts[0].ref.source != parts[1].ref.source && value.requests.count == 1)
+            let quote = try await client.source(parts[1].ref)
+            precondition(quote.excerpt == "Stop at the pier.")
+            try await client.react("❤️", to: parts[1], in: value)
+            let readback = try await peer.chat(id)
+            let targets = readback.requests.flatMap(\.body).compactMap { readback.target(for: $0) }
+            precondition(targets.count == 2 && targets[0].emoji == nil && targets[1].emoji == "❤️")
+            precondition(body.contains { $0.note?.kind == "initiative" && $0.note?.url == "https://museum.example/open" })
+            precondition(body.contains { $0.note?.kind == "finished" && $0.note?.name == "Check the map" })
+            return
+        }
         if let busy = input.busy {
             try await active(client, peer: peer, id: busy)
             return

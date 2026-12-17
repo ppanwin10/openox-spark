@@ -76,6 +76,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-21 | Tap the title row at (65,174) on a 402 pt phone, type, cancel a dirty or destructive edit, and inspect both identity editors and the largest chat header. | The field owns the row, Cancel is visible, peer state stays unchanged, Edit controls have distinct identifiers and the chat and Host remain legible. |
 | VT-33–35 | Acquire the displayed idle chat or active task before native Talk. Change its model, activity or task, withdraw, check an uncertain receipt and compare direct browser behavior. | A single reviewed phrase is bound to the original target. Unread corrections are never persisted, auto-sent or rerouted. No mic on entry, implicit service or approval. |
 | VT-36 | Open Talk on idle and busy chats and visit recognition settings as the task finishes. Compare with dictation on an unsupported phone. | The sheet identifies a new instruction, correction or draft even when capture is unavailable. Never retarget on settings return. Retain the draft and both actions at large text. |
+| NXW-22 | Read a multipart assistant reply, a sourced update and a finished task with no summary. React to the second part. Try checked skill deletion in the wrong workspace epoch. | Preserve the exact source and prior reaction, render the update separately, do not invent a user instruction or open a link. A mismatched epoch cannot delete anything. |
 
 ## Conversational Settings (NAC)
 

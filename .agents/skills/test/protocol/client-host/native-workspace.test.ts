@@ -52,9 +52,9 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20: paire
       };
       const document = join(work, "行程 + #.txt");
       await writeFile(document, "Take the river path after lunch.");
-      const journey = async (busy?: number) => {
+      const journey = async (busy?: number, multipart?: number) => {
         const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
-          connection: f.host.settings.profile.id, busy })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+          connection: f.host.settings.profile.id, busy, multipart })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
         const result = await new Response(client.stdout).text();
         expect(await client.exited).toBe(0);
         return result.trim();
@@ -129,6 +129,21 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20: paire
       expect(lastUser(model.requests[8]!)).toStartWith("Use the north gate");
       expect(lastUser(model.requests[9]!)).toBe("Then plan lunch");
       expect(JSON.stringify(complete.blocks)).not.toContain("Unused correction");
+      const multipart = await f.host.profile.adopt({ title: "Two stops", files: [], messages: () => [{ model: [
+        { role: "user", content: "Plan a walk", timestamp: Date.now() },
+        { role: "assistant", content: [{ type: "text", text: "Visit the museum." }, { type: "text", text: "Stop at the pier." }],
+          provider: "fixture", model: "fixture", api: "openai-completions", timestamp: Date.now() + 1, stopReason: "stop",
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+      ] }] });
+      await f.host.profile.postNotice(multipart, { kind: "initiative", name: "Garden", url: "https://museum.example/open", summary: "New opening time: 11:00." });
+      await f.host.profile.postNotice(multipart, { kind: "finished", name: "Check the map", chat: main });
+      const reply = await view(f, multipart);
+      expect(reply.blocks.some((block: { kind: { items?: unknown[] } }) => block.kind.items?.length === 2)).toBeTrue();
+      await journey(undefined, multipart);
+      const check = await view(f, multipart);
+      expect(check.blocks.filter((block: { kind: { type: string } }) => block.kind.type === "userText")).toHaveLength(1);
+      expect(model.requests).toHaveLength(10);
+      expect(f.opened).toEqual([]);
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);

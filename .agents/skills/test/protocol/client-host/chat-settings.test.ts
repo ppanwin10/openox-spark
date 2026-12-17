@@ -68,6 +68,8 @@ test("NXW-19 an old deletion cannot remove a changed personal skill or its resou
     const remove = (expectedRevision: string, confirm = true) => f.api(path + "/personal", "DELETE", { expectedRevision, confirm });
     const original = await f.json(path);
     expect(original.removalRevision).toBeString();
+    expect((await f.api(path + "/personal", "DELETE", { expectedRevision: original.removalRevision, confirm: true },
+      { "x-openox-content-epoch": String(f.host.contentEpoch + 1) })).status).toBe(409);
     expect((await remove(original.removalRevision, false)).status).toBe(400);
     await f.host.profile.writeFile(`skills/${name}/references/walk.md`, "Review the footbridge.");
     expect((await remove(original.removalRevision)).status).toBe(409);
