@@ -4,7 +4,7 @@ import Observation
 @Observable
 final class WorkspaceSession {
     enum Selection: Hashable { case main, new, side(Int) }
-    enum Delivery { case check(UUID), retry(UUID) }
+    enum Delivery { case check(UUID), retry(UUID), checkQueue(UUID) }
     private struct Draft {
         var text: String
         let model: WorkspaceClient.Model?
@@ -125,8 +125,42 @@ final class WorkspaceSession {
     var canSend: Bool {
         guard !sending, !loading, problem == nil, chatProblem == nil else { return false }
         if case .check = delivery { return true }
-        return routeReady && chat?.busy != true && chat?.needsAttention != true &&
-            (!files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        if case .checkQueue = delivery { return true }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard routeReady, !files.isEmpty || !trimmed.isEmpty else { return false }
+        if let chat, chat.busy {
+            return delivery == nil && chat.queueTarget != nil && chat.pendingPrompt == nil &&
+                (chat.queued?.count ?? 0) < 5 && quote == nil && !trimmed.hasPrefix("/")
+        }
+        return chat?.needsAttention != true
+    }
+
+    func reviewUnconfirmedQueue() {
+        guard !sending, case .checkQueue = delivery else { return }
+        drafts[selection]?.delivery = nil
+        notice = String(localized: "Check the conversation before sending again.")
+    }
+
+    func takeBack(_ item: WorkspaceClient.Chat.Queued, in id: Int) async {
+        guard current, !sending, delivery == nil, let client, chatID == id, chat?.queued?.contains(item) == true else { return }
+        let restored = item.attachments.filter { !files.contains($0) }
+        guard files.count + restored.count <= WorkspaceClient.Attachment.limit else {
+            notice = WorkspaceClient.Issue.attachment.localizedDescription
+            return
+        }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        do {
+            try await client.takeBack(item, in: id)
+            guard current, !expired, chatID == id else { return }
+            chat?.queued?.removeAll { $0.id == item.id }
+            updateDraft { draft in
+                if !draft.text.isEmpty && !item.text.isEmpty { draft.text += "\n\n" }
+                draft.text += item.text
+                draft.files += restored
+            }
+            notice = String(localized: "Returned to your draft. Review it before sending.")
+        } catch { operationFailed(error) }
     }
     var destination: Destination? {
         guard routeReady, let route, !sending, !loading, delivery == nil, chatProblem == nil,
@@ -152,7 +186,7 @@ final class WorkspaceSession {
 
     private func operationFailed(_ error: any Error) {
         guard current, !expired else { return }
-        if let status = (error as? ComputerAPI.Failure)?.status, [401, 403].contains(status) { fail(error) }
+        if (error as? ComputerAPI.Failure)?.status == 401 { fail(error) }
         else { notice = error.localizedDescription }
     }
 
@@ -411,26 +445,38 @@ final class WorkspaceSession {
         }
     }
 
-    func submit() async {
+    func submit(target: String? = nil, steer: Bool = true) async {
         guard current, canSend, let client, let draft = drafts[selection], let model = draft.model else { return }
         sending = true
         notice = nil
         defer { sending = false; chatRequest += 1 }
         do {
             let id = try await reserve(using: model, client: client)
-            if case .check(let request) = draft.delivery {
+            if case .checkQueue(let request) = draft.delivery {
+                let view = try await client.chat(id)
+                guard view.queued?.contains(where: {
+                    $0.id == request.uuidString.lowercased() && $0.text == draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        && $0.files == draft.files.map(\.path)
+                }) == true else { throw WorkspaceClient.Issue.unconfirmed }
+            } else if case .check(let request) = draft.delivery {
                 do { try await client.receipt(for: request, in: id) }
                 catch let error as ComputerAPI.Failure where error.status == 404 {
                     drafts[selection]?.delivery = .retry(request)
                     throw WorkspaceClient.Issue.unconfirmed
                 }
             } else {
+                guard target == chat?.queueTarget, target != nil || chat?.busy != true else { throw WorkspaceClient.Issue.unconfirmed }
                 let request: UUID
                 if case .retry(let previous) = draft.delivery { request = previous } else { request = UUID() }
-                drafts[selection]?.delivery = .check(request)
+                drafts[selection]?.delivery = target == nil ? .check(request) : .checkQueue(request)
                 do {
-                    try await client.send(draft.text, to: id, model: model, requestID: request,
-                                          attachments: draft.files, reply: draft.quote?.ref)
+                    if let target {
+                        try await client.enqueue(draft.text, files: draft.files, target: target, in: id,
+                                                 model: model, request: request, steer: steer)
+                    } else {
+                        try await client.send(draft.text, to: id, model: model, requestID: request,
+                                              attachments: draft.files, reply: draft.quote?.ref)
+                    }
                 }
                 catch let error as ComputerAPI.Failure where (400..<500).contains(error.status) && error.status != 408 {
                     drafts[selection]?.delivery = draft.delivery
@@ -440,7 +486,7 @@ final class WorkspaceSession {
             drafts[selection] = nil
         } catch {
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
-            notice = (error as? ComputerAPI.Failure)?.code == "model_route_changed" ? nil : error.localizedDescription
+            notice = error.localizedDescription
         }
     }
 

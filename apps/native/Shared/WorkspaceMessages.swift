@@ -66,6 +66,30 @@ extension WorkspaceClient {
 
     nonisolated static let reactions = ["👍", "❤️", "😂", "🎉", "😮", "🙏"]
 
+    nonisolated func enqueue(_ text: String, files: [Attachment], target: String, in id: Int,
+                             model: Model, request: UUID, steer: Bool) async throws {
+        struct Input: Encodable {
+            let id, target, text: String
+            let expectedModel: Model
+            let attachments: [String]
+            let steer: Bool
+        }
+        struct Receipt: Decodable { let accepted, steer: Bool; let id, target: String }
+        guard model.pinned, UUID(uuidString: target) != nil else { throw Issue.route }
+        guard files.count <= Attachment.limit, files.allSatisfy({ $0.belongs(to: id) }) else { throw Issue.attachment }
+        let message = Input(id: request.uuidString.lowercased(), target: target, text: text,
+                            expectedModel: model, attachments: files.map(\.path), steer: steer)
+        let receipt: Receipt = try await write("POST", "conversations/\(id)/queued", message)
+        guard receipt.accepted, receipt.id == message.id, receipt.target == target, receipt.steer == steer else { throw Issue.unconfirmed }
+    }
+
+    nonisolated func takeBack(_ item: Chat.Queued, in id: Int) async throws {
+        struct Receipt: Decodable { let text: String; let files: [String] }
+        guard UUID(uuidString: item.id) != nil, item.attachments.allSatisfy({ $0.belongs(to: id) }) else { throw Issue.attachment }
+        let receipt: Receipt = try await write("DELETE", "conversations/\(id)/queued/\(item.id)", [String: String]())
+        guard receipt.text == item.text, receipt.files == item.files else { throw Issue.unconfirmed }
+    }
+
     nonisolated func validate(_ ref: MessageRef, in chat: Int) throws {
         guard ref.profileId == connection, ref.epoch == epoch, ref.conversationId == chat else { throw Issue.replaced }
     }

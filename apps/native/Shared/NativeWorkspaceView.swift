@@ -394,6 +394,7 @@ private struct WorkspaceChat: View {
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
     @FocusState private var editing: Bool
+    @State private var reviewWaiting = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -470,6 +471,7 @@ private struct WorkspaceChat: View {
                 if phase == .active && chat.summary.unread && !chat.busy { await session.markRead(chat.summary.id) }
             }
             .onChange(of: chat.blocks.last) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: chat.queued) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
         }
     }
 
@@ -527,14 +529,19 @@ private struct WorkspaceChat: View {
             WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: decision)
                 .id(prompt.id)
         }
-        if chat.busy && !chat.needsAttention {
+        ForEach(chat.queued ?? []) { item in
+            WorkspaceWaitingMessage(session: session, item: item, chatID: chat.summary.id)
+        }
+        if chat.busy && chat.pendingPrompt == nil {
             HStack {
                 ProgressView().controlSize(.small)
                 Text(String(localized: "Working…")).font(.callout)
                 Spacer()
                 if chat.runStartedAt != nil {
-                    Button(String(localized: "Stop")) { Task { await session.respond(to: chat) } }
-                        .disabled(session.sending).accessibilityIdentifier("workspace.stop")
+                    Button { Task { await session.respond(to: chat) } } label: {
+                        Text(String(localized: "Stop")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).disabled(session.sending).accessibilityIdentifier("workspace.stop")
                 } else { fullButton }
             }
         }
@@ -576,11 +583,25 @@ private struct WorkspaceChat: View {
     }
 
     private var composer: some View {
-        VStack(spacing: 8) {
+        let target = session.chat?.queueTarget
+        let sendLabel = target == nil ? String(localized: "Send") : String(localized: "Send to task")
+        return VStack(spacing: 8) {
             if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
-            if session.chat?.needsAttention == true && session.chat?.decision == nil {
+            if case .checkQueue = session.delivery {
+                Button(String(localized: "Review draft")) { reviewWaiting = true }
+                    .accessibilityIdentifier("workspace.review-waiting")
+                    .confirmationDialog(String(localized: "This message may already have been read. Check this chat before sending again."),
+                                        isPresented: $reviewWaiting, titleVisibility: .visible) {
+                        Button(String(localized: "Review draft")) { session.reviewUnconfirmedQueue() }
+                        Button(String(localized: "Cancel"), role: .cancel) {}
+                    }
+            } else if session.chat?.pendingPrompt != nil && session.chat?.decision == nil {
                 Text(String(localized: "This chat needs your attention.")).font(.callout)
                 fullButton
+            } else if session.chat?.queued?.count == 5 {
+                Text(String(localized: "Five messages are waiting. Cancel one or wait for the task to catch up.")).font(.callout)
+            } else if let target, session.delivery == nil {
+                WorkspaceQueueOptions(session: session, target: target)
             } else if !session.routeReady && (session.chatID == nil || session.chat != nil) {
                 if session.index?.modelChoice == true {
                     Text(String(localized: "Check the model and account in the chat menu before sending.")).font(.callout)
@@ -604,7 +625,7 @@ private struct WorkspaceChat: View {
                     .contentShape(Rectangle())
                     .onTapGesture { editing = true }
                     .accessibilityIdentifier("workspace.message")
-                    .onSubmit { Task { await session.submit() } }
+                    .onSubmit { Task { await session.submit(target: target) } }
                 HStack(spacing: 8) {
                     if session.delivery == nil {
                         WorkspaceAction(title: String(localized: "Attach files"), icon: "paperclip", id: "attach", size: 44) {
@@ -614,7 +635,7 @@ private struct WorkspaceChat: View {
                         .disabled(session.destination == nil || session.files.count >= WorkspaceClient.Attachment.limit)
                     }
                     if session.index?.voiceInput == true && session.delivery == nil { voiceMenu }
-                    Button { Task { await session.submit() } } label: {
+                    Button { Task { await session.submit(target: target) } } label: {
                         if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
                         else if let action = session.delivery {
                             Text(deliveryLabel(action)).font(.callout.weight(.medium)).padding(.horizontal, 14)
@@ -628,7 +649,8 @@ private struct WorkspaceChat: View {
                                 .frame(width: 44, height: 44).contentShape(Circle())
                         }
                     }
-                    .accessibilityLabel(session.delivery.map(deliveryLabel) ?? String(localized: "Send"))
+                    .help(session.delivery.map(deliveryLabel) ?? sendLabel)
+                    .accessibilityLabel(session.delivery.map(deliveryLabel) ?? sendLabel)
                     .accessibilityIdentifier("workspace.send")
                     .buttonStyle(WorkspacePress())
                     .keyboardShortcut(.return, modifiers: .command)
@@ -693,7 +715,7 @@ private struct WorkspaceChat: View {
 
     private func deliveryLabel(_ delivery: WorkspaceSession.Delivery) -> String {
         switch delivery {
-        case .check: String(localized: "Check delivery")
+        case .check, .checkQueue: String(localized: "Check delivery")
         case .retry: String(localized: "Retry original")
         }
     }

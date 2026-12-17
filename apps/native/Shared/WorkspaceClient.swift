@@ -112,13 +112,19 @@ nonisolated struct WorkspaceClient: Sendable {
             let secure, handedOff: Bool?
             let requiresApp, allowsCustomAnswer: Bool
         }
-        struct Queued: Decodable, Sendable { let id: String }
+        struct Queued: Decodable, Equatable, Identifiable, Sendable {
+            let id, text: String
+            let files: [String]
+            let steer, held: Bool?
+            var attachments: [Attachment] { files.map { Attachment(path: $0, name: ($0 as NSString).lastPathComponent) } }
+        }
         var summary: Summary
         let blocks: [Block]
         let busy: Bool
         let pendingPrompt: Prompt?
         let messageActions: MessageActions?
-        let queued: [Queued]?
+        var queued: [Queued]?
+        let queueTarget: String?
         let error: String?
         let runStartedAt: Int?
         var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }

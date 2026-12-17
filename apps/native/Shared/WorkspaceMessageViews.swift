@@ -47,6 +47,69 @@ struct WorkspaceActivity: View {
     }
 }
 
+struct WorkspaceQueueOptions: View {
+    let session: WorkspaceSession
+    let target: String
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        if session.quote != nil || session.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
+            Text(String(localized: "Replies and skills can be sent after this task finishes.")).font(.callout)
+        } else if !session.text.isEmpty || !session.files.isEmpty {
+            let layout = type >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                Label(String(localized: "Send to task"), systemImage: "arrow.up.circle")
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { Task { await session.submit(target: target, steer: false) } } label: {
+                    Text(String(localized: "Send after it finishes"))
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(!session.canSend).accessibilityIdentifier("workspace.send-after")
+            }.font(.callout)
+        }
+    }
+}
+
+struct WorkspaceWaitingMessage: View {
+    let session: WorkspaceSession
+    let item: WorkspaceClient.Chat.Queued
+    let chatID: Int
+
+    private var status: String {
+        if item.held == true { return String(localized: "Held for review") }
+        return item.steer == true ? String(localized: "Waiting for the task to read this") : String(localized: "Waiting for the task to finish")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !item.text.isEmpty { Text(verbatim: item.text).textSelection(.enabled) }
+            ForEach(Array(item.attachments.enumerated()), id: \.offset) { _, file in
+                Label(file.name, systemImage: "doc").lineLimit(1).truncationMode(.middle)
+            }
+            HStack(spacing: 10) {
+                Text(status).foregroundStyle(Theme.secondaryText)
+                Spacer()
+                if item.attachments.allSatisfy({ $0.belongs(to: chatID) }) {
+                    Button { Task { await session.takeBack(item, in: chatID) } } label: {
+                        Text(item.held == true ? String(localized: "Return to draft") : String(localized: "Cancel"))
+                            .fontWeight(.medium).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).disabled(session.sending || session.delivery != nil)
+                    .accessibilityIdentifier("workspace.take-back.\(item.id)")
+                } else {
+                    Button(String(localized: "Open full workspace")) { session.openFull(session.fullPath) }
+                        .accessibilityIdentifier("workspace.waiting-full.\(item.id)")
+                }
+            }.font(.callout)
+        }
+        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 4)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(maxWidth: 530, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
 struct WorkspaceDraftAccessories: View {
     let session: WorkspaceSession
     let cancel: () -> Void

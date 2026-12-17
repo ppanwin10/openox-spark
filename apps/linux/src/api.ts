@@ -28,7 +28,7 @@ import { framePolicy, keptPage, pagePolicy, preparePage, unavailablePage, type U
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
 import { conversationPackageLimits, conversationPackageType, discardConversationPackage, exportConversation, packageMessages, packageTitle, readConversationPackage,
   stageConversationPackage, takeConversationPackage } from "./conversation-package";
-import { messageActionError, messageActionRoute, messageSubmission } from "./message-actions";
+import { checkedQueueEnabled, enqueueForTask, messageActionError, messageActionRoute, messageSubmission } from "./message-actions";
 import { messageActionLimits } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 import { validTimeZone } from "./vm/schedules-recurrence";
 
@@ -92,12 +92,14 @@ function clientTimeZone(request: Request) {
   return zone;
 }
 async function conversationView(host: Host, id: number, relayed: boolean) {
+  const target = !relayed && checkedQueueEnabled() ? host.queueTarget(id) : undefined;
   const profileView = await host.profile.view(id);
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
   // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
   const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech).map(({ id: message, text, files, at, held, steer }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
     ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},
+    ...target && profileView.busy && !profileView.pendingPrompt && target === host.queueTarget(id) ? { queueTarget: target } : {},
     // Decision 0120: a message can go to this run, which is the person's own and works now, if the device reading the view could join it (one away from home cannot join a run that was started at home).
     ...host.steerRun(id, relayed) !== undefined ? { steerable: true as const } : {} };
   if (!proactiveAgentEnabled()) return view;
@@ -617,11 +619,18 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   // Decision 0098: the messages waiting for a working chat. Take one back (Cancel), or the held ones after a stop; the gate off answers as for any unknown route.
   if (action === "queued" && sendWhileWorkingEnabled()) {
+    if (method === "POST" && parts.length === 2 && checkedQueueEnabled()) {
+      if (relayed) throw new HTTPError(403, "Sending to a specific task requires a direct workspace connection.");
+      return enqueueForTask(host, request, id, clientTimeZone(request));
+    }
     if (method === "DELETE" && parts.length === 3) {
       // A message that is still waiting, or one taken back a moment ago whose answer may have been lost (the same words again).
       const waiting = host.queue.get(parts[2]!), item = waiting ?? host.queue.cancelledItem(parts[2]!);
       if (!item || item.speech || item.chat !== id) throw new HTTPError(404, "This message is no longer waiting.");
-      if (waiting) { host.queue.cancel(item.id); host.changed(id); }
+      if (waiting) {
+        if (!host.queue.cancel(item.id)) throw new HTTPError(409, "This message is being delivered. Refresh the conversation.");
+        host.changed(id);
+      }
       return json({ text: item.text, files: item.files });
     }
     if (method === "POST" && parts.length === 3 && parts[2] === "take") {

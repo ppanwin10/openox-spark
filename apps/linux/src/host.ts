@@ -20,7 +20,7 @@ import { changeFeedEnabled, combineDifferenceEnabled, editOrderEnabled, nativePu
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
-import { MessageQueue, type QueuedMessage } from "./message-queue";
+import { MessageQueue, queueRouteKey, type QueuedMessage } from "./message-queue";
 import { TalkTurns } from "./talk";
 import { ActiveRuns } from "./active-runs";
 import { ChangeLog, changeKey } from "./change-log";
@@ -872,6 +872,11 @@ export class Host {
 
   /** Decision 0120: the request of the run of a message the person typed, while it works in this chat. */
   ownRun(chat: number) { return this.ownRuns.get(chat)?.request; }
+  queueTarget(chat: number) {
+    const run = this.ownRuns.get(chat), started = this.profile.runStartedAt(chat);
+    if (!run || run.relay || started === undefined || this.relayChats.has(chat) || this.profile.pendingPrompt(chat) || !this.steerRun(chat, false)) return;
+    return stableID(JSON.stringify([this.profile.id, this.contentEpoch, chat, run.request, started]));
+  }
   talkRun(chat: number) {
     const run = this.ownRuns.get(chat);
     return run?.direct && !run.relay && !this.relayChats.has(chat) ? this.steerRun(chat, false) : undefined;
@@ -881,7 +886,7 @@ export class Host {
     const choice = await this.profile.modelChoice(chat);
     if (!choice?.connectionId || !this.providers.connections) throw connectionUnavailable();
     const route = this.providers.validChoice(choice);
-    return JSON.stringify([1, route.provider, route.connectionId, route.modelId, route.thinkingLevel ?? "off"]);
+    return queueRouteKey(route);
   }
 
   private async sameQueueRoute(item: QueuedMessage) {
@@ -919,8 +924,16 @@ export class Host {
       if ((item.route || modelRoutePinEnabled()) && !await this.sameQueueRoute(item)) return;
       if (this.ownRuns.get(chat) !== run || this.queue.get(item.id) !== item || item.held) return;
       if (item.relayed && !(run.relay && this.relayChats.has(chat))) return;
-      try { if (!await this.profile.steer(chat, item.text || "Please review the attached files.", item.files, item.id)) return; }
-      catch (error) { this.logs.warning("queue", `a steer could not be handed to the run conversation=${chat}: ${describe(error)}; it waits and goes next`); return; }
+      const pending = item;
+      try {
+        const applied = await this.profile.steer(chat, pending.text || "Please review the attached files.", pending.files, pending.id, () =>
+          this.ownRuns.get(chat) === run && (!pending.relayed || run.relay && this.relayChats.has(chat)) &&
+          (!pending.onlyForRun || !!this.queueTarget(chat)) && this.queue.beginSteer(pending));
+        if (!applied) return;
+      } catch (error) {
+        this.logs.warning("queue", `a steer could not be handed to the run conversation=${chat}: ${describe(error)}`);
+        return;
+      } finally { this.queue.endSteer(pending); }
       this.queue.take(item.id);
       this.logs.info("conversation", `steer conversation=${chat} characters=${item.text.length} attachments=${item.files.length}`);
       this.changed(chat);
@@ -1168,6 +1181,7 @@ export class Host {
       catch (error) { if (limit) this.runs.end(requestID); throw error; }
       finally {
         this.talk.ended(id, requestID);
+        if (steerable && this.queue.hold(id, requestID)) this.changed(id);
         if (steerable && this.ownRuns.get(id)?.request === requestID) this.ownRuns.delete(id);
       }
       if ((lookup || namedSources) && quietDiscoveryEnabled(this.settings) && result.outcome === "completed" && result.text) {

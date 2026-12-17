@@ -9,6 +9,8 @@ const textLimit = 100_000;
 const cancelledFor = 5 * 60_000;
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export const queueID = (value: unknown): value is string => typeof value === "string" && idPattern.test(value);
+export const queueRouteKey = (route: { provider: string; connectionId?: string; modelId: string; thinkingLevel?: string }) =>
+  JSON.stringify([1, route.provider, route.connectionId, route.modelId, route.thinkingLevel ?? "off"]);
 
 export interface QueuedMessage {
   /** Made by the client, so a repeated request is the same message. */
@@ -26,6 +28,7 @@ export interface QueuedMessage {
   held?: true;
   /** Decision 0120: it is meant for the run of this request, which reads it at its next step. It is handed over only while that run works; otherwise it waits like any message (the mark is not kept across a restart: no run survives one). */
   steer?: string;
+  onlyForRun?: true;
   speech?: true;
 }
 
@@ -37,6 +40,7 @@ export class MessageQueue {
   private readonly lately = new Map<string, number>();
   /** What a Cancel took back, for a few minutes (memory only). */
   private readonly cancelled = new Map<string, { item: QueuedMessage; at: number }>();
+  private readonly handingOver = new WeakSet<QueuedMessage>();
   private saving: Promise<void> = Promise.resolve();
   private readonly file: string | undefined;
   private readonly profile: string;
@@ -71,7 +75,7 @@ export class MessageQueue {
           && typeof item.at === "number" && Number.isFinite(item.at) && typeof item.relayed === "boolean" && (item.zone === undefined || typeof item.zone === "string" && item.zone.length <= 100);
         if (valid && !queue.items.some(known => known.id === item.id) && queue.list(item.chat).length < waitingLimit) {
           const invalidRoute = item.route !== undefined && (typeof item.route !== "string" || !item.route);
-          const held = invalidRoute || item.held === true && !(item.route && item.resumeOnRoute === true);
+          const held = invalidRoute || item.onlyForRun === true || item.held === true && !(item.route && item.resumeOnRoute === true);
           queue.items.push({ id: item.id, chat: item.chat, text: item.text, files: [...item.files], at: item.at, ...item.zone ? { zone: item.zone } : {}, relayed: item.relayed,
             ...item.route && !invalidRoute ? { route: item.route } : {}, ...held ? { held: true as const } : {} });
         }
@@ -96,10 +100,18 @@ export class MessageQueue {
   }
 
   /** The next one to send: the oldest not held. */
-  next(chat: number) { return this.list(chat).find(item => !item.held && !item.speech); }
+  next(chat: number) { return this.list(chat).find(item => !item.held && !item.speech && !item.onlyForRun); }
 
   /** Decision 0120: what is waiting for the run of this request, oldest first, not held. */
   steers(chat: number, run: string) { return this.list(chat).filter(item => !item.held && item.steer === run); }
+
+  beginSteer(item: QueuedMessage) {
+    if (item.held || this.get(item.id) !== item || this.handingOver.has(item)) return false;
+    this.handingOver.add(item);
+    return true;
+  }
+
+  endSteer(item: QueuedMessage) { this.handingOver.delete(item); }
 
   /** Remove one (sent, or taken back). */
   take(id: string) {
@@ -113,6 +125,8 @@ export class MessageQueue {
 
   /** Cancel: the message is removed, and its words are kept for a few minutes so that a lost answer does not lose them (asking again returns the same). */
   cancel(id: string) {
+    const waiting = this.get(id);
+    if (waiting && this.handingOver.has(waiting)) return undefined;
     const item = this.take(id);
     if (!item) return undefined;
     this.cancelled.set(id, { item, at: Date.now() });
@@ -143,18 +157,22 @@ export class MessageQueue {
   }
 
   /** A stop came: what waits is kept but not sent. Returns how many were held. */
-  hold(chat: number) {
+  hold(chat: number, correctionsFor?: string) {
     let held = 0;
-    for (const item of this.items) if (item.chat === chat && !item.held) { item.held = true; held += 1; }
+    for (const item of this.items) {
+      if (item.chat !== chat || item.held || correctionsFor !== undefined && (!item.onlyForRun || item.steer !== correctionsFor)) continue;
+      item.held = true;
+      held++;
+    }
     if (held) this.persist();
     return held;
   }
 
   /** The held ones, removed, in order. */
   takeHeld(chat: number) {
-    const taken = this.items.filter(item => item.chat === chat && item.held && !item.speech);
+    const taken = this.items.filter(item => item.chat === chat && item.held && !item.speech && !this.handingOver.has(item));
     if (!taken.length) return taken;
-    this.items = this.items.filter(item => !(item.chat === chat && item.held && !item.speech));
+    this.items = this.items.filter(item => !taken.includes(item));
     for (const item of taken) this.remember(item.id);
     this.persist();
     return taken;
@@ -186,7 +204,8 @@ export class MessageQueue {
 
   private persist() {
     if (!this.file || this.damaged) return;
-    const items = this.items.filter(item => !item.speech).map(item => item.route && !item.held ? { ...item, held: true, resumeOnRoute: true } : item);
+    const items = this.items.filter(item => !item.speech).map(item => item.onlyForRun ? { ...item, held: true }
+      : item.route && !item.held ? { ...item, held: true, resumeOnRoute: true } : item);
     const file = this.file, body = JSON.stringify({ format: 1, profile: this.profile, items });
     this.saving = this.saving.then(async () => {
       const temporary = `${file}.${process.pid}.tmp`;

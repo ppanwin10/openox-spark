@@ -1035,6 +1035,16 @@
         }
       }
     },
+    "Check the conversation before sending again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新发送前，请先查看对话记录。"
+          }
+        }
+      }
+    },
     "Check the model and account in the chat menu before sending.": {
       "localizations": {
         "zh-Hans": {
@@ -1955,6 +1965,16 @@
         }
       }
     },
+    "Five messages are waiting. Cancel one or wait for the task to catch up.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有五条消息在等待。请先取消一条，或等任务处理完再发送。"
+          }
+        }
+      }
+    },
     "General": {
       "localizations": {
         "zh-Hans": {
@@ -2011,6 +2031,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标"
+          }
+        }
+      }
+    },
+    "Held for review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待你确认"
           }
         }
       }
@@ -3645,6 +3675,16 @@
         }
       }
     },
+    "Replies and skills can be sent after this task finishes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请等当前任务结束后再引用回复或使用技能。"
+          }
+        }
+      }
+    },
     "Reply": {
       "localizations": {
         "zh-Hans": {
@@ -3661,6 +3701,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试发送原消息"
+          }
+        }
+      }
+    },
+    "Return to draft": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回草稿"
+          }
+        }
+      }
+    },
+    "Returned to your draft. Review it before sending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已放回草稿，请确认后再发送。"
+          }
+        }
+      }
+    },
+    "Review draft": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查草稿"
           }
         }
       }
@@ -3881,6 +3951,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "此项暂不可用。"
+          }
+        }
+      }
+    },
+    "This message may already have been read. Check this chat before sending again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前任务可能已读过这条消息。重新发送前，请先查看对话记录。"
           }
         }
       }
@@ -4265,12 +4345,32 @@
         }
       }
     },
+    "Send after it finishes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务结束后发送"
+          }
+        }
+      }
+    },
     "Send answer": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "提交回答"
+          }
+        }
+      }
+    },
+    "Send to task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发给当前任务"
           }
         }
       }
@@ -5606,6 +5706,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等另一台设备与%@合并完成。"
+          }
+        }
+      }
+    },
+    "Waiting for the task to finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等当前任务结束后发送"
+          }
+        }
+      }
+    },
+    "Waiting for the task to read this": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待当前任务读取"
           }
         }
       }

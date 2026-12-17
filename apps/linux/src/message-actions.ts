@@ -1,10 +1,12 @@
 import { OxError } from "@openox/agent/linux";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { messageRefSchema, type MessageSubmission } from "../../../packages/agent/src/adapters/linux/message-actions";
 import { messageActionLimits as limits, type MessageRef, type SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 import type { Host } from "./host";
 import { sameOrigin } from "./auth";
-import { deviceContinuityEnabled, museParityEnabled } from "./config";
+import { deviceContinuityEnabled, museParityEnabled, runSignalsEnabled, steerRunEnabled } from "./config";
+import { queueID, queueRouteKey } from "./message-queue";
 import { HTTPError, json, payload } from "./http";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -44,6 +46,44 @@ export async function messageActionRoute(host: Host, request: Request, url: URL,
 }
 
 const routeChanged = () => new OxError("model_route_changed", "The original model connection could not be confirmed. Choose a model before sending.");
+export const checkedQueueEnabled = () => deviceContinuityEnabled() && runSignalsEnabled() && steerRunEnabled();
+const queueInput = Type.Object({
+  id: Type.String(), target: Type.String(), text: Type.String({ maxLength: 100_000 }), steer: Type.Boolean(),
+  attachments: Type.Array(Type.String({ maxLength: 1_000 }), { maxItems: 10 }),
+  expectedModel: Type.Object({ provider: Type.String(), connectionId: Type.String({ minLength: 1 }), modelId: Type.String(),
+    thinkingLevel: Type.Optional(Type.String()) }, { additionalProperties: false }),
+}, { additionalProperties: false });
+
+export async function enqueueForTask(host: Host, request: Request, id: number, timeZone?: string) {
+  admission(request);
+  if (!checkedQueueEnabled()) throw new HTTPError(404, "Not found");
+  const body = await payload<unknown>(request, limits.messageBodyBytes);
+  if (!Value.Check(queueInput, body) || !queueID(body.id) || !queueID(body.target)) throw new HTTPError(400, "Choose a task and a valid waiting message.");
+  const { text: raw, attachments: files, target, expectedModel, steer } = body, text = raw.trim();
+  if (!text && !files.length || text.length > 100_000 || text.startsWith("/") || files.some(path => {
+    const prefix = `conversations/${id}/`, name = path.slice(prefix.length);
+    return !path.startsWith(prefix) || !name || name === "." || name === ".." || /[\\/\x00-\x1f\x7f]/.test(name);
+  })) throw new HTTPError(400, "Use a plain message and files from this chat.");
+  const run = host.ownRun(id);
+  const stale = () => new HTTPError(409, "The original task changed. Review your message before sending.", "task_changed");
+  if (!run || host.queueTarget(id) !== target) throw stale();
+  const route = await host.queueRoute(id);
+  if (queueRouteKey(expectedModel) !== route) throw routeChanged();
+  if (!checkedQueueEnabled() || host.queueTarget(id) !== target || request.signal.aborted) throw stale();
+  const existing = host.queue.get(body.id);
+  if (host.queue.known(body.id)) {
+    if (!existing || existing.chat !== id || existing.route !== route || existing.speech || existing.held ||
+      existing.steer !== (steer ? run : undefined) || !!existing.onlyForRun !== steer ||
+      existing.text !== text || JSON.stringify(existing.files) !== JSON.stringify(files)) throw stale();
+  } else {
+    if (host.queue.damaged || host.queue.full(id)) throw new HTTPError(409, "The waiting list is full or unavailable.");
+    host.queueMessage(id, { id: body.id, text, files, relayed: false, route, ...timeZone ? { zone: timeZone } : {},
+      ...steer ? { steer: run, onlyForRun: true as const } : {} });
+    host.logs.info("conversation", `queue conversation=${id} characters=${text.length} attachments=${files.length} checked=1 steer=${Number(steer)}`);
+  }
+  return json({ accepted: true, id: body.id, target, steer }, { status: existing ? 200 : 202 });
+}
+
 function offlineRoute(host: Host, expected: unknown): MessageSubmission["verifyModel"] {
   if (expected === undefined) return undefined;
   if (!deviceContinuityEnabled() || !expected || typeof expected !== "object" || Array.isArray(expected)
