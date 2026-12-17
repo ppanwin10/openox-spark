@@ -6,7 +6,7 @@ import { handleAPI, json, noteSettings, uploadLimit } from "./api";
 import { handleRPC, changedNotification } from "./rpc";
 import { builtJSON } from "./http";
 import { requestAddresses, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, keptPagesEnabled, museParityEnabled, offlineCopyEnabled, phoneRecoveryEnabled } from "./config";
+import { appShellEnabled, clientRefreshEnabled, fastOpenEnabled, keptPagesEnabled, localSpeechEnabled, museParityEnabled, offlineCopyEnabled, phoneRecoveryEnabled } from "./config";
 import type { BridgeSocket } from "./computer";
 import { admitRelay, type RelayPolicy } from "./remote-access/relay-policy";
 import { framePolicy, keptPage } from "./file-page";
@@ -45,6 +45,9 @@ export async function webAssets(entrypoint = join(import.meta.dir, "../web/index
     index.body = new Blob([html.replace('<div id="app"></div>', opening)], { type: index.type });
   }
   assets.set("/", index);
+  if (localSpeechEnabled() && basename(entrypoint) === "index.html") {
+    assets.set("/speech-pcm-v1.js", { body: Bun.file(join(dirname(entrypoint), "speech-pcm-v1.js")), type: "text/javascript" });
+  }
   for (const [name, type] of extra) {
     assets.set(`/${name}`, { body: Bun.file(join(dirname(entrypoint), name)), type });
   }

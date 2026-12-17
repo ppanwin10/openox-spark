@@ -804,6 +804,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
   document.documentElement.toggleAttribute("data-safe-space", safeSpace());
   document.documentElement.toggleAttribute("data-voice-steer", appShell() && !offlineStart() && !readOnly() && state.settings.features?.voiceSteer === true);
+  document.documentElement.toggleAttribute("data-local-speech", state.settings.features?.localSpeech === true);
   if (!document.documentElement.hasAttribute("data-voice-steer")) closeTalk();
   else if (!talkAvailable()) interruptTalk();
   document.documentElement.toggleAttribute("data-combine", museMode() && state.settings?.features?.combine === true);
@@ -2568,6 +2569,7 @@ function localEntryCard() {
 function renderPairing() {
   closeTalk();
   document.documentElement.removeAttribute("data-voice-steer");
+  document.documentElement.removeAttribute("data-local-speech");
   // Decision 0105: a device shown pairing (removed on the Host, or signed out) isn't opening from the copy any more.
   cancelPreview();
   // Decision 0107 (2b-2b): nor asked about its copy (the answer went with it, and one given now would outlive it).
@@ -3882,6 +3884,8 @@ function renderComposer(id: number | null) {
   };
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
   const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: draftKey, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
+    talk: () => talkAvailable() && shownId() !== null && shownId() !== PENDING && !state.view?.pendingPrompt && !editingHere()
+      ? { run: chatTalk, working: isBusy() } : undefined,
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
   const mic = makeMic();

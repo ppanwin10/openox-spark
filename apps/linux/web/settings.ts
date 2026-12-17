@@ -11,6 +11,7 @@ import { finishedTasks, routineGroup, routinesNow } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { connectionKey, connectionName, matches, selectable, unavailableName } from "./model-selection";
 import { modelLabel } from "./model-picker";
+import { automaticSpeech } from "./local-speech";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -60,6 +61,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     safeSpace?: boolean;
     deviceContinuity?: boolean;
     voiceSteer?: boolean;
+    localSpeech?: boolean;
     /** Decision 0105 (step 3, 3b): memory changed without the Host waits too. */ offlineMemory?: boolean;
     /** Decision 0105 (step 3, 3c): a card answered without the Host waits too. */ offlineCards?: boolean;
     /** Decision 0105 (step 3, 3d): a chat's title, pin, archive and recall changed without the Host wait too. */ offlineChats?: boolean;
@@ -647,17 +649,26 @@ function voiceInputRow() {
   return group(null, row);
 }
 
-async function museVoiceInput(target: HTMLElement, _settings: Settings, live: () => boolean) {
+async function museVoiceInput(target: HTMLElement, settings: Settings, live: () => boolean) {
   heading(t("voiceInput"), true);
-  const view = await api<{ engine: string; engines: { id: string; ready: boolean }[] }>("/api/voice-input");
+  const local = settings.features?.localSpeech === true;
+  const [view, automatic] = await Promise.all([
+    api<{ engine: string; engines: { id: string; ready: boolean }[] }>("/api/voice-input"),
+    local ? automaticSpeech().then(plan => plan.kind === "service" ? `${plan.message} ${t("speechAskFirst")}` : plan.message,
+      () => t("speechCheckFailed")) : undefined,
+  ]);
   if (!live()) return;
   const save = (engine: string) => void api("/api/voice-input", { method: "PUT", json: { engine } }).then(() => { toast(t("saved")); renderBody(); }, failed);
-  const detail = (id: string, ready: boolean) => id === "auto" ? t(richSettings() ? "voiceInputAutoPlain" : "voiceInputAutoBody") : id === "browser" ? t("voiceInputBrowserBody")
-    : id === "media" ? t(ready ? "voiceInputMediaReady" : "voiceInputMediaMissing") : t(ready ? "searchProviderReady" : "searchProviderMissing", { name: id === "gemini" ? "Gemini" : "OpenAI" });
+  const detail = (id: string, ready: boolean) => {
+    if (id === "auto") return automatic ?? t(richSettings() ? "voiceInputAutoPlain" : "voiceInputAutoBody");
+    if (id === "browser") return t("voiceInputBrowserBody");
+    const status = id === "media" ? t(ready ? "voiceInputMediaReady" : "voiceInputMediaMissing") : t(ready ? "searchProviderReady" : "searchProviderMissing", { name: id === "gemini" ? "Gemini" : "OpenAI" });
+    return local ? `${t("voiceDictationOnly")} · ${status}` : status;
+  };
   const choice = (id: string, ready: boolean) => h("label", { className: `permission-row search-choice${ready ? "" : " disabled"}`, "data-testid": `voice-input-${id}` },
     h("input", { type: "radio", name: "voice-input-engine", value: id, checked: view.engine === id, disabled: !ready && view.engine !== id, onchange: () => save(id) }),
     h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, voiceEngineName(id)), h("small", {}, detail(id, ready))));
-  swap(target, h("div", { className: "web-search-settings voice-input-settings", "data-testid": "voice-input-settings" }, h("p", { className: "settings-intro" }, t("voiceInputBody")),
+  swap(target, h("div", { className: "web-search-settings voice-input-settings", "data-testid": "voice-input-settings" }, h("p", { className: "settings-intro" }, t(local && settings.features?.voiceSteer ? "voiceModes" : "voiceInputBody")),
     h("section", { className: "permission-page permission-section skills-section" }, h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("voiceInput") },
       choice("auto", true), ...view.engines.map(engine => choice(engine.id, engine.ready))))));
 }

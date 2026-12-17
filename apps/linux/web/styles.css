@@ -4254,6 +4254,24 @@ button.away-banner-text { cursor: pointer; }
   .control-agent-row:has(.viewer-talk) .viewer-talk { margin-left: auto; }
 }
 .control-agent-hint { margin: 0 0 2px; font-size: 13px; line-height: 17px; color: rgb(255 255 255 / 0.72); }
+:root[data-local-speech] .shell .composer .icon-button.voice-entry {
+  display: inline-flex; align-items: center; justify-content: center; width: auto; height: 36px; gap: 5px; flex: none;
+  padding-inline: 12px; border-radius: 999px; font: 500 14px/20px var(--font); color: var(--text); white-space: nowrap;
+}
+:root[data-local-speech] .voice-entry[aria-expanded="true"] { background: var(--active); }
+:root[data-local-speech] .voice-insert { flex: none; min-height: 36px; padding-inline: 16px; }
+:root[data-local-speech] .menu.voice-menu { width: min(296px, calc(100vw - 24px)); box-sizing: border-box; }
+:root[data-local-speech] .menu.voice-menu .menu-item[data-testid] {
+  min-height: 44px; height: auto; padding: 10px 12px; gap: 12px; color: var(--text); font: 500 15px/20px var(--font);
+}
+:root[data-local-speech] .voice-menu small { display: block; margin-top: 2px; color: var(--text-secondary); font: 400 13px/18px var(--font); text-wrap: pretty; }
+:root[data-local-speech] .voice-menu .menu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (pointer: coarse) {
+  :root[data-local-speech] .shell .composer .icon-button.voice-entry, :root[data-local-speech] .voice-insert { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-local-speech] .voice-menu { animation: none; }
+}
 .control-agent-hint[hidden] { display: none; }
 .control-view[data-watching] :is(.control-item, .control-tool):disabled { opacity: 0.35; cursor: default; }
 /* Decision 0092: the lock bar sits under the line about the agent (the line starts 10px below the view's top, which the bar's stage starts at). */

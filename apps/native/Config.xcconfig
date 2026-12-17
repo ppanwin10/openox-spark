@@ -2,6 +2,7 @@ OX_NATIVE_BUNDLE_ID = com.openox.agent
 OX_PHONE_RECOVERY = NO
 OX_MAC_WORKSPACE_CHROME = NO
 OX_COMPUTER_PLANS = NO
+OX_LOCAL_SPEECH = NO
 // Decision 0082: This iPhone (a Host inside the iPhone app); YES only for internal builds.
 OX_PHONE_HOST = NO
 OX_PHONE_MODEL_CHOICE = NO

@@ -30,7 +30,7 @@ const nativeSpeech = async (page: Page, available = true) => {
     Reflect.set(window, "__local", state);
     const sound = new AudioContext({ sampleRate: 16000 });
     const source = sound.createOscillator();
-    Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => {
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => {
       state.requests++;
       await sound.resume();
       const output = sound.createMediaStreamDestination();
@@ -39,7 +39,7 @@ const nativeSpeech = async (page: Page, available = true) => {
       state.stream = output.stream;
       if (state.delay) await new Promise<void>(resolve => { state.release = resolve; });
       return output.stream;
-    } });
+    } } });
     Reflect.set(window, "openoxNative", { platform: ready ? "macos" : "ios", version: "fixture",
       async speech({ action, audio }: { action: string; audio?: string }) {
         if (action === "status") return ready ? "ready" : "missing";
@@ -132,9 +132,14 @@ test("VT-28 unavailable language asks before service use on phone, never changes
       await voice.tap();
       expect(await page.getByTestId("voice-dictate").innerText()).toContain("语音转文字");
       expect(await page.getByTestId("voice-talk").innerText()).toContain("语音对话");
-      expect(await page.getByRole("menu").evaluate(node => node.getBoundingClientRect().bottom <= document.querySelector('[data-testid="dictate"]')!.getBoundingClientRect().top &&
-        node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("button")].every(el => el.getBoundingClientRect().height >= 44))).toBe(true);
+      const menu = page.getByRole("menu");
+      await menu.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished.then(() => true))));
       await shot(page, "vt31-phone-menu");
+      expect(await menu.evaluate(node => ({
+        clear: node.getBoundingClientRect().bottom <= document.querySelector('[data-testid="composer"]')!.getBoundingClientRect().top,
+        fits: node.scrollWidth <= node.clientWidth,
+        targets: [...node.querySelectorAll("button")].every(el => el.getBoundingClientRect().height >= 44),
+      }))).toEqual({ clear: true, fits: true, targets: true });
       await page.getByTestId("voice-talk").tap();
       const strip = page.getByTestId("talk-strip");
       await page.locator(".talk-strip[data-state]").waitFor();
@@ -230,7 +235,7 @@ test("VT-28/29 enforce local browser speech; an unsupported browser or failed pr
       await page.getByTestId("talk-cancel").click();
       await page.evaluate(() => {
         for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, name, { value: undefined, configurable: true });
-        Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: () => { Reflect.set(window, "recorded", true); throw new Error("unexpected"); } });
+        Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia() { Reflect.set(window, "recorded", true); throw new Error("unexpected"); } } });
       });
       await page.getByTestId("chat-talk").click();
       await page.getByTestId("talk-status").filter({ hasText: /type/i }).waitFor();

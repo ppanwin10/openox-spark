@@ -1,7 +1,7 @@
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OxError } from "@openox/agent/linux";
-import { voiceInputEnabled } from "../config";
+import { localSpeechEnabled, readJSON, voiceInputEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { MediaClient } from "../media";
 import type { VMContext } from "./context";
@@ -45,7 +45,10 @@ const baseType = (type: string) => { const value = type.split(";", 1)[0]!.trim()
 
 export function voiceInput(context: VMContext, media: MediaClient) {
   const file = join(context.paths.state, "voice-input.json");
-  const load = async (): Promise<{ engine?: Choice }> => { try { return JSON.parse(await readFile(file, "utf8")); } catch { return {}; } };
+  const load = async (): Promise<{ engine?: Choice }> => {
+    if (localSpeechEnabled()) return readJSON(file, { engine: "auto" as const });
+    try { return JSON.parse(await readFile(file, "utf8")); } catch { return {}; }
+  };
   const ready = async (): Promise<Record<VoiceEngine, boolean>> => {
     const health = await media.health();
     return { gemini: await voiceInputBackend.geminiAvailable(context), openai: !!await context.providers.apiKey("openai"),
@@ -53,8 +56,13 @@ export function voiceInput(context: VMContext, media: MediaClient) {
   };
   // Automatic: the chat model's own provider (it already has this chat), else the OpenOx speech service; never another AI provider unasked.
   // The device's own recognition (which may send audio to Apple or Google) is used only when the owner chooses it, and a chosen engine that isn't available is reported, not swapped.
-  const choose = async (conversation: number | undefined): Promise<{ engine: VoiceEngine } | { engine: "none"; reason: "unavailable" | "unset" }> => {
-    const [settings, available] = await Promise.all([load(), ready()]);
+  const choose = async (conversation: number | undefined): Promise<{ engine: Choice } | { engine: "none"; reason: "unavailable" | "unset" }> => {
+    const settings = await load();
+    if (localSpeechEnabled()) {
+      if (settings.engine === "auto") return { engine: "auto" };
+      if (!settings.engine || !engines.includes(settings.engine)) return { engine: "none", reason: "unavailable" };
+    }
+    const available = await ready();
     if (settings.engine && settings.engine !== "auto") return available[settings.engine] ? { engine: settings.engine } : { engine: "none", reason: "unavailable" };
     const choice = conversation !== undefined ? await context.profile().modelChoice(conversation).catch(() => undefined) : undefined;
     const own = providerEngines[(choice ?? context.defaultModel())?.provider ?? ""];
@@ -64,10 +72,15 @@ export function voiceInput(context: VMContext, media: MediaClient) {
   const conversationOf = (url: URL) => { const id = Number(url.searchParams.get("conversation")); return Number.isInteger(id) && id > 0 ? id : undefined; };
   return {
     enabled: voiceInputEnabled(),
-    engine: async (url: URL) => json(await choose(conversationOf(url))),
+    engine: async (url: URL) => {
+      const choice = await choose(conversationOf(url));
+      return json(choice.engine === "auto" && url.searchParams.get("version") !== "2" ? { engine: "none", reason: "unset" } : choice);
+    },
     async transcribe(url: URL, audio: Uint8Array, type: string, mediaTranscribe: () => Promise<{ text: string; language: string | null }>) {
       const language = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(url.searchParams.get("language") ?? "") ? url.searchParams.get("language")! : undefined;
       const { engine } = await choose(conversationOf(url)), started = Date.now();
+      if (engine === "auto" || localSpeechEnabled() && engine !== url.searchParams.get("engine"))
+        throw new HTTPError(409, "Voice input changed. Record again using your chosen engine.", "voice_changed");
       if (engine === "browser") throw new HTTPError(409, "Voice input on this Host uses this device's speech recognition.");
       if (engine === "none") throw new HTTPError(409, "Choose a voice input engine in Settings → Voice and avatar.");
       let text: string;

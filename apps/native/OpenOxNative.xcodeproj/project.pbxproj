@@ -28,6 +28,7 @@
 		377B911F45039F4342A8A5A5 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0BF467270B238B8AAA9030 /* Theme.swift */; };
 		436C64C1512F86D37920E12E /* MacViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 161B49F1073EC9C2C7D827E9 /* MacViews.swift */; };
 		483E431C0A473A2DFAE2DCC1 /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3168F8EA166E8DA4FF55D2 /* Log.swift */; };
+		4AFE58D9A155266A6A933DBD /* AppleSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3948F5E60C6C8A054887429A /* AppleSpeech.swift */; };
 		4B3FE313485CBE73A00BBA12 /* PhoneCoreFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 733C4F0DCD00DA1DFB1DCE4E /* PhoneCoreFiles.swift */; };
 		4BA1EDD39FE632AEF44D45E0 /* HostViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 285A2075DB91794D087342FD /* HostViews.swift */; };
 		4BF3620369E9D5BCDCCA6A32 /* LeaveComputer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25893744FD03D25FD30807BA /* LeaveComputer.swift */; };
@@ -41,6 +42,7 @@
 		5E42D5B56B72E143C2CB400C /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3168F8EA166E8DA4FF55D2 /* Log.swift */; };
 		5F142979EBA477383AA4FC09 /* NativeNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A9E78DB787B359290D790C8 /* NativeNetwork.swift */; };
 		609B2376405AAFD68C09C543 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0196DB4DA71A6BEA63625C9D /* Assets.xcassets */; };
+		71A32C559F9AA2F76231CC6C /* AppleSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3948F5E60C6C8A054887429A /* AppleSpeech.swift */; };
 		7225D9F875B5B7D2728A9C86 /* PhoneCoreRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = F92E386A856E4B9CE52F6E93 /* PhoneCoreRuntime.swift */; };
 		748A79776ABD9ACD8584F6D0 /* ComputerAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E774FF589336A24E7872B1 /* ComputerAPI.swift */; };
 		74930C8943F7130AD05D6B17 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 02F492BDDE1ABC41E7F87322 /* Localizable.xcstrings */; };
@@ -93,6 +95,7 @@
 		2C03A479D57384A0B56FA3F4 /* DebugAutomation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugAutomation.swift; sourceTree = "<group>"; };
 		3036186D04461359D534314F /* AwayCombine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwayCombine.swift; sourceTree = "<group>"; };
 		32CC65554B2AF192D69E59B0 /* AppleModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleModel.swift; sourceTree = "<group>"; };
+		3948F5E60C6C8A054887429A /* AppleSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSpeech.swift; sourceTree = "<group>"; };
 		39B457FD2A912340FF0D68BA /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
 		3E2437FA36970F2FFF891E7A /* HostStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostStore.swift; sourceTree = "<group>"; };
 		47AB71665EFD1DC5A23A62E4 /* PhoneKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneKeychain.swift; sourceTree = "<group>"; };
@@ -210,6 +213,7 @@
 		8926267D673B99DD6A614894 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				3948F5E60C6C8A054887429A /* AppleSpeech.swift */,
 				C7DD8E713A07EF4FE42815C0 /* AppModel.swift */,
 				B6E774FF589336A24E7872B1 /* ComputerAPI.swift */,
 				39B457FD2A912340FF0D68BA /* Dialogs.swift */,
@@ -414,6 +418,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D385EA1B67AA8A5A3BF1AA2B /* AppModel.swift in Sources */,
+				4AFE58D9A155266A6A933DBD /* AppleSpeech.swift in Sources */,
 				BDCF90BC708F66EA7129A41B /* ComputerAPI.swift in Sources */,
 				2C02704D6568B2D81800B69F /* ComputerBridge.swift in Sources */,
 				75E53F926728AF7E5B8CFE4E /* ComputerUse.swift in Sources */,
@@ -445,6 +450,7 @@
 			files = (
 				4F0EED48D9052A5DF901A873 /* AppModel.swift in Sources */,
 				1807D4577BAA6249125CDAEA /* AppleModel.swift in Sources */,
+				71A32C559F9AA2F76231CC6C /* AppleSpeech.swift in Sources */,
 				5428A4AA97F930E05BECF04F /* AwayCenter.swift in Sources */,
 				4E60869D5C33E214D6EAA66C /* AwayCombine.swift in Sources */,
 				127ADBA099DA1F3129A81055 /* CombineFlow.swift in Sources */,

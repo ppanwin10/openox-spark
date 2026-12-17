@@ -656,11 +656,11 @@ export function formDialog(options: { title: string; message?: string; content?:
   });
 }
 
-export interface MenuItem { label: string; icon?: IconName; shortcut?: string; separatorBefore?: boolean; destructive?: boolean; testID?: string; checked?: boolean; run(): void }
+export interface MenuItem { label: string; hint?: string; icon?: IconName; shortcut?: string; separatorBefore?: boolean; destructive?: boolean; testID?: string; checked?: boolean; run(): void }
 let closeOpenMenu = () => {};
 export function closeMenu() { closeOpenMenu(); }
 
-export function menu(anchor: HTMLElement, items: MenuItem[], options: { className?: string; focus?: boolean; aboveCenter?: boolean } = {}) {
+export function menu(anchor: HTMLElement, items: MenuItem[], options: { className?: string; focus?: boolean; aboveCenter?: boolean; above?: HTMLElement | null } = {}) {
   closeOpenMenu();
   const focus = options.focus ?? true;
   const muse = document.documentElement.hasAttribute("data-muse");
@@ -678,7 +678,7 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
       const active = document.activeElement;
       if (typing && location.hash === hash && !document.querySelector("dialog[open]") && (!active || active === document.body || active === anchor)) refocus(typing);
     } }, item.icon ? icon(item.icon, 18) : null,
-    h("span", {}, item.label), item.shortcut ? h("kbd", {}, item.shortcut) : null, item.checked ? icon("check", 16) : null)]));
+    h("span", {}, item.label, item.hint ? h("small", {}, item.hint) : null), item.shortcut ? h("kbd", {}, item.shortcut) : null, item.checked ? icon("check", 16) : null)]));
   if (!focus) element.addEventListener("mousedown", event => event.preventDefault());
   // M3: on a phone a tap outside only closes the menu (it isn't passed on), and the keyboard comes back if it was up.
   const outside = (event: PointerEvent) => {
@@ -731,8 +731,9 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
   // M2: within the visible area (a phone's keyboard may still be going down).
   const visible = phoneKit() && window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : innerHeight;
   const rect = anchor.getBoundingClientRect();
-  const above = options.aboveCenter && rect.top >= 80;
-  const bottom = Math.min(visible, feedback?.getBoundingClientRect().top ?? visible, above ? rect.top : visible) - 8;
+  const top = options.above?.getBoundingClientRect().top ?? rect.top;
+  const above = options.aboveCenter && top >= 80;
+  const bottom = Math.min(visible, feedback?.getBoundingClientRect().top ?? visible, above ? top : visible) - 8;
   if (muse) element.style.maxHeight = above ? `max(60px, ${bottom - 8}px - var(--safe-top))` : `${Math.max(0, bottom - 8)}px`;
   const width = element.offsetWidth, height = element.offsetHeight;
   const below = rect.bottom + 6 + height <= bottom;
@@ -776,7 +777,10 @@ export async function openHostConsole() {
 // Decision 0056: haptic and edgeToEdge are in apps from build 7.
 /** A file the iPhone app's picker copied into its own storage, to upload from disk. */
 export type NativeFile = { id: string; name: string; size: number; type: string };
+export type NativeSpeech = (request: { action: "status"; language: string } | { action: "start"; language: string; id: string }
+  | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
+  speech?: NativeSpeech;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */
   appZoom?(on: boolean): void;

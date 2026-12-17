@@ -164,7 +164,7 @@ struct WorkspaceView: View {
         .onChange(of: scenePhase) { _, state in
             if state == .active { paint?.resume() }
             else if model.store.selectedID == host.id, let view = model.webView {
-                view.evaluateJavaScript("if (document.documentElement.hasAttribute('data-voice-steer')) window.dispatchEvent(new Event('openox-background'))") { _, error in
+                view.evaluateJavaScript("if (document.documentElement.matches('[data-voice-steer],[data-local-speech]')) window.dispatchEvent(new Event('openox-background'))") { _, error in
                     if error != nil { Log.workspace.warning("foreground audio interruption could not reach the workspace") }
                 }
             }

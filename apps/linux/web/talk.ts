@@ -1,9 +1,10 @@
 import { api, APIError, nativeShell, returnFocus } from "./client";
 import { h, icon } from "./dom";
 import { t } from "./i18n";
-import { claimMicrophone, recognizer } from "./voice";
+import { automaticSpeech, localSpeech, recognizer, type Recognition, type SpeechChoice } from "./local-speech";
+import { claimMicrophone } from "./voice";
 
-type Receipt = { id: string; chat: number; title: string; host: string; engine: "browser"; target: "chat" | "task";
+type Receipt = { id: string; chat: number; title: string; host: string; engine: "browser" | "auto"; target: "chat" | "task";
   state: "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown" };
 let current: { root: HTMLElement; close(): void; interrupt(): void } | undefined;
 
@@ -31,7 +32,8 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
   const root = h("section", { className: "talk-strip", role: "region", "aria-label": t("talk"), "data-testid": "talk-strip" },
     h("div", { className: "talk-heading" }, icon("mic", 17), title, stopButton, closeButton), status, words, actions);
   let turn: Receipt | undefined, timer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setTimeout> | undefined;
-  let recognition: InstanceType<NonNullable<ReturnType<typeof recognizer>>> | undefined, release: (() => void) | undefined;
+  const trial = localSpeech();
+  let recognition: Recognition | undefined, release: (() => void) | undefined;
   let submitted = false, stopping = false, revision = 0;
   const live = () => current?.root === root && root.isConnected && !lifetime.signal.aborted;
   const path = (ticket: Receipt) => `/api/talk/${encodeURIComponent(ticket.id)}`;
@@ -42,7 +44,7 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
     recognition = undefined;
     release?.(); release = undefined;
     if (!mic) return;
-    mic.onresult = mic.onend = mic.onerror = null;
+    mic.onstart = mic.onresult = mic.onend = mic.onerror = null;
     if (abort) mic.abort();
   }
   function close() {
@@ -144,21 +146,20 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
     state("review", message, button("cancel", t("cancel"), close),
       ...guide ? [button("guide", t("talkGuide"), () => { const label = words.value.trim(); if (label) { close(); guide(label); } })] : [], submit);
   }
-  async function start() {
+  async function start(choice: Exclude<SpeechChoice, { kind: "unavailable" }>) {
     if (!turn || !live() || !talkAvailable()) return;
     state("checking", t("previewLoading"));
     clearTimeout(poll);
     await check();
     if (!live() || stopping || turn.state !== "ready" || root.dataset.state !== "checking" || !talkAvailable()) return;
-    const Engine = recognizer();
-    if (!Engine) { state("unavailable", t("talkUnavailable")); return; }
     release = claimMicrophone(close);
     if (!release) { state("unavailable", t("talkBusy")); return; }
     let final = "", interim = "";
-    let mic: InstanceType<typeof Engine>;
-    try { mic = recognition = new Engine(); }
+    const heard = h("span", { "aria-live": "off" });
+    let mic: Recognition;
+    try { mic = recognition = choice.create(); }
     catch { cut(); state("failed", t("voiceInputFailed")); return; }
-    mic.lang = document.documentElement.lang || navigator.language;
+    if (turn.engine === "browser") mic.lang = document.documentElement.lang || navigator.language;
     mic.interimResults = true; mic.continuous = false;
     const finish = () => {
       if (recognition !== mic) return;
@@ -173,7 +174,7 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
       for (const result of Array.from(event.results)) {
         if (result.isFinal) final += result[0]?.transcript ?? ""; else interim += result[0]?.transcript ?? "";
       }
-      status.textContent = `${t("talkListening")} ${final}${interim}`;
+      heard.textContent = ` ${final}${interim}`;
     };
     mic.onerror = event => {
       if (recognition !== mic) return;
@@ -188,9 +189,18 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
       words.value = final.trim();
       review(t("talkReview"));
     };
-    const finishButton = button("finish", t("talkFinish"), finish, true);
-    state("listening", t("talkListening"), button("cancel", t("cancel"), close), finishButton);
-    timer = setTimeout(finish, 30_000);
+    const listening = () => {
+      if (recognition !== mic || !live()) return;
+      clearTimeout(timer);
+      state("listening", t("talkListening"), button("cancel", t("cancel"), close), button("finish", t("talkFinish"), finish, true));
+      status.append(heard);
+      timer = setTimeout(finish, 30_000);
+    };
+    if (choice.native) {
+      state("preparing", t("speechPreparing"), button("cancel", t("cancel"), close));
+      timer = setTimeout(() => { cut(); state("failed", t("voiceInputFailed")); }, 30_000);
+      mic.onstart = listening;
+    } else listening();
     try { mic.start(); } catch { cut(); state("failed", t("voiceInputFailed")); }
   }
   current = { root, close, interrupt };
@@ -201,24 +211,33 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
   window.addEventListener("pagehide", close, options);
   for (const event of ["offline", "openox-background"]) window.addEventListener(event, interrupt, options);
   try {
-    const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: 1, ...chat === undefined ? { watch: true } : { chat } },
+    const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: trial ? 2 : 1, ...chat === undefined ? { watch: true } : { chat } },
       live: true, signal: AbortSignal.timeout(5000) });
     if (!live() || !talkAvailable()) { await cancel(opened); return; }
-    if (opened.engine !== "browser" || opened.state !== "ready" || chat !== undefined && opened.chat !== chat) { state("failed", t("talkChanged")); return; }
+    if (opened.engine !== "browser" && !(trial && opened.engine === "auto") || opened.state !== "ready" || chat !== undefined && opened.chat !== chat) {
+      await cancel(opened); state("failed", t("talkChanged")); return;
+    }
     turn = opened;
     root.dataset.chat = String(turn.chat);
     stopButton.hidden = opened.target !== "task";
     title.replaceChildren(turn.title || t("untitled"), h("span", {}, turn.host));
-    if (!recognizer()) { state("failed", t("talkUnavailable")); return; }
-    const begin = button("start", t("talkStart"), () => void start(), true);
-    state("ready", t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }), begin);
+    const Engine = recognizer();
+    const choice: SpeechChoice = opened.engine === "auto" ? await automaticSpeech()
+      : Engine ? { kind: "service", create: () => new Engine(),
+        message: t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }) }
+      : { kind: "unavailable", message: t("talkUnavailable") };
+    if (!live() || stopping) return;
+    if (choice.kind === "unavailable") { state("unavailable", choice.message); return; }
+    const once = opened.engine === "auto" && choice.kind === "service";
+    const begin = button(once ? "service" : "start", t(once ? "speechServiceOnce" : "talkStart"), () => void start(choice), true);
+    state("ready", opened.engine === "auto" ? `${choice.message} ${t("talkReviewHint")}` : choice.message, begin);
     poll = setTimeout(() => void check(), 1500);
     begin.focus({ preventScroll: true });
   } catch (error) {
     if (!live()) return;
     const code = error instanceof APIError ? error.code : undefined;
-    if (code === "talk_engine") state("unavailable", t("talkEngine"),
+    if (code === "talk_engine") state("unavailable", t(trial ? "talkAutoEngine" : "talkEngine"),
       h("a", { className: "button secondary", href: "#/settings/voiceinput", "data-testid": "talk-settings", onclick: close }, t("voiceInput")));
-    else state("failed", t(code === "talk_busy" ? "talkBusy" : "talkChanged"));
+    else state("failed", t(code === "talk_busy" ? "talkBusy" : turn ? "speechCheckFailed" : "talkChanged"));
   }
 }

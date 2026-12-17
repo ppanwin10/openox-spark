@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { AgentTask } from "./computer";
-import { readJSON, voiceSteerEnabled } from "./config";
+import { localSpeechEnabled, readJSON, voiceSteerEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 import { messageSubmission } from "./message-actions";
@@ -9,12 +9,12 @@ import { queueID, type QueuedMessage } from "./message-queue";
 type State = "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown";
 type Turn = {
   id: string; host: string; chat: number; title: string; owner: string; profile: string; epoch: number; at: number; state: State;
-  route: string; run?: string; lastActivity: number | null; viewer?: AgentTask; person?: number; digest?: string;
+  engine: "auto" | "browser"; route: string; run?: string; lastActivity: number | null; viewer?: AgentTask; person?: number; digest?: string;
 };
 const stale = () => new HTTPError(409, "The original task or speech setting changed. Review your words.", "talk_changed");
 const missing = () => new HTTPError(404, "This speech receipt is not available.", "talk_unknown");
 const reply = (turn: Turn, status = 200) => json({ id: turn.id, host: turn.host, chat: turn.chat, title: turn.title, state: turn.state,
-  target: turn.run ? "task" : "chat", engine: "browser" }, { status });
+  target: turn.run ? "task" : "chat", engine: turn.engine }, { status });
 
 export class TalkTurns {
   private readonly turns = new Map<string, Turn>();
@@ -41,9 +41,9 @@ export class TalkTurns {
       (turn.state === "ready" || turn.state === "waiting")) this.finish(turn, "review");
   }
 
-  private async deviceSpeech() {
+  private async speechEngine() {
     const path = join(this.host.paths.profiles, this.host.settings.profile.id, "vm/state/voice-input.json");
-    return (await readJSON<{ engine?: string }>(path, {})).engine === "browser";
+    return (await readJSON<{ engine: string }>(path, { engine: "auto" })).engine;
   }
 
   private unchanged(turn: Turn) {
@@ -56,24 +56,28 @@ export class TalkTurns {
   }
 
   private async valid(turn: Turn) {
-    if (!this.unchanged(turn) || !await this.deviceSpeech() || !(await this.host.devices.list()).some(device => device.id === turn.owner)) return false;
+    if (!this.unchanged(turn) || turn.engine === "auto" && !localSpeechEnabled() || await this.speechEngine() !== turn.engine
+      || !(await this.host.devices.list()).some(device => device.id === turn.owner)) return false;
     const summary = await this.host.profile.summary(turn.chat);
     return !summary.archived && (turn.run !== undefined || !this.host.profile.busy(turn.chat) && turn.lastActivity === summary.lastActivity)
       && await this.host.queueRoute(turn.chat) === turn.route && this.unchanged(turn);
   }
 
   private async start(body: Record<string, unknown>, owner: string) {
-    if (body.version !== 1 || Object.keys(body).length !== 2 || !(body.watch === true ||
+    const automatic = body.version === 2 && localSpeechEnabled();
+    if (body.version !== 1 && !automatic || Object.keys(body).length !== 2 || !(body.watch === true ||
       typeof body.chat === "number" && Number.isSafeInteger(body.chat) && body.chat > 0)) throw new HTTPError(400, "Choose one speech destination.");
     const host = this.host, viewer = body.watch === true ? host.computer?.watchedTask(owner) : undefined;
     const chat = viewer?.conversation ?? body.chat;
     if (typeof chat !== "number") throw stale();
-    if (!await this.deviceSpeech()) throw new HTTPError(409, "Select this device’s speech recognition in Voice input.", "talk_engine");
+    const engine = await this.speechEngine();
+    if (engine !== "browser" && !(automatic && engine === "auto"))
+      throw new HTTPError(409, automatic ? "Choose Automatic or device speech recognition for Talk." : "Select this device’s speech recognition in Voice input.", "talk_engine");
     const run = host.talkRun(chat);
     if (host.profile.busy(chat) && !run || viewer && !run) throw stale();
     const summary = await host.profile.summary(chat);
     const turn: Turn = { id: crypto.randomUUID(), host: host.hostID, owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
-      title: summary.title, lastActivity: summary.lastActivity, state: "ready", run, at: Date.now(), route: await host.queueRoute(chat),
+      title: summary.title, lastActivity: summary.lastActivity, state: "ready", engine, run, at: Date.now(), route: await host.queueRoute(chat),
       ...viewer ? { viewer, person: host.computer?.personEpoch } : {} };
     for (const prior of this.turns.values()) {
       if (prior.chat === chat && prior.state === "ready") throw new HTTPError(409, "Talk is open for this chat.", "talk_busy");

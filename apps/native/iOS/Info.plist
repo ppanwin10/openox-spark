@@ -41,6 +41,8 @@
 	<string>$(OX_SAFE_SPACE)</string>
 	<key>OXPhoneRecovery</key>
 	<string>$(OX_PHONE_RECOVERY)</string>
+	<key>OXLocalSpeech</key>
+	<string>$(OX_LOCAL_SPEECH)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
 	<key>OXCombineDifference</key>

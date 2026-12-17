@@ -1,6 +1,7 @@
-import { api, APIError, toast } from "./client";
+import { api, APIError, ask, menu, toast } from "./client";
 import { h, icon } from "./dom";
 import { hostText, locale, t } from "./i18n";
+import { automaticSpeech, localSpeech, recognizer, type SpeechChoice } from "./local-speech";
 
 export type MediaFeature = { id: string; model: string; state: string };
 export type MediaStatus = { reachable: boolean; capabilities: MediaFeature[]; dictation?: boolean };
@@ -12,12 +13,8 @@ export async function loadMedia() {
   mediaStatus = await api<MediaStatus>("/api/media").catch(() => ({ reachable: false, capabilities: [] }));
   return mediaStatus;
 }
-export const canDictate = () => (usable("transcription") || mediaStatus.dictation === true) && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
-type Recognition = { lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void; abort(): void;
-  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null; onend: (() => void) | null };
-export const recognizer = () => (window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition }).SpeechRecognition
-  ?? (window as unknown as { webkitSpeechRecognition?: new () => Recognition }).webkitSpeechRecognition;
+export const canDictate = () => window.isSecureContext && (localSpeech() ||
+  (usable("transcription") || mediaStatus.dictation === true) && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined");
 export const canSpeak = () => usable("speech");
 
 const message = (error: unknown) => hostText(error instanceof Error ? error.message : String(error));
@@ -27,11 +24,21 @@ const maximumSeconds = 300;
 let active: { cancel(): void } | null = null;
 let starting = false;
 let transcribing = false;
+let preparation: AbortController | undefined;
 
-export function cancelDictation() { active?.cancel(); }
+export function cancelDictation() {
+  preparation?.abort();
+  document.querySelector('dialog[data-testid="speech-consent"]')?.dispatchEvent(new Event("cancel"));
+  active?.cancel();
+}
 /** A recording is starting, running or being transcribed. */
 export const dictating = () => !!active || starting || transcribing;
 let reviewingSpeech = false;
+function interruptDictation() {
+  if (localSpeech() && !reviewingSpeech) cancelDictation();
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) interruptDictation(); });
+for (const event of ["pagehide", "offline", "openox-background"]) window.addEventListener(event, interruptDictation);
 export function claimMicrophone(cancel: () => void) {
   if (dictating()) return;
   playing?.stop();
@@ -45,23 +52,33 @@ type HoldGesture = { id: number; x: number; y: number; holding: boolean; started
   session?: { move(x: number, y: number): void; release(): void; interrupt(): void } };
 
 export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement, options: { key(): string; insert(text: string, key: string): void;
-  send(text: string, key: string): void; hold(): boolean; area(): HTMLElement | null; canHold(): boolean; conversation?(): number | null }) {
+  send(text: string, key: string): void; hold(): boolean; area(): HTMLElement | null; canHold(): boolean; conversation?(): number | null;
+  talk(): { run(): void; working: boolean } | undefined }) {
   const chat = () => { const id = options.conversation?.(); return `?${id ? `conversation=${id}&` : ""}language=${encodeURIComponent(locale)}`; };
-  const button = h("button", { type: "button", className: "icon-button composer-mic", "data-testid": "dictate" }, icon("mic", 20));
+  const trial = localSpeech();
+  const button = h("button", { type: "button", className: `icon-button composer-mic${trial ? " voice-entry" : ""}`, "data-testid": "dictate",
+    "aria-haspopup": trial ? "menu" : null, "aria-expanded": trial ? "false" : null }, icon("mic", trial ? 17 : 20), trial ? t("voiceMenu") : null);
   // Voice input gate, like Muse: a tap records hands-free (Cancel, Stop to edit, or Send); there's no hold-to-talk.
-  const handsFree = () => mediaStatus.dictation === true;
+  const handsFree = () => trial || mediaStatus.dictation === true;
   const holding = () => options.hold() && !handsFree();
   const label = () => {
     const hold = holding();
     button.classList.toggle("hold", hold);
-    button.setAttribute("aria-label", hold ? t("holdToTalk") : handsFree() ? t("dictateMessage") : t("dictate"));
-    button.title = hold ? t("holdToTalkHint") : handsFree() ? t("dictateMessage") : t("dictate");
+    button.setAttribute("aria-label", trial ? t("voiceMenuLabel") : hold ? t("holdToTalk") : handsFree() ? t("dictateMessage") : t("dictate"));
+    button.title = trial ? t("voiceMenuLabel") : hold ? t("holdToTalkHint") : handsFree() ? t("dictateMessage") : t("dictate");
   };
   label();
   button.addEventListener("click", event => {
     label();
     if (holding() && event.detail !== 0) return;
-    if (!active && !starting && !transcribing) void record({ kind: "tap" });
+    if (dictating()) return;
+    if (!trial) { void record({ kind: "tap" }); return; }
+    const talk = options.talk();
+    menu(button, [
+      { label: t("voiceText"), hint: t("voiceTextHint"), icon: "pencil", testID: "voice-dictate", run: () => void record({ kind: "tap" }) },
+      ...talk ? [{ label: t("talk"), hint: t(talk.working ? "voiceTaskHint" : "voiceTalkHint"), icon: "chat" as const, testID: "voice-talk", run: talk.run }] : [],
+      { label: t("voiceSettings"), separatorBefore: true, icon: "gear", testID: "voice-settings", run: () => { location.hash = "#/settings/voiceinput"; } },
+    ], { className: "voice-menu", aboveCenter: true, above: options.area() });
   });
   button.addEventListener("contextmenu", event => { if (holding()) event.preventDefault(); });
   let gesture: HoldGesture | null = null;
@@ -89,24 +106,47 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
   button.addEventListener("pointercancel", event => end(event, true));
 
   async function record(mode: RecordMode) {
+    if (dictating() || !row.isConnected) return;
     starting = true;
-    const key = options.key();
-    // Voice input gate: this chat's engine may be the device's own speech recognition rather than the Host.
-    if (mediaStatus.dictation) {
-      const { engine, reason } = await api<{ engine: string; reason?: string }>(`/api/media/dictation${chat()}`).catch(() => ({ engine: "host", reason: undefined }));
-      if (engine === "browser") { starting = false; return listen(mode, key); }
-      if (engine === "none") { starting = false; toast(t(reason === "unavailable" ? "voiceInputEngineUnavailable" : "voiceInputChooseEngine"), "error"); return; }
-    }
+    const key = options.key(), query = chat();
+    const attempt = preparation = new AbortController();
+    const current = () => !attempt.signal.aborted && row.isConnected && key === options.key() && !document.hidden;
+    let destination = "";
     let stream: MediaStream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-    catch { toast(t("micDenied"), "error"); return; }
-    finally { starting = false; }
+    try {
+      if (handsFree()) {
+        const route = () => api<{ engine: string; reason?: string }>(`/api/media/dictation${query}${trial ? "&version=2" : ""}`, { live: true, signal: attempt.signal });
+        const { engine, reason } = await route();
+        if (!current()) return;
+        if (engine === "none") { toast(t(reason === "unavailable" ? "voiceInputEngineUnavailable" : "voiceInputChooseEngine"), "error"); return; }
+        if (engine === "browser") return listen(mode, key);
+        if (trial && engine === "auto") {
+          const choice = await automaticSpeech();
+          if (!current()) return;
+          if (choice.kind === "unavailable") { toast(choice.message, "error"); return; }
+          if (choice.kind === "service") {
+            const consent = await ask({ title: t("speechServiceAsk"), message: choice.message, confirm: t("speechServiceOnce"), testID: "speech-consent", opener: button });
+            if (!consent || !current()) return;
+            if ((await route()).engine !== "auto") { toast(t("speechCheckFailed"), "error"); return; }
+          }
+          if (current()) listen(mode, key, choice);
+          return;
+        }
+        if (!["gemini", "openai", "media"].includes(engine)) { toast(t("speechCheckFailed"), "error"); return; }
+        if (trial) destination = `&engine=${engine}`;
+      }
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { toast(t("voiceInputSetup"), "error"); return; }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (error) {
+      if (current()) toast(t(error instanceof DOMException && error.name === "NotAllowedError" ? "micDenied" : "speechCheckFailed"), "error");
+      return;
+    } finally { starting = false; preparation = undefined; }
     if (mode.kind === "hold" && !mode.gesture.holding) {
       for (const track of stream.getTracks()) track.stop();
       toast(t("holdToTalkReady"));
       return;
     }
-    if (!row.isConnected || active) { for (const track of stream.getTracks()) track.stop(); return; }
+    if (!current() || active) { for (const track of stream.getTracks()) track.stop(); return; }
     const type = recordingTypes.find(candidate => MediaRecorder.isTypeSupported(candidate)) ?? "";
     const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
     const chunks: Blob[] = [];
@@ -181,7 +221,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       else strip.replaceChildren(h("span", { className: "spinner small", "aria-hidden": "true" }),
         h("span", { className: "recording-time", "data-testid": "recording-status" }, mode.kind === "hold" ? t("transcribingAndSending") : t("transcribing")));
       try {
-        const response = await fetch(`/api/media/transcriptions${chat()}`, { method: "POST", body: blob, headers: { "content-type": blob.type }, credentials: "same-origin" });
+        const response = await fetch(`/api/media/transcriptions${query}${destination}`, { method: "POST", body: blob, headers: { "content-type": blob.type }, credentials: "same-origin" });
         const body = await response.json().catch(() => ({})) as { text?: string; error?: string };
         if (!response.ok) throw new APIError(response.status, body.error ?? `HTTP ${response.status}`);
         const text = body.text?.trim();
@@ -205,7 +245,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     cancel.addEventListener("click", () => finish(false));
     done.addEventListener("click", () => finish(true));
     controls?.stop.addEventListener("click", () => finish(true));
-    controls?.send.addEventListener("click", () => { sendAfter = true; finish(true); });
+    controls?.send?.addEventListener("click", () => { sendAfter = true; finish(true); });
     active = { cancel: () => finish(false) };
     if (mode.kind === "hold") mode.gesture.session = {
       move: (x, y) => {
@@ -241,18 +281,23 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
   // Muse's recording controls on the right: Stop (spinner while finishing) and Send.
   function museControls(cancel: HTMLElement) {
     cancel.setAttribute("aria-label", t("cancelRecording")); cancel.title = t("cancelRecording");
+    if (trial) {
+      const stop = h("button", { type: "button", className: "button secondary voice-insert", "data-testid": "dictation-stop" }, t("voiceInsert"));
+      return { stop, send: null, finishing: () => { stop.disabled = true; stop.textContent = t("transcribing"); } };
+    }
     const stop = h("button", { type: "button", className: "icon-button dictation-stop", "aria-label": t("stopRecording"), title: t("stopRecording"), "data-testid": "dictation-stop" }, icon("stop", 18)) as HTMLButtonElement;
     const send = h("button", { type: "button", className: "icon-button dictation-send", "aria-label": t("send"), title: t("send"), "data-testid": "dictation-send" }, icon("send", 18)) as HTMLButtonElement;
     return { stop, send, finishing: () => { stop.disabled = send.disabled = true; (cancel as HTMLButtonElement).disabled = true; stop.replaceChildren(h("span", { className: "spinner small", "aria-hidden": "true" })); } };
   }
 
   // This device's speech recognition (Safari, Chrome): it listens live and hands back the final text.
-  function listen(mode: RecordMode, key: string) {
+  function listen(mode: RecordMode, key: string, choice?: Exclude<SpeechChoice, { kind: "unavailable" }>) {
     const Engine = recognizer();
-    if (!Engine) { toast(t("voiceInputSetup"), "error"); return; }
+    const input = choice ? choice.create() : Engine ? new Engine() : undefined;
+    if (!input) { toast(t("voiceInputSetup"), "error"); return; }
     if (mode.kind === "hold" && !mode.gesture.holding) return;
-    const recognition = new Engine();
-    recognition.lang = document.documentElement.lang || navigator.language;
+    const recognition = input;
+    if (!choice) recognition.lang = document.documentElement.lang || navigator.language;
     recognition.continuous = true; recognition.interimResults = true;
     let finals = "", interim = "", keep = true, cancelling = false, failed = "";
     const heard = h("span", { className: "recording-heard", "data-testid": "recording-heard" });
@@ -274,7 +319,12 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     const keys = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(false); } };
     if (mode.kind === "tap") document.addEventListener("keydown", keys, true);
     let stopping = false;
-    function finish(save: boolean) { if (stopping) return; stopping = true; keep = save; if (save) recognition.stop(); else recognition.abort(); }
+    function finish(save: boolean) {
+      if (stopping && save) return;
+      stopping = true; keep = save;
+      if (save) { if (trial) controls?.finishing(); recognition.stop(); }
+      else recognition.abort();
+    }
     recognition.onresult = event => {
       interim = "";
       for (let index = event.resultIndex; index < event.results.length; index++) {
@@ -287,7 +337,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     recognition.onend = () => {
       clearInterval(tick); document.removeEventListener("keydown", keys, true); active = null;
       strip.remove(); row.classList.remove("recording", "holding"); button.classList.remove("active", "cancel");
-      const text = (finals + (keep ? interim : "")).trim();
+      const text = (finals + (keep && !trial ? interim : "")).trim();
       if (failed) toast(failed, "error");
       else if (keep && !text) toast(mode.kind === "hold" ? t("noSpeechSent") : t("nothingHeard"), "error");
       else if (keep && (mode.kind === "hold" || sendAfter)) options.send(text, key);
@@ -297,7 +347,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
     cancel.addEventListener("click", () => finish(false));
     done.addEventListener("click", () => finish(true));
     controls?.stop.addEventListener("click", () => finish(true));
-    controls?.send.addEventListener("click", () => { sendAfter = true; finish(true); });
+    controls?.send?.addEventListener("click", () => { sendAfter = true; finish(true); });
     active = { cancel: () => finish(false) };
     if (mode.kind === "hold") mode.gesture.session = {
       move: (x, y) => {
@@ -310,8 +360,13 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
       release: () => finish(!cancelling),
       interrupt: () => { if (!stopping) toast(t("recordingInterrupted"), "error"); finish(false); },
     };
-    try { recognition.start(); } catch { recognition.onend?.(); return; }
-    if (mode.kind === "tap") (controls?.stop ?? done).focus({ preventScroll: true });
+    if (choice?.native && controls) {
+      controls.stop.disabled = true;
+      heard.textContent = t("speechPreparing");
+      recognition.onstart = () => { controls.stop.disabled = false; heard.textContent = t("talkListening"); };
+    }
+    try { recognition.start(); } catch { failed = t("voiceInputFailed"); recognition.onend?.(); return; }
+    if (mode.kind === "tap") (choice?.native ? cancel : controls?.stop ?? done).focus({ preventScroll: true });
   }
   return button;
 }

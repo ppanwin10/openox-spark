@@ -111,8 +111,40 @@ final class WorkspacePaint {
     }
 }
 
+@available(macOS 26, iOS 26, *)
+@MainActor
+private final class SpeechBridge: NSObject, WKScriptMessageHandlerWithReply {
+    let speech = AppleSpeech()
+    let host: HostRecord
+    weak var view: WKWebView?
+
+    init(host: HostRecord, view: WKWebView) {
+        self.host = host
+        self.view = view
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        let origin = message.frameInfo.securityOrigin
+        var source = URLComponents()
+        source.scheme = origin.protocol
+        source.host = origin.host
+        if origin.port != 0 { source.port = origin.port }
+        guard let view, view === message.webView, message.frameInfo.isMainFrame, let url = source.url, host.owns(url),
+              let page = view.url, host.owns(page), ["/", "/index.html"].contains(page.path),
+              AppModel.shared.webView === view, AppModel.shared.store.selectedID == host.id,
+              let body = message.body as? [String: String] else { replyHandler(nil, "refused"); return }
+        Task { @MainActor in
+            do { replyHandler(try await speech.handle(body), nil) }
+            catch { replyHandler(nil, "speech unavailable") }
+        }
+    }
+}
+
 final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     static let bridgeName = "openoxNative"
+    private static let speechName = "openoxNativeSpeech"
+    private var cancelSpeech: (() -> Void)?
 
     let host: HostRecord
     var failed: (any Error) -> Void
@@ -211,6 +243,13 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             self.probe = probe
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
+            if #available(macOS 26, iOS 26, *), !offline, host.kind == .thisMac || host.kind == .remote,
+               host.origin.scheme == "https" || HostAddress.isLoopback(host.origin),
+               (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" {
+                let bridge = SpeechBridge(host: host, view: view)
+                cancelSpeech = bridge.speech.cancel
+                view.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: Self.speechName)
+            }
             // Decision 0107 (2d-2): a computer's page shows a Space page it keeps in the app's own viewer.
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeKept.handlerName, contentWorld: .page)
             if NativeKept.offered(host) {
@@ -279,6 +318,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         probe = nil
         // A popup shares the page's content controller: only the page's own view lets its viewer go.
         if !isPopup {
+            cancelSpeech?()
+            cancelSpeech = nil
+            view.configuration.userContentController.removeScriptMessageHandler(forName: Self.speechName, contentWorld: .page)
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeKept.handlerName, contentWorld: .page)
             if let viewer = model.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
         }
@@ -354,6 +396,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelSpeech?()
         paint?.begin(webView)
     }
 
@@ -394,6 +437,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelSpeech?()
         if let paint, !paint.recoverProcess(webView) {
             Log.workspace.error("workspace process recovery stopped before another automatic reload")
             return
@@ -652,6 +696,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             openLive() { handler.postMessage({ action: "open-live" }); },
             ...(\(leave) ? { leave() { handler.postMessage({ action: "leave" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
+            ...(window.webkit.messageHandlers.\(speechName) ? { speech(input) { return window.webkit.messageHandlers.\(speechName).postMessage(input); } } : {}),
             ...(window.webkit.messageHandlers.\(NativeKept.handlerName) ? { keptViewer: Object.freeze((() => {
               const ask = (action, extra) => window.webkit.messageHandlers.\(NativeKept.handlerName).postMessage(Object.assign({ action }, extra || {}));
               return { part(id, index, count, text) { return ask("part", { id: String(id), index: Number(index), count: Number(count), text: String(text) }); },
