@@ -36,7 +36,9 @@ export async function holdExternalLaunches(browser: Browser) {
  */
 export function holdDownloads(context: BrowserContext, onDownload?: () => void) {
   const pending = new Set<Promise<unknown>>();
+  let started = 0;
   const watch = (page: Page) => page.on("download", download => {
+    started++;
     onDownload?.();
     const cancelled: Promise<unknown> = download.cancel().catch(() => {}).finally(() => pending.delete(cancelled));
     pending.add(cancelled);
@@ -46,13 +48,23 @@ export function holdDownloads(context: BrowserContext, onDownload?: () => void) 
   return {
     async settle(limitMs = 3_000) {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let stopped = false;
       const work = (async () => {
-        for (const page of context.pages()) await page.close({ runBeforeUnload: false }).catch(() => {});
-        // Two quiet checks in a row, so that a download whose event was on its way is seen too.
-        for (let quiet = 0; quiet < 2;) {
-          if (pending.size) { await Promise.allSettled([...pending]); quiet = 0; } else { await new Promise(resolve => setTimeout(resolve, 25)); quiet += 1; }
+        while (!stopped) {
+          for (const page of context.pages()) {
+            if (stopped) return;
+            await page.close({ runBeforeUnload: false }).catch(() => {});
+          }
+          await Promise.allSettled([...pending]);
+          if (stopped) return;
+          const before = started;
+          await Bun.sleep(50);
+          if (before === started && !pending.size && !context.pages().length) return;
         }
       })();
-      await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, limitMs); })]).finally(() => clearTimeout(timer));
+      await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, limitMs); })]).finally(() => {
+        stopped = true;
+        clearTimeout(timer);
+      });
     } };
 }
