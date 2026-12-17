@@ -517,7 +517,9 @@ textarea.field { resize: vertical; }
 .icon-button.action { width: 32px; height: 32px; color: var(--text-secondary); }
 @media (hover: hover) { .icon-button.action:hover { color: var(--text); } }
 .icon-button.action:disabled { opacity: 0.4; }
-.user-actions { display: flex; gap: 2px; margin: -2px -6px -8px 0; opacity: 0; transition: opacity 0.15s ease; }
+.user-actions { display: flex; gap: 2px; opacity: 0; transition: opacity 0.15s ease; }
+.user-actions, :root[data-app-shell] .turn.user.appear:not(.queued, .skill-message)::after { margin: -2px -6px -8px 0; }
+:root[data-app-shell] .turn.user.appear:not(.queued, .skill-message)::after { content: ""; height: var(--message-action-row-height, 32px); }
 .muse-message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin: 4px 0 12px -6px; }
 .muse-message-actions .action.selected { width: auto; min-width: 32px; padding: 0 8px; border: 1px solid var(--outline); background: var(--surface-secondary); }
 .muse-message-actions .action[aria-disabled="true"] { opacity: .55; cursor: default; }
@@ -542,6 +544,7 @@ textarea.field { resize: vertical; }
 .turn.user:focus-within .user-actions, .turn.user.show-actions .user-actions { opacity: 1; }
 @media (hover: hover) { .turn.user:hover .user-actions { opacity: 1; } }
 @media (pointer: coarse) {
+  :root[data-app-shell] { --message-action-row-height: 0px; }
   .user-actions { display: none; }
   .turn.user.show-actions .user-actions { display: flex; }
   :root[data-muse] .user-actions { display: flex; opacity: 1; }
@@ -2664,7 +2667,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .dialog:not(.sheet) h2 { font: 600 16px/22px var(--font-rounded); }
 :root[data-rich-pages] .dialog:not(.sheet) p { font-size: 14px; line-height: 20px; }
 :root[data-rich-pages] .dialog-actions .button { height: 36px; font-size: 14px; font-weight: 500; }
-@media (hover: hover) and (pointer: fine) { :root[data-rich-pages] .muse-message-actions .icon-button.action { width: 28px; height: 28px; } }
+@media (hover: hover) and (pointer: fine) {
+  :root[data-rich-pages] { --message-action-row-height: 28px; }
+  :root[data-rich-pages] .muse-message-actions .icon-button.action { width: 28px; height: var(--message-action-row-height); }
+}
 @media (max-width: 599px) {
   :root[data-rich-pages] .library-phone-options, :root[data-rich-pages] .library-phone-create { width: 36px; height: 36px; }
   :root[data-rich-pages] .library-phone-actions { gap: 8px; }
