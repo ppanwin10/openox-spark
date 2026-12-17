@@ -5912,7 +5912,9 @@ function activity(block: Block, liveTrace = false) {
   const label = running.length ? (running.at(-1)!.purpose || running.at(-1)!.name) : liveTrace ? t("thinking")
     : !invocations.length ? (typeof trace.completedAt === "number" && trace.completedAt > block.createdAt ? thoughtFor(trace.completedAt - block.createdAt) : t("thought"))
     : `${t("activity")} · ${invocations.length === 1 ? t("step") : t("steps", { count: invocations.length })}`;
+  const preserveFocus = uiPolish() && fingerOnly.matches ? keepComposerFocus : undefined;
   const toggle = h("button", { type: "button", className: "activity-summary", "aria-expanded": expanded ? "true" : "false", "data-testid": "activity-toggle",
+    onpointerdown: preserveFocus, onmousedown: preserveFocus,
     onclick: () => {
       const closing = state.expanded.delete(block.id);
       if (!closing) state.expanded.add(block.id);
