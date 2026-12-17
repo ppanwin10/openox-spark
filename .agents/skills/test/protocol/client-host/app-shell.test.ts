@@ -3331,33 +3331,24 @@ test("App shell AS-45t a view asked for before the Host had the message (a refre
   });
 }, 120_000);
 
-test("App shell AS-46d while a reply streams in, the list stays where the person puts it: under a resting finger, after a drag up in small steps, after a short scroll by the scroll bar or keys, and after small wheel steps; back at the newest message it follows again", async () => {
-  await fixture(true, async ({ ids, open, say }) => {
-    // A chat taller than the window: long answers, then short ones.
-    for (let turn = 1; turn <= 4; turn++) await say(ids.main, `Long reply ${turn} x12`);
-    for (let turn = 1; turn <= 10; turn++) await say(ids.main, `Long reply ${turn} x1`);
-    const where = (page: Page) => page.evaluate(() => {
-      const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
-      return { top: Math.round(scroller.scrollTop), away: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) };
-    });
-    // The person scrolls back to the end (with the scroll bar, say).
-    const toEnd = (page: Page) => page.evaluate(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!; scroller.scrollTop = scroller.scrollHeight; });
-    const streaming = async (page: Page, send: () => Promise<void>) => {
-      const box = page.getByTestId("composer-input");
-      await box.waitFor();
-      await box.fill("Stream reply slow");
-      await send();
-      await page.getByText("Streamed sentence 2 ", { exact: false }).waitFor({ timeout: 15_000 });
-      // The list follows the reply.
-      await page.waitForFunction(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
-        return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 4; }, undefined, { timeout: 5_000 });
-    };
+async function longTranscript({ ids, open, say }: Fixture) {
+  for (let turn = 1; turn <= 4; turn++) await say(ids.main, `Long reply ${turn} x12`);
+  for (let turn = 1; turn <= 10; turn++) await say(ids.main, `Long reply ${turn} x1`);
+  const where = (page: Page) => page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+    return { top: Math.round(scroller.scrollTop), away: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) };
+  });
+  const toEnd = (page: Page) => page.evaluate(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!; scroller.scrollTop = scroller.scrollHeight; });
+  const phone = await open(390, { hash: `#/c/${ids.main}` });
+  await phone.getByTestId("composer-input").waitFor();
+  return { phone, where, toEnd };
+}
 
-    // A phone.
-    const phone = await open(390, { hash: `#/c/${ids.main}` });
+test("App shell AS-46e rotation preserves the turn being read, and rotation and keyboard reflow preserve the newest message", async () => {
+  await fixture(true, async f => {
+    const { phone, where, toEnd } = await longTranscript(f);
     // L9: at the newest message of a long chat, turning the phone and back keeps the newest message there (the list reflows, and the browser moves it to keep
     // what's on screen in place; that isn't the person scrolling).
-    await phone.getByTestId("composer-input").waitFor();
     await phone.waitForTimeout(600);
     for (const size of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
       await phone.setViewportSize(size);
@@ -3376,10 +3367,12 @@ test("App shell AS-46d while a reply streams in, the list stays where the person
     await phone.waitForTimeout(300);
     const reading = await offset();
     expect([reading, (await where(phone)).away > 48]).toEqual([40, true]);
+    await shot(phone, "as46e-reading");
     for (const size of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
       await phone.setViewportSize(size);
       await phone.waitForTimeout(600);
       expect(Math.abs(await offset() - reading)).toBeLessThanOrEqual(24);
+      await shot(phone, `as46e-reading-${size.width}`);
     }
     // K5, L9: the keyboard going down at the newest message makes the list taller and the browser pulls it back; a redraw that adds to the chat before that
     // move's own scroll event comes still keeps the newest message above the box (it isn't the person scrolling).
@@ -3405,6 +3398,23 @@ test("App shell AS-46d while a reply streams in, the list stays where the person
     await typing.blur();
     await phone.waitForTimeout(400);
     expect(lowered).toBeLessThanOrEqual(2);
+    await phone.context().close();
+  });
+}, 60_000);
+
+test("App shell AS-46d while a reply streams in, the list stays where the person puts it: under a resting finger, after a drag up in small steps, after a short scroll by the scroll bar or keys, and after small wheel steps; back at the newest message it follows again", async () => {
+  await fixture(true, async f => {
+    const { ids, open } = f;
+    const { phone, where, toEnd } = await longTranscript(f);
+    const streaming = async (page: Page, send: () => Promise<void>) => {
+      const box = page.getByTestId("composer-input");
+      await box.waitFor();
+      await box.fill("Stream reply slow");
+      await send();
+      await page.getByText("Streamed sentence 2 ", { exact: false }).waitFor({ timeout: 15_000 });
+      await page.waitForFunction(() => { const scroller = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+        return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 4; }, undefined, { timeout: 5_000 });
+    };
     await streaming(phone, () => phone.getByTestId("send").tap());
     const cdp = await phone.context().newCDPSession(phone);
     // A finger resting on the list (short of a long press, and clear of the sidebar's edge strip): the list doesn't move under it, though the reply grows.
@@ -3424,11 +3434,25 @@ test("App shell AS-46d while a reply streams in, the list stays where the person
     await phone.waitForTimeout(600);
     expect((await where(phone)).away).toBeLessThanOrEqual(48);
     // A quick flick up: the finger lifts at once and the list moves on after it; that's the person's, and isn't undone.
+    const flick = await phone.evaluateHandle(() => {
+      const list = document.querySelector<HTMLElement>(".chat-stage > .scroller")!;
+      if (!list.contains(document.elementFromPoint(24, 300))) throw new Error("The flick is outside the transcript");
+      const start = list.scrollTop, state = { settled: false };
+      list.addEventListener("scrollend", function stopped() {
+        if (start - list.scrollTop <= 100) return;
+        list.removeEventListener("scrollend", stopped);
+        state.settled = true;
+      });
+      return state;
+    });
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 24, y: 300 }] });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 24, y: 360 }] });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 24, y: 480 }] });
+    for (const y of [360, 480]) {
+      await phone.evaluate(() => new Promise<number>(resolve => requestAnimationFrame(resolve)));
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 24, y }] });
+    }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await phone.waitForTimeout(700);
+    await phone.waitForFunction(state => state.settled, flick, { timeout: 3_000 });
+    await flick.dispose();
     const flicked = await where(phone);
     await phone.waitForTimeout(500);
     expect(flicked.away).toBeGreaterThan(100);
