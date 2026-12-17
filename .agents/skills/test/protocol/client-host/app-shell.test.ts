@@ -1148,6 +1148,77 @@ test("MG-13a touch focus does not move a diagram before the first tap opens it",
   }));
 }, 60_000);
 
+test("MG-14 the Activity disclosure responds immediately and its indicator respects reduced motion", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    for (const reducedMotion of [false, true]) {
+      const page = await open(reducedMotion ? 375 : 1200, { reducedMotion });
+      await page.getByTestId("agent-presence-avatar").click();
+      const heading = page.getByTestId("muse-task-count"), tasks = page.locator("#muse-task-list");
+      const icon = heading.locator("svg");
+      await heading.waitFor();
+      const start = await heading.boundingBox(), expanded = await tasks.isVisible();
+      await heading.click();
+      expect(await tasks.isVisible()).toBe(!expanded);
+      expect(await heading.getAttribute("aria-expanded")).toBe(String(!expanded));
+      expect(await icon.evaluate(node => node.getAnimations().some(animation => animation.playState === "running"))).toBe(!reducedMotion);
+      await heading.click();
+      expect(await tasks.isVisible()).toBe(expanded);
+      expect(await heading.boundingBox()).toEqual(start);
+      await shot(page, `mg14-activity-${reducedMotion ? "reduced" : "pointer"}`);
+      await page.context().close();
+    }
+  }));
+}, 60_000);
+
+test("MG-15/16 compact actions remain separate and tappable in General, Library and chat", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    const page = await open(375, { touch: true, language: "zh", hash: "#/settings/general" });
+    const size = async (id: string) => {
+      const control = page.getByTestId(id);
+      await control.waitFor();
+      const { width, height } = (await control.boundingBox())!;
+      expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+    };
+    const palette = page.locator(".muse-accent-picker button");
+    await palette.first().waitFor();
+    await size("settings-back");
+    await size("setting-quiet-discovery");
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 812 });
+      await shot(page, `mg15-palette-${width}`);
+      expect(await palette.evaluateAll(items => items.length > 0 && items.every(button => {
+        const r = button.getBoundingClientRect();
+        return r.width >= 44 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth &&
+          [r.left + 4, r.right - 4].every(x => button.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+      }))).toBe(true);
+    }
+    await page.getByTestId("muse-accent-purple").tap();
+    expect(await page.getByTestId("muse-accent-purple").getAttribute("aria-pressed")).toBe("true");
+    await page.getByTestId("muse-accent-auto").tap();
+    await page.getByTestId("settings-back").tap();
+    await page.getByTestId("muse-settings-list-close").tap();
+    await page.getByTestId("settings").waitFor({ state: "hidden" });
+    await page.evaluate(() => { location.hash = "#/library/spaces"; });
+    for (const id of ["library-phone-title", "library-phone-options", "library-phone-create"]) await size(id);
+    await shot(page, "mg16-library");
+    await page.getByTestId("library-phone-title").tap();
+    await page.getByTestId("library-section-spaces").tap();
+    await page.getByTestId("library-phone-options").tap();
+    await page.getByTestId("library-phone-select").waitFor();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await size("composer-input");
+    const input = page.getByTestId("composer-input");
+    await input.fill("One line");
+    expect(await page.locator(".composer[data-expanded]").count()).toBe(0);
+    await input.fill("One\nTwo");
+    await page.locator(".composer[data-expanded]").waitFor();
+    await input.fill("");
+    expect(await page.locator(".composer[data-expanded]").count()).toBe(0);
+    await page.context().close();
+  }));
+}, 60_000);
+
 test("MW-12 the desktop Library uses the existing sections, narrowing switches back to the title menu", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
     const page = await open(1280, { language: "zh", dark: true, hash: "#/library/spaces" });
