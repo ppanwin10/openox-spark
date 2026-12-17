@@ -4004,7 +4004,7 @@ function conversationFiles(view: View | null) {
 }
 
 function updateFilesChip(chip: HTMLButtonElement, count: number) {
-  chip.setAttribute("aria-label", t("filesCount", { count }));
+  chip.setAttribute("aria-label", uiPolish() && count === 1 ? t("filesCountOne") : t("filesCount", { count }));
   chip.querySelector(".files-count")!.textContent = `· ${count}`;
 }
 
@@ -4014,7 +4014,7 @@ function filesChip() {
   const kind = (path: string): IconName => imageExtensions.test(path) ? "image" : audioExtensions.test(path) ? "speaker" : "file";
   const chip: HTMLButtonElement = h("button", { type: "button", className: "service-chip files-chip", "aria-haspopup": "menu", "data-testid": "files-chip",
     onclick: () => menu(chip, conversationFiles(shownView()).map(path => ({ label: path.split("/").at(-1)!, icon: kind(path), testID: "files-chip-item",
-      run: () => openFile(path) })), { className: "files-menu" }) },
+      run: () => openFile(path) })), { className: "files-menu", aboveCenter: uiPolish() }) },
     icon("folder", 14), h("span", { className: "service-chip-name" }, t("files")), h("span", { className: "files-count" }));
   updateFilesChip(chip, files.length);
   return chip;

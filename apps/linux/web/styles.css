@@ -3802,15 +3802,37 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 }
 :root[data-ui-polish] .muse-search-head:focus-within { border-radius: 24px 24px 12px 12px; }
 :root[data-ui-polish] :is(button, .app-row, .app-tab, .conversation-row) { touch-action: manipulation; }
+:root[data-ui-polish] :is(.service-chips, .attachment-chips, .bubble-files) { gap: 8px; }
+:root[data-ui-polish] .service-chips { align-items: center; }
+:root[data-ui-polish] .service-chip { min-height: 36px; height: auto; }
+:root[data-ui-polish] button.service-chip { padding-inline: 14px; font: 500 14px/18px var(--font); }
+:root[data-ui-polish] button.service-chip > svg:first-child { width: 16px; height: 16px; }
+:root[data-ui-polish] .files-count { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--text-secondary), var(--text) 20%); }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-ui-polish] .files-menu[data-side="top"] { transform-origin: bottom center; animation-name: appear; }
+}
+:root[data-ui-polish] .attachment-chips { padding-top: 8px; }
+:root[data-ui-polish] .attachment-chips .chip { background: color-mix(in srgb, var(--composer-bg), var(--text) 8%); }
+:root[data-ui-polish] :is(.service-chip, .attachment-chips .chip, .bubble-files .chip) > svg { flex: none; }
+:root[data-ui-polish] .chip-remove { flex: none; min-width: 28px; min-height: 28px; border-radius: 50%; }
+:root[data-ui-polish] .jump:not(.visible) { visibility: hidden; }
+:root[data-ui-polish] :is(button.service-chip, .jump) { background: var(--surface-secondary); -webkit-backdrop-filter: none; backdrop-filter: none; }
+@media (pointer: coarse), (hover: none) {
+  :root[data-ui-polish] .service-chip, :root[data-ui-polish] .bubble-files a.chip { min-height: 44px; }
+  :root[data-ui-polish] :is(.chip-remove, .jump, .composer .icon-button) { min-width: 44px; min-height: 44px; }
+}
 :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji) {
   transition: transform 150ms ease-out; }
 :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji):active { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce) {
   :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji, .connection-pill):active { transform: none; }
+  :root[data-ui-polish] .files-menu { animation: none; }
 }
 @media (hover: hover) and (pointer: fine) {
+  :root[data-ui-polish] :is(button.service-chip, .bubble-files a.chip, .jump):hover { background-color: color-mix(in srgb, var(--surface-secondary), var(--text) 5%); }
+  :root[data-ui-polish] :is(.chip-remove, .chat-talk):hover { background-color: var(--hover); }
   :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .app-row-more, .conversation-row, .icon-button,
-    .button, .menu-item, .plus-sheet .plus-tile, .press-emoji, .connection-pill, .library-phone-title, .muse-agent-tabs button) { transition: none; }
+    .button, .send-button, .menu-item, .plus-sheet .plus-tile, .press-emoji, .connection-pill, .library-phone-title, .muse-agent-tabs button) { transition: none; }
   :root[data-ui-polish] :is(.app-circle, .app-search):hover { background: color-mix(in srgb, var(--app-glass-strong), var(--text) 5%); }
   :root[data-ui-polish] :is(.app-row, .app-tab, .conversation-row, .library-phone-title, .muse-agent-tabs button:not([aria-selected="true"])):hover { background: var(--app-row-selected); }
   :root[data-ui-polish] .app-avatar:hover img { filter: brightness(1.06); }
@@ -3823,8 +3845,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-ui-polish] .button:is(.primary, .accent):not(:disabled):active { background: var(--accent-pressed); }
   :root[data-ui-polish] .button.secondary:not(:disabled, .pressed):hover { background: color-mix(in srgb, var(--surface-secondary), white 2.5%); box-shadow: none; }
   :root[data-ui-polish] .button.secondary:not(:disabled, .pressed):active { background: color-mix(in srgb, var(--surface-secondary), black 6%); }
-  :root[data-ui-polish] .composer .send-button:not(:disabled):hover { background: var(--accent); }
+  :root[data-ui-polish] .shell.app-shell .composer .send-button:not(:disabled):hover { background-color: color-mix(in srgb, var(--accent), white 9%); }
 }
+:root[data-ui-polish] :is(button.service-chip, .bubble-files a.chip, .jump):active,
+:root[data-ui-polish] .files-chip[aria-expanded="true"] { background-color: color-mix(in srgb, var(--surface-secondary), black 10%); }
+:root[data-ui-polish] :is(.chip-remove, .chat-talk):active { background-color: var(--active); }
+:root[data-ui-polish] .shell.app-shell .composer .send-button:not(:disabled):active { background-color: var(--accent-pressed); }
 :root[data-app-shell] .press-lift.row-lift { display: flex; align-items: center; padding: 0 14px; box-sizing: border-box; border-radius: 999px; background: light-dark(#FFFFFF, #3A3A3E);
   box-shadow: 0 10px 30px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.5)); color: var(--text); font: 500 16px/22px var(--font); transform-origin: left center; }
 :root[data-app-shell] .row-lift-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

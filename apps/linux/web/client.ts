@@ -660,7 +660,7 @@ export interface MenuItem { label: string; icon?: IconName; shortcut?: string; s
 let closeOpenMenu = () => {};
 export function closeMenu() { closeOpenMenu(); }
 
-export function menu(anchor: HTMLElement, items: MenuItem[], options: { className?: string; focus?: boolean } = {}) {
+export function menu(anchor: HTMLElement, items: MenuItem[], options: { className?: string; focus?: boolean; aboveCenter?: boolean } = {}) {
   closeOpenMenu();
   const focus = options.focus ?? true;
   const muse = document.documentElement.hasAttribute("data-muse");
@@ -730,12 +730,15 @@ export function menu(anchor: HTMLElement, items: MenuItem[], options: { classNam
   const feedback = muse ? document.querySelector<HTMLElement>(".toasts:not(:empty)") : null;
   // M2: within the visible area (a phone's keyboard may still be going down).
   const visible = phoneKit() && window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : innerHeight;
-  const bottom = Math.min(visible - 8, feedback ? feedback.getBoundingClientRect().top - 8 : visible - 8);
-  if (muse) element.style.maxHeight = `${Math.max(0, bottom - 8)}px`;
-  const rect = anchor.getBoundingClientRect(), width = element.offsetWidth, height = element.offsetHeight;
+  const rect = anchor.getBoundingClientRect();
+  const above = options.aboveCenter && rect.top >= 80;
+  const bottom = Math.min(visible, feedback?.getBoundingClientRect().top ?? visible, above ? rect.top : visible) - 8;
+  if (muse) element.style.maxHeight = above ? `max(60px, ${bottom - 8}px - var(--safe-top))` : `${Math.max(0, bottom - 8)}px`;
+  const width = element.offsetWidth, height = element.offsetHeight;
   const below = rect.bottom + 6 + height <= bottom;
-  element.style.left = `${Math.round(Math.min(Math.max(8, rect.right - width), innerWidth - width - 8))}px`;
-  element.style.top = `${Math.round(below ? rect.bottom + 6 : Math.max(8, muse ? Math.min(rect.top - height - 6, bottom - height) : rect.top - height - 6))}px`;
+  const left = options.aboveCenter ? rect.left + (rect.width - width) / 2 : rect.right - width;
+  element.style.left = `${Math.round(Math.min(Math.max(8, left), innerWidth - width - 8))}px`;
+  element.style.top = `${Math.round(below ? rect.bottom + 6 : Math.max(8, muse ? Math.min(rect.top - 6, bottom) - height : rect.top - height - 6))}px`;
   element.dataset.side = below ? "bottom" : "top";
   anchor.setAttribute("aria-expanded", "true");
   if (muse) anchor.setAttribute("aria-haspopup", "menu");

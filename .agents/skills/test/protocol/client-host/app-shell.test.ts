@@ -1022,6 +1022,20 @@ test("MW-08/09 desktop density, enabled and empty send states, Stop and the agen
   }));
 }, 90_000);
 
+async function checkCancelledPress(page: Page, id: string) {
+  const control = page.getByTestId(id), fill = () => control.evaluate(node => getComputedStyle(node).backgroundColor);
+  const rest = await fill(), before = await control.boundingBox();
+  await control.hover();
+  const hover = await fill();
+  await page.mouse.down();
+  const pressed = await fill(), held = await control.boundingBox();
+  await page.mouse.move(4, 240);
+  await page.mouse.up();
+  expect(new Set([rest, hover, pressed]).size).toBe(3);
+  expect(held).toEqual(before);
+  expect(await fill()).toBe(rest);
+}
+
 test("MG-12 Files keeps balanced edges and a readable count above the composer, including on touch", async () => {
   await gatesOn({ ...desktopGates, OPENOX_SAFE_SPACE: "1" }, () => fixture(true, async ({ open, ids }) => {
     const hash = `#/c/${ids.sides[0]}`;
@@ -1050,13 +1064,23 @@ test("MG-12 Files keeps balanced edges and a readable count above the composer, 
         return { left: icon.left - chip.left, right: chip.right - number.right, height: chip.height, gap: box.top - chip.bottom,
           centre: (chip.left + chip.right - box.left - box.right) / 2, fits: count.scrollWidth <= count.clientWidth && number.height <= chip.height / 2 };
       });
-      if (touch) await files.tap(); else await files.press("Enter");
+      if (touch) {
+        await page.evaluate(() => document.addEventListener("animationstart", event => {
+          if (event.target instanceof Element && event.target.matches(".files-menu")) document.body.dataset.menuAnimated = "true";
+        }));
+        await files.tap();
+      } else {
+        await checkCancelledPress(page, "files-chip");
+        expect(await page.getByTestId("menu").count()).toBe(0);
+        await files.press("Enter");
+      }
       const items = page.getByTestId("files-chip-item");
       await items.first().waitFor();
       expect(await items.count()).toBe(count);
       const menu = page.getByTestId("menu");
       await menu.evaluate(node => Promise.all(node.getAnimations().map(async animation => { await animation.finished; })));
       await shot(page, `mg12-menu-${count}`);
+      if (touch) expect(await page.locator("body").getAttribute("data-menu-animated")).toBeNull();
       const popup = (await menu.boundingBox())!, chip = (await files.boundingBox())!;
       expect(popup.y + popup.height).toBeLessThanOrEqual(chip.y - 7);
       expect(Math.abs(popup.x + popup.width / 2 - chip.x - chip.width / 2)).toBeLessThan(1);
@@ -1091,19 +1115,7 @@ test("MG-13 compact chat actions show pointer feedback without moving or activat
     await jump.evaluate(node => Promise.all(node.getAnimations().map(async animation => { await animation.finished; })));
     await page.getByTestId("attach-input").setInputFiles({ name: "coastal-walk-with-a-long-unbroken-filename-that-needs-truncation.txt", mimeType: "text/plain", buffer: Buffer.from("Walk") });
     await page.getByTestId("remove-attachment").waitFor();
-    for (const control of [jump, page.getByTestId("remove-attachment")]) {
-      const fill = () => control.evaluate(node => getComputedStyle(node).backgroundColor);
-      const rest = await fill(), before = await control.boundingBox();
-      await control.hover();
-      const hover = await fill();
-      await page.mouse.down();
-      const pressed = await fill(), held = await control.boundingBox();
-      await page.mouse.move(4, 240);
-      await page.mouse.up();
-      expect(new Set([rest, hover, pressed]).size).toBe(3);
-      expect(held).toEqual(before);
-      expect(await fill()).toBe(rest);
-    }
+    for (const id of ["scroll-bottom", "remove-attachment", "send"]) await checkCancelledPress(page, id);
     expect((await page.getByTestId("attachment-chip").locator(":scope > svg").boundingBox())!.width).toBeGreaterThanOrEqual(14);
     await page.getByTestId("remove-attachment").click();
     await jump.click();
