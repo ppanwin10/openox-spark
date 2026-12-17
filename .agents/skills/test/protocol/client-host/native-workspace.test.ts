@@ -1,0 +1,42 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ROOT } from "../../../../lib.ts";
+import { newChat, useModel, view } from "./fixtures/held-model";
+import { fixture } from "./fixtures/model-browser";
+
+const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+  OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+
+test.if(process.platform === "darwin")("NWP-01–05: a paired Swift client and a browser share chats, receipts, sections and the same account", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
+  try {
+    const executable = join(work, "client");
+    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
+      "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
+      ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });
+    expect(await compile.exited).toBe(0);
+    await fixture(async f => {
+      const model = await useModel(f), side = await newChat(f);
+      const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, side,
+        connection: f.host.settings.profile.id })]), stdout: "pipe", stderr: "inherit" });
+      const result = await new Response(client.stdout).text();
+      expect(await client.exited).toBe(0);
+      const main = Number(result.trim());
+      expect((await f.json("/api/conversations/main")).id).toBe(main);
+      expect((await view(f, side)).blocks).toEqual([]);
+      const chat = await f.until(() => view(f, main), item => !item.busy);
+      expect(chat.busy).toBe(false);
+      expect(model.requests).toHaveLength(1);
+      expect((await f.json("/api/settings")).appNavigation).toEqual({ tabs: ["feed", "connectors", "ideas", "goals"], others: ["library"] });
+      const page = await f.open(f.mac, 1200);
+      await page.getByText("Answer 1", { exact: true }).first().waitFor();
+      expect(await page.getByTestId("user-message").allTextContents()).toHaveLength(1);
+      expect(await page.getByTestId("user-message").innerText()).toContain("Morning note");
+      expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(items => items.map(i => i.getAttribute("aria-label"))))
+        .toEqual(["Main chat", "Feed", "Connectors", "Ideas", "Goals"]);
+    }, settings, { name: "native-workspace" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);

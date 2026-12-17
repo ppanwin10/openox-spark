@@ -8,6 +8,18 @@ Identify affected features from behavior and shared dependencies, not just filen
 
 Changes to shared authentication, transport, storage or UI helpers also run their dependent feature cases. Failures introduced by the change block delivery; an unavailable required environment must be reported, not silently counted as a pass. Never modify a shared machine's networking, real credentials or other people's work to inject failures. No automated retry of an uncertain mutation.
 
+## Native workspace pilot (NWP)
+
+Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WORKSPACE` defaults to NO. No production account or microphone is required.
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| NWP-01 | Gate off; unpaired, replaced or revoked computer | No change by default. Verify identity and stop, not a phone or other Host fallback. |
+| NWP-02–03 | Read chats in SwiftUI; submit a plain message and compare the real browser history. Change the model or epoch before sending, or lose the receipt. | Same Profile and connection. Exactly one accepted message, unchanged drafts on refusal and no uncertain replay to another target. |
+| NWP-04 | Drag and move by an alternative action, cancel, cross the section boundary and reopen on another client | Fixed Chat, Search and Create a space. Save only the resulting order. Preserve other pages and pinned Spaces. |
+| NWP-05–06 | Hover, switch agent tabs and move the Mac window from inert chrome, including while reading chat | No URL preview or unwanted selection. Check the moving selection, active tab content, keyboard and reduced motion, cursor and actual window position. |
+| NWP-07–08 | Mac and paired iPhone, browser control, real gestures and rendered captures | Confirm live data, controls, layout and timing. Record gaps, including any unsupported interactions. |
+
 ## Workspace recovery and task continuity (PUX)
 
 Isolated loopback Host, empty profile, scripted provider. Check the existing paths with each gate off. Do not conflate browser, embedded app, Simulator and physical-device results.
