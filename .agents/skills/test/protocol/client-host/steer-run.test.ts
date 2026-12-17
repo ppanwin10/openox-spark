@@ -121,6 +121,81 @@ const speechState = (f: Fixture, turn: Turn) => f.json<Turn>(`/api/talk/${turn.i
 const chooseSpeech = (f: Fixture) => f.json("/api/voice-input", "PUT", { engine: "browser" });
 
 const taskGates = { ...speechGates, OPENOX_RUN_SIGNALS: "1" };
+const nativeSpeech = { ...taskGates, OPENOX_NATIVE_APPS: "1", OPENOX_LOCAL_SPEECH: "1" };
+
+test("VT-33/34 native Talk checks the visible route and activity, then steers the exact admitted request once", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f), chat = await newChat(f);
+    const initial = (await view(f, chat)).summary;
+    const start = (extra: object) => f.api("/api/talk", "POST", { version: 3, chat, expectedModel: initial.model, ...extra });
+    expect((await f.json("/api/settings")).features.checkedTalk).toBeTrue();
+    expect((await start({})).status).toBe(400);
+    expect((await start({ activity: initial.lastActivity, watch: true })).status).toBe(400);
+    expect((await start({ activity: initial.lastActivity, expectedModel: { ...initial.model, connectionId: crypto.randomUUID() } })).status).toBe(409);
+    const first = await (await start({ activity: initial.lastActivity })).json() as Turn;
+    expect(first).toMatchObject({ state: "ready", target: "chat", engine: "auto" });
+    expect((await sendPhrase(f, first, "Reviewed first request")).status).toBe(202);
+    expect((await idle(f, chat)).busy).toBeFalse();
+    expect((await start({ activity: initial.lastActivity })).status).toBe(409);
+    const previous = (await view(f, chat)).summary;
+    model.hold();
+    try {
+      const phrase = "Use the new route";
+      const typed = await f.api(messages(chat), "POST", { text: "Review the route", expectedModel: previous.model, requestId: crypto.randomUUID() });
+      expect(typed.status).toBe(202);
+      const working = await f.until(() => view(f, chat), shown => shown.busy && !!shown.queueTarget);
+      expect(working.queueTarget).toBeString();
+      const task = working.queueTarget;
+      expect((await start({ activity: previous.lastActivity })).status).toBe(409);
+      expect((await start({ task: crypto.randomUUID() })).status).toBe(409);
+      const turn = await (await start({ task })).json() as Turn;
+      expect(turn).toMatchObject({ state: "ready", target: "task", checkedFor: task });
+      expect((await start({ task })).status).toBe(409);
+      expect((await sendPhrase(f, turn, phrase)).status).toBe(202);
+      expect((await speechState(f, turn)).state).toBe("waiting");
+      expect((await sendPhrase(f, turn, "Replace it")).status).toBe(409);
+      const later = await (await start({ task })).json() as Turn;
+      expect((await sendPhrase(f, later, "Withdrew this")).status).toBe(202);
+      expect(await f.json(`/api/talk/${later.id}`, "DELETE")).toMatchObject({ state: "cancelled" });
+      expect((await view(f, chat)).queued).toEqual([]);
+      model.release();
+      const finished = await idle(f, chat);
+      expect(finished.busy).toBeFalse();
+      expect((await speechState(f, turn)).state).toBe("read");
+      expect(said(finished).filter(text => text === phrase)).toHaveLength(1);
+      expect(afterTool(model.work.at(-1)!).map(words)).toEqual([phrase + note]);
+      expect(JSON.stringify(model.work)).not.toContain("Withdrew this");
+      expect((await start({ task })).status).toBe(409);
+    } finally { model.release(); }
+  }, nativeSpeech, alone);
+}, 75_000);
+
+test("VT-34/35 an unread native phrase stays off disk and cannot start a replacement job", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, () => undefined), chat = await working(f, model);
+    const shown = await view(f, chat);
+    const input = { version: 3, chat, task: shown.queueTarget, expectedModel: shown.summary.model };
+    try {
+      process.env.OPENOX_NATIVE_APPS = "0";
+      expect((await f.api("/api/talk", "POST", input)).status).toBe(400);
+      expect((await f.json("/api/settings")).features.checkedTalk).toBeUndefined();
+      process.env.OPENOX_NATIVE_APPS = "1";
+      const pending = await f.json<Turn>("/api/talk", "POST", input);
+      expect((await sendPhrase(f, pending, "An unread correction")).status).toBe(202);
+      await wait(f, chat, "This explicitly goes next");
+      await f.host.queue.flush();
+      const disk = await readFile(join(f.host.paths.data, "queued-messages.json"), "utf8");
+      expect(disk).toContain("This explicitly goes next");
+      expect(disk).not.toContain("An unread correction");
+      model.release();
+      const result = await idle(f, chat, () => model.work.length === 2);
+      expect(said(result)).toEqual(["first", "This explicitly goes next"]);
+      expect((await speechState(f, pending)).state).toBe("review");
+      expect(JSON.stringify(model.work)).not.toContain("An unread correction");
+      expect((await f.api("/api/talk", "POST", input)).status).toBe(409);
+    } finally { model.release(); }
+  }, nativeSpeech, alone);
+}, 75_000);
 
 test("NXW-12a a direct correction stays with its displayed request and exact route, or waits for review", async () => {
   await fixture(async f => {

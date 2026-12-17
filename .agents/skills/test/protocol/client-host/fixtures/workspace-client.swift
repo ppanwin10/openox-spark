@@ -40,6 +40,15 @@ struct WorkspaceJourney {
         precondition(initial.main == nil && initial.chats.map(\.id) == [input.side])
         let original = try await client.chat(input.side)
         precondition(original.blocks.compactMap(\.message) == ["Existing side chat", "Answer 1"])
+        precondition(initial.checkedTalk)
+        let speech = try await client.startTalk(in: input.side, model: original.summary.model!, task: nil, activity: original.summary.lastActivity)
+        precondition(speech.state == .ready && speech.target == .chat)
+        do {
+            _ = try await peer.checkTalk(speech)
+            preconditionFailure("A different device could read the speech receipt")
+        } catch let error as ComputerAPI.Failure where error.status == 404 {}
+        let stopped = try await client.withdrawTalk(speech)
+        precondition(stopped.state == .cancelled)
         let order = initial.order.moving("connectors", toTabs: true, at: 1)
         try await client.save(order, replacing: initial.order)
         let reopened = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
@@ -269,6 +278,13 @@ struct WorkspaceJourney {
     static func active(_ client: WorkspaceClient, peer: WorkspaceClient, id: Int) async throws {
         let chat = try await client.chat(id)
         guard let target = chat.queueTarget, let model = chat.summary.model else { throw WorkspaceClient.Issue.incompatible }
+        let speech = try await client.startTalk(in: id, model: model, task: target, activity: nil)
+        precondition(speech.target == .task && speech.state == .ready)
+        let spoken = try await client.sendTalk("Withdraw before delivery", turn: speech)
+        let pending = try await client.checkTalk(spoken)
+        precondition(pending.state == .waiting && pending.id == speech.id)
+        let cancelled = try await client.withdrawTalk(pending)
+        precondition(cancelled.state == .cancelled)
         let unused = UUID()
         try await client.enqueue("Unused correction", files: [], target: target, in: id, model: model, request: unused, steer: true)
         let other = try await peer.chat(id)
