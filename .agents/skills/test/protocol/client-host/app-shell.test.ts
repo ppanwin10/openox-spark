@@ -31,6 +31,7 @@ const replies: Record<string, string> = {
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
 type OpenOptions = { language?: "en" | "zh"; region?: string; dark?: boolean; hash?: string; height?: number; native?: boolean; mac?: boolean; reducedMotion?: boolean; connectors?: boolean; phone?: boolean; touch?: boolean;
+  nativePreview?: boolean;
   /** Decision 0081: the page's service worker may run (it keeps the offline page). */
   serviceWorkers?: boolean;
   /** Decision 0107 (2b-2b): this browser hasn't answered whether to keep a full copy (other pages have said no, as they have seen the first run). */
@@ -256,7 +257,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           line(id: string, text: string) { if (kept.opens.at(-1)?.id === id) kept.lines.push(text); return Promise.resolve(true); } }) });
       });
       // The iPhone app's bridge (build 7): record what the page asks of it.
-      if (options.native) await context.addInitScript(({ files, withAway, network }) => {
+      if (options.native) await context.addInitScript(({ files, withAway, network, preview }) => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
         const awayBridge = withAway ? (() => {
           const state = { computer: "Percy's MacBook", on: false, model: true, active: false, waiting: false, offered: false, chat: false };
@@ -334,9 +335,10 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           constrained: false, charging: false, lowPower: false }); } } : {};
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge, ...networkBridge,
+          ...preview ? { previewWorkspace() {} } : {},
           ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
           writable: false, configurable: false });
-      }, { files: options.nativeFiles, withAway: options.away === true, network: options.network ?? null });
+      }, { files: options.nativeFiles, withAway: options.away === true, network: options.network ?? null, preview: options.nativePreview === true });
       // Decision 0105 (1c): the apps' bridge for their saved page.
       if (options.savedPageBridge) await context.addInitScript(() => {
         Object.defineProperty(window, "__documentId", { value: crypto.randomUUID() });
@@ -12390,6 +12392,59 @@ test("PUX-13a the selected Host route and this device's saved data are not an in
       await shot(page, `pux13-saved-${phone ? "phone" : "browser"}`);
       await page.context().close();
     }
+  }));
+}, 120_000);
+
+test("NXW-15 an offline native message uses the paired page's sealed queue and the original receipt once", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, host, origin, api, stopHost, startHost }) => {
+    const chat = ids.sides[0]!, text = `North gate ${crypto.randomUUID()}`, hash = `#/c/${chat}`;
+    const old = await open(390, { hash, phone: true, native: true });
+    await old.getByTestId("user-message").first().waitFor();
+    expect(await old.evaluate(() => Reflect.has(window, "openoxKeepMessage"))).toBe(false);
+    await old.context().close();
+    const page = await open(390, { hash, phone: true, native: true, nativePreview: true });
+    await page.getByTestId("user-message").first().waitFor();
+    const scope = await page.evaluate(async () => {
+      const session = await (await fetch("/api/session")).json(), settings = await (await fetch("/api/settings")).json();
+      return { profile: settings.profile.id, device: session.device.id, epoch: settings.contentEpoch };
+    });
+    const draft = { ...scope, chat, id: crypto.randomUUID(), model: (await host.profile.summary(chat)).model, text, files: [] };
+    const keep = (value: object) => page.evaluate(value => Reflect.get(window, "openoxKeepMessage")(value), value);
+    expect(await page.evaluate(() => typeof Reflect.get(window, "openoxKeepMessage"))).toBe("function");
+    expect(await keep(draft)).toBe("unavailable");
+    await until(async () => { await background(page); return keeps(await storedCopy(page), `/api/conversations/${chat}`); }, "saved chat", 20_000);
+    const offline = await (await fetch(`${origin}/offline.html`)).text();
+    stopHost();
+    await until(() => hostAwayNow(page), "Host away", 20_000);
+    for (const change of [{ profile: "another" }, { device: "another" }, { epoch: scope.epoch + 1 }, { chat: -1 },
+      { model: { ...draft.model, connectionId: crypto.randomUUID() } }, { text: "/review" }, { files: ["conversations/999/foreign.txt"] }]) {
+      expect(await keep({ ...draft, ...change })).toBe("unavailable");
+    }
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith("ox.queue.bound.")) { Storage.prototype.setItem = save; throw new DOMException("Full", "QuotaExceededError"); }
+        save.call(this, key, value);
+      };
+    });
+    expect(await keep(draft)).toBe("unsaved");
+    expect(await page.getByTestId("queued-message").count()).toBe(0);
+    expect(await keep(draft)).toBe("stored");
+    expect(await keep(draft)).toBe("stored");
+    expect(await keep({ ...draft, text: "different words" })).toBe("unavailable");
+    expect((await storedPlainly(page)).stored.some(value => value.includes(text))).toBe(false);
+    expect(await page.getByTestId("queued-message").filter({ hasText: text }).count()).toBe(1);
+    await page.route(`${origin}/`, request => request.fulfill({ contentType: "text/html", body: offline }), { times: 1 });
+    await page.reload();
+    await page.getByTestId("queued-message").filter({ hasText: text }).waitFor();
+    await startHost();
+    await page.reload();
+    await until(async () => (await userTexts(api, chat)).includes(text), "native queue delivered", 30_000);
+    await page.getByTestId("queued-message").waitFor({ state: "detached" });
+    expect((await userTexts(api, chat)).filter(value => value === text)).toHaveLength(1);
+    expect(await page.evaluate(async url => (await fetch(url)).json(), `/api/conversations/${chat}/submissions/${draft.id}`))
+      .toMatchObject({ requestId: draft.id, inputApplied: false, replayed: true });
+    await page.context().close();
   }));
 }, 120_000);
 

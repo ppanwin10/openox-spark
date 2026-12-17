@@ -62,6 +62,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-12a–c | Send a native correction or a separate next message while a direct task is running. Repeat, change the route or task, cancel from a peer, or finish with no further tool round. | The exact task reads the correction once or it is held. Only the explicit next message may start separately. Reject stale, unpaired, relayed and gate-off requests. Keep existing queue and Stop behavior. |
 | NXW-13 | Open settings and collection details on a paired Host, change a supported preference or cancel. | Check the current Host, effect and second-client readback. Keep private and unsupported steps explicit. |
 | NXW-14 | With files and voice enabled on a paired 402 pt phone, open a quote, edit a document, then search the model picker at maximum text size. | Standard Voice target 44–50 pt high with a complete single-line label. App-owned editing targets at least 44 pt on phone. Show Reasoning and the first result under each account without clipping or a blank row. Cancel leaves the draft and account unchanged. |
+| NXW-15 | Lose a paired Host with a known idle chat open, save a message for return, restart and reconnect, or change its model. | Use the existing encrypted outbox only for the verified caller, epoch and exact route. Protect failed writes, respect the original ID and expose held work for review. Never substitute another account, task or phone. |
 
 ## Conversational Settings (NAC)
 
