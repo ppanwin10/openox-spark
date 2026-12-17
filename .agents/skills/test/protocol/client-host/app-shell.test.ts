@@ -1118,6 +1118,8 @@ test("MG-12 MW-03b MW-08a Files keeps balanced edges and opens clear of the comp
         await page.getByTestId(`conversation-${ids.sides[0]}`).waitFor({ state: "attached" });
         await toggle.click();
         await page.getByTestId(`conversation-${ids.sides[0]}`).click();
+        await page.waitForURL(url => url.hash === hash);
+        await files.getByText("· 1", { exact: true }).waitFor();
         expect(await input.inputValue()).toBe("Keep this draft");
       }
       await page.context().close();

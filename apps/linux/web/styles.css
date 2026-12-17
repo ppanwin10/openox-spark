@@ -3395,7 +3395,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell] .shell.app-shell[data-collapsed="true"]:not([data-context]) > .app-tabbar { display: flex; }
   :root[data-app-shell] .shell.app-shell > .muse-agent { grid-column: 3; grid-row: 1; }
   :root[data-app-shell] .shell.app-shell > .scrim { display: none; }
-  :root[data-app-shell] .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: calc(var(--app-tabbar-h) + 30px); }
+  :root[data-app-shell]:not([data-desktop-shell]) .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: calc(var(--app-tabbar-h) + 30px); }
 }
 
 /* Header: ≡, then the agent's avatar with a glass name pill that also shows what the agent is doing */
@@ -3610,7 +3610,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 
 /* Pages fade the same way where they pass under the glass header and the floating tab bar; pages with the shared top bar start below the header, so only their bottom fades */
 @media (max-width: 899px) { :root[data-app-shell] { --app-page-bottom: var(--app-bottom); } }
-@media (min-width: 900px) { :root[data-app-shell] .shell.app-shell[data-collapsed="true"] { --app-page-bottom: calc(var(--app-tabbar-h) + 30px); } }
+@media (min-width: 900px) { :root[data-app-shell]:not([data-desktop-shell]) .shell.app-shell[data-collapsed="true"] { --app-page-bottom: calc(var(--app-tabbar-h) + 30px); } }
 :root[data-app-shell] .shell.app-shell > :is(.main, .muse-workbench) > :is(.computer-page, .muse-connectors-page, .muse-goals-page, .muse-library-page, .muse-discovery-page, .muse-desktop-page) {
   -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--app-top) - 20px), #000 calc(var(--app-top) + 4px), #000 calc(100% - var(--app-page-bottom, 0px)), transparent calc(100% - var(--app-page-bottom, 0px) + 28px));
   mask-image: linear-gradient(to bottom, transparent calc(var(--app-top) - 20px), #000 calc(var(--app-top) + 4px), #000 calc(100% - var(--app-page-bottom, 0px)), transparent calc(100% - var(--app-page-bottom, 0px) + 28px)); }
@@ -3883,7 +3883,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell][data-no-tabbar] .shell.app-shell > .app-tabbar { display: none !important; }
 @media (min-width: 900px) {
   :root[data-app-shell][data-no-tabbar] .shell.app-shell[data-collapsed="true"] { --app-page-bottom: 0px; }
-  :root[data-app-shell][data-no-tabbar] .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: 18px; }
+  :root[data-app-shell][data-no-tabbar]:not([data-desktop-shell]) .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: 18px; }
 }
 :root[data-app-shell] .plus-sheet .plus-row-detail { flex: none; max-width: 50%; margin-left: auto; overflow: hidden; color: var(--text-secondary); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-app-shell] .archived-list { padding: 4px 0; }
