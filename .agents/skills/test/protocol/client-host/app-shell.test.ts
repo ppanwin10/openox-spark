@@ -6289,6 +6289,140 @@ test("App shell SS-08/09/10 Touch: a tap clicks where it lands, a double tap dou
   });
 }, 120_000);
 
+test("App shell RKI-01/02 touching the full width of the arrow keys keeps typing active and sends only the selected Mac key", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(402, { hash: "#/computer", phone: true, native: true, height: 874 });
+    await takeControl(page);
+    const keyboard = page.getByTestId("control-keyboard"), typing = page.getByTestId("control-typing");
+    const key = (name: string) => page.getByTestId(`control-key-${name}`);
+    await keyboard.tap();
+    const mark = bridgeMessages.length;
+    const up = (await key("ArrowUp").boundingBox())!, down = (await key("ArrowDown").boundingBox())!;
+    await page.touchscreen.tap(Math.floor((up.x + up.width + down.x) / 2), Math.round(up.y + up.height / 2));
+    expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
+    const arrows = ["ArrowDown", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowUp"];
+    for (const name of arrows) await key(name).tap();
+    await page.keyboard.insertText("a");
+    await key("Escape").tap();
+    await key("Tab").tap();
+    await key("fn").tap();
+    const fn = [...Array.from({ length: 12 }, (_, i) => `F${i + 1}`), "Delete"];
+    for (const name of fn) await key(name).tap();
+    await key("fn-back").tap();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("ok");
+    const expected = ["ArrowUp", ...arrows, "a", "Escape", "Tab", ...fn, "Space", "Backspace", "Enter", "ok"];
+    await until(async () => inputs(bridgeMessages, mark).length >= expected.length, "all phone keys reached the Mac");
+    expect(inputs(bridgeMessages, mark)).toEqual(expected.map(value => ["a", "ok"].includes(value) ? { type: "text", text: value } : { type: "key", key: value }));
+    expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
+    expect(await keyboard.getAttribute("aria-pressed")).toBe("true");
+    expect(await page.getByTestId("control-row-main").isVisible()).toBe(true);
+    for (const width of [375, 402, 844]) {
+      await page.setViewportSize({ width, height: width === 844 ? 390 : 812 });
+      const targets = await page.getByTestId("control-row-main").evaluate(row => [...row.querySelectorAll("button")].map(button => {
+        const { left, right, top, bottom, height } = button.getBoundingClientRect();
+        return { left, right, height, inside: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight };
+      }));
+      expect(targets.every((t, i) => t.inside && t.height >= 44 && (!i || Math.abs(t.left - targets[i - 1]!.right) < 1))).toBe(true);
+    }
+    await page.context().close();
+  });
+}, 90_000);
+
+test("App shell RKI-02/03 modifiers cannot remain down behind a closed keyboard and the Mac sheet returns to typing", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(375, { hash: "#/computer", phone: true, native: true, dark: true, reducedMotion: true });
+    await takeControl(page);
+    const keyboard = page.getByTestId("control-keyboard"), typing = page.getByTestId("control-typing");
+    const mark = bridgeMessages.length;
+    await keyboard.tap();
+    for (const modifier of ["Meta", "Alt", "Control", "Shift"]) {
+      const button = page.getByTestId(`control-key-${modifier}`);
+      await button.tap();
+      await keyboard.tap();
+      expect(await page.getByTestId("control-row").isVisible()).toBe(false);
+      await keyboard.tap();
+      expect(await button.getAttribute("aria-pressed")).toBe("false");
+    }
+    await page.getByTestId("control-way").tap();
+    await page.getByTestId("control-zoom").tap();
+    expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.getByTestId("control-mac").tap();
+    await page.getByTestId("control-mac-spotlight").tap();
+    expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
+    expect(await page.getByTestId("control-row").isVisible()).toBe(true);
+    await page.keyboard.insertText("query");
+    await until(async () => inputs(bridgeMessages, mark).some(input => input.text === "query"), "typing in Spotlight");
+    expect(inputs(bridgeMessages, mark)).toEqual([
+      ...["Meta", "Alt", "Control", "Shift"].flatMap(name => [{ type: "modifiers", held: [name] }, { type: "modifiers", held: [] }]),
+      { type: "key", key: "ControlOrMeta+Space" }, { type: "text", text: "query" },
+    ]);
+    await page.getByTestId("control-done").tap();
+    expect(await page.getByTestId("control-view").count()).toBe(0);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell RKI-02 non-cancelable mobile input commits once, then a composed word and paste release one-shot modifiers", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    await page.getByTestId("control-keyboard").tap();
+    const mark = bridgeMessages.length, field = page.getByTestId("control-typing");
+    await field.evaluate(node => {
+      const target = node as HTMLTextAreaElement;
+      const text = { inputType: "insertText", data: "hello", bubbles: true, cancelable: false };
+      target.dispatchEvent(new InputEvent("beforeinput", text));
+      target.value += text.data;
+      target.dispatchEvent(new InputEvent("input", text));
+    });
+    await page.getByTestId("control-key-ArrowRight").tap();
+    await until(async () => inputs(bridgeMessages, mark).some(input => input.key === "ArrowRight"), "text then arrow");
+    expect(inputs(bridgeMessages, mark)).toEqual([{ type: "text", text: "hello" }, { type: "key", key: "ArrowRight" }]);
+    const words = bridgeMessages.length;
+    await page.getByTestId("control-key-Shift").tap();
+    await field.evaluate(node => {
+      node.dispatchEvent(new CompositionEvent("compositionstart"));
+      node.dispatchEvent(new InputEvent("input", { isComposing: true, data: "ni", inputType: "insertCompositionText" }));
+      node.dispatchEvent(new CompositionEvent("compositionend", { data: "你" }));
+    });
+    await page.getByTestId("control-key-Alt").tap();
+    await field.evaluate(node => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "one line");
+      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await page.getByTestId("control-key-ArrowDown").tap();
+    await until(async () => inputs(bridgeMessages, words).some(input => input.key === "ArrowDown"), "paste then arrow");
+    expect(inputs(bridgeMessages, words)).toEqual([
+      { type: "modifiers", held: ["Shift"] }, { type: "text", text: "你" }, { type: "modifiers", held: [] },
+      { type: "modifiers", held: ["Alt"] }, { type: "text", text: "one line" }, { type: "modifiers", held: [] },
+      { type: "key", key: "ArrowDown" },
+    ]);
+    await page.context().close();
+  });
+}, 60_000);
+
+test("App shell RKI-04 a shortcut typed in control must never open workspace Search or Settings", async () => {
+  await fixture(true, async ({ open, bridgeMessages }) => {
+    const page = await open(390, { hash: "#/computer", phone: true, native: true });
+    await takeControl(page);
+    await page.getByTestId("control-keyboard").tap();
+    const shortcut = bridgeMessages.length, field = page.getByTestId("control-typing");
+    await page.keyboard.press("Meta+k");
+    await until(async () => inputs(bridgeMessages, shortcut).some(input => input.key === "ControlOrMeta+k"), "remote Command K");
+    expect(await page.locator("dialog[open]").count()).toBe(0);
+    expect(await field.evaluate(node => document.activeElement === node)).toBe(true);
+    await page.keyboard.press("Meta+,");
+    await until(async () => inputs(bridgeMessages, shortcut).some(input => input.key === "ControlOrMeta+,"), "remote Command comma");
+    expect(new URL(page.url()).hash).toBe("#/computer");
+    expect(await field.evaluate(node => document.activeElement === node)).toBe(true);
+    await page.context().close();
+  });
+}, 60_000);
+
 test("App shell SS-11/12 Keyboard brings up the device's keyboard with one keys row (esc, tab, ⌘ ⌥ ⌃ ⇧, arrows, fn), all on a phone's width, and puts both away; a computer gets only the row; a modifier tapped once goes with the next key or click, double-tapped it stays until tapped again; fn swaps in F1–F12", async () => {
   await fixture(true, async ({ open, bridgeMessages }) => {
     const page = await open(390, { hash: "#/computer", phone: true, native: true });
@@ -6315,12 +6449,11 @@ test("App shell SS-11/12 Keyboard brings up the device's keyboard with one keys 
     await page.waitForTimeout(300);
     expect(typed(mark)).toEqual(["held:Meta", "key:c", "held:", "text:d"]);
     expect(await page.getByTestId("control-key-Meta").getAttribute("aria-pressed")).toBe("false");
-    // ⇧ once, then plain text: it goes with the text, then lets go.
     mark = bridgeMessages.length;
     await page.getByTestId("control-key-Shift").click();
     await page.keyboard.insertText("a");
     await page.waitForTimeout(300);
-    expect(typed(mark)).toEqual(["held:Shift", "text:a", "held:"]);
+    expect(typed(mark)).toEqual(["held:Shift", "key:a", "held:"]);
     // ⌘ once, then a tap on the screen: a ⌘-click, and ⌘ lets go.
     mark = bridgeMessages.length;
     await page.getByTestId("control-key-Meta").click();

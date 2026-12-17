@@ -20,6 +20,15 @@ Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WOR
 | NWP-05–06 | Hover, switch agent tabs and move the Mac window from inert chrome, including while reading chat | No URL preview or unwanted selection. Check the moving selection, active tab content, keyboard and reduced motion, cursor and actual window position. |
 | NWP-07–08 | Mac and paired iPhone, browser control, real gestures and rendered captures | Confirm live data, controls, layout and timing. Record gaps, including any unsupported interactions. |
 
+## Paired phone keyboard and controls (RKI)
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| RKI-01 | In full-screen control, bring up the software keyboard and tap Up, Down, Left, Right and repeated arrows; continue typing. | Each tap sends one matching key. The typing field, keys and on-screen keyboard stay open. No pointer or underlying page action. |
+| RKI-02 | Tap Esc, Tab, fn, F1–F12, forward Delete and each modifier. Exercise text, composition, paste, Return and Backspace. Cancel a press and drag off a key. | Verify exact order at the bridge. A one-shot or locked modifier behaves as shown and releases correctly. No duplicate, cancelled or stale input. |
+| RKI-03 | Use Trackpad, Touch, Zoom, Mac moves, the displays, Gestures, the Keyboard toggle and Done. | Viewer-only actions never reach the desktop. Verify actual input for gestures and shortcuts. Keyboard dismissal is intentional. |
+| RKI-04 | Compare watch-only and control, Hand back, background, reconnect and an unavailable display. Check legacy control and hardware input. | Keep input scoped to the live controlling viewer, release held state and do not change the original control or lock rules. |
+
 ## Locked Mac in iPhone control (NQU)
 
 Use the isolated remote-control fixture, its simulated Mac, and a real paired iPhone Simulator. No system passwords, screen locks or input to a physical Mac.
