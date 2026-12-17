@@ -57,6 +57,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; /** Decision 0098. */ sendWhileWorking?: boolean; /** Decision 0120: a message sent while the chat works can go to the run. */ steerRun?: boolean; /** Decision 0099. */ runSignals?: boolean; /** Decision 0103. */ runCard?: boolean; /** Decision 0108. */ runChanges?: boolean; /** Decision 0113. */ reviewCard?: boolean; /** Decision 0115: an approved review card offers Keep on main. */ reviewKeep?: boolean; /** Decision 0113 (§3). */ codingAsk?: boolean; /** Decision 0100. */ runLimits?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; computerTakeOver?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean; /** Decision 0105: opening fast (the lighter chat view). */ fastOpen?: boolean; /** Decision 0107: the apps keep a full copy. */ fullCopy?: boolean; /** Decision 0107 (2d-1): a full copy keeps Space pages. */ keptPages?: boolean; /** Decision 0107 (2d-3): a kept page's saves wait for the Host. */ keptWrites?: boolean; /** Decision 0105 (step 3, 3a): changes made without the Host wait for it. */ offlineEdits?: boolean;
     promptClarity?: boolean;
     personalInitiative?: boolean;
+    chatSettings?: boolean;
     uiPolish?: boolean;
     desktopShell?: boolean;
     safeSpace?: boolean;
@@ -143,6 +144,7 @@ const tabs: Record<SettingsTab, { icon: IconName; label: () => string }> = {
   shopping: { icon: "dollar", label: () => t("shopping") },
 };
 const museLabels: Partial<Record<SettingsTab, () => string>> = { services: () => t("museConnectors"), secrets: () => t("museSecureStore"), security: () => t("devices") };
+export const settingsHeading = (tab: SettingsTab) => (museLabels[tab] ?? tabs[tab].label)();
 const museIcons: Partial<Record<SettingsTab, IconName>> = { services: "grid", secrets: "safe", permissions: "hand", security: "devices",
   data: "lock", voice: "phone", help: "help", legal: "shieldCheck" };
 const features: { id: MediaFeature["id"]; label: () => string }[] = [
@@ -265,8 +267,8 @@ function themeColors(theme: string | undefined, workspace: boolean) {
 
 export const settingsOpen = () => !!dialog?.open;
 export const settingsTab = () => current;
-let requestedConnection: string | undefined;
-export function focusModelConnection(id?: string) { requestedConnection = id; }
+let requestedConnection: string | undefined, requestedProvider: string | undefined;
+export function focusModelConnection(id?: string, provider?: string) { requestedConnection = id; requestedProvider = provider; }
 
 export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   disposePermissionPage();
@@ -303,6 +305,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
 }
 
 export function closeSettings() {
+  requestedProvider = requestedConnection = pendingConnector = undefined;
   disposePermissionPage();
   permissionAdvanced = false;
   disposeConnectorPage();
@@ -1431,7 +1434,13 @@ async function modelDoors(target: HTMLElement, settings: Settings, live: () => b
     computer, group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRowsOf(served.media, rich))));
   if (requestedConnection && settings.modelConnections) {
     const control = target.querySelector<HTMLElement>(`[data-connection-id="${CSS.escape(requestedConnection)}"] button`);
-    requestedConnection = undefined;
+    requestedConnection = requestedProvider = undefined;
+    control?.focus({ preventScroll: true });
+    control?.scrollIntoView({ block: "center" });
+  } else if (requestedProvider) {
+    const id = CSS.escape(requestedProvider);
+    requestedProvider = undefined;
+    const control = target.querySelector<HTMLElement>(`[data-testid="door-sign-in-${id}"], [data-testid="provider-add-${id}"], [data-provider="${id}"] button`);
     control?.focus({ preventScroll: true });
     control?.scrollIntoView({ block: "center" });
   }

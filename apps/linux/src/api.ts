@@ -16,7 +16,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { remoteAccessEnabled } from "./config";
+import { chatSettingsEnabled, remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -315,6 +315,7 @@ async function settingsBody(host: Host) {
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
       ...(personalInitiativeEnabled() ? { personalInitiative: true } : {}),
+      ...(chatSettingsEnabled() ? { chatSettings: true } : {}),
       ...(promptClarityEnabled() ? { promptClarity: true } : {}),
       ...(uiPolishEnabled() ? { uiPolish: true } : {}),
       ...(desktopShellEnabled() ? { desktopShell: true } : {}),

@@ -1,4 +1,5 @@
-import { browserJobsEnabled } from "../../config";
+import { browserJobsEnabled, chatSettingsEnabled } from "../../config";
+import { chatSettings } from "./chat-settings";
 import { siteOf } from "../browser/site";
 import type { VMFactory } from "../context";
 import { appFiles } from "../app-files";
@@ -21,11 +22,13 @@ export const servicesModule: VMFactory = async context => {
     ...(quietDiscoveryAvailable() && !personalInitiativeEnabled() ? quietConnectorUpdates(services) : {}),
     handlers: {
       ...serviceFunctions(services),
+      ...chatSettingsEnabled() ? chatSettings(services, app.chooseModel) : {},
       "ox.web.search": searchFunction(services),
       ...repositoryFunctions(services, repositories),
       ...secretFunctions(context, services.secrets, services.approvals),
     },
     limitations: ["Native iOS services such as Calendar, Contacts, Location, Messages, Notifications, and Reminders are unavailable on this Linux Host.",
+      ...chatSettingsEnabled() ? ["For Settings use ox.settings tools. For adding or removing a local service use ox.service.create or ox.service.delete, never confuse pausing a connector with detaching or deleting it. Offer the trusted page for credentials, permissions or device settings. Never claim a handoff completed a change."] : [],
       browserJobsEnabled() ? "Website sign-in in Browser uses ox.web.browser.signIn: a login the user saved on this Host is filled by the Host after their approval and never shown to you; otherwise the user signs in on the live page. $secret references and frame-targeted service actions are not available; never claim an account is authenticated just because its secret metadata exists."
         : "Website sign-in uses a human handoff on this Host. Automatic saved-account sign-in through $secret references and frame-targeted service actions are not available; never claim an account is authenticated just because its secret metadata exists.",
       "Showing a prepared service page does not create native Done/Cancel controls or an automatic follow-up turn on this Host. Wait for the person's explicit message and inspect fresh state before continuing.",

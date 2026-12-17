@@ -16,7 +16,7 @@ import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUp
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
-  type SettingsHost, type SettingsTab, type Provider } from "./settings";
+  settingsHeading, showConnector, type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
@@ -127,6 +127,7 @@ type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRo
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
 type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
+  section?: string; domain?: string; provider?: string; connectionId?: string;
   /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
@@ -5604,6 +5605,15 @@ function triggerLabel(note: FollowNote) {
     : t(note.name === "feed" ? "feedUpdateRequested" : "ideasRequested");
 }
 function followNote(note: FollowNote) {
+  if (note.kind === "settings") {
+    const section = [...settingsTabs, ...museSettingsTabs, ...richSettingsTabs].find(key => key === note.section);
+    if (!state.settings?.features?.chatSettings || !section) return h("span", { className: "muted" }, t("settings"));
+    return h("button", { type: "button", className: "button secondary", "data-testid": "chat-open-settings", onclick: () => {
+      if (section === "services" && note.domain) showConnector(note.domain);
+      if (section === "models") focusModelConnection(note.connectionId, note.provider);
+      go(`#/settings/${section}`);
+    } }, icon("gear", 16), [settingsHeading(section), note.domain || note.provider].filter(Boolean).join(" · "), icon("chevron", 14));
+  }
   if (note.kind === "scheduled" || note.kind === "generation") {
     return h("div", { className: "follow-note-name", role: "note", "data-testid": "schedule-message" }, icon("clock", 14), triggerLabel(note));
   }

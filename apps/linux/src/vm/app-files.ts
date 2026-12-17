@@ -143,7 +143,7 @@ export function appFiles(context: VMContext, services: Services) {
     services.changed();
   }
 
-  async function saveProviders(call: FunctionCall, fields: Record<string, unknown>, revision: string) {
+  async function saveProviders(call: FunctionCall, fields: Record<string, unknown>, revision: string, confirm = false) {
     const selection = fields.defaultModel ?? null;
     if (Object.keys(fields).some(key => !["format", "providers", "defaultModel"].includes(key)) || fields.format !== 2) throw invalid("Unsupported provider configuration fields.");
     if (selection !== null && (!isObject(selection) || Object.keys(selection).some(key => !["providerID", "modelID", "reasoningEffort", ...(providers.connections ? ["connectionId"] : [])].includes(key))
@@ -159,13 +159,25 @@ export function appFiles(context: VMContext, services: Services) {
       catch (error) { throw new OxError("invalid_argument", error instanceof Error ? error.message : String(error), "Choose an existing provider from ox.provider.list and an exact available model ID from ox.provider.get."); }
     }
     await approvals.require(call, "ox.app.setDefaultModel", defaultPolicy("ox.app.setDefaultModel"),
-      { body: "Change the default model for new conversations", args: choice ? { provider: choice.provider, ...(choice.connectionId ? { connectionId: choice.connectionId } : {}),
+      { connection: confirm, body: "Change the default model for new conversations", args: choice ? { provider: choice.provider, ...(choice.connectionId ? { connectionId: choice.connectionId } : {}),
         model: choice.modelId, thinkingLevel: choice.thinkingLevel ?? null } : null });
     if (await text(undefined, "providers.json") !== revision) throw changed("Provider configuration changed during approval.");
+    if (confirm && (call.signal.aborted || !approvals.byPerson(call) || context.relayOrigin?.(call.conversationId)
+      || !same(choice, providers.validChoice(choice)))) throw changed("The selected account or request changed during approval.");
     await context.updateSettings({ defaultModel: choice });
   }
 
   return {
+    async chooseModel(call: FunctionCall) {
+      const choice = providers.choose(call.args.model, context.settings().defaultModel);
+      if (!choice.connectionId) throw invalid("Select a configured model account.");
+      const snapshot = providerCatalog();
+      const defaultModel = { providerID: choice.provider, modelID: choice.modelId, connectionId: choice.connectionId,
+        ...(choice.thinkingLevel ? { reasoningEffort: choice.thinkingLevel } : {}) };
+      await saveProviders(call, { ...snapshot, defaultModel }, pretty(snapshot), true);
+      if (!same(context.defaultModel(), choice)) throw changed("The selected model could not be confirmed.");
+      return { defaultModel: choice };
+    },
     forget(conversationId: number) { for (const key of revisions.keys()) if (key.startsWith(`${conversationId}:`)) revisions.delete(key); },
     backend(call: FunctionCall, request: AppFileRequest): FileBackend {
       const ask: Gate = (action, body = purpose) => approvals.require(call, action, defaultPolicy(action), { body });

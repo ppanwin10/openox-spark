@@ -65,6 +65,7 @@ export const computerEventsEnabled = () => computerPlansEnabled() && process.env
 export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX_MAC_UNLOCK === "1";
 export const quickUnlockEnabled = () => macUnlockEnabled() && remoteControlEnabled() && appShellEnabled() && nativeAppsEnabled()
   && process.env.OPENOX_QUICK_UNLOCK === "1";
+export const chatSettingsEnabled = () => appShellEnabled() && !phoneHostEnabled() && process.env.OPENOX_CHAT_SETTINGS === "1";
 /** Decision 0054: one Computer page for the Host's status, screen sharing, computer use and devices; it replaces the Desktop entry and the Mac app's console window. */
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
 /** Decision 0088: the Computer page from where it's opened: the screen first with a tap to control, plain words, and details under a closed Advanced. */

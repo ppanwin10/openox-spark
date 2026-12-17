@@ -105,7 +105,7 @@ export class Connectors {
   }
   private async status(definition: Definition) {
     const preference = this.services.preferences.connector(connectorIdentity(definition.kind, definition.candidate.repository.id, definition.domain));
-    if (preference?.disabled) return { state: preference.phase === "disconnecting" ? "unknown" : "disconnected", connected: false, verifiedAt: null };
+    if (preference?.disabled) return { state: preference.phase === "disconnecting" ? "unknown" : preference.phase ? "disconnected" : "paused", connected: false, verifiedAt: null };
     if (definition.kind === "api") return this.services.api.status(definition);
     if (definition.kind === "mcp") return this.services.mcp.connectionState(definition);
     if (definition.kind === "web") return this.services.web.connectionState(definition, preference?.sessionDigest);

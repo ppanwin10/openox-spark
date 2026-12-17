@@ -29,7 +29,7 @@ const validRow = (row: Row) => row && typeof row.domain === "string" && typeof r
 export const statusText = (status: Status) => t(status.state === "configured" ? "cnConfigured" : status.state === "verified" ? "cnVerified"
   : status.state === "authorized" ? "cnAuthorized" : status.state === "signedIn" ? "cnSignedIn" : status.state === "notRequired" ? "cnNoAuth"
   : status.state === "authorizationRequired" ? "cnNeedsAuth" : status.state === "disconnected" ? "cnDisconnected"
-  : status.state === "unavailable" ? "cnUnavailable" : "cnNotChecked");
+  : status.state === "paused" ? "statePaused" : status.state === "unavailable" ? "cnUnavailable" : "cnNotChecked");
 const button = (text: string, id: string, run: () => void, kind = "secondary") => h("button", { type: "button", className: `button ${kind}`, "data-testid": id, onclick: run }, text);
 const note = (text: string, id?: string) => h("p", { className: "connector-note", ...(id ? { "data-testid": id } : {}) }, text);
 const rich = () => document.documentElement.hasAttribute("data-rich-pages");
@@ -165,7 +165,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     const verification = h("select", { className: "field", "aria-label": t("cnVerificationAction"), "data-testid": "connector-verify-action" },
       ...value.setup.verificationActions.map(action => h("option", { value: action.id }, action.label)));
     const verify = button(t("cnVerify"), "connector-verify", () => void submit("verify", value.kind === "api" ? { actionId: verification.value } : {}));
-    verify.disabled = !value.available || value.status.state === "disconnected" || value.kind === "api" && value.setup.verificationActions.length === 0;
+    verify.disabled = !value.available || ["paused", "disconnected"].includes(value.status.state) || value.kind === "api" && value.setup.verificationActions.length === 0;
     if (rich()) { drawRichDetail(value, verify, verification, message); return; }
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
@@ -194,7 +194,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     const policy = (action: Detail["actions"][number]) => t(action.policy.policy === "allow" ? "policyAllow" : action.policy.policy === "block" ? "policyBlock" : "policyAsk");
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
-        h("p", { className: "connector-status", "data-testid": "connector-status" }, connected ? statusText(value.status) : t("cnNotConnected")))),
+        h("p", { className: "connector-status", "data-testid": "connector-status" }, connected || value.status.state === "paused" ? statusText(value.status) : t("cnNotConnected")))),
       note(value.description), value.reason ? note(value.reason) : null, message ? note(message, "connector-outcome") : null,
       h("div", { className: "connector-buttons" }, connected ? verify : connect),
       connected && value.kind === "api" && value.setup.verificationActions.length ? h("label", { className: "stack connector-verification" }, t("cnVerificationAction"), verification) : null,
