@@ -485,6 +485,16 @@
         }
       }
     },
+    "A waiting message needs review.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一条待发消息需要你确认。"
+          }
+        }
+      }
+    },
     "API key": {
       "localizations": {
         "zh-Hans": {
@@ -1595,6 +1605,16 @@
         }
       }
     },
+    "Couldn’t save this message on this device. Your draft is still here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备未能保存消息，草稿仍在输入框里。"
+          }
+        }
+      }
+    },
     "Create a space": {
       "localizations": {
         "zh-Hans": {
@@ -2465,6 +2485,16 @@
         }
       }
     },
+    "Last connected %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次连接：%@"
+          }
+        }
+      }
+    },
     "Leave": {
       "localizations": {
         "zh-Hans": {
@@ -2981,6 +3011,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "好"
+          }
+        }
+      }
+    },
+    "Offline": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线"
           }
         }
       }
@@ -3645,6 +3685,16 @@
         }
       }
     },
+    "Reconnect to review this task before sending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先重新连接并确认任务状态，再发送消息。"
+          }
+        }
+      }
+    },
     "Refresh": {
       "localizations": {
         "zh-Hans": {
@@ -3931,6 +3981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他设备已调整顺序。请刷新后再移动。"
+          }
+        }
+      }
+    },
+    "This chat isn’t available for offline sending. Reconnect to send your draft.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此对话暂时无法离线发送。请重新连接后再发送草稿。"
           }
         }
       }
@@ -4295,6 +4355,16 @@
         }
       }
     },
+    "Saved on this device. Waiting to send.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存在此设备上，等待发送。"
+          }
+        }
+      }
+    },
     "Scan QR Code": {
       "localizations": {
         "zh-Hans": {
@@ -4371,6 +4441,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "发给当前任务"
+          }
+        }
+      }
+    },
+    "Send when connected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接恢复后发送"
           }
         }
       }

@@ -230,6 +230,7 @@ nonisolated struct WorkspaceClient: Sendable {
 
     private let api: ComputerAPI
     let connection: String
+    let device: String?
     let epoch: Int
 
     func events() async throws -> AsyncThrowingStream<ComputerAPI.Event, any Error> { try api.events() }
@@ -240,7 +241,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let settings = try JSONDecoder().decode(Settings.self, from: await api.request("GET", "/api/settings"))
         guard settings.profile.id == session.host.connectionId, !settings.profile.id.isEmpty else { throw HostProbeError.wrongHost }
         guard settings.features?.appShell == true, settings.contentEpoch >= 0 else { throw Issue.incompatible }
-        return Self(api: api, connection: settings.profile.id, epoch: settings.contentEpoch)
+        return Self(api: api, connection: settings.profile.id, device: session.device?.id, epoch: settings.contentEpoch)
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T {

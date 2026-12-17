@@ -31,6 +31,9 @@ final class WorkspaceSession {
     private(set) var saving = false
     private(set) var loading = false
     private(set) var expired = false
+    private(set) var offline = false
+    private(set) var checkedAt: Date?
+    private(set) var outbox: WorkspaceOutbox.State?
     private var drafts: [Selection: Draft] = [:]
     private var chosenModels: [Selection: WorkspaceClient.Model] = [:]
     private(set) var chatRequest = 0
@@ -70,7 +73,7 @@ final class WorkspaceSession {
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil }
     var canChooseModel: Bool {
-        !expired && !sending && !saving && !loading && delivery == nil && index?.modelChoice == true &&
+        !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
             (chatID == nil || chat != nil && chat?.busy == false && chat?.needsAttention == false)
     }
 
@@ -123,9 +126,10 @@ final class WorkspaceSession {
         index?.canSend == true && route?.pinned == true && (drafts[selection] == nil || drafts[selection]?.model == route)
     }
     var canSend: Bool {
-        guard !sending, !loading, problem == nil, chatProblem == nil else { return false }
+        guard !offline, !sending, !loading, problem == nil, chatProblem == nil else { return false }
         if case .check = delivery { return true }
         if case .checkQueue = delivery { return true }
+        guard outbox == nil else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard routeReady, !files.isEmpty || !trimmed.isEmpty else { return false }
         if let chat, chat.busy {
@@ -133,6 +137,53 @@ final class WorkspaceSession {
                 (chat.queued?.count ?? 0) < 5 && quote == nil && !trimmed.hasPrefix("/")
         }
         return chat?.needsAttention != true
+    }
+
+    var canKeepMessage: Bool {
+        guard offline, !sending, !loading, routeReady, quote == nil, delivery == nil,
+              chat?.busy == false, chat?.needsAttention == false, outbox == nil else { return false }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !words.hasPrefix("/") && words.utf16.count <= 100_000 && (!words.isEmpty || !files.isEmpty)
+    }
+
+    func keepMessage() async {
+        guard current, canKeepMessage, let client, let id = chatID, let draft = drafts[selection],
+              let model = draft.model else { return }
+        let request = UUID()
+        sending = true
+        notice = nil
+        defer { sending = false }
+        do {
+            let state = try await WorkspaceOutbox.call(host: host, client: client, chat: id, request: request,
+                                                       text: draft.text, files: draft.files.map(\.path), model: model)
+            guard current, !expired, chatID == id else { return }
+            if state == .stored {
+                outbox = .waiting
+                drafts[selection] = nil
+            } else {
+                notice = state == .unsaved ? String(localized: "Couldn’t save this message on this device. Your draft is still here.") :
+                    String(localized: "This chat isn’t available for offline sending. Reconnect to send your draft.")
+            }
+        } catch {
+            guard current, !expired, chatID == id else { return }
+            drafts[selection]?.delivery = .check(request)
+            notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
+        }
+    }
+
+    func checkOutbox() async {
+        guard current, let client, let id = chatID, host.kind == .remote, index?.canSend == true, !sending else { return }
+        do {
+            let status = try await WorkspaceOutbox.call(host: host, client: client, chat: id)
+            guard current, !expired, id == chatID, !Task.isCancelled, !sending else { return }
+            switch status {
+            case .waiting, .review: outbox = status
+            case .empty: outbox = nil
+            default: break
+            }
+        } catch {
+            if current, id == chatID, outbox != nil, !Task.isCancelled { notice = error.localizedDescription }
+        }
     }
 
     func reviewUnconfirmedQueue() {
@@ -239,8 +290,9 @@ final class WorkspaceSession {
     }
 
     func select(_ next: Selection) {
-        guard !sending else { return }
+        guard !sending, !offline else { return }
         page = nil
+        if selection != next { outbox = nil }
         selection = next
         searchSource = nil
         chat = nil
@@ -320,12 +372,17 @@ final class WorkspaceSession {
         do {
             let api = await ComputerAPI.of(host)
             let next = try await WorkspaceClient.connect(api, expectedConnection: client?.connection ?? host.connectionID)
-            if let client, next.epoch != client.epoch { throw WorkspaceClient.Issue.replaced }
+            if let client, next.epoch != client.epoch || next.device != client.device { throw WorkspaceClient.Issue.replaced }
             let snapshot = try await next.index()
             guard !Task.isCancelled, current else { return }
             if let main = index?.main, main != snapshot.main { throw WorkspaceClient.Issue.replaced }
             client = next
             index = snapshot
+            if offline {
+                offline = false
+                chat = nil
+                notice = nil
+            }
             problem = nil
             chatRequest += 1
         } catch {
@@ -335,7 +392,7 @@ final class WorkspaceSession {
     }
 
     func followChanges() async {
-        guard current, let client else { return }
+        guard current, !offline, let client else { return }
         var pending: Task<Void, Never>?
         var pendingList: Task<Void, Never>?
         defer { pending?.cancel(); pendingList?.cancel() }
@@ -403,6 +460,7 @@ final class WorkspaceSession {
     }
 
     private func fail(_ error: any Error) {
+        if stayInChat(error) { return }
         let status = (error as? ComputerAPI.Failure)?.status
         switch error {
         case HostProbeError.certificate, HostProbeError.incompatible, HostProbeError.wrongHost,
@@ -413,14 +471,33 @@ final class WorkspaceSession {
         if expired {
             drafts.removeAll()
             chosenModels.removeAll()
+            outbox = nil
             client = nil
         }
+        offline = false
         problem = error.localizedDescription
         index = nil
         chat = nil
     }
 
+    private func stayInChat(_ error: any Error) -> Bool {
+        guard !expired, current, page == nil, host.kind == .remote, host.connectionID == client?.connection,
+              client?.device?.isEmpty == false, index?.canSend == true, let chat, chat.summary.id == chatID,
+              chat.summary.visible, chat.summary.model?.pinned == true, let checkedAt,
+              Date().timeIntervalSince(checkedAt) < 30 * 86_400 else { return false }
+        let code: URLError.Code?
+        switch error {
+        case let HostProbeError.unreachable(_, reach): code = reach
+        case let failure as ComputerAPI.Failure: code = failure.reach
+        default: code = (error as? URLError)?.code
+        }
+        guard let code, ReachProblem.reachability.contains(code) else { return false }
+        offline = true
+        return true
+    }
+
     func readChat() async {
+        guard !offline else { return }
         guard let client, let id = chatID else { chat = nil; return }
         let request = chatRequest
         do {
@@ -428,6 +505,7 @@ final class WorkspaceSession {
                 let result = try await client.chat(id)
                 guard current, request == chatRequest, !Task.isCancelled else { return }
                 chat = result
+                checkedAt = Date()
                 chatProblem = nil
                 if let row = index?.chats.firstIndex(where: { $0.id == id }) {
                     index?.chats[row] = result.summary
@@ -440,6 +518,7 @@ final class WorkspaceSession {
         } catch {
             guard current, request == chatRequest, !Task.isCancelled else { return }
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
+            if stayInChat(error) { return }
             chatProblem = error.localizedDescription
             chat = nil
         }
@@ -505,7 +584,7 @@ final class WorkspaceSession {
     }
 
     func prepareTalk() async throws -> Int {
-        guard current, !sending, let client, let route, routeReady, delivery == nil,
+        guard current, !offline, outbox == nil, !sending, let client, let route, routeReady, delivery == nil,
               chat?.busy != true, chat?.needsAttention != true else { throw WorkspaceClient.Issue.route }
         sending = true
         defer { sending = false; chatRequest += 1 }
@@ -513,7 +592,7 @@ final class WorkspaceSession {
     }
 
     func sendTalk(_ words: String, id: Int, model: WorkspaceClient.Model, request: UUID) async throws {
-        guard current, !sending, let client, id == chatID, model == route, delivery == nil else { throw WorkspaceClient.Issue.route }
+        guard current, !offline, outbox == nil, !sending, let client, id == chatID, model == route, delivery == nil else { throw WorkspaceClient.Issue.route }
         sending = true
         defer { sending = false; chatRequest += 1 }
         let latest = try await client.chat(id)

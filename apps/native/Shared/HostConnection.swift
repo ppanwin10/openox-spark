@@ -30,6 +30,7 @@ nonisolated enum HostTrust {
 }
 
 nonisolated struct HostSession: Decodable, Sendable {
+    struct Device: Decodable, Sendable { let id: String }
     struct Descriptor: Decodable, Sendable {
         let id: String
         let version: String
@@ -37,6 +38,7 @@ nonisolated struct HostSession: Decodable, Sendable {
     }
 
     let paired: Bool
+    let device: Device?
     let host: Descriptor
     let localEntry: Bool?
 }
@@ -128,7 +130,7 @@ struct ReachProblem: Equatable {
     let address: String
 
     /// Errors that mean the address couldn't be reached; anything else keeps its own message.
-    private static let reachability: Set<URLError.Code> = [.timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
+    static let reachability: Set<URLError.Code> = [.timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
                                                           .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff]
 
     init(code: URLError.Code?, origin: URL) {

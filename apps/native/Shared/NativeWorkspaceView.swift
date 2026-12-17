@@ -44,7 +44,9 @@ private struct WorkspaceScreen: View {
 
     var body: some View {
         Group {
-            if let index = session.index, let client = session.client {
+            if session.offline, let chat = session.chat {
+                WorkspaceOfflineChat(session: session, chat: chat)
+            } else if let index = session.index, let client = session.client {
                 GeometryReader { geometry in
                     #if os(macOS)
                     let showList = geometry.size.width >= 1024 && !hideList
@@ -124,8 +126,8 @@ private struct WorkspaceScreen: View {
             }
         }
         .task(id: session.reload) { await session.connect() }
-        .task(id: scenePhase == .active && session.index != nil ? session.streamRevision : -1) {
-            if scenePhase == .active && session.index != nil { await session.followChanges() }
+        .task(id: scenePhase == .active && session.index != nil && !session.offline ? session.streamRevision : -1) {
+            if scenePhase == .active && session.index != nil && !session.offline { await session.followChanges() }
         }
         .onChange(of: scenePhase) { old, phase in
             if phase == .active && old != .active && !session.loading { session.reload += 1 }
@@ -418,6 +420,12 @@ private struct WorkspaceChat: View {
             composer
         }
         .task(id: phase == .active ? session.chatRequest : -1) { if phase == .active { await session.readChat() } }
+        .task(id: phase == .active ? session.chatID : nil) {
+            if phase == .active { await session.checkOutbox() }
+        }
+        .onChange(of: session.chat?.blocks.last) { _, _ in
+            if session.outbox != nil { Task { await session.checkOutbox() } }
+        }
         .sheet(item: $voice) { mode in
             WorkspaceVoiceView(mode: mode, session: session)
         }
@@ -587,7 +595,9 @@ private struct WorkspaceChat: View {
         let sendLabel = target == nil ? String(localized: "Send") : String(localized: "Send to task")
         return VStack(spacing: 8) {
             if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
-            if case .checkQueue = session.delivery {
+            if let state = session.outbox {
+                WorkspaceOutboxStatus(session: session, state: state)
+            } else if case .checkQueue = session.delivery {
                 Button(String(localized: "Review draft")) { reviewWaiting = true }
                     .accessibilityIdentifier("workspace.review-waiting")
                     .confirmationDialog(String(localized: "This message may already have been read. Check this chat before sending again."),

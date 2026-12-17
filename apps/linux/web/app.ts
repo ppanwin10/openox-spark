@@ -11,7 +11,7 @@ import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOf
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
 import { fileSize, hostText, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { failedMethod, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
+import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
@@ -84,7 +84,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
-import { onCopyWiped, readWaiting, waitingStore, writeWaiting } from "./offline-copy";
+import { copyHolds, onCopyWiped, readWaiting, waitingStore, writeWaiting } from "./offline-copy";
 import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
   editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
@@ -1686,6 +1686,50 @@ async function changeWaiting(change?: (items: Queued[]) => Queued[]) {
 async function loadWaiting() {
   try { await changeWaiting(); }
   catch { toast(t("deviceReadFailed"), "error"); }
+}
+type NativeMessage = { profile: string; device: string; epoch: number; chat: number; id: string; text: string; files: string[]; model: ModelChoice };
+async function keepNativeMessage(input: NativeMessage) {
+  const store = waitingStore();
+  const owns = () => !!input && !!store && store === waitingStore() && continuity() && copyOn() && state.paired && !readOnly()
+    && !!state.deviceID && state.deviceID === input.device && state.settings?.profile.id === input.profile && state.settings?.contentEpoch === input.epoch;
+  if (!store || !owns() || !Number.isSafeInteger(input.chat) || input.chat <= 0) return "unavailable";
+  if (!input.id) {
+    try {
+      if (localStorage.getItem(store) || protectedQueue?.items.length) await changeWaiting();
+      if (!owns()) return "unavailable";
+      const items = liveQueue().filter(item => item.chat === input.chat);
+      return items.some(item => item.state === "failed") ? "review" : items.length ? "waiting" : "empty";
+    } catch { return "unavailable"; }
+  }
+  const path = `/api/conversations/${input.chat}`, prefix = `conversations/${input.chat}/`;
+  if (!hostAway() && !offlineStart() || !copyHolds(path) || !input.model?.connectionId ||
+    typeof input.text !== "string" || !Array.isArray(input.files) || !input.text.trim() && !input.files.length ||
+    input.text.trim().startsWith("/") || input.files.some(file => typeof file !== "string" ||
+      !file.startsWith(prefix) || !/^[^\\/\x00-\x1f\x7f]+$/.test(file.slice(prefix.length))
+      || /\/\.\.?$/.test(file))) return "unavailable";
+  const view = await keptRead<View>(path), chat = view?.summary, model = chat?.model;
+  if (!owns() || !view || view.busy || view.pendingPrompt || view.queued?.length || chat?.id !== input.chat ||
+    chat.temporary || chat.archived || chat.background || !model || !sameConnection(model, input.model) ||
+    model.modelId !== input.model.modelId || (model.thinkingLevel ?? "off") !== (input.model.thinkingLevel ?? "off")) return "unavailable";
+  const message: Queued = { id: input.id, chat: input.chat, epoch: input.epoch, text: input.text.trim(), files: [...input.files],
+    expectedModel: model, at: Date.now(), state: "waiting" };
+  if (!queueItems([message]).length) return "unavailable";
+  try {
+    await changeWaiting(items => {
+      if (!owns() || !copyHolds(path)) throw new APIError(409, t("settingsCallerChanged"));
+      const prior = items.find(item => item.id === message.id);
+      if (!prior) return [...items, message];
+      if (prior.chat !== message.chat || prior.epoch !== message.epoch || prior.text !== message.text ||
+        JSON.stringify(prior.files) !== JSON.stringify(message.files) || JSON.stringify(prior.expectedModel) !== JSON.stringify(model)) {
+        throw new APIError(409, t("deviceRouteChanged"));
+      }
+      return items;
+    });
+  } catch (error) { return error instanceof APIError ? "unavailable" : "unsaved"; }
+  if (!owns()) return "unavailable";
+  redrawQueue();
+  if (!hostAway() && !offlineStart()) flushWaiting();
+  return "stored";
 }
 function writeQueue(items: Queued[]) {
   const key = queueKey();
@@ -6365,6 +6409,9 @@ function route() {
 
 // Decision 0105 (1c): the iPhone app asks for the copy to be written before it goes into the background (it waits for the answer).
 Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
+if (window.top === window && nativeShell()?.previewWorkspace) {
+  Object.defineProperty(window, "openoxKeepMessage", { value: keepNativeMessage, writable: false, configurable: false });
+}
 
 onUnauthorized(() => { if (state.paired) {
   closeTalk();
