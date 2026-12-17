@@ -9,10 +9,11 @@ import { fixture } from "./fixtures/model-browser";
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_VOICE_INPUT: "1", OPENOX_LOCAL_SPEECH: "1",
   OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_STEER_RUN: "1",
+  OPENOX_PROACTIVE_MESSAGES: "1", OPENOX_RUN_LIMITS: "1",
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13: paired native chat, files, decisions, active work and exact models", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–18: paired native chat, files, decisions, active work, models and editors", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
@@ -66,6 +67,13 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13: paired native
       expect(renamed.summary.model).toMatchObject({ provider: "openrouter", modelId: "openai/gpt-5.2", connectionId: accounts[1]!.connectionId });
       expect(renamed.summary.model.thinkingLevel).toBeUndefined();
       expect((await f.json("/api/settings")).defaultModel.provider).toBe("deepseek");
+      expect((await f.json("/api/identity")).soul.text).toBe("Explain the options briefly.");
+      expect((await f.json("/api/review")).memory.text).toContain("Prefer the river trail.");
+      expect((await f.json("/api/skills/check-route")).instructions).toContain("Check the opening hours.");
+      expect((await f.json("/api/goals")).goals.map((goal: { title: string }) => goal.title)).toEqual(["Museum visit"]);
+      expect((await f.json("/api/routines")).finishedLine.enabled).toBe(false);
+      expect((await f.json("/api/run-limit")).minutes).toBe(120);
+      expect((await f.json("/api/voice-input")).engine).toBe("auto");
       expect(await (await f.api("/api/files/content?path=route.md")).text()).toBe("# Morning\nMuseum");
       const chat = await f.until(() => view(f, main), item => !item.busy);
       expect(chat.busy).toBe(false);

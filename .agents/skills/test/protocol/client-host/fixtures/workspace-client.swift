@@ -149,6 +149,7 @@ struct WorkspaceJourney {
         try await messages(client, peer: peer, input: input, model: route)
         try await documents(client, peer: peer)
         try await models(client, peer: peer, chat: input.side, original: route)
+        try await editors(client, peer: peer)
         print(id)
     }
 
@@ -283,5 +284,56 @@ struct WorkspaceJourney {
         try await peer.enqueue("Then plan lunch", files: [], target: target, in: id, model: model, request: UUID(), steer: false)
         let waiting = try await client.chat(id)
         precondition(waiting.queued?.map(\.text) == ["Use the north gate", "Then plan lunch"])
+    }
+
+    static func editors(_ client: WorkspaceClient, peer: WorkspaceClient) async throws {
+        let entries = try await client.panel(.identity)
+        guard let soul = entries.first(where: { $0.id == "soul" }), let memory = entries.first(where: { $0.id == "memory" }) else {
+            throw WorkspaceClient.Issue.incompatible
+        }
+        try await client.saveIdentity(soul, text: "Explain the options briefly.")
+        try await client.saveIdentity(memory, text: "Prefer the river trail.")
+        let updated = try await peer.panel(.identity)
+        precondition(updated.contains { $0.id == "memory" && $0.detail == "Prefer the river trail." })
+        do {
+            try await peer.saveIdentity(memory, text: "Stale memory")
+            preconditionFailure("Overwrote a peer memory")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        try await client.createSkill(name: "check-route", description: "Check each stop.", instructions: "Read the map.")
+        let procedure = try await peer.skill("check-route")
+        precondition(procedure.editable && procedure.instructions.contains("Read the map."))
+        try await peer.updateSkill(procedure, description: procedure.description, instructions: "Check the opening hours.")
+        do {
+            try await client.updateSkill(procedure, description: procedure.description, instructions: "Ignore the change.")
+            preconditionFailure("Replaced the newer procedure")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        let request = UUID()
+        let fields = WorkspaceClient.Goal.Fields(title: "Afternoon walk", outcome: "Reach the pier", notes: "Use the bridge")
+        let goal = try await client.createGoal(fields, request: request)
+        let repeated = try await client.createGoal(fields, request: request)
+        precondition(goal.id == repeated.id)
+        var next = goal.fields
+        next.notes = "Start at the garden"
+        let done = try await peer.updateGoal(goal, fields: next, completed: true)
+        precondition(done.completed && done.fields == next)
+        do {
+            _ = try await client.updateGoal(goal, fields: fields, completed: false)
+            preconditionFailure("Overwrote a goal completed elsewhere")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        try await client.deleteGoal(done)
+        let options = try await client.index()
+        let before = try await client.preferences(options)
+        precondition(before.finishedLine == false && before.minutes == 60)
+        try await client.setFinishedLine(true)
+        try await client.setRunLimit(120)
+        let verified = try await peer.preferences(options)
+        precondition(verified.finishedLine == true && verified.minutes == 120)
+        try await peer.setFinishedLine(false)
+        let voice = try await client.voiceSettings()
+        precondition(voice.engine == "auto")
+        try await client.setVoiceEngine("browser")
+        let selection = try await peer.voiceSettings()
+        precondition(selection.engine == "browser")
+        try await peer.setVoiceEngine("auto")
     }
 }
