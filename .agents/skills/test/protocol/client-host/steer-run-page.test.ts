@@ -252,6 +252,72 @@ test("VT-28/29 enforce local browser speech; an unsupported browser or failed pr
   }, automatic);
 }, 90_000);
 
+test("VT-32 Voice offers Talk before the first Main or side message, reserves only on Start and keeps the typed draft", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const main of [true, false]) {
+      const page = await f.open(main ? f.phone : f.mac, main ? 390 : 1280, { touch: main, hash: main ? "#/main" : "#/side" });
+      try {
+        const chats = async () => (await f.json<{ items: { id: number }[] }>("/api/conversations")).items.map(item => item.id);
+        const original = await chats();
+        await nativeSpeech(page);
+        await box(page).fill("Not part of my request");
+        const choose = async () => {
+          await page.getByTestId("dictate").click();
+          expect(await page.getByTestId("voice-talk").count()).toBe(1);
+          await page.getByTestId("voice-talk").click();
+          await page.getByTestId("talk-start").waitFor({ timeout: 5000 });
+        };
+        await choose();
+        await page.getByTestId("talk-close").click();
+        await choose();
+        expect(await chats()).toEqual(original);
+        expect(await page.evaluate(() => Reflect.get(window, "__local").requests)).toBe(0);
+        await shot(page, `vt32-start-${main ? "main" : "side"}`);
+        await page.getByTestId("talk-start").click();
+        await page.getByTestId("talk-finish").waitFor({ timeout: 6000 });
+        const chat = Number(await page.getByTestId("talk-strip").getAttribute("data-chat"));
+        expect((await chats()).filter(id => !original.includes(id))).toEqual([chat]);
+        expect((await f.json("/api/conversations/main")).id === chat).toBe(main);
+        await page.getByTestId("talk-finish").click();
+        const text = main ? "Make a note" : "Save a draft";
+        await page.getByTestId("talk-words").fill(text);
+        expect(model.requests).toHaveLength(main ? 0 : 1);
+        await page.getByTestId("talk-send").click();
+        await page.locator(".talk-strip[data-state=sent]").waitFor();
+        await page.getByTestId("user-message").filter({ hasText: text }).waitFor({ timeout: 5000 });
+        expect(await said(page)).toEqual([text]);
+        expect(await box(page).inputValue()).toBe("Not part of my request");
+        expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBe(false);
+      } finally { await page.context().close(); }
+    }
+  }, automatic);
+}, 90_000);
+
+test("VT-32 a first spoken request cannot take over a Main chat started elsewhere during setup", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    const page = await f.open(f.phone, 390, { touch: true, hash: "#/main" });
+    try {
+      await nativeSpeech(page);
+      await page.getByTestId("dictate").tap();
+      expect(await page.getByTestId("voice-talk").count()).toBe(1);
+      await page.getByTestId("voice-talk").tap();
+      await page.getByTestId("talk-start").waitFor();
+      const chat = (await f.json("/api/conversations/main", "POST", {})).id;
+      await f.json(messages(chat), "POST", { text: "Intervening work" });
+      expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBe(false);
+      if (await page.getByTestId("talk-start").isVisible()) {
+        await page.getByTestId("talk-start").tap();
+        await page.getByTestId("talk-start").waitFor({ state: "detached" });
+        await page.waitForFunction(() => !document.querySelector(".talk-strip") || document.querySelector(".talk-strip[data-state=failed]") !== null);
+      }
+      expect(await page.evaluate(() => Reflect.get(window, "__local").requests)).toBe(0);
+      expect(model.requests).toHaveLength(1);
+    } finally { await page.context().close(); }
+  }, automatic);
+}, 90_000);
+
 test("VT-02/06/09 review before steering on desktop and phone, keep drafts and resolve a lost reply without reposting", async () => {
   await fixture(async f => {
     const model = await useModel(f);
