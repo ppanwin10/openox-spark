@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { answered } from "./fixtures/answered";
@@ -106,6 +107,83 @@ const framed = (id: number, jpeg: Uint8Array = frame) => {
   bytes.set(jpeg, 4);
   return bytes;
 };
+
+async function nativeViewer(work: (fixture: Fixture) => Promise<void>) {
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_COMPUTER_USE",
+    "OPENOX_NATIVE_APPS", "OPENOX_COMPUTER_PAGE", "OPENOX_MUSE_APP_SHELL", "OPENOX_COMPUTER_TAKE_OVER"];
+  const prior = new Map(keys.map(key => [key, process.env[key]]));
+  try {
+    for (const key of keys) process.env[key] = "1";
+    await fixture(true, work);
+  } finally {
+    for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+}
+
+test("NXC-01/02/05 native control belongs to the exact direct watch and lock state", () => nativeViewer(async ({ api, mac, phone, host, bridge }) => {
+  const screen = "/api/computer/screen/", client = await bridge();
+  client.send(twoDisplays);
+  expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+  expect(await (await api("/api/computer", phone)).json()).toMatchObject({ sessions: [] });
+  const start = () => api(screen + "stream?viewer=bound&width=800&height=600", phone);
+  process.env.OPENOX_NATIVE_APPS = "0";
+  const unsupported = await start();
+  await unsupported.body?.cancel();
+  expect(unsupported.status).toBe(404);
+  process.env.OPENOX_NATIVE_APPS = "1";
+  expect((await api(screen + "stream?viewer=bound", mac)).status).toBe(403);
+  const watch = events(await start());
+  const seen = await watch.next("status");
+  expect(seen.control).toBe(false);
+  expect(seen.viewer).toBeString();
+  expect((await start()).status).toBe(409);
+  const send = (viewer: string, locked = false) => api(screen + "input", phone, { method: "POST", json: { type: "key", key: "ArrowUp" },
+    headers: { "x-openox-viewer": viewer, "x-openox-locked": String(locked) } });
+  const control = (viewer: string) => api(screen + "control", phone,
+    { method: "PUT", json: { on: true }, headers: { "x-openox-viewer": viewer, "x-openox-locked": "false" } });
+  expect((await send(seen.viewer)).status).toBe(409);
+  expect((await control(crypto.randomUUID())).status).toBe(409);
+  expect(client.messages.some(item => item.type === "input")).toBeFalse();
+  expect((await control(seen.viewer)).status).toBe(200);
+  expect((await send(seen.viewer, true)).status).toBe(409);
+  expect((await api(screen + "input", phone, { method: "POST", json: { type: "key", key: "ArrowUp" } })).status).toBe(409);
+  expect((await send(seen.viewer)).status).toBe(200);
+  await client.next(item => item.type === "input" && item.event.key === "ArrowUp");
+  host.computer!.endControl();
+  expect(await watch.next("control")).toEqual({ on: false });
+  expect((await send(seen.viewer)).status).toBe(409);
+  await watch.cancel();
+  for (let i = 0; i < 60 && (await (await api("/api/computer", phone)).json() as { sessions: unknown[] }).sessions.length; i++) await Bun.sleep(20);
+  const next = events(await start());
+  expect((await next.next("status")).viewer).not.toBe(seen.viewer);
+  expect((await control(seen.viewer)).status).toBe(409);
+  expect(client.messages.filter(item => item.type === "input")).toHaveLength(1);
+  await next.cancel();
+}), 60_000);
+
+test.if(process.platform === "darwin")("NXC-03/04 real Swift screen client decodes a frame and sends ordered input to the synthetic display", () => nativeViewer(async f => {
+  const path = await mkdtemp(join(tmpdir(), "screen-client-"));
+  try {
+    const executable = join(path, "viewer");
+    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
+      "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(path, "modules"),
+      ...sources, join(import.meta.dir, "fixtures/workspace-screen.swift"), "-o", executable], { stderr: "inherit" });
+    expect(await compile.exited).toBe(0);
+    const client = await f.bridge();
+    client.send(twoDisplays);
+    expect((await f.api("/api/computer/remote", f.mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+    const viewer = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, display: monitor })]),
+      stdout: "pipe", stderr: "inherit", timeout: 20_000 });
+    await client.next(item => item.type === "capture" && item.on, 10_000);
+    client.send(framed(monitor));
+    expect(await viewer.exited).toBe(0);
+    const received = client.messages.filter(item => item.type === "input").map(item => item.event);
+    expect(received.slice(0, 3)).toMatchObject(["move", "down", "up"].map(kind => ({ type: "mouse", kind, x: 0.25, y: 0.5, display: monitor })));
+    expect(received.slice(3)).toEqual([...["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Meta+k"].map(key => ({ type: "key", key })),
+      { type: "text", text: "Hello 你好" }]);
+  } finally { await rm(path, { recursive: true, force: true }); }
+}), 100_000);
 
 test("NQU-01–04: only the controlling paired phone can request a saved unlock for the current lock", async () => {
   const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_COMPUTER_USE",
