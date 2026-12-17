@@ -42,6 +42,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-03b | Use the largest Dynamic Type in iPhone chat, the drawer, and the Voice menu. Also check the Mac preview. | Input and Send remain separate; no clipping or competing controls. Roomy button insets and full-row tap targets. |
 | NXW-04 | With native chat open, change a preference on a second client; post a learned skill receipt and undo it. Interrupt or revoke the session. | Original Host events refresh visible data without replacing the draft. Display the original procedure and Undo action, never an invented chat message. Drop private data on revocation. |
 | NXW-05 | On a paired computer use the General shortcut, search for words inside a chat or file, switch query and close. | Only a compatible, selected Apple client offers the preview. The verified original target opens; earlier results are released and failed searches remain visible. |
+| NXW-06 | Review a personal procedure before saving and undo it afterwards. | Preserve the complete approval disclosure, display instructions as actual lines, and keep the learned-note action reachable. A different or incomplete payload must retain its original disclosure. |
 
 ## Conversational Settings (NAC)
 

@@ -95,6 +95,23 @@ struct WorkspaceJourney {
         precondition(changed)
         let paused = try await client.automaticHelp()
         precondition(paused == false)
+        try await client.send("Create a skill to check a list", to: id, model: route, requestID: UUID())
+        for _ in 0..<80 {
+            chat = try await client.chat(id)
+            if chat.pendingPrompt != nil || !chat.busy { break }
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        guard let prompt = chat.pendingPrompt, let details = chat.approval?.procedure else { throw WorkspaceClient.Issue.incompatible }
+        precondition(details.name == "verify-list" && details.instructions == "1. Read the original list.\n2. Verify each item.")
+        try await client.answer(prompt, in: id, approve: true)
+        for _ in 0..<80 {
+            chat = try await client.chat(id)
+            if !chat.busy { break }
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        guard let savedNote = chat.blocks.compactMap(\.learned).last, savedNote.name == details.name else { throw WorkspaceClient.Issue.incompatible }
+        try await client.undoSkill(savedNote.entry, in: id)
+        try await client.markRead(id)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
         print(id)
     }
