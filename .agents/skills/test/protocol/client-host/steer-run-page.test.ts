@@ -23,6 +23,37 @@ const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX
   OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
 const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
+
+test("NXW-12d a covered paired page cannot take a checked correction away from the visible editor", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await working(f, model), path = `/api/conversations/${chat}/queued`;
+    const desktop = await open(f, f.mac, 1280, chat);
+    const phone = await open(f, f.phone, 390, chat, { touch: true, language: "zh", dark: true });
+    try {
+      await box(desktop).fill("Preserve this draft");
+      const { queueTarget, summary } = await view(f, chat);
+      const message = { id: crypto.randomUUID(), text: "Turn left", attachments: [], steer: true, target: queueTarget, expectedModel: summary.model };
+      expect((await f.api(path, "POST", message)).status).toBe(202);
+      await phone.getByTestId("queued-cancel").waitFor();
+      model.release();
+      const end = await f.until(() => view(f, chat), current => !current.busy);
+      expect(end.busy).toBe(false);
+      expect(await f.json(`${path}/take`, "POST", {})).toEqual({ items: [] });
+      await desktop.getByText("Held for review", { exact: true }).waitFor({ timeout: 6_000 });
+      await phone.getByText("待你确认", { exact: true }).waitFor();
+      expect(await box(desktop).inputValue()).toBe("Preserve this draft");
+      expect(await box(phone).inputValue()).toBe("");
+      await phone.getByTestId("queued-cancel").tap();
+      await desktop.getByTestId("queued-message").waitFor({ state: "detached" });
+      expect(await box(phone).inputValue()).toBe("Turn left");
+      expect(await box(desktop).inputValue()).toBe("Preserve this draft");
+      expect((await view(f, chat)).queued).toEqual([]);
+      expect((await f.api(`${path}/${message.id}`, "DELETE")).status).toBe(404);
+      expect(model.requests).toHaveLength(1);
+    } finally { model.release(); }
+  }, { ...automatic, OPENOX_RUN_SIGNALS: "1" }, { name: "native-held" });
+}, 90_000);
+
 const setupContrast = (page: Page) => page.getByTestId("voice-input-gemini").evaluate(row => {
   const rgb = (s: string) => s.match(/\d+/g)!.slice(0, 3).map(Number);
   const luminance = (c: number[]) => c.reduce((v, component, i) => {
