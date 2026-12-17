@@ -1535,6 +1535,16 @@
         }
       }
     },
+    "Configured": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置"
+          }
+        }
+      }
+    },
     "Connect this %@ to the same Wi-Fi as your computer.": {
       "localizations": {
         "zh-Hans": {
@@ -1831,6 +1841,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除目标"
+          }
+        }
+      }
+    },
+    "Delete skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除技能"
           }
         }
       }
@@ -3335,6 +3355,16 @@
         }
       }
     },
+    "Not verified": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未验证"
+          }
+        }
+      }
+    },
     "Not yet": {
       "localizations": {
         "zh-Hans": {
@@ -3875,6 +3905,16 @@
         }
       }
     },
+    "Pause connector": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停使用"
+          }
+        }
+      }
+    },
     "Pause long tasks after": {
       "localizations": {
         "zh-Hans": {
@@ -4041,6 +4081,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "低"
+          }
+        }
+      }
+    },
+    "Manage connection in full workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在完整工作区中管理连接"
           }
         }
       }
@@ -4231,6 +4281,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "回复"
+          }
+        }
+      }
+    },
+    "Resume connector": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复使用"
           }
         }
       }
@@ -4551,6 +4611,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他设备已调整顺序。请刷新后再移动。"
+          }
+        }
+      }
+    },
+    "This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改将对整个工作区生效，不会登录或退出账号、移除连接器，也不会撤回已发出的操作。"
           }
         }
       }
@@ -6190,6 +6260,16 @@
         }
       }
     },
+    "This removes the personal skill and its files from this workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项个人技能及其相关文件都将从工作区中删除。"
+          }
+        }
+      }
+    },
     "This signs this app out of %@. The device stays paired on the Host until you remove it there.": {
       "localizations": {
         "zh-Hans": {
@@ -6686,6 +6766,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "怎样才算达成目标？"
+          }
+        }
+      }
+    },
+    "What it can do": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持的操作"
           }
         }
       }

@@ -146,6 +146,7 @@ export function keepFocus(root: ParentNode) {
 }
 
 export type SkillRow = { name: string; description: string; source: string; path: string; services: string[]; enabled: boolean; lastUsedAt: number | null; deletable: boolean; builtIn?: boolean;
+  removalRevision?: string;
   learned?: { site: string; at: string } | { from: "chats"; at: string; uses: number; title?: string } };
 /** How a learned skill came to be: reading a site, or (decision 0072) the person's requests, with how often it's been used. */
 const learnedMeta = (learned: NonNullable<SkillRow["learned"]>) => "from" in learned
@@ -196,7 +197,10 @@ function bindSkillToggle(toggle: HTMLInputElement, row: HTMLElement, skill: Skil
 
 const deleteSkill = (skill: SkillRow, refresh: () => void): MenuItem => ({ label: t("delete"), icon: "trash", destructive: true, testID: "skill-delete", run: async () => {
   if (await ask({ title: t("deleteSkillTitle", { name: skill.name }), message: t(skill.learned ? "deleteLearnedSkillBody" : "deleteSkillBody"), confirm: t("delete"), destructive: true }) !== "confirm") return;
-  await api(`/api/skills/${encodeURIComponent(skill.name)}`, { method: "DELETE" }).then(refresh, failed);
+  const path = `/api/skills/${encodeURIComponent(skill.name)}`;
+  if (skill.removalRevision !== undefined) {
+    await api(`${path}/personal`, { method: "DELETE", json: { expectedRevision: skill.removalRevision, confirm: true } }).then(refresh, failed);
+  } else await api(path, { method: "DELETE" }).then(refresh, failed);
 } });
 
 function skillUpload(refresh: () => void) {

@@ -1,7 +1,7 @@
 import type { AttachedService, FunctionCall } from "@openox/agent/linux";
 import { OxError } from "@openox/agent/linux";
 import type { VMContext, SpaceConnectionProof } from "../context";
-import { connectedReadsEnabled, implicitPublicReadsEnabled, museParityEnabled, quickAnswersEnabled } from "../../config";
+import { chatSettingsEnabled, connectedReadsEnabled, implicitPublicReadsEnabled, museParityEnabled, quickAnswersEnabled } from "../../config";
 import { APIRuntime } from "./api";
 import { Catalog, exposedActions, findAction, isHostStandard, qualifiedName, searchInputSchema, searchMaximum, sessionsEnabled, standardActions, type Candidate, type Definition, type Snapshot } from "./catalog";
 import { WebConversations } from "./conversation";
@@ -61,6 +61,9 @@ export class Services {
   title(definition: Definition) { return this.preferences.name(definition.domain) ?? definition.name; }
   async spaceConnectionProof(domain: string): Promise<SpaceConnectionProof> {
     await Promise.all([this.preferences.verify(), this.secrets.verify()]);
+    return this.connectionProof(domain);
+  }
+  private async connectionProof(domain: string): Promise<SpaceConnectionProof> {
     const snapshot = await this.snapshot(domain), definition = snapshot.definition, kind = snapshot.kind;
     if (kind === "ios") throw iosUnavailable(domain);
     const repository = definition.candidate.repository.id, preference = this.preferences.connector(connectorIdentity(kind, repository, domain));
@@ -69,6 +72,26 @@ export class Services {
     return { domain, kind, repository, definition: snapshot.version, revision: preference?.revision ?? 0,
       proof: sha256(JSON.stringify([kind, repository, domain, snapshot.version, preference?.revision ?? 0, credential, preference?.disabled ?? false])),
       connected: !preference?.disabled && status.connected, verifiedAt: !preference?.disabled ? status.verifiedAt : null };
+  }
+  async setConnectorEnabled(before: SpaceConnectionProof, enabled: boolean, guard: () => Promise<void>) {
+    const { kind, repository, domain, definition, revision } = before;
+    const identity = connectorIdentity(kind, repository, domain);
+    const changed = () => fail("conflict", "The connector changed. Check it in Settings.");
+    if (this.connectors?.busy() || revision === Number.MAX_SAFE_INTEGER) throw changed();
+    await this.preferences.update(file => {
+      const existing = file.connectors?.[identity];
+      if ((existing?.revision ?? 0) !== revision || existing?.phase || existing && existing.definition !== definition || enabled === !existing?.disabled) throw changed();
+      if (!existing) this.preferences.connectorCapacity(identity);
+      (file.connectors ??= {})[identity] = { kind, repository, definition, domain, disabled: !enabled, revision: revision + 1,
+        ...(existing?.sessionDigest ? { sessionDigest: existing.sessionDigest } : {}) };
+    }, async () => {
+      await guard();
+      if ((await this.connectionProof(domain)).proof !== before.proof || this.connectors?.busy()) throw changed();
+    });
+    this.changed();
+    const saved = this.preferences.connector(identity);
+    if (saved?.revision !== revision + 1 || saved.disabled === enabled) throw changed();
+    return { domain, enabled, revision: saved.revision };
   }
   private async spaceAccess(call: FunctionCall, snapshot: Snapshot) {
     let id = this.context.spaceTask(call)?.id;
@@ -310,7 +333,11 @@ export class Services {
       await this.spaceAccess(call, snapshot);
       await this.approvals.current();
       await this.preferences.verify();
-      if (this.preferences.connector(connectorIdentity(snapshot.kind, snapshot.definition.candidate.repository.id, snapshot.domain))?.disabled) {
+      const preference = this.preferences.connector(connectorIdentity(snapshot.kind, snapshot.definition.candidate.repository.id, snapshot.domain));
+      if (preference?.disabled) {
+        if (chatSettingsEnabled() && !preference.phase) {
+          throw fail("permission_denied", "This connector is paused. No action was dispatched.", "Resume it explicitly before using it.");
+        }
         throw fail("permission_denied", "This connector is disconnected. No action was dispatched.", "Reconnect explicitly in Settings before using it.");
       }
       if (this.approvals.scheduled(call)) await this.approvals.require(call, `ox.connector.background:${snapshot.domain}`, "ask",

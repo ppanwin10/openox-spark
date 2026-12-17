@@ -116,6 +116,8 @@ struct WorkspaceCollectionView: View {
                     WorkspaceDocumentView(file: WorkspaceFile(path: path), session: session)
                 } else if let goal = row.goal {
                     WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
+                } else if let domain = row.connector, !row.missing {
+                    WorkspaceConnectorView(item: row, domain: domain, client: client, session: session) { retry += 1 }
                 } else {
                     WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
                 }
@@ -223,6 +225,7 @@ private struct WorkspaceItemView: View {
     @State private var problem: String?
     @State private var skill: WorkspaceClient.Skill?
     @State private var editing = false
+    @State private var removing = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -230,7 +233,12 @@ private struct WorkspaceItemView: View {
             HStack {
                 Text(verbatim: item.title).font(.title2.weight(.semibold)).lineLimit(2)
                 Spacer()
+                if let skill, skill.personal && skill.removalRevision != nil {
+                    WorkspaceAction(title: String(localized: "Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
+                        .disabled(saving)
+                }
                 WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "close-item") { dismiss() }
+                    .disabled(saving)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -244,6 +252,7 @@ private struct WorkspaceItemView: View {
                 if skill.personal {
                     Button(String(localized: "Edit skill")) { editing = true }
                         .buttonStyle(PillButtonStyle(kind: .secondary))
+                        .disabled(saving)
                         .accessibilityIdentifier("workspace.edit-skill")
                 }
                 let enabled = skill.enabled
@@ -277,6 +286,21 @@ private struct WorkspaceItemView: View {
         }
         .padding(20).interactiveDismissDisabled(saving)
         .task(id: item.id) { await loadSkill() }
+        .confirmationDialog(String(localized: "Delete \(item.title)?"), isPresented: $removing, titleVisibility: .visible, presenting: skill) { original in
+            Button(String(localized: "Delete skill"), role: .destructive) {
+                guard session.uses(client), !saving else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        try await client.deleteSkill(original)
+                        changed()
+                        dismiss()
+                    } catch { problem = error.localizedDescription }
+                }
+            }.accessibilityIdentifier("workspace.confirm-delete-skill")
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: { _ in Text(String(localized: "This removes the personal skill and its files from this workspace.")) }
         .sheet(isPresented: $editing) {
             if let skill {
                 WorkspaceRecordEditor(.skill(skill), client: client, session: session) {

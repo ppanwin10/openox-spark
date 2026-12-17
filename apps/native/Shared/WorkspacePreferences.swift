@@ -1,5 +1,88 @@
 import SwiftUI
 
+struct WorkspaceConnectorView: View {
+    let item: WorkspaceClient.Collection.Row
+    let domain: String
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let changed: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var connector: WorkspaceClient.Connector?
+    @State private var confirming = false
+    @State private var saving = false
+    @State private var problem: String?
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(verbatim: item.title).font(.headline).lineLimit(2)
+                Spacer()
+                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-connector", size: 44) { dismiss() }
+                    .disabled(saving)
+            }.padding(.horizontal, 20).padding(.top, 12)
+            Form {
+                if let problem {
+                    Text(verbatim: problem).font(.callout)
+                    Button(String(localized: "Refresh")) { retry += 1 }.accessibilityIdentifier("workspace.refresh-connector")
+                } else if let connector {
+                    Section {
+                        LabeledContent(domain, value: connector.status.label)
+                        Text(verbatim: connector.description)
+                        if connector.canSetUse == true {
+                            Button(actionTitle) { confirming = true }.accessibilityIdentifier("workspace.connector-use")
+                        }
+                        if let path = item.path {
+                            Button(String(localized: "Manage connection in full workspace")) {
+                                dismiss()
+                                session.openFull(path)
+                            }.accessibilityIdentifier("workspace.connector-manage")
+                        }
+                    }
+                    if !connector.actions.isEmpty {
+                        Section(String(localized: "What it can do")) {
+                            ForEach(connector.actions) { action in Text(verbatim: action.label) }
+                        }
+                    }
+                } else { ProgressView() }
+            }
+            .formStyle(.grouped).disabled(saving)
+            if saving { ProgressView().controlSize(.small) }
+        }
+        .interactiveDismissDisabled(saving)
+        .task(id: retry) {
+            do {
+                let current = try await client.connector(domain)
+                guard session.uses(client), current.id == item.id else { throw WorkspaceClient.Issue.replaced }
+                if !Task.isCancelled { connector = current; problem = nil }
+            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+        .confirmationDialog(item.title, isPresented: $confirming, titleVisibility: .visible, presenting: connector) { value in
+            Button(actionTitle) { change(value) }.accessibilityIdentifier("workspace.confirm-connector-use")
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(String(localized: "This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent."))
+        }
+        #if os(macOS)
+        .frame(width: 484, height: 452)
+        #endif
+    }
+
+    private var actionTitle: String { connector?.paused == true ? String(localized: "Resume connector") : String(localized: "Pause connector") }
+
+    private func change(_ value: WorkspaceClient.Connector) {
+        guard session.uses(client), !saving else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                connector = try await client.setConnector(value, enabled: value.paused)
+                changed()
+            } catch { problem = error.localizedDescription }
+        }
+    }
+}
+
 struct WorkspaceTaskPreferences: View {
     let client: WorkspaceClient
     let session: WorkspaceSession

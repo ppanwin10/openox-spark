@@ -91,19 +91,7 @@ export function chatSettings(services: Services, chooseModel: FunctionHandler): 
       await approvals.require(call, "ox.service.update", "ask", { once: true, title: enabled ? "Resume connector" : "Pause connector",
         body: "This changes use across the Workspace. It does not disconnect the account or delete the connector.", args: { domain, enabled } });
       current(call);
-      const latest = await services.spaceConnectionProof(domain);
-      if (latest.proof !== before.proof || services.connectors?.busy()) throw fail("conflict", "The connector changed. Check it in Settings.");
-      await services.preferences.update(file => {
-        const existing = file.connectors?.[identity];
-        if ((existing?.revision ?? 0) !== before.revision || before.revision === Number.MAX_SAFE_INTEGER) throw fail("conflict", "The connector changed.");
-        if (!existing) services.preferences.connectorCapacity(identity);
-        (file.connectors ??= {})[identity] = { kind: before.kind, repository: before.repository, definition: before.definition, domain,
-          disabled: !enabled, revision: before.revision + 1, ...(existing?.sessionDigest ? { sessionDigest: existing.sessionDigest } : {}) };
-      }, async () => { await approvals.guard(call); current(call); });
-      services.changed();
-      const saved = services.preferences.connector(identity);
-      if (saved?.revision !== before.revision + 1 || saved.disabled === enabled) throw fail("conflict", "Check the connector in Settings.");
-      return { domain, enabled, revision: saved.revision };
+      return services.setConnectorEnabled(before, enabled, async () => { await approvals.guard(call); current(call); });
     }),
   };
 }

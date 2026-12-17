@@ -9,7 +9,8 @@ type Category = "productivity" | "social" | "health" | "business" | "other";
 type Status = { state: string; connected: boolean; verifiedAt: string | null; requestedScopes?: string[]; grantedScopes?: string[] | null };
 type Row = { id: string; domain: string; kind: string; repository: string; provenance: string; revision: number; name: string; description: string;
   available: boolean; reason: string | null; category: Category; featured: boolean; faviconUrl: string | null; saved: boolean; attached: number; status: Status };
-type Detail = Row & { definition: string; destination: string | null; repositoryName?: string; actions: { id: string; label: string; authenticated: boolean; requireApproval: boolean;
+type Detail = Row & { definition: string; destination: string | null; repositoryName?: string; canSetUse?: boolean; spaceGrant?: { proof: string };
+  actions: { id: string; label: string; authenticated: boolean; requireApproval: boolean;
   policy: { policy: string; scope: string } }[]; setup: { method: string; fields: { name: string; label: string; secret?: boolean }[]; verificationActions: { id: string; label: string }[] };
   dependencies: { attachments: number; schedules: number; activeSchedules: number } };
 type Inventory = { available: boolean; coverage: "complete" | "incomplete"; total: number; connectors: Row[]; categories: { id: Category; count: number }[] };
@@ -167,12 +168,14 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     const verify = button(t("cnVerify"), "connector-verify", () => void submit("verify", value.kind === "api" ? { actionId: verification.value } : {}));
     verify.disabled = !value.available || ["paused", "disconnected"].includes(value.status.state) || value.kind === "api" && value.setup.verificationActions.length === 0;
     if (rich()) { drawRichDetail(value, verify, verification, message); return; }
+    const use = useButton(value), connect = button(t("connect"), "connector-connect", review, "primary");
+    connect.disabled = !value.available || value.setup.method === "unsupported";
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
         h("p", { className: "connector-status", "data-testid": "connector-status" }, statusText(value.status)))),
       value.status.verifiedAt ? note(t("cnLastChecked", { time: new Date(value.status.verifiedAt).toLocaleString() })) : null,
       note(value.description), value.reason ? note(value.reason) : null, message ? note(message, "connector-outcome") : null,
-      h("div", { className: "connector-buttons" }, button(t("connect"), "connector-connect", review, "primary"), verify,
+      h("div", { className: "connector-buttons" }, use && value.status.state === "paused" ? null : connect, verify, use,
         button(t("cnDisconnect"), "connector-disconnect", disconnectReview, "danger")),
       value.kind === "api" && value.setup.verificationActions.length ? h("label", { className: "stack connector-verification" }, t("cnVerificationAction"), verification) : null,
       value.kind === "api" && !value.setup.verificationActions.length ? note(t("cnNoVerification")) : null,
@@ -182,21 +185,20 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
       h("section", { className: "connector-action-list" }, h("h4", {}, t("serviceActions")), ...value.actions.map(action =>
         h("div", {}, h("span", {}, action.label), h("small", {}, `${t(action.policy.policy === "allow" ? "policyAllow" : action.policy.policy === "block" ? "policyBlock" : "policyAsk")} · ${t(policyScopeKeys.get(action.policy.scope) ?? "cnPolicyUnavailable")}`)))),
       note(t("cnSetupOnly")), privacy(), advanced()));
-    target.querySelector<HTMLButtonElement>('[data-testid="connector-connect"]')!.disabled = !value.available || value.setup.method === "unsupported";
     target.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]')!.disabled = !value.available;
   }
   /** Settings design (rich pages): one button for the state (Connect, or Check connection when connected); Disconnect last and only when connected; facts fold away. */
   function drawRichDetail(value: Detail, verify: HTMLButtonElement, verification: HTMLSelectElement, message?: string) {
     const connected = value.status.connected || value.status.state === "configured" || value.status.state === "verified" || value.status.state === "authorized" || value.status.state === "signedIn";
     verify.textContent = t("cnCheckConnection"); verify.classList.replace("secondary", "primary");
-    const connect = button(t("connect"), "connector-connect", review, "primary");
+    const use = useButton(value), connect = button(t("connect"), "connector-connect", review, "primary");
     connect.disabled = !value.available || value.setup.method === "unsupported";
     const policy = (action: Detail["actions"][number]) => t(action.policy.policy === "allow" ? "policyAllow" : action.policy.policy === "block" ? "policyBlock" : "policyAsk");
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
         h("p", { className: "connector-status", "data-testid": "connector-status" }, connected || value.status.state === "paused" ? statusText(value.status) : t("cnNotConnected")))),
       note(value.description), value.reason ? note(value.reason) : null, message ? note(message, "connector-outcome") : null,
-      h("div", { className: "connector-buttons" }, connected ? verify : connect),
+      h("div", { className: "connector-buttons" }, connected ? verify : use && value.status.state === "paused" ? null : connect, use),
       connected && value.kind === "api" && value.setup.verificationActions.length ? h("label", { className: "stack connector-verification" }, t("cnVerificationAction"), verification) : null,
       h("section", { className: "connector-action-list" }, h("h4", {}, t("cnWhatItCanDo")), ...value.actions.map(action =>
         h("div", {}, h("span", {}, action.label), h("small", {}, policy(action))))),
@@ -206,6 +208,32 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
           h("dt", {}, t("cnDefinition")), h("dd", {}, value.kind)), note(t("cnSetupOnly")), privacy()),
       advanced(),
       connected ? h("button", { type: "button", className: "button danger-text", "data-testid": "connector-disconnect", disabled: !value.available, onclick: disconnectReview }, t("cnDisconnect")) : null));
+  }
+  function useButton(value: Detail) {
+    const expectedProof = value.spaceGrant?.proof;
+    if (!value.available || value.canSetUse !== true || !expectedProof) return null;
+    const enabled = value.status.state === "paused", label = t(enabled ? "cnResume" : "cnPause");
+    return button(label, "connector-use", () => {
+      if (!active() || busy || detail !== value) return;
+      frame("review", h("section", { className: "connector-review" }, h("h3", {}, value.name), note(value.domain), note(t("cnUseScope")),
+        h("div", { className: "connector-buttons" }, button(t("cancel"), "connector-cancel", () => drawDetail()),
+          button(label, "connector-confirm-use", () => void apply(), "primary"))));
+    }, enabled ? "primary" : "secondary");
+    async function apply() {
+      if (!active() || busy || detail !== value) return;
+      busy = true;
+      frame("result", note(t("cnSaving"), "connector-pending"));
+      const version = generation, abort = controller();
+      try {
+        const result = await api<{ domain: string; enabled: boolean; revision: number }>(`/api/connectors/${encodeURIComponent(value.domain)}/enabled`,
+          { method: "PUT", signal: abort.signal, json: { enabled, expectedProof, confirm: true } });
+        if (result.domain !== value.domain || result.enabled !== enabled || result.revision !== value.revision + 1) throw new Error(t("cnResultUnavailable"));
+      } catch (failure) {
+        if (active() && version === generation) frame("detail", reportError(failure), button(t("museRetry"), "connector-retry", () => void openDetail(value.domain)));
+        return;
+      } finally { controllers.delete(abort); busy = false; }
+      if (active() && version === generation) await openDetail(value.domain);
+    }
   }
   function review() {
     if (!detail || !active()) return;

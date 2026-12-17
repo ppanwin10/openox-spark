@@ -49,6 +49,7 @@ extension WorkspaceClient {
 
     nonisolated struct Skill: Decodable, Identifiable, Sendable {
         let name, description, instructions, revision, source: String
+        let removalRevision: String?
         let enabled, editable: Bool
         var id: String { name }
         var personal: Bool { editable && source == "profile" }
@@ -68,6 +69,58 @@ extension WorkspaceClient {
         let detail: Skill = try await write("PUT", "skills/" + ComputerAPI.segment(original.name), value)
         guard detail.personal, detail.name == original.name, detail.description == description,
               detail.instructions == instructions else { throw Issue.replaced }
+    }
+
+    nonisolated func deleteSkill(_ original: Skill) async throws {
+        struct Removal: Encodable { let expectedRevision: String; let confirm: Bool }
+        struct Receipt: Decodable { let deleted: Bool }
+        guard original.personal, let revision = original.removalRevision, !revision.isEmpty else { throw Issue.incompatible }
+        let receipt: Receipt = try await write("DELETE", "skills/" + ComputerAPI.segment(original.name) + "/personal",
+                                               Removal(expectedRevision: revision, confirm: true))
+        guard receipt.deleted else { throw Issue.unconfirmed }
+    }
+
+    nonisolated struct Connector: Decodable, Sendable {
+        struct Grant: Decodable, Sendable { let proof: String }
+        struct Action: Decodable, Sendable, Identifiable { let id, label: String }
+        struct Status: Decodable, Sendable {
+            let state: String
+            let connected: Bool
+            var label: String {
+                if state == "paused" { return String(localized: "Paused") }
+                if state == "configured" { return String(localized: "Configured") }
+                if state == "unknown" { return String(localized: "Not verified") }
+                return connected ? String(localized: "Connected") : String(localized: "Not connected")
+            }
+        }
+        let id, name, domain, definition, description: String
+        let revision: Int
+        let available: Bool
+        let status: Status
+        let spaceGrant: Grant?
+        let canSetUse: Bool?
+        let actions: [Action]
+        var paused: Bool { status.state == "paused" }
+    }
+
+    nonisolated func connector(_ domain: String) async throws -> Connector {
+        let detail: Connector = try await get("connectors/" + ComputerAPI.segment(domain))
+        guard detail.domain == domain, detail.available else { throw Issue.replaced }
+        return detail
+    }
+
+    nonisolated func setConnector(_ original: Connector, enabled: Bool) async throws -> Connector {
+        struct Use: Encodable { let expectedProof: String; let enabled, confirm: Bool }
+        struct Receipt: Decodable { let domain: String; let enabled: Bool; let revision: Int }
+        guard original.canSetUse == true, let proof = original.spaceGrant?.proof, !proof.isEmpty,
+              enabled == original.paused, original.revision >= 0, original.revision < Int.max else { throw Issue.incompatible }
+        let receipt: Receipt = try await write("PUT", "connectors/" + ComputerAPI.segment(original.domain) + "/enabled",
+                                              Use(expectedProof: proof, enabled: enabled, confirm: true))
+        guard receipt.domain == original.domain, receipt.enabled == enabled, receipt.revision == original.revision + 1 else { throw Issue.unconfirmed }
+        let latest = try await connector(original.domain)
+        guard latest.id == original.id, latest.definition == original.definition, latest.revision == receipt.revision,
+              latest.paused == !enabled else { throw Issue.replaced }
+        return latest
     }
 
     nonisolated struct Preferences: Sendable {

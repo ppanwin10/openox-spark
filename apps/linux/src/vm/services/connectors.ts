@@ -1,6 +1,6 @@
 import { OxError } from "@openox/agent/linux";
-import { sameOrigin } from "../../auth";
-import { museParityEnabled } from "../../config";
+import { requestChannels, sameOrigin } from "../../auth";
+import { chatSettingsEnabled, museParityEnabled } from "../../config";
 import { HTTPError, json, payload } from "../../http";
 import type { VMRoute } from "../context";
 import { exposedActions, qualifiedName, sessionsEnabled, type Candidate, type Definition, type Snapshot } from "./catalog";
@@ -45,6 +45,7 @@ function safeFailure(error: unknown) {
     return new HTTPError(503, "The credential change was not saved. Existing data has been retained; restore storage access and explicitly retry.");
   }
   if (error instanceof HTTPError) return error;
+  if (error instanceof OxError && error.code === "conflict") return new HTTPError(409, "The connector changed. Check it in Settings.");
   if (error instanceof OxError && error.code === "permission_denied") return new HTTPError(403, "The original action policy blocks this connector operation.");
   if (error instanceof OxError && ["invalid_argument", "not_supported", "authentication_required"].includes(error.code)) {
     return new HTTPError(error.code === "not_supported" ? 422 : error.code === "authentication_required" ? 401 : 400,
@@ -157,7 +158,9 @@ export class Connectors {
     const snapshot = await this.services.snapshot(domain), actions = exposedActions(snapshot.definition);
     const destination = definition.endpoint ?? definition.baseUrl;
     const schedules = await this.services.context.serviceDependencies?.(domain) ?? { schedules: 0, activeSchedules: 0 };
+    const preference = this.services.preferences.connector(connectorIdentity(candidate.kind, candidate.repository.id, domain));
     return { ...row, definition: snapshot.version, destination, repositoryName: candidate.repository.name,
+      ...chatSettingsEnabled() && !preference?.phase && (!preference || preference.definition === snapshot.version) ? { canSetUse: true } : {},
       spaceGrant: await this.services.spaceConnectionProof(domain),
       actions: actions.map(action => ({ id: action.id, label: action.label, authenticated: action.requireAuth, requireApproval: action.requireApproval,
         policy: this.services.approvals.resolution(qualifiedName(definition, action.id), action.requireApproval ? "ask" : "allow") })),
@@ -166,6 +169,28 @@ export class Connectors {
         fields: definition.kind === "api" ? this.services.api.fields(definition) : [],
         verificationActions: definition.kind === "api" ? this.services.api.verificationActions(definition) : [] },
       dependencies: { attachments: row.attached, ...schedules } };
+  }
+  private async changeUse(request: Request, domain: string, owner: string) {
+    if (requestChannels.has(request)) throw new HTTPError(403, "Use a direct paired workspace to change connector use.");
+    const { context, approvals } = this.services, epoch = context.contentEpoch?.(), profile = context.settings().profile.id;
+    const body = await payload<Record<string, unknown>>(request, 1024);
+    if (!isObject(body) || Object.keys(body).length !== 3 || typeof body.enabled !== "boolean" || body.confirm !== true ||
+        typeof body.expectedProof !== "string") throw new HTTPError(400, "Confirm the reviewed connector and whether to use it.");
+    const before = await this.services.spaceConnectionProof(domain);
+    if (before.proof !== body.expectedProof) throw new HTTPError(409, "The connector changed. Check it in Settings.");
+    const snapshot = await this.services.snapshot(domain);
+    const check = async () => {
+      if (request.signal.aborted || !chatSettingsEnabled() || context.contentBlocked?.() || context.contentEpoch?.() !== epoch ||
+          context.settings().profile.id !== profile || !await context.ownerActive?.(owner)) throw new HTTPError(409, "Reopen this workspace before changing connector use.");
+    };
+    await check();
+    await approvals.ownerDecision(context, "ox.service.update", "ask", crypto.randomUUID(), true, snapshot.definition.baseUrl,
+      { label: body.enabled ? "Resume connector" : "Pause connector" });
+    return this.services.setConnectorEnabled(before, body.enabled, async () => {
+      await check();
+      await approvals.current();
+      if (approvals.policy("ox.service.update", "ask") === "block") throw new HTTPError(403, "The current policy blocks connector changes.");
+    });
   }
   private async begin(domain: string, body: unknown, owner: string, operation: Flow["operation"], extra: string[] = []) {
     this.prune();
@@ -427,6 +452,9 @@ export class Connectors {
         return json(parts[2] === "callback" ? await this.finishCallback(parts[1]!, owner, body) : await this.step(parts[1]!, parts[2]!, body, owner));
       }
       if (parts.length === 1 && request.method === "GET") return json(await this.detail(parts[0]!));
+      if (parts.length === 2 && parts[1] === "enabled" && request.method === "PUT" && chatSettingsEnabled()) {
+        return json(await this.changeUse(request, parts[0]!, owner));
+      }
       if (parts.length === 2 && request.method === "POST") {
         const body = await payload(request, 8192);
         if (parts[1] === "setup") return json(await this.setup(parts[0]!, body, owner, url.origin), { status: 201 });

@@ -91,6 +91,7 @@ extension WorkspaceClient {
             let path: String?
             var document: String?
             var goal: Goal?
+            var connector: String?
             var enabled: Bool?
             var missing = false
         }
@@ -120,18 +121,15 @@ extension WorkspaceClient {
             })
         case .connectors:
             struct Connection: Decodable {
-                struct Status: Decodable { let state: String; let connected: Bool }
                 let id, name, description, domain: String
                 let available: Bool
-                let status: Status
+                let status: Connector.Status
             }
             struct Directory: Decodable { let connectors: [Connection]; let coverage: String }
             let list: Directory = try await get("connectors")
             return Collection(rows: list.connectors.map { item in
-                let state = item.status.state == "paused" ? String(localized: "Paused") :
-                    item.status.connected ? String(localized: "Connected") : String(localized: "Not connected")
-                return Row(id: item.id, title: item.name, body: state + "\n" + item.description,
-                           path: "settings/services?connector=" + ComputerAPI.segment(item.domain), missing: !item.available)
+                Row(id: item.id, title: item.name, body: item.status.label + "\n" + item.description,
+                    path: "settings/services?connector=" + ComputerAPI.segment(item.domain), connector: item.domain, missing: !item.available)
             }, incomplete: list.coverage != "complete")
         case .skills:
             struct Skill: Decodable { let name, description: String; let enabled: Bool }

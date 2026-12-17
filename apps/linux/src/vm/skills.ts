@@ -1,6 +1,7 @@
 import { lstat, rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { OxError, skillProblems, type FunctionCall, type LinuxProfile } from "@openox/agent/linux";
+import { requestChannels, sameOrigin } from "../auth";
 import { personalLearningEnabled } from "../config";
 import { bodyBytes, HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory } from "./context";
@@ -27,7 +28,10 @@ const learnedOf = (skill: ResolvedSkill, profile: string) => {
     return typeof meta.site === "string" && typeof meta.updatedAt === "string" ? { learned: { site: meta.site, at: meta.updatedAt } } : {};
   } catch { return {}; }
 };
+const removalRevision = (skill: ResolvedSkill, profile: string) => new Bun.CryptoHasher("sha256")
+  .update(JSON.stringify([profile, skill.name, serializeSkill(skill), Object.entries(skill.resources).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)])).digest("hex");
 const row = (skill: ResolvedSkill, preferences: SkillPreferences, profile: string) => ({ ...learnedOf(skill, profile), name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
+  ...personalLearningEnabled() && skill.owner.kind === "profile" ? { removalRevision: removalRevision(skill, profile) } : {},
   path: skill.owner.kind === "repository" ? `repositories/${skill.owner.id}/skills/${skill.name}/SKILL.md` : `skills/${skill.name}/SKILL.md`, services: skill.services,
   enabled: preferences.enabled(skill.name), lastUsedAt: preferences.lastUsed(skill.name), deletable: skill.owner.kind === "profile", builtIn: skill.owner.kind === "system" });
 const revisionOf = (skill: SkillContent) => new Bun.CryptoHasher("sha256").update(serializeSkill(skill)).digest("hex").slice(0, 16);
@@ -227,7 +231,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
     skills: async () => (await repositorySkills(context)).map(skill => ({ name: skill.name,
       description: `${skill.description} Files: repositories/${skill.owner.kind === "repository" ? skill.owner.id : "local"}/skills/${skill.name}/` })),
     routes: {
-      skills: async (request, _url, parts) => {
+      skills: async (request, _url, parts, owner) => {
         if (!parts.length && request.method === "GET") return json({ skills: (await skillCatalog(context)).map(skill => row(skill, preferences, context.settings().profile.id)) });
         if (!parts.length && request.method === "POST") {
           const body = await payload<{ name?: unknown; description?: unknown; instructions?: unknown }>(request);
@@ -276,11 +280,29 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
             return detail({ ...updated, owner: current.owner });
           });
         }
-        if (parts.length === 1 && request.method === "DELETE") {
+        const reviewed = parts.length === 2 && parts[1] === "personal" && personalLearningEnabled();
+        if ((parts.length === 1 || reviewed) && request.method === "DELETE") {
           const name = parts[0]!, profile = context.profile();
-          if (!isLocalSkillName(name) || !await hasProfileSkill(profile, name)) throw new HTTPError(404, "Profile skill not found");
-          await profile.skillsLock(() => profile.removeFile(`skills/${name}`));
-          await preferences.forget(name);
+          const epoch = context.contentEpoch?.();
+          let expected: string | undefined;
+          if (reviewed) {
+            if (!owner || requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Use a direct paired workspace.");
+            const body = await payload<{ confirm?: unknown; expectedRevision?: unknown }>(request, 1024);
+            if (body?.confirm !== true || typeof body.expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedRevision) ||
+              Object.keys(body).length !== 2) throw new HTTPError(400, "Confirm the personal skill you reviewed.");
+            expected = body.expectedRevision;
+          }
+          await profile.skillsLock(async () => {
+            if (!isLocalSkillName(name) || !await hasProfileSkill(profile, name)) throw new HTTPError(404, "Profile skill not found");
+            if (expected !== undefined) {
+              const skill = await resolveSkill(context, name);
+              if (skill.owner.kind !== "profile" || expected !== removalRevision(skill, context.settings().profile.id) || !owner ||
+                  !await context.ownerActive?.(owner) || request.signal.aborted || context.contentBlocked?.() || context.contentEpoch?.() !== epoch ||
+                  context.profile() !== profile || !personalLearningEnabled()) throw new HTTPError(409, "This skill changed. Review it before deleting.");
+            }
+            await profile.removeFile(`skills/${name}`);
+            await preferences.forget(name);
+          });
           context.logs.info("skills", `delete name=${name} source=profile by=web`);
           await changed();
           return json({ deleted: true });
