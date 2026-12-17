@@ -1259,6 +1259,7 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
 test("MG-17 a transcript Activity row has a full touch target without growing the pointer row", async () => {
   await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ open, ids, say }) => {
     const request = "Check the list length";
+    await say(ids.main, "Long reply 1 x20");
     spokenScripts.set(request, { source: "return [1, 2, 3].length;", reply: () => "Three items." });
     try { await say(ids.main, request); } finally { spokenScripts.delete(request); }
     for (const width of [1280, 375]) {
@@ -1270,11 +1271,23 @@ test("MG-17 a transcript Activity row has a full touch target without growing th
       if (width === 1280) expect(bounds.height).toBe(28);
       else {
         expect(bounds.height).toBeGreaterThanOrEqual(44);
+        const reply = page.getByText("Three items.", { exact: true });
+        const bottom = () => reply.evaluate(node => node.getBoundingClientRect().bottom);
+        const before = await bottom();
         await toggle.tap({ position: { x: 20, y: 2 } });
-        await page.getByTestId("activity-step").waitFor();
+        const step = page.getByTestId("activity-step"), code = step.locator("details.code > summary");
+        await code.waitFor();
+        const area = (await code.boundingBox())!;
+        expect(Math.min(area.width, area.height)).toBeGreaterThanOrEqual(44);
         await shot(page, "mg17-transcript-step");
+        await code.tap({ position: { x: 20, y: 2 } });
+        await step.locator("pre code").waitFor();
+        await code.tap({ position: { x: 20, y: area.height - 2 } });
+        await step.locator("pre code").waitFor({ state: "hidden" });
         await toggle.tap({ position: { x: 20, y: bounds.height - 2 } });
-        await page.getByTestId("activity-step").waitFor({ state: "hidden" });
+        await step.waitFor({ state: "hidden" });
+        await settle(page);
+        expect(Math.abs(await bottom() - before)).toBeLessThanOrEqual(2);
         expect(await input.inputValue()).toBe("Leave this draft");
       }
       await page.context().close();
