@@ -76,6 +76,19 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | PUX-15b | Submit a kept change with an already-used receipt ID and different content, then make an unrelated edit. | No silent loss, endless retries or blocking the other edit. Preserve the conflicting draft for review. |
 | PUX-17 | In This iPhone, open a chat and send a message with the portable workspace review off and on. Check the native bundle and the merge-by-difference setting separately. | The review gets the accessible transcript, clearer prompts and fewer-turn evidence path. Edit ordering requires merge by difference. Neither mode inherits the computer's account, Talk, tools or execution authority. |
 
+## Personal initiative (NIE)
+
+Use an isolated scripted Host, with `OPENOX_PERSONAL_INITIATIVE` off and on. Check Main, Feed, Ideas and Settings on the browser, Mac and paired phone, including evidence-only mode.
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| NIE-01 / FI-06 | Open General in English and Chinese. Pause automatic help there, restart and resume in ordinary chat. Reverse the controls. | One Host preference, on initially unless explicitly paused. Keep the choice through restart. No implicit resume, new grants, routine activation or UI change off-gate. |
+| NIE-02 / PM-03/15 | Run an explicitly enabled routine and type its exact instructions in a regular chat. Pause automatic help and repeat the scheduled run. | The genuine request stays a person turn. Preserve the scheduled result and original history without a fake person bubble or a preference change from the trigger. Explicit reminders and follow-through remain independent. |
+| NIE-03 / FI-03/05 | Express interest in a public subject. Observe a fresh, relevant change, repeat it and restart. | One sourced update in Main, genuine Feed evidence and any corresponding Idea; no duplicate delivery, synthetic request, invented citation, new model run or job. |
+| NIE-04 | Observe unchanged, stale or unrelated evidence. Ignore a delivered subject, read it and observe another change, then deliberately return to that subject. | Stay quiet without new interest: reading, generated answers and elapsed time do not count. Re-engagement permits a material new development, not a replay. |
+| NIE-05 / PP-03 | Repeat with a temporary, chat-only, scheduled or background source, an unverified quote, and with Ask or Block rules. | No interest or outreach from private or background conversations, no unverified output or new authority. No credential, checkout, consequential action or foreground-only shortcut. |
+| NIE-06 | Pause during work, before delivery and across restart. Check both lists and Main, with evidence-only mode and rich answers enabled. | No automatic execution while paused, no late publication or stale catch-up after resuming. Existing explicit work and history survive. |
+
 ## Model connection identity (MCA)
 
 | Case | Journey | Required outcome |
