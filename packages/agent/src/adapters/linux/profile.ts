@@ -2004,9 +2004,11 @@ export class LinuxProfile {
       try {
         const view = await this.view(item.id);
         const blocks = view.blocks as unknown as { kind: { type: string; text?: string; run?: string; items?: { text?: string }[] } }[];
-        if (this.options.personalInitiative && blocks.findLast(block => block.kind.type === "userText" || block.kind.run === "scheduled")?.kind.type !== "userText") continue;
-        const answer = [...blocks].reverse().find(block => block?.kind?.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim()));
-        const asked = ([...blocks].reverse().find(block => block?.kind?.type === "userText")?.kind.text ?? "").replace(/\s+/g, " ").trim();
+        const newest = [...blocks].reverse();
+        const request = newest.find(block => block.kind.type === "userText" || this.options.personalInitiative && block.kind.run === "scheduled");
+        if (this.options.personalInitiative && request?.kind.type !== "userText") continue;
+        const answer = newest.find(block => block.kind.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim()));
+        const asked = (request?.kind.text ?? "").replace(/\s+/g, " ").trim();
         const text = (answer?.kind.items ?? []).map(part => part.text ?? "").join(" ")
           .replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim();
         if (asked || text) line = `You asked: "${(asked || item.title || "").slice(0, 100)}" · I answered: ${text.slice(0, 220)}`;
