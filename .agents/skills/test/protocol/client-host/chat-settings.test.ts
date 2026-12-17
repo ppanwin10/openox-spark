@@ -61,6 +61,57 @@ test("NAC-02 pause a connector, reload and resume without deleting or detaching 
   }, flags, isolated);
 }, 40_000);
 
+test("NXW-19 an old deletion cannot remove a changed personal skill or its resources", async () => {
+  await fixture(async f => {
+    const name = "route-notes", path = `/api/skills/${name}`;
+    await f.json("/api/skills", "POST", { name, description: "Review the route.", instructions: "Check opening times." });
+    const remove = (expectedRevision: string, confirm = true) => f.api(path + "/personal", "DELETE", { expectedRevision, confirm });
+    const original = await f.json(path);
+    expect(original.removalRevision).toBeString();
+    expect((await remove(original.removalRevision, false)).status).toBe(400);
+    await f.host.profile.writeFile(`skills/${name}/references/walk.md`, "Review the footbridge.");
+    expect((await remove(original.removalRevision)).status).toBe(409);
+    const latest = await f.json(path);
+    expect(latest.removalRevision).not.toBe(original.removalRevision);
+    expect((await f.host.profile.textSnapshot(`skills/${name}/references/walk.md`)).text).toBe("Review the footbridge.");
+    expect((await f.api("/api/skills/visualize/personal", "DELETE", { confirm: true, expectedRevision: latest.removalRevision })).status).toBe(404);
+    expect(await (await remove(latest.removalRevision)).json()).toEqual({ deleted: true });
+    expect((await f.api(path)).status).toBe(404);
+  }, { ...flags, OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1" }, isolated);
+}, 30_000);
+
+test("NXW-20 pause on a paired phone, resume in chat and refuse the old detail without signing in", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const domain = "github.com", path = `/api/connectors/${domain}`;
+    const original = await f.json(path);
+    const page = await f.open(f.phone, 390, { touch: true, dark: true, language: "zh", hash: `#/settings/services?connector=${domain}` });
+    const action = page.getByTestId("connector-use"), confirm = page.getByTestId("connector-confirm-use");
+    const change = { enabled: false, expectedProof: original.spaceGrant.proof, confirm: true };
+    try {
+      await action.tap({ timeout: 5_000 });
+      await page.getByTestId("connector-cancel").tap();
+      expect((await f.json(path)).revision).toBe(original.revision);
+      await action.tap();
+      await shot(page, "nxw20-confirm");
+      await confirm.tap();
+      await page.getByTestId("connector-status").filter({ hasText: "暂停" }).waitFor({ timeout: 5_000 });
+      expect(await f.json(path)).toMatchObject({ definition: original.definition, revision: original.revision + 1, status: { state: "paused" } });
+      await shot(page, "nxw20-paused");
+      await ask(f, model, id, "connector", { domain, enabled: true }, "Approve");
+      expect((await f.api(path + "/enabled", "PUT", change)).status).toBe(409);
+      expect((await f.api(path + "/enabled", "PUT", { ...change, confirm: false })).status).toBe(400);
+      expect(await f.json(path)).toMatchObject({ revision: original.revision + 2, status: original.status, definition: original.definition });
+      expect(f.opened).toEqual([]);
+    } finally { await page.context().close(); }
+  }, flags);
+  await fixture(async f => {
+    const path = "/api/connectors/github.com";
+    expect((await f.json(path)).canSetUse).toBeUndefined();
+    expect((await f.api(path + "/enabled", "PUT", {})).status).toBe(404);
+  }, { ...flags, OPENOX_CHAT_SETTINGS: "0" }, isolated);
+}, 60_000);
+
 test("NAC-03 trusted handoff opens the requested connector; no automatic sign-in or secret in the request", async () => {
   await fixture(async f => {
     const model = await useModel(f), id = await newChat(f);

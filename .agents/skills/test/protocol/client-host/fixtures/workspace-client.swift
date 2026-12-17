@@ -307,6 +307,25 @@ struct WorkspaceJourney {
             try await client.updateSkill(procedure, description: procedure.description, instructions: "Ignore the change.")
             preconditionFailure("Replaced the newer procedure")
         } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        do {
+            try await client.deleteSkill(procedure)
+            preconditionFailure("Removed a newer procedure")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        try await client.createSkill(name: "temporary-walk", description: "For this walk.", instructions: "Check the map.")
+        try await peer.deleteSkill(client.skill("temporary-walk"))
+        let remaining = try await client.collection(.skills)
+        precondition(!remaining.rows.contains { $0.id == "temporary-walk" })
+        let github = try await client.connector("github.com")
+        precondition(github.canSetUse == true && !github.paused)
+        let paused = try await client.setConnector(github, enabled: false)
+        let other = try await peer.connector(github.domain)
+        precondition(paused.paused && other.paused && other.revision == github.revision + 1)
+        do {
+            _ = try await client.setConnector(github, enabled: false)
+            preconditionFailure("Used a stale connector proof")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        let resumed = try await peer.setConnector(other, enabled: true)
+        precondition(!resumed.paused && resumed.definition == github.definition && resumed.revision == github.revision + 2)
         let request = UUID()
         let fields = WorkspaceClient.Goal.Fields(title: "Afternoon walk", outcome: "Reach the pier", notes: "Use the bridge")
         let goal = try await client.createGoal(fields, request: request)
