@@ -575,6 +575,16 @@
         }
       }
     },
+    "Add to your draft": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加到消息草稿"
+          }
+        }
+      }
+    },
     "Address, like https://my-mac.example.ts.net": {
       "localizations": {
         "zh-Hans": {
@@ -1741,6 +1751,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在复制…（%1$lld/%2$lld）"
+          }
+        }
+      }
+    },
+    "Correction to the current task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "补充当前任务的要求"
           }
         }
       }
@@ -3201,6 +3221,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建目标"
+          }
+        }
+      }
+    },
+    "New instruction": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发起新请求"
           }
         }
       }
@@ -5996,6 +6026,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@的副本还没复制完。请先在“断开与%2$@的连接”里继续或取消。"
+          }
+        }
+      }
+    },
+    "The destination changed. Close Talk and open it again to review the current task.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话或任务已变更。请关闭语音对话，重新打开后确认当前任务。"
           }
         }
       }

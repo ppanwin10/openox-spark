@@ -31,6 +31,7 @@ struct WorkspaceVoiceView: View {
     let mode: WorkspaceVoiceMode
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var submitting = false
 
     var body: some View {
@@ -41,21 +42,25 @@ struct WorkspaceVoiceView: View {
                 WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "voice-cancel") { dismiss() }
                     .disabled(submitting)
             }
-            ScrollView { details }
+            ScrollView { details }.scrollBounceBehavior(.basedOnSize)
         }
         .padding(24)
+        .background(Color.workspaceBackground)
         .interactiveDismissDisabled(submitting)
         #if os(macOS)
         .frame(width: 420, height: 412)
         #else
-        .presentationDetents([.large])
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.height(424), .large])
+        .presentationBackground(Color.workspaceBackground)
         #endif
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(verbatim: session.title).font(.headline)
-            Text(verbatim: session.host.name).font(.callout).foregroundStyle(Theme.secondaryText)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: session.title).font(.headline)
+                Text(verbatim: session.host.name).font(.callout).foregroundStyle(Theme.secondaryText)
+            }
             if #available(macOS 26, iOS 26, *), session.index?.localSpeech == true,
                (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" {
                 LocalVoiceReview(mode: mode, session: session, submitting: $submitting)
@@ -93,6 +98,8 @@ private struct LocalVoiceReview: View {
     @State private var turn: WorkspaceClient.TalkTurn?
     @State private var submitted = false
     @State private var settings = false
+    @State private var selection: WorkspaceSession.Selection?
+    @State private var correcting = false
     private let language = WorkspaceRecognition.language
 
     private var instruction: String {
@@ -103,6 +110,12 @@ private struct LocalVoiceReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if selection != nil {
+                let purpose = mode == .dictation ? String(localized: "Add to your draft") :
+                    correcting ? String(localized: "Correction to the current task") : String(localized: "New instruction")
+                Label(purpose, systemImage: mode == .dictation ? "text.cursor" : correcting ? "arrow.triangle.branch" : "bubble.left")
+                    .font(.callout.weight(.medium)).accessibilityIdentifier("workspace.voice-purpose")
+            }
             if let problem { Text(verbatim: problem).font(.callout) }
             switch stage {
             case .checking, .starting, .finishing, .sending:
@@ -138,10 +151,11 @@ private struct LocalVoiceReview: View {
                 Button(String(localized: "Check delivery")) { Task { await checkDelivery() } }
                     .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-receipt")
             case .unavailable:
-                Button(String(localized: "Open full workspace")) { dismiss(); session.openFull(session.fullPath) }
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-full")
-                Button(String(localized: "Voice settings")) { settings = true }
+                Button { settings = true } label: { Label(String(localized: "Voice settings"), systemImage: "gearshape") }
                     .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-setup")
+                Button { dismiss(); session.openFull(session.fullPath) } label: {
+                    Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+                }.buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-full")
             }
         }
         .sheet(isPresented: $settings) {
@@ -153,13 +167,24 @@ private struct LocalVoiceReview: View {
             stage = .checking
             do {
                 guard let client = session.client, session.uses(client) else { throw WorkspaceClient.Issue.replaced }
-                target = session.chatID
-                model = session.route
-                if mode == .talk {
+                if selection == nil {
+                    selection = session.selection
+                    target = session.chatID
+                    model = session.route
                     destination = session.destination
-                    checked = session.index?.checkedTalk == true
-                    task = session.chat?.busy == true ? session.chat?.queueTarget : nil
+                    checked = mode == .talk && session.index?.checkedTalk == true
+                    correcting = mode == .talk && session.chat?.busy == true
+                    task = correcting ? session.chat?.queueTarget : nil
                     activity = session.chat?.summary.lastActivity
+                }
+                guard selection == session.selection, target == session.chatID, model == session.route,
+                      mode == .dictation || (correcting == (session.chat?.busy == true) &&
+                        (correcting ? task == session.chat?.queueTarget : activity == session.chat?.summary.lastActivity)) else {
+                    problem = String(localized: "The destination changed. Close Talk and open it again to review the current task.")
+                    stage = .unsent
+                    return
+                }
+                if mode == .talk {
                     guard destination != nil, session.outbox == nil, session.chat?.needsAttention != true,
                           target == nil || session.chat?.summary.id == target,
                           session.chat?.busy != true || checked && task != nil else {
@@ -231,12 +256,13 @@ private struct LocalVoiceReview: View {
             guard try await eligible(), phase == .active, AppModel.shared.webView?.microphoneCaptureState != .active else { throw AppleSpeech.Failure.unavailable }
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw WorkspaceMicrophone.Failure.permission }
             try Task.checkCancellation()
-            guard phase == .active, session.chatID == target, session.route == model, let client = session.client,
+            guard phase == .active, session.selection == selection, session.chatID == target, session.route == model, let client = session.client,
                   session.uses(client) else { throw WorkspaceClient.Issue.replaced }
             if mode == .talk {
                 guard let destination else { throw WorkspaceClient.Issue.route }
                 let id = try await session.prepareTalk(for: destination, task: task)
                 target = id
+                selection = session.selection
                 if checked {
                     turn = try await client.startTalk(in: id, model: destination.model, task: task, activity: activity)
                     guard !Task.isCancelled, phase == .active, session.uses(client) else { cancel(); return }
@@ -276,7 +302,8 @@ private struct LocalVoiceReview: View {
         defer { submitting = false }
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            guard !text.isEmpty, text.utf16.count <= 4000, try await eligible(), phase == .active, session.chatID == target, session.route == model,
+            guard !text.isEmpty, text.utf16.count <= 4000, try await eligible(), phase == .active, session.selection == selection,
+                  session.chatID == target, session.route == model,
                   let client = session.client, session.uses(client) else { throw WorkspaceClient.Issue.route }
             if mode == .dictation {
                 guard session.delivery == nil, !session.sending else { throw WorkspaceClient.Issue.replaced }
