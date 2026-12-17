@@ -56,6 +56,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
   appNavigation?: { tabs: string[]; others: string[] } | null;
   features?: { /** Decision 0082: This iPhone's own core. */ phone?: boolean; /** Decision 0085: an away space's core, and the computer it stands in for. */ away?: AwaySpace; /** Decision 0083: other devices' OpenOx can join this computer. */ combine?: boolean; folders?: boolean; webSearch?: boolean; voiceInput?: boolean; shopping?: boolean; multiBrowser?: boolean; museParity?: boolean; browserJobs?: boolean; agentPresence?: boolean; recentChats?: boolean; richPages?: boolean; globalSearch?: boolean; goals?: boolean; library?: boolean; spaces?: boolean; feed?: boolean; ideas?: boolean; identity?: boolean; approvalHistory?: boolean; chatAttention?: boolean; secureStore?: boolean; dataControls?: boolean; connectors?: boolean; permissions?: boolean; proactiveAgent?: boolean; clearStatus?: boolean; handoffs?: boolean; /** Decision 0098. */ sendWhileWorking?: boolean; /** Decision 0120: a message sent while the chat works can go to the run. */ steerRun?: boolean; /** Decision 0099. */ runSignals?: boolean; /** Decision 0103. */ runCard?: boolean; /** Decision 0108. */ runChanges?: boolean; /** Decision 0113. */ reviewCard?: boolean; /** Decision 0115: an approved review card offers Keep on main. */ reviewKeep?: boolean; /** Decision 0113 (§3). */ codingAsk?: boolean; /** Decision 0100. */ runLimits?: boolean; nativeApps?: boolean; pairPage?: boolean; remoteControl?: boolean; computerUse?: boolean; macUnlock?: boolean; computerPage?: boolean; /** Decision 0088. */ simpleComputerPage?: boolean; computerTakeOver?: boolean; appShell?: boolean; alwaysOn?: boolean; offlineCopy?: boolean; /** Decision 0105: opening fast (the lighter chat view). */ fastOpen?: boolean; /** Decision 0107: the apps keep a full copy. */ fullCopy?: boolean; /** Decision 0107 (2d-1): a full copy keeps Space pages. */ keptPages?: boolean; /** Decision 0107 (2d-3): a kept page's saves wait for the Host. */ keptWrites?: boolean; /** Decision 0105 (step 3, 3a): changes made without the Host wait for it. */ offlineEdits?: boolean;
     promptClarity?: boolean;
+    personalInitiative?: boolean;
     uiPolish?: boolean;
     desktopShell?: boolean;
     safeSpace?: boolean;
@@ -540,7 +541,8 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
     group(null, row({ title: t("language"), control: choice([["auto", t("languageAuto")], ["en", "English"], ["zh-Hans", "简体中文"]],
       languagePreference, t("language"), "setting-language", value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })),
     group(t("appearance"), row({ title: t("museMode"), control: mode }), row({ title: t("museThemeColor"), control: colors })),
-    typeof settings.quietDiscovery === "boolean" ? group(null, row({ title: t("quietDiscovery"), description: t("quietDiscoveryScope"),
+    settings.features?.personalInitiative && typeof settings.quietDiscovery === "boolean" ? automaticHelp(settings.quietDiscovery, live)
+    : typeof settings.quietDiscovery === "boolean" ? group(null, row({ title: t("quietDiscovery"), description: t("quietDiscoveryScope"),
       control: button(t(settings.quietDiscovery ? "quietPause" : "quietEnable"), "setting-quiet-discovery", () => void saved_(
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
@@ -556,6 +558,16 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
       phone ? null : drill(t("repositories"), "", () => host.show("repositories"), "muse-advanced-repositories"),
       drill(t("settingsAbout"), "", () => host.show("about"), "muse-advanced-about")),
     h("p", { className: "settings-intro" }, t(phone ? "generalSettingsScopePhone" : "generalSettingsScope")));
+}
+
+function automaticHelp(enabled: boolean, live: () => boolean) {
+  const toggle = h("input", { type: "checkbox", className: "switch", role: "switch", checked: enabled,
+    "aria-label": t("automaticHelp"), "data-testid": "automatic-help-switch", onchange: async () => {
+      toggle.disabled = true;
+      const saved = await saved_(api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: toggle.checked } }), live);
+      if (!saved && live()) { toggle.checked = enabled; toggle.disabled = false; }
+    } }) as HTMLInputElement;
+  return group(null, row({ title: t("automaticHelp"), description: t(enabled ? "automaticHelpOn" : "automaticHelpOff"), control: toggle }));
 }
 
 /** Decision 0100: Settings › General › Long runs: the hour after which a task the person started pauses at its next step and asks whether to keep going. */

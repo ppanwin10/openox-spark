@@ -9,7 +9,7 @@ import { browserDataRoute, permissionRoute, serviceImportRoute, serviceRoute } f
 import { searchFunction } from "./search";
 import { passwordRoute, secretFunctions, secretRoute } from "./secrets";
 import { quietConnectorUpdates } from "./quiet-updates";
-import { quietDiscoveryAvailable } from "../../config";
+import { personalInitiativeEnabled, quietDiscoveryAvailable } from "../../config";
 
 export const servicesModule: VMFactory = async context => {
   const services = new Services(context);
@@ -18,7 +18,7 @@ export const servicesModule: VMFactory = async context => {
   await services.start();
   await repositories.cleanup();
   return {
-    ...(quietDiscoveryAvailable() ? quietConnectorUpdates(services) : {}),
+    ...(quietDiscoveryAvailable() && !personalInitiativeEnabled() ? quietConnectorUpdates(services) : {}),
     handlers: {
       ...serviceFunctions(services),
       "ox.web.search": searchFunction(services),

@@ -10,10 +10,11 @@ import { inputData } from "./message-actions";
 import { discoveryGoals } from "./goals";
 import { discoveryTodos } from "./todos";
 import { discoveryWatches } from "./watches";
-import { stableID } from "./transcript";
+import { followNoticeKind, stableID } from "./transcript";
 import { InboxState, validateInbox } from "./inbox";
 import type { GoalRunReport } from "./goal-contracts";
 import { ConversationApplicationMetadata } from "../../profile/install";
+import type { WatchView } from "./watch-contracts";
 
 const context = BACKGROUND_CONTEXT, strict = { additionalProperties: false };
 const stamp = Type.String({ pattern: "^[a-f0-9]{64}$" }), date = Type.String({ format: "date-time" });
@@ -27,19 +28,47 @@ const originSchema = Type.Object({ conversation: Type.Integer({ minimum: 0 }), r
 const originsSchema = Type.Object({ items: Type.Record(Type.String(), originSchema) }, strict);
 const Origins = defineDoc<Static<typeof originsSchema>>({ kind: "ox.discovery.idea-origins", version: 1, scope: "session",
   initial: () => ({ items: {} }), checkpointWhen: (_, __, info) => info.deltasSinceBase >= 31 });
+const subjectSchema = Type.Object({ conversation: Type.Integer({ minimum: 0 }), entry: Type.Integer({ minimum: 0 }),
+  at: Type.Number(), waiting: Type.Boolean(), delivered: Type.Array(stamp, { maxItems: 64 }) }, strict);
+const interestsSchema = Type.Object({ subjects: Type.Record(stamp, subjectSchema, { maxProperties: 128 }) }, strict);
+const Interests = defineDoc<Static<typeof interestsSchema>>({ kind: "ox.discovery.interests", version: 1, scope: "session",
+  initial: () => ({ subjects: {} }), checkpointWhen: (_, __, info) => info.deltasSinceBase >= 31 });
 type Row = Static<typeof rowSchema>;
 type Draft = Pick<DiscoveryItem, "id" | "kind" | "name" | "body" | "action" | "sources"> & {
   originId: string; provenance: "trackedGoal" | "publicWatch" | "goalFinding" | "chatSuggestion" | "chatQuote" | "connectorUpdate"; observedAt: string;
 };
 export type QuietGoalReport = { scheduleId: string; goalId: string; noticeId: string; conversationId: number; report: Extract<GoalRunReport, { outcome: "updated" }> };
 export type QuietSourceAllowed = (kind: DiscoveryKind, urls: readonly string[], scheduleId?: string) => boolean;
-export type QuietScope = { reports: readonly QuietGoalReport[]; allows: QuietSourceAllowed; connectors: ReadonlyMap<string, string> };
+export type QuietScope = { reports: readonly QuietGoalReport[]; allows: QuietSourceAllowed; connectors: ReadonlyMap<string, string>; active?(): boolean };
 export type WorkspaceDiscoveryItem = DiscoveryItem | (Omit<DiscoveryItem, "provenance"> & Pick<Draft, "provenance" | "originId" | "observedAt">);
 
 async function index(tx: Tx) {
   const value = await tx.doc(Index);
   if (!Value.Check(indexSchema, value)) throw new OxError("unavailable", "The quiet discovery index is unreadable; no replacement was created.");
   return value.rows;
+}
+async function subjects(tx: Tx) {
+  const saved = await tx.doc(Interests);
+  if (!Value.Check(interestsSchema, saved)) throw new OxError("unavailable", "The interest history is unavailable.");
+  return saved.subjects;
+}
+const normalized = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function mentions(text: string, topic: string) {
+  if (/\p{Script=Han}/u.test(topic)) return topic.length >= 3 && text.includes(topic);
+  return topic.length >= 6 && ` ${text} `.includes(` ${topic} `);
+}
+const subjectKey = (watch: Pick<WatchView, "name" | "url" | "selector">) => signalHash(JSON.stringify([watchTarget(watch.url, watch.selector), normalized(watch.name)]));
+const month = 30 * 86_400_000;
+function development(name: string, before: string, after: string) {
+  const topic = normalized(name);
+  const sentences = (text: string) => text.split(/\n+|(?<=[.!?])\s+|(?<=[。！？])/u).map(part => part.trim()).filter(Boolean);
+  const prior = new Set(sentences(before).map(normalized));
+  const updates = sentences(after).filter(sentence => {
+    const content = normalized(sentence);
+    return sentence.length >= 12 && sentence.length <= 400 && !prior.has(content) && mentions(content, topic)
+      && !/https?:\/\/|(?:last )?updated (?:at|on)|password|passkey|verification code|checkout|密码|验证码|付款|结账/iu.test(sentence);
+  });
+  return updates.length === 1 ? updates[0] : undefined;
 }
 async function soleChatQuoteRevision(tx: Tx, conversation: number, url: string) {
   const { chats } = await discoverySignals(tx), rows = await index(tx);
@@ -85,14 +114,14 @@ function updated(row: Row, at: string) {
 const view = (draft: Draft, row: Row): WorkspaceDiscoveryItem => ({ ...draft, icon: draft.kind === "feed" ? "🗂️" : "💡",
   imagePath: null, imageMissing: false, loved: row.loved, hidden: row.hidden, revision: row.revision, createdAt: row.createdAt,
   updatedAt: row.updatedAt, modified: Date.parse(row.updatedAt) });
-async function drafts(tx: Tx, { reports, allows, connectors }: QuietScope) {
+async function drafts(tx: Tx, { reports, allows, connectors, active }: QuietScope) {
   const signals = await discoverySignals(tx), goals = await discoveryGoals(tx), todos = await discoveryTodos(tx), watches = await discoveryWatches(tx);
   const result = new Map<string, Draft>();
   const visibility = new Map<number, boolean>();
   const visible = async (id: number) => {
     const cached = visibility.get(id);
     if (cached !== undefined) return cached;
-    const allowed = await discoveryChatVisible(tx, id);
+    const allowed = await discoveryChatVisible(tx, id, false, !!active);
     visibility.set(id, allowed);
     return allowed;
   };
@@ -102,7 +131,7 @@ async function drafts(tx: Tx, { reports, allows, connectors }: QuietScope) {
     let step = signal?.outcomeHash === signalHash(JSON.stringify([goal.title, goal.outcome])) && await visible(signal.conversation) ? signal.step : undefined;
     if (!step) for (const id of goal.todoIds) {
       const todo = todos[id]?.todo;
-      if (todo && !todo.completed && (todo.conversationId === undefined || await discoveryChatVisible(tx, todo.conversationId, true))) { step = todo.title; break; }
+      if (todo && !todo.completed && (todo.conversationId === undefined || await discoveryChatVisible(tx, todo.conversationId, true, !!active))) { step = todo.title; break; }
     }
     if (!step) continue;
     const id = stableID(`quiet:goal:${goal.id}`);
@@ -157,17 +186,70 @@ async function drafts(tx: Tx, { reports, allows, connectors }: QuietScope) {
 
 export class QuietDiscoveryStore {
   private readonly harness: Harness;
-  constructor(harness: Harness) { this.harness = harness; }
+  private readonly personal: boolean;
+  private readonly onChange?: (id: number) => void;
+  constructor(harness: Harness, personal = false, onChange?: (id: number) => void) { this.harness = harness; this.personal = personal; this.onChange = onChange; }
+  async interest(conversation: number, request: string, links: ReadonlySet<string>, allows: QuietSourceAllowed, active: () => boolean) {
+    if (!this.personal || !active()) return;
+    await this.harness.commit(async tx => {
+      const watches = (await discoveryWatches(tx)).filter(watch => watch.enabled && discoverySourceURL(watch.url)
+        && !/[?#]/u.test(watch.url) && allows("feed", [watch.url]));
+      if (!watches.length || !await discoveryChatVisible(tx, conversation, true, true)) return;
+      const input = await tx.submissionByRequest(conversation as ConversationId, request);
+      if (input?.type !== "input" || input.status !== "done") return;
+      const record = await tx.entry(input.entry), message = record?.model?.[0];
+      if (record?.conversationId !== conversation || record.model?.length !== 1 || message?.role !== "user"
+        || typeof message.content !== "string" || message.content.length > 4_000 || !Number.isFinite(message.timestamp)) return;
+      const text = normalized(message.content);
+      const matching = watches.filter(watch => links.has(watch.url) || mentions(text, normalized(watch.name)));
+      if (!matching.length) return;
+      const interests = await subjects(tx);
+      if (!active()) return;
+      for (const watch of matching) {
+        const key = subjectKey(watch), old = interests[key];
+        if (old && old.entry >= input.entry || !old && Object.keys(interests).length >= 128) continue;
+        interests[key] = { conversation, entry: input.entry, at: message.timestamp, waiting: false, delivered: old?.delivered ?? [] };
+      }
+    }, context);
+  }
+  async deliver(main: number, watch: WatchView, before: string, allows: QuietSourceAllowed, active: () => boolean) {
+    if (!this.personal || !active() || !watch.enabled || watch.lastOutcome !== "changed" || watch.url !== watch.resolvedUrl
+      || /[?#]/u.test(watch.url) || !discoverySourceURL(watch.url) || !allows("feed", [watch.url])) return false;
+    const delivered = await this.harness.commit(async tx => {
+      const subject = (await subjects(tx))[subjectKey(watch)], now = Date.now();
+      if (!subject || subject.waiting || subject.at > now || now - subject.at > month) return false;
+      const current = (await discoveryWatches(tx)).find(item => item.id === watch.id);
+      const signal = (await discoverySignals(tx)).watches[watch.id];
+      if (!current || current.revision !== watch.revision || !signal || signal.target !== watchTarget(current.url, current.selector)
+        || signal.url !== current.resolvedUrl || signal.hash !== current.fingerprint || signal.at !== current.lastChangedAt
+        || signal.text.length !== current.characters || (await index(tx))[stableID(`quiet:watch:${watch.id}`)]?.hidden) return false;
+      const observed = Date.parse(signal.at);
+      if (observed <= subject.at || observed > now || now - observed > 5 * 60_000) return false;
+      const summary = development(watch.name, before, signal.text);
+      if (!summary) return false;
+      const receipt = signalHash(normalized(summary));
+      if (subject.delivered.includes(receipt) || !await discoveryChatVisible(tx, subject.conversation, true, true)
+        || !await discoveryChatVisible(tx, main, true, true) || (await tx.doc(ConversationApplicationMetadata, main as ConversationId)).fields.mainChat !== true
+        || !active()) return false;
+      await tx.appendEntry(main as ConversationId, { kind: followNoticeKind,
+        data: { followThrough: { kind: "initiative", at: now, name: watch.name, url: signal.url, summary } } });
+      subject.waiting = true;
+      subject.delivered = [...subject.delivered.slice(-63), receipt];
+      return true;
+    }, context);
+    if (delivered) this.onChange?.(main);
+    return delivered;
+  }
   async excludeChat(id: number) {
     await this.harness.commit(async tx => {
       if (!await discoveryChatVisible(tx, id)) return;
       (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.quietDiscoveryExcluded = true;
     }, context);
   }
-  async chatEligible(id: number) { return this.harness.commit(tx => discoveryChatVisible(tx, id, true), context); }
+  async chatEligible(id: number) { return this.harness.commit(tx => discoveryChatVisible(tx, id, true, this.personal), context); }
   async ideaSource(conversation: number, title: string, turn?: string) {
     return this.harness.commit(async tx => {
-      if (!await discoveryChatVisible(tx, conversation, true)) return null;
+      if (!await discoveryChatVisible(tx, conversation, true, this.personal)) return null;
       const id = chatIdeaID(conversation, title), saved = (await discoverySignals(tx)).chats[id], proof = (await origins(tx))[id];
       if (!saved || saved.conversation !== conversation || !("suggestion" in saved.signal) || saved.signal.title !== title || !proof || proof.conversation !== conversation
         || proof.signalHash !== signalHash(JSON.stringify(saved.signal))) return null;
@@ -214,8 +296,9 @@ export class QuietDiscoveryStore {
       if (connectors[domain]?.proof === proof) delete connectors[domain];
     }, context);
   }
-  async nominate(conversation: number, value: unknown, { previousQuote, previousIdea, expectedRevision, submission }: {
+  async nominate(conversation: number, value: unknown, { previousQuote, previousIdea, expectedRevision, submission, active }: {
     previousQuote?: { url: string; revision: number }; previousIdea?: unknown; expectedRevision?: number | null; submission?: string;
+    active?(): boolean;
   } = {}) {
     const signal: ChatDiscoverySignal = discoveryInput(discoverySignalSchema, value);
     const original = previousIdea === undefined ? undefined : discoveryInput(chatSuggestionSchema, previousIdea);
@@ -226,7 +309,7 @@ export class QuietDiscoveryStore {
     const proposedID = "suggestion" in signal ? chatIdeaID(conversation, signal.title) : stableID(JSON.stringify(["quiet:chat", conversation, ["feed", new URL(signal.url).href]]));
     const id = original ? chatIdeaID(conversation, original.title) : proposedID;
     return this.harness.commit(async tx => {
-      if (!await discoveryChatVisible(tx, conversation, true)) throw new OxError("permission_denied", "The original regular conversation is unavailable or chat-only.");
+      if (!await discoveryChatVisible(tx, conversation, true, this.personal)) throw new OxError("permission_denied", "The original regular conversation is unavailable or chat-only.");
       if (previousQuote && await soleChatQuoteRevision(tx, conversation, previousQuote.url) !== previousQuote.revision)
         throw new OxError("conflict", "The original Feed source changed or is no longer visible.");
       const { chats } = await discoverySignals(tx), previous = chats[id];
@@ -258,6 +341,7 @@ export class QuietDiscoveryStore {
         if (submission && input) refs[id] = { entry: input.entry, at: input.at, inputHash: input.inputHash, conversation, request: submission, signalHash: signalHash(JSON.stringify(next)) };
         else delete refs[id];
       }
+      if (active && !active()) throw new OxError("permission_denied", "Automatic help changed. Nothing was added.");
       chats[id] = { conversation, signal: next, at: new Date().toISOString() }; return true;
     }, context);
   }
@@ -267,11 +351,14 @@ export class QuietDiscoveryStore {
       const refs = await origins(tx);
       for (const [id, signal] of Object.entries(chats)) if (signal.conversation === conversation) { delete chats[id]; delete refs[id]; }
       for (const [id, signal] of Object.entries(goals)) if (signal.conversation === conversation) delete goals[id];
+      const interests = await subjects(tx);
+      for (const [id, item] of Object.entries(interests)) if (item.conversation === conversation) delete interests[id];
     }, context);
   }
   async reconcile(scope: QuietScope) {
     return this.harness.commit(async tx => {
       const { items, owned } = await drafts(tx, scope), rows = await index(tx);
+      if (scope.active && !scope.active()) return false;
       let changed = false;
       for (const [id, item] of items) {
         const fingerprint = sourceStamp(item), row = rows[id];
@@ -291,7 +378,9 @@ export class QuietDiscoveryStore {
   async list(kind: DiscoveryKind, hidden: boolean, scope: QuietScope) {
     return this.harness.commit(async tx => {
       const rows = await index(tx);
-      return [...(await drafts(tx, scope)).items.values()].flatMap(item => {
+      const { items } = await drafts(tx, scope);
+      if (scope.active && !scope.active()) return [];
+      return [...items.values()].flatMap(item => {
         const row = rows[item.id];
         return row?.available && item.kind === kind && row.stamp === sourceStamp(item) && (hidden || !row.hidden) ? [view(item, row)] : [];
       });
@@ -311,14 +400,16 @@ export class QuietDiscoveryStore {
     }, context);
   }
   async contentSnapshot() {
-    const [stored, signals, sources] = await Promise.all([this.harness.snapshot(Index, context), readDiscoverySignals(this.harness), this.harness.snapshot(Origins, context)]);
+    const [stored, signals, sources, interests] = await Promise.all([this.harness.snapshot(Index, context), readDiscoverySignals(this.harness), this.harness.snapshot(Origins, context), this.harness.snapshot(Interests, context)]);
     if (sources && !Value.Check(originsSchema, sources)) throw new OxError("unavailable", "The original Idea source index is invalid.");
-    return stored || signals || sources ? { rows: stored?.rows ?? {}, signals, ...(sources && Object.keys(sources.items).length ? { origins: sources.items } : {}) } : undefined;
+    if (interests && !Value.Check(interestsSchema, interests)) throw new OxError("unavailable", "The interest history is unavailable.");
+    return stored || signals || sources || interests ? { rows: stored?.rows ?? {}, signals, ...(sources && Object.keys(sources.items).length ? { origins: sources.items } : {}),
+      ...(interests && Object.keys(interests.subjects).length ? { interests: interests.subjects } : {}) } : undefined;
   }
   async contentEmpty() {
     return this.harness.commit(async tx => {
       const signals = await discoverySignals(tx);
-      return !Object.keys(await index(tx)).length && !Object.keys(await origins(tx)).length && Object.values(signals).every(group => !Object.keys(group).length);
+      return !Object.keys(await index(tx)).length && !Object.keys(await origins(tx)).length && !Object.keys(await subjects(tx)).length && Object.values(signals).every(group => !Object.keys(group).length);
     }, context);
   }
 }

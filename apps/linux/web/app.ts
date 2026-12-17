@@ -126,7 +126,7 @@ type WorkbenchRoute = { name: "library"; section: LibrarySection } | { name: "sp
 type Route = { name: "chat"; id: number | null; main?: true; space?: WorkbenchRoute; discussion?: WorkbenchRoute } | WorkbenchRoute | { name: "list" | "home" }
   | { name: "files"; path: string } | { name: "schedules" } | { name: "review"; id: string | null; tab: MemoryTab }
   | { name: "todos" | "inbox" | "automations"; id: string | null } | { name: "desktop" } | { name: "computer"; pair?: true } | { name: "connectors" };
-type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number;
+type FollowNote = { kind: string; reason?: string; message?: string; name?: string; host?: string; schedule?: string; at?: number; quiet?: number; summary?: string; chat?: number; url?: string;
   /** Decision 0100: a pause at the limit (`cause`, what was used and what the limit was) and a run cut short (`at` is when it was last seen working). */
   cause?: string; steps?: number; workedMs?: number; limitMs?: number; limitSteps?: number };
 type Item = { text?: string; ref?: string; source?: string; progress?: string; page?: PageCard; downloadedText?: string; followThrough?: FollowNote; skillNote?: SkillNoteItem;
@@ -5596,6 +5596,19 @@ function followNoteText(note: FollowNote) {
     : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t("followInterrupted");
 }
 function followNote(note: FollowNote) {
+  if (note.kind === "scheduled" || note.kind === "generation") {
+    const label = note.kind === "scheduled" ? t("transcriptSchedule", { name: note.name || t("schedule") })
+      : t(note.name === "feed" ? "feedUpdateRequested" : "ideasRequested");
+    return h("div", { className: "follow-note-name", role: "note", "data-testid": "schedule-message" }, icon("clock", 14), label);
+  }
+  if (note.kind === "initiative") {
+    const source = note.url && /^https?:\/\//u.test(note.url) ? URL.parse(note.url) : null;
+    return h("div", { className: "follow-note initiative", role: "note", "data-testid": "initiative-update" },
+      h("p", { className: "follow-note-name" }, icon("clock", 14), t("initiativeUpdate", { name: note.name ?? "" })),
+      h("p", { className: "follow-note-text" }, note.summary ?? ""),
+      source && !source.username && !source.password ? h("a", { href: source.href, target: "_blank", rel: "noopener noreferrer",
+        className: "small", "data-testid": "initiative-source" }, t("initiativeSource", { site: source.hostname })) : null);
+  }
   const host = note.host ?? "";
   const text = followNoteText(note);
   const symbol = note.kind === "finished" ? "check" : note.kind === "blocked" || note.kind === "unlocked" || note.kind === "unlockFailed" ? "lock" : note.kind === "expired" || note.kind === "limit" ? "clock" : note.kind === "awake" ? "monitor" : note.kind === "stopped" ? "stop" : "warning";

@@ -30,6 +30,7 @@ export interface LivePrompt extends PromptDetails { id: string; prompt: string; 
 export interface LiveTranscript {
   /** The chat the entries belong to: a card carried into a branch of another chat keeps its pictures out of this one (they are in the other chat's folder). */
   chat?: number;
+  personalInitiative?: boolean;
   generationRequests?: ReadonlyMap<number, "feed" | "ideas">;
   toolStops?: boolean;
   publicApprovalReceipts?: boolean;
@@ -326,11 +327,16 @@ class Blocks {
     this.runStart = !!note?.continuation && !!this.live.runs;
     this.runSeed = seed;
     if (this.live.startedAt !== undefined && (!message.timestamp || message.timestamp >= this.live.startedAt)) this.startSeen = true;
-    if (note?.continuation) return;
+    if (note?.continuation) return this.live.personalInitiative;
+    const generationRequest = this.live.generationRequests?.get(record.id);
+    if (this.live.personalInitiative && (note?.schedule !== undefined || generationRequest)) {
+      const marker = generationRequest ? { kind: "generation", name: generationRequest } : { kind: "scheduled", name: note!.schedule! };
+      this.push(`trigger:${seed}`, { type: "agentContent", run: "scheduled", items: [{ followThrough: marker }] });
+      return true;
+    }
     const { text, files } = userInput(message, record);
     const input = record.data && typeof record.data === "object" && !Array.isArray(record.data) ? record.data.openoxInput : undefined;
     const reply = input && typeof input === "object" && !Array.isArray(input) ? input.reply : undefined;
-    const generationRequest = this.live.generationRequests?.get(record.id);
     this.push(`user:${seed}`, { type: "userText", text, attachments: [], files, entry: record.id, ...(reply ? { reply } : {}),
       // Decision 0120: a steer is not a request of its own, so the page does not offer to edit it.
       ...(isSteerMessage(message) ? { steer: true } : {}),
@@ -410,7 +416,7 @@ class Blocks {
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
     this.closeTrace(); this.closeContent();
     this.at(typeof data.at === "number" ? data.at : undefined);
-    this.item(`notice:${record.id}`, { followThrough: data });
+    this.item(`notice:${record.id}`, data.kind === "automaticHelp" && typeof data.message === "string" ? { text: data.message } : { followThrough: data });
     this.closeContent();
   }
   /** Decision 0072: "Learned: …" or "Updated: …" with Undo, or that it was undone. */
@@ -525,7 +531,10 @@ export function transcript(entries: readonly EntryRecord[], live: LiveTranscript
       builder.at(message.timestamp);
       const source = sources ? `${entry.id}:${index}` : undefined;
       // Decision 0120: a steer is part of the request it was sent to, so it does not end a public answer's mode.
-      if (message.role === "user") { if (!isSteerMessage(message)) publicMode = false; builder.user(message, `${entry.id}:${index}`, entry, marks.get(entry.id as number), source); }
+      if (message.role === "user") {
+        if (!isSteerMessage(message)) publicMode = false;
+        if (builder.user(message, `${entry.id}:${index}`, entry, marks.get(entry.id as number), source)) return;
+      }
       else if (message.role === "assistant") builder.assistant(message, unique(assistantSeed(message)), false, source, publicMode);
       else if (message.role === "toolResult") {
         const route = evidenceRoute(message);

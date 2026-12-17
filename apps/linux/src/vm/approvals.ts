@@ -3,7 +3,7 @@ import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllow
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
-import { browserTrustEnabled, chatApprovalEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
+import { browserTrustEnabled, chatApprovalEnabled, codingWorkEnabled, connectedReadsEnabled, implicitPlanningEnabled, implicitPublicReadsEnabled, museParityEnabled, oneSignInEnabled, startWithoutCardEnabled, personalAgentEnabled, personalInitiativeEnabled, proactiveAgentEnabled, recallEnabled, reviewCarryEnabled } from "../config";
 import { metadataPage } from "./metadata-page";
 import { lstat, readFile } from "node:fs/promises";
 import { protocolEnabled, protocolKey, type DirectProtocol } from "./network-policy";
@@ -28,6 +28,7 @@ type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL
   grants?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
 type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
+  discoveryActive?: () => boolean;
   /** Decision 0057: one audit record for all of a follow-through's checks (same key, same chat), so repeated checks don't each add one. */
   audit?: { key: string; conversation: number } };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
@@ -398,11 +399,11 @@ export class Approvals {
       this.file = next;
     });
   }
-  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false) {
+  async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
     const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
-      grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
+      discoveryActive, grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
     this.tasks.set(conversation, task);
     try {
       if (!schedule && publicLookup?.kind === "search" && publicLookup.ticker) {
@@ -495,7 +496,8 @@ export class Approvals {
   }
   discoverySubmission(id: number) {
     const task = this.tasks.get(id);
-    return task?.foreground && task.expires > Date.now() && !task.schedule && !task.denials.size ? task : undefined;
+    return task?.foreground && task.expires > Date.now() && !task.schedule && !task.denials.size
+      && (!personalInitiativeEnabled() || task.person && task.discoveryActive?.()) ? task : undefined;
   }
   async quietScope<T>(work: (allows: QuietSourceAllowed, revision: number) => Promise<T>) {
     await this.current();
@@ -505,7 +507,11 @@ export class Approvals {
         if (this.defaults.connectors === "ask" || this.policy(kind === "feed" ? "ox.feed.publish" : "ox.idea.publish", "allow") !== "allow"
           || this.policy("ox.discovery.propose", "allow") !== "allow" || scheduleId && this.file.actions[`ox.schedule.execute:${scheduleId}`] !== "allow") return false;
         return urls.every(url => {
-          const access = this.browserResolution(siteOf(url), "publicPages");
+          const site = siteOf(url), access = this.browserResolution(site, "publicPages");
+          if (personalInitiativeEnabled() && (!site || ["visit", "read", "background"].some(capability => {
+            const rule = this.singleBrowserResolution(site, capability);
+            return rule.scope !== "fallback" && rule.policy !== "allow";
+          }))) return false;
           return this.defaults.web !== "ask" && this.policy("ox.web.fetch", "allow") === "allow"
             && access.policy !== "block" && (access.scope === "fallback" || access.policy === "allow");
         });

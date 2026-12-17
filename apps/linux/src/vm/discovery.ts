@@ -1,6 +1,6 @@
 import { chatQuoteSchema, discoveryInput, discoveryPublication, discoveryPromptSchema, discoverySourceURL, generationDraftSchema, OxError,
   type DiscoveryKind, type FunctionCall, type Generation, type GenerationView, type QuietScope } from "@openox/agent/linux";
-import { museParityEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
+import { evidenceOnlyEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { metadataPage } from "./metadata-page";
@@ -21,14 +21,26 @@ export function discoveryLinks(text: string) {
   return links;
 }
 export const requestsChatOnly = (text: string) => /\b(?:chat[- ]only|only (?:in|for) this (?:chat|conversation)|keep (?:this|it) (?:in this chat|between us)|(?:don['’]t|do not|never) (?:save|remember|share|publish|retain) (?:this|it))\b|仅限(?:本次|当前|这次)(?:对话|聊天)|只在(?:这个|本次|当前)(?:对话|聊天)|(?:不要|别)(?:保存|记住|分享|加入动态|加入灵感)/iu.test(text);
+export function automaticHelpChoice(text: string) {
+  const command = text.trim().toLowerCase().replace(/[.!。！]+$/u, "").replace(/\s+/gu, " ").replace(/^(?:please |请(?:帮我)?)/u, "");
+  const zh = /\p{Script=Han}/u.test(command);
+  const parts = zh ? /^(暂停|停止|关闭|取消|开启|打开|恢复|重新开启|重新打开)(?:自动|主动)(?:帮助|更新|建议)$/u.exec(command)
+    : /^(pause|stop|disable|turn off|resume|start|enable|turn on|restart) (?:automatic|proactive) (?:help|updates|suggestions)$/.exec(command);
+  if (parts) return { enabled: !["暂停", "停止", "关闭", "取消", "pause", "stop", "disable", "turn off"].includes(parts[1]!), zh };
+  const toggle = /^turn (?:automatic|proactive) (?:help|updates|suggestions) (?:back )?(on|off)$/.exec(command);
+  if (toggle) return { enabled: toggle[1] === "on", zh };
+}
 export const discoveryModule: VMFactory = context => {
   const enabled = museParityEnabled(), store = () => context.profile().discovery, approvals = FunctionApprovals.for(context.paths.state);
+  const initiative = personalInitiativeEnabled();
   const changed = () => context.emit({ type: "discovery" });
   const quiet = () => quietDiscoveryEnabled(context.settings());
   const policy = Approvals.for(context.paths.state), passages = new WeakMap<object, Map<string, InspectedPage>>();
   const scoped = async <T>(work: (scope: QuietScope) => Promise<T>) => {
+    const epoch = context.discoveryEpoch?.();
     const [reports, connectors] = await Promise.all([context.discoveryReports?.() ?? [], context.quietConnectorProofs?.() ?? new Map<string,string>()]);
-    return policy.quietScope(allows => work({ reports, allows, connectors }));
+    return policy.quietScope(allows => work({ reports, allows, connectors,
+      ...initiative ? { active: () => quiet() && epoch === context.discoveryEpoch?.() && !lifetime.signal.aborted } : {} }));
   };
   let lifetime = new AbortController();
   let unsubscribe: (() => void) | undefined, timer: ReturnType<typeof setInterval> | undefined, pending: ReturnType<typeof setTimeout> | undefined;
@@ -70,7 +82,7 @@ export const discoveryModule: VMFactory = context => {
     } catch (error) { return { ...request, status: "unavailable", error: describe(error) }; }
   };
   // Rich answers (decision 0041): generation chats are hidden and Feed/Ideas refresh on their own after new chat activity.
-  const auto = richAnswersEnabled();
+  const auto = richAnswersEnabled() && !initiative;
   const generate = async (kind: DiscoveryKind, request: Request) => {
     const input = discoveryInput(generationDraftSchema, await payload(request)), key = request.headers.get("idempotency-key") ?? "";
     const result = await dispatch(kind, input, key, "web");
@@ -87,7 +99,7 @@ export const discoveryModule: VMFactory = context => {
     const allocated = await store().prepare(kind, key, input);
     preparing.add(allocated.id);
     try {
-      const profile = context.profile(), id = await profile.create(choice, auto ? { discoveryRun: true } : {});
+      const profile = context.profile(), id = await profile.create(choice, richAnswersEnabled() || initiative ? { discoveryRun: true } : {});
       await profile.rename(id, kind === "feed" ? "Feed generation" : "Ideas generation");
       await store().bind(allocated.id, id);
       await profile.ready(id);
@@ -257,7 +269,7 @@ export const discoveryModule: VMFactory = context => {
         if (!quote) continue;
         const queued = await policy.quietScope(async (allows, revision) => {
           if (!quiet() || policy.discoverySubmission(id) !== turn || revision !== page.revision || !allows("feed", [url])) return false;
-          return context.profile().quietDiscovery.nominate(id, { url, quote }, { previousQuote: page.previousQuote });
+          return context.profile().quietDiscovery.nominate(id, { url, quote }, { previousQuote: page.previousQuote, active: turn.discoveryActive });
         });
         if (queued) wake();
         break;
@@ -265,7 +277,7 @@ export const discoveryModule: VMFactory = context => {
     },
     content: { busy: () => !!working },
     routes: { feed: route("feed"), ideas: route("ideas") }, handlers: enabled ? {
-    ...(quietDiscoveryAvailable() ? { "ox.discovery.propose": async (call: FunctionCall) => {
+    ...(quietDiscoveryAvailable() && !evidenceOnlyEnabled() ? { "ox.discovery.propose": async (call: FunctionCall) => {
       const item = call.args.item, turn = policy.discoveryTurn(call);
       if (!quiet() || !turn || !isObject(item) || (await call.profile.summary(call.conversationId)).temporary)
         throw new OxError("permission_denied", "Private suggestions require an enabled Workspace and a regular user turn.");
@@ -282,7 +294,7 @@ export const discoveryModule: VMFactory = context => {
         if (source && (!page || page.revision !== revision || !quote || !page.sentences.includes(quote) || !allows("feed", [source.url])))
           throw new OxError("invalid_argument", "The excerpt must be a complete sentence from the original permitted page read in this turn. Omit the source if it cannot be verified.");
         const saved = await call.profile.quietDiscovery.nominate(call.conversationId, item, { previousQuote: page?.previousQuote, previousIdea: call.args.previous,
-          expectedRevision, submission: turn.id });
+          expectedRevision, submission: turn.id, active: turn.discoveryActive });
         if (page && quote) page.selected = quote;
         return saved;
       });

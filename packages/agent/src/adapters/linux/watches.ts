@@ -135,11 +135,14 @@ export class WatchStore {
       if (!record || record.claim?.id !== token) return { discarded: true as const, watch: null, notice: null };
       const watch = record.watch, now = new Date().toISOString();
       let notice: InboxNotice | null = null;
+      let previous: string | undefined;
       if ("error" in result) { watch.lastOutcome = "failed"; watch.lastError = result.error.slice(0, 2_000); }
       else {
         const changed = watch.fingerprint !== null && watch.fingerprint !== result.fingerprint;
         if (watch.enabled && excerpt && discoverySourceURL(watch.url) && discoverySourceURL(result.resolvedUrl)) {
           const signals = await discoverySignals(tx), target = watchTarget(watch.url, watch.selector), prior = signals.watches[id];
+          if (changed && prior?.target === target && prior.url === result.resolvedUrl && Date.parse(prior.at) <= Date.parse(now)
+            && Date.parse(now) - Date.parse(prior.at) < 30 * 86_400_000) previous = prior.text;
           if (!prior || prior.hash !== result.fingerprint || prior.target !== target || prior.url !== result.resolvedUrl)
             signals.watches[id] = { hash: result.fingerprint, target, url: result.resolvedUrl, text: excerpt.slice(0, 800), at: now };
         }
@@ -152,7 +155,7 @@ export class WatchStore {
       }
       advance(watch, now); record.claim = null; watch.lastCheckedAt = now; watch.nextCheckAt = nextTime(watch, now);
       validate(state);
-      return { discarded: false as const, watch: presented(record), notice };
+      return { discarded: false as const, watch: presented(record), notice, previous };
     }, context);
   }
   async recover() {

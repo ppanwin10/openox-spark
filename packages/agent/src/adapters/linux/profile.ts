@@ -59,11 +59,11 @@ import type { SoulSnapshot } from "./identity-contracts";
 import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
-import { originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
+import { localMessageEntry, originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
 import { isSteerMessage, steerContent, steerKind } from "./steer";
 import { reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
-import { localLookupEntry, resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
+import { resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
 
 const context = BACKGROUND_CONTEXT;
 const referenceSeconds = 978_307_200;
@@ -184,6 +184,7 @@ export interface LinuxProfileOptions {
   renderPage?(url: string, code: string | undefined, signal: AbortSignal): Promise<{ url: string; title: string; text: string; result: unknown }>;
   onResearchPage?(page: { spaceId: string; title: string }): void;
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
+  personalInitiative?: boolean;
   onApprovalRecorded?(): void;
   messageActionsEpoch?(): number;
   /** Decision 0105 (step 3, 3a): to-dos and goals keep the time each field last changed, so a change a device made without the Host wins only where it's the latest. */
@@ -445,7 +446,7 @@ export class LinuxProfile {
   get chatEdits() { return this.chatEditsStore ??= new ChatEditsStore(this.runtime.harness); }
   get library() { return this.libraryStore ??= new LibraryStore(this.runtime.harness, this.readArtwork); }
   get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness); }
-  get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness); }
+  get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness, this.options.personalInitiative, this.options.onChange); }
   get identity() { return this.identityStore ??= new IdentityStore(this.runtime.harness, this.readArtwork); }
   get approvalHistory() { return this.approvalHistoryStore ??= new ApprovalHistoryStore(this.runtime.harness, this.options.onApprovalRecorded); }
   private get evidence() {
@@ -1967,7 +1968,8 @@ export class LinuxProfile {
       let line = "";
       try {
         const view = await this.view(item.id);
-        const blocks = view.blocks as unknown as { kind: { type: string; text?: string; items?: { text?: string }[] } }[];
+        const blocks = view.blocks as unknown as { kind: { type: string; text?: string; run?: string; items?: { text?: string }[] } }[];
+        if (this.options.personalInitiative && blocks.findLast(block => block.kind.type === "userText" || block.kind.run === "scheduled")?.kind.type !== "userText") continue;
         const answer = [...blocks].reverse().find(block => block?.kind?.type === "agentContent" && (block.kind.items ?? []).some(part => part.text?.trim()));
         const asked = ([...blocks].reverse().find(block => block?.kind?.type === "userText")?.kind.text ?? "").replace(/\s+/g, " ").trim();
         const text = (answer?.kind.items ?? []).map(part => part.text ?? "").join(" ")
@@ -2855,7 +2857,7 @@ export class LinuxProfile {
     }
   }
 
-  send(id: number, text: string, attachments: string[] = [], origin?: MessageOrigin, requestID: string = crypto.randomUUID(), submission?: MessageSubmission, planning?: { timeZone: string }, limit?: RunLimit) {
+  send(id: number, text: string, attachments: string[] = [], origin?: MessageOrigin, requestID: string = crypto.randomUUID(), submission?: MessageSubmission, planning?: { timeZone: string }, limit?: RunLimit, changeHelp?: () => Promise<string>) {
     if (this.busy(id)) return Promise.reject(new Error("This conversation is already working; stop it or wait for it to finish"));
     this.continuations.delete(id);
     this.turnReads.delete(id);
@@ -2873,7 +2875,7 @@ export class LinuxProfile {
       guard.pausing ??= guard.reached();
     }, limit!.tickMs);
     timer?.unref?.();
-    const run = this.run(id, text, attachments, requestID, origin, submission, planning).then((outcome): RunOutcome =>
+    const run = this.run(id, text, attachments, requestID, origin, submission, planning, changeHelp).then((outcome): RunOutcome =>
       guard?.paused && outcome.outcome !== "completed" ? { outcome: "cancelled", stopped: true, paused: guard.paused } : outcome);
     this.sending.set(id, run);
     const settle = (notify = true) => {
@@ -2897,7 +2899,7 @@ export class LinuxProfile {
       try { this.options.onSettled?.(id, outcome, requestID, text); } catch (error) { this.options.onReport?.(error); }
       // Decision 0072: after the person's own request (not a scheduled run or a continuation), in the background.
       const history = this.history();
-      if (history && !(origin && ("schedule" in origin || "continuation" in origin))) void history.after(id, outcome.outcome).catch(error => this.options.onReport?.(error));
+      if (history && !changeHelp && !(origin && ("schedule" in origin || "continuation" in origin))) void history.after(id, outcome.outcome).catch(error => this.options.onReport?.(error));
     }, () => settle(!submission?.verifyModel));
     if (!submission?.verifyModel) this.changed(id);
     return run;
@@ -2930,7 +2932,7 @@ export class LinuxProfile {
     }
   }
 
-  private async run(id: number, text: string, attachments: string[], requestId: string, origin?: MessageOrigin, submission?: MessageSubmission, planning?: { timeZone: string }): Promise<RunOutcome> {
+  private async run(id: number, text: string, attachments: string[], requestId: string, origin?: MessageOrigin, submission?: MessageSubmission, planning?: { timeZone: string }, changeHelp?: () => Promise<string>): Promise<RunOutcome> {
     const live = this.live(id);
     this.turnItems.delete(id);
     const previous = submission ? { follow: live.follow, error: live.error } : undefined;
@@ -2955,11 +2957,17 @@ export class LinuxProfile {
         }, context);
       }
       const lookup = this.options.publicLookup?.(id);
-      if (!lookup) await this.loadMemory();
+      if (!lookup && !changeHelp) await this.loadMemory();
       const files = attachments.map(path => canonical(path));
-      const turnState = lookup ? this.defaultTurnState([], []) : await this.turnState(id, files, { timeZone: planning?.timeZone ?? null, sentAt: Date.now() },
+      const turnState = lookup || changeHelp ? this.defaultTurnState([], []) : await this.turnState(id, files, { timeZone: planning?.timeZone ?? null, sentAt: Date.now() },
         origin && ("schedule" in origin || "continuation" in origin) ? undefined : { request: text });
-      const local = lookup && await resolveLookupFollowup(this.runtime, id, lookup, text);
+      const local = changeHelp ? "automaticHelp" : lookup && await resolveLookupFollowup(this.runtime, id, lookup, text);
+      const answer = async (): Promise<RunOutcome> => {
+        if (local !== "automaticHelp") return { outcome: "completed", text: local!.text };
+        const message = await changeHelp!();
+        await this.postNotice(id, { kind: "automaticHelp", message, at: Date.now() });
+        return { outcome: "completed", text: message };
+      };
       let result: Awaited<ReturnType<ProfileRuntime["run"]>>;
       if (submission) {
         const admission = await this.messageActionsOwner().admit(conversation, id, text, files, requestId, submission, turnState as unknown as JsonObject, local);
@@ -2967,21 +2975,22 @@ export class LinuxProfile {
         submission.admitted({ requestId: admission.requestId, status: admission.status, replayed: admission.replayed, inputApplied: admission.inputApplied });
         if (admission.replayed) return { outcome: "cancelled" };
         if (submission.verifyModel) { this.changed(id); await submission.begin?.(); }
-        if (local) return { outcome: "completed", text: local.text };
+        if (local) return await answer();
         result = await this.runtime.resumeExisting(this.reference(id), admission.submission as SubmissionId);
       } else {
         await conversation.commit(async tx => {
           const metadata = await tx.doc(ConversationApplicationMetadata, id as ConversationId);
           metadata.fields.turnState = turnState as unknown as JsonObject;
           const presentation = await tx.doc(ConversationPresentation, id as ConversationId);
-          const titled = origin && "skill" in origin ? `/${origin.skill}${origin.argument ? ` ${origin.argument}` : ""}` : text;
+          const titled = origin && "skill" in origin ? `/${origin.skill}${origin.argument ? ` ${origin.argument}` : ""}`
+            : this.options.personalInitiative && origin && "schedule" in origin ? origin.schedule : text;
           if (!presentation.title) presentation.title = titleFrom(titled) || "New conversation";
         }, context);
         const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
         if (!await this.runtime.conversations.visible(this.reference(id))) throw new Error("Conversation not found");
         if (local) {
-          await conversation.submit({ type: "write", requestId, entry: localLookupEntry(text, local) }, context);
-          return { outcome: "completed", text: local.text };
+          await conversation.submit({ type: "write", requestId, entry: localMessageEntry(text, local) }, context);
+          return await answer();
         }
         if (origin && !("reply" in origin)) await conversation.commit(async tx => {
           const metadata = await tx.doc(ConversationApplicationMetadata, id as ConversationId);
@@ -3153,7 +3162,7 @@ export class LinuxProfile {
     const summary = await this.summary(id);
     const live = this.live(id);
     const entries = await this.entries(reference);
-    const { blocks, messages } = transcript(entries, { chat: id, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
+    const { blocks, messages } = transcript(entries, { chat: id, personalInitiative: this.options.personalInitiative, partial: live.partial, steps: live.steps, prompt: live.prompt, stoppedAt: !this.busy(id) && !live.error ? this.stoppedAt.get(id) : undefined,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       toolStops: this.options.directTools, publicApprovalReceipts: this.options.directTools, stopMarks: this.options.richAnswers, runs: this.options.clearStatus === true,
       ...this.options.clearStatus === true && this.sending.has(id) ? { startedAt: this.sendingSince.get(id) } : {} },
@@ -3173,7 +3182,7 @@ export class LinuxProfile {
     const bytes = Buffer.byteLength(JSON.stringify(entries));
     if (!entries.some(item => item.id === entry) || bytes > 1_048_576) throw new OxError("limit_exceeded", "The original target window exceeds the search preview budget.");
     signal.throwIfAborted();
-    const live = this.live(id), { blocks } = transcript(entries, { steps: new Map(), toolStops: this.options.directTools,
+    const live = this.live(id), { blocks } = transcript(entries, { steps: new Map(), personalInitiative: this.options.personalInitiative, toolStops: this.options.directTools,
       generationRequests: this.options.directTools ? await this.discovery.transcriptRequests(id, entries) : undefined,
       publicApprovalReceipts: this.options.directTools }, await this.searchOwner().marks(id), true);
     const messageActions = this.options.messageActionsEpoch ? await this.messageActionsOwner().project(id, entries, this.options.messageActionsEpoch()) : undefined;

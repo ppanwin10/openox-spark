@@ -237,7 +237,8 @@ export const recallMaxEntries = () => Math.max(1, Math.floor(milliseconds("OPENO
 export const recallMaxMs = () => Math.max(50, milliseconds("OPENOX_RECALL_MAX_MS", 8_000));
 export const recallBatch = () => Math.max(1, Math.floor(milliseconds("OPENOX_RECALL_BATCH", 50)));
 export const recallYieldMs = () => milliseconds("OPENOX_RECALL_YIELD_MS", 25);
-export const quietDiscoveryAvailable = () => proactiveAgentEnabled() && !evidenceOnlyEnabled();
+export const personalInitiativeEnabled = () => museParityEnabled() && !phoneHostEnabled() && process.env.OPENOX_PERSONAL_INITIATIVE === "1";
+export const quietDiscoveryAvailable = () => personalInitiativeEnabled() || proactiveAgentEnabled() && !evidenceOnlyEnabled();
 export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscovery">) => quietDiscoveryAvailable() && (settings.quietDiscovery ?? true);
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";
 /** Decision 0046: workspace hooks that apply only inside the native OpenOx app (switch computer, app notification copy). */

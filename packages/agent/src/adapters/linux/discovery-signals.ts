@@ -30,11 +30,13 @@ const SignalsDoc = defineDoc<Signals>({ kind: "ox.discovery.signals", version: 1
   checkpointWhen: (_, __, info) => info.deltasSinceBase >= 31 });
 export const signalHash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 export const watchTarget = (url: string, selector: string | null) => signalHash(JSON.stringify([url, selector]));
-export async function discoveryChatVisible(tx: Tx, conversation: number, newItem = false) {
+export async function discoveryChatVisible(tx: Tx, conversation: number, newItem = false, personal = false) {
   const id = conversation as ConversationId;
   if (!await tx.conversation(id)) return false;
   const [presentation, metadata, files] = await Promise.all([tx.doc(ConversationPresentation, id), tx.doc(ConversationApplicationMetadata, id), tx.doc(ProfileFileState)]);
   return presentation.visible && metadata.fields.temporary !== true && (!newItem || metadata.fields.quietDiscoveryExcluded !== true)
+    && (!personal || metadata.fields.quietDiscoveryExcluded !== true && metadata.fields.discoveryRun !== true && metadata.fields.parent === undefined
+      && metadata.fields.recallOff !== true && metadata.fields.archived !== true)
     && !metadata.fields.backgroundGoal && !files.deletedConversations.includes(id);
 }
 export async function readDiscoverySignals(harness: Harness) {

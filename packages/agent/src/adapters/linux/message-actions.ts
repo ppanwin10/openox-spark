@@ -40,6 +40,10 @@ const digest = (value: string) => new Bun.CryptoHasher("sha256").update(value).d
 const canonicalRef = (ref: MessageRef): MessageRef => ({ profileId: ref.profileId, conversationId: ref.conversationId,
   source: ref.source, revision: ref.revision, epoch: ref.epoch });
 const submissionDigest = (text: string, files: string[], reply?: MessageRef) => digest(JSON.stringify([text, files, reply ? canonicalRef(reply) : null]));
+type LocalAnswer = LocalLookupAnswer | "automaticHelp";
+export const localMessageEntry = (text: string, answer: LocalAnswer) => answer === "automaticHelp"
+  ? { kind: "ox.help.request", model: [{ role: "user" as const, content: text, timestamp: Date.now() }], data: {} }
+  : localLookupEntry(text, answer);
 const conflict = () => new OxError("conflict", "This message or its owner changed. Select the current original message again; nothing was applied.");
 const unavailable = () => new OxError("unavailable", "Original message-action storage is unavailable or invalid. No empty replacement or automatic replay was made.");
 /** The user's current reactions in a conversation, newest message first (for the agent's context). */
@@ -219,7 +223,7 @@ export class ProfileMessageActions {
       return { requestId, status: existing.status, replayed: true, inputApplied: false };
     });
   }
-  async admit(conversation: Conversation, id: number, text: string, files: string[], requestId: string, submission: MessageSubmission, turnState: JsonObject, localAnswer?: LocalLookupAnswer): Promise<Admission> {
+  async admit(conversation: Conversation, id: number, text: string, files: string[], requestId: string, submission: MessageSubmission, turnState: JsonObject, localAnswer?: LocalAnswer): Promise<Admission> {
     return this.commit(async tx => {
       const target = await this.current(tx, id), existing = await tx.submissionByRequest(id as ConversationId, requestId);
       const proof = submissionDigest(text, files, submission.reply);
@@ -236,7 +240,7 @@ export class ProfileMessageActions {
       const previousEntry = await tx.latestEntryId(id as ConversationId);
       const openoxInput = { version: 1, owner: submission.owner, proof, ...(previousEntry === undefined ? {} : { previousEntry }),
         ...(submission.reply ? { reply: canonicalRef(submission.reply) } : {}) };
-      const local = localAnswer && localLookupEntry(text, localAnswer);
+      const local = localAnswer && localMessageEntry(text, localAnswer);
       const agent = submission.verifyModel ? await tx.doc(AgentDoc, id as ConversationId) : undefined;
       submission.verifyModel?.(agent?.model, agent?.thinkingLevel);
       const admitted = await conversation.submit(tx, local ? { type: "write", requestId, entry: { ...local, data: { ...local.data, openoxInput } } } : { type: "input", requestId, whenBusy: "reject",

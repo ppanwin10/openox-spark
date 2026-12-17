@@ -8,7 +8,7 @@ import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
 import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, providerSignInEnabled, talkGuideEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
-import { proactiveMessagesEnabled, reviewCardEnabled } from "./config";
+import { personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
@@ -44,7 +44,7 @@ import { GlobalSearch } from "./global-search";
 import { HTTPError } from "./http";
 import { Approvals } from "./vm/approvals";
 import { requestedPublicLookup } from "./vm/public-lookup";
-import { discoveryLinks, requestsChatOnly } from "./vm/discovery";
+import { automaticHelpChoice, discoveryLinks, requestsChatOnly } from "./vm/discovery";
 import { canonicalJSON, sha256 } from "./vm/services/support";
 
 /** Decision 0064: what the Host's computer says about itself, for devices' connection status: going to sleep or awake again (from the Mac app), or OpenOx closing. */
@@ -243,6 +243,7 @@ export class Host {
   /** Decision 0072: the proactive look at the last day's requests for skills to learn. */
   private skillReview?: ReturnType<typeof setTimeout>;
   private settingsWrites: Promise<void> = Promise.resolve();
+  private discoveryEpoch = 0;
   /** Decision 0062: arrangements of the app shell's Tabs, one at a time. */
   private arranging: Promise<void> = Promise.resolve();
   readonly dataControls: DataControls;
@@ -324,6 +325,7 @@ export class Host {
       profile: () => host.profile, submit: (...args) => host.submitTask(false, ...args), settings: () => host.settings, updateSettings: change => host.updateSettings(change),
       defaultModel: () => host.defaultModel(), emit: event => host.emit(event), notify: notice => host.notify(notice), ...host.commands ? { commands: host.commands } : {},
       onDiscoveryInput: wake => host.subscribe(event => { if (["goals", "todos", "watches", "schedules", "settings", "services", "secrets", "repositories"].includes(event.type)) wake(); }),
+      discoveryEpoch: () => host.discoveryEpoch,
       discoveryReports: () => host.vm!.discoveryReports(),
       quietConnectorProofs: () => host.vm!.quietConnectorProofs(),
       pollQuietConnectors: signal => host.vm!.pollQuietConnectors(signal),
@@ -388,7 +390,8 @@ export class Host {
       phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), computerTrust: computerTrustEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
-      ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => quietDiscoveryEnabled(host.settings) } } : {}),
+      personalInitiative: personalInitiativeEnabled(),
+      ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => !evidenceOnlyEnabled() && quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
       // Decision 0105: fields are dated for changes made away from the Host (step 3), and on This iPhone for merging back by difference (step 4, 4a-2).
       identityEnabled: museParityEnabled(), fieldTimes: offlineEditsEnabled() || combineDifferenceEnabled(), offlineCards: offlineEditsEnabled(), onApprovalRecorded: () => host.emit({ type: "approvalHistory" }),
@@ -1125,8 +1128,12 @@ export class Host {
     const limit = theirs && runLimitsEnabled() ? this.runLimit() : undefined;
     const lookup = foreground && !schedule && !origin && !attachments.length && !submission?.reply ? requestedPublicLookup(text) : undefined;
     const ordinary = foreground && !origin && !schedule && !attachments.length && !submission?.reply;
-    const chatOnly = ordinary && requestsChatOnly(text);
+    const initiative = personalInitiativeEnabled(), epoch = this.discoveryEpoch;
+    const chatOnly = (ordinary || initiative && foreground && !origin && !schedule) && requestsChatOnly(text);
+    const choice = initiative && ordinary ? automaticHelpChoice(text) : undefined;
+    const changeHelp = choice && (() => this.changeAutomaticHelp(id, choice));
     const namedSources = ordinary && !chatOnly && quietDiscoveryEnabled(this.settings) ? discoveryLinks(text) : undefined;
+    const discoveryActive = initiative ? () => !!namedSources && !choice && this.discoveryEpoch === epoch && quietDiscoveryEnabled(this.settings) : undefined;
     const task = approvals.withTask(id, requestID, schedule, async () => {
       // Decision 0120: the run a steer may be sent to is the one a message the person typed has started (not a schedule's, and not a public lookup, which is a short fixed task).
       const steerable = foreground && !schedule && !lookup && steerRunEnabled();
@@ -1155,19 +1162,24 @@ export class Host {
       else { const preparing = begin(); if (preparing) await preparing; }
       let result: Awaited<ReturnType<LinuxProfile["send"]>>;
       // A start that is refused never reaches `finished`, which is where the record goes.
-      try { result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined, limit); }
+      try { result = await this.profile.send(id, text, attachments, origin, requestID, submission, timeZone ? { timeZone } : undefined, limit, changeHelp); }
       catch (error) { if (limit) this.runs.end(requestID); throw error; }
       finally {
         this.talk.ended(id, requestID);
         if (steerable && this.ownRuns.get(id)?.request === requestID) this.ownRuns.delete(id);
       }
       if ((lookup || namedSources) && quietDiscoveryEnabled(this.settings) && result.outcome === "completed" && result.text) {
-        try { await this.vm?.finishDiscoveryTurn(id, requestID, result.text); }
+        try {
+          await this.vm?.finishDiscoveryTurn(id, requestID, result.text);
+          if (namedSources && discoveryActive?.() && approvals.discoverySubmission(id)?.id === requestID) {
+            await approvals.quietScope(allows => this.profile.quietDiscovery.interest(id, requestID, namedSources, allows, discoveryActive));
+          }
+        }
         catch (error) { this.logs.warning("quiet-discovery", describe(error)); }
       }
       return result;
     }, lookup,
-      ordinary && !chatOnly || !!follow?.trusted, namedSources, foreground && !(origin && "continuation" in origin));
+      ordinary && !chatOnly || !!follow?.trusted, namedSources, foreground && !(origin && "continuation" in origin), discoveryActive);
     // A start that is refused (a chat already working) never reaches `finished`, where the request goes from the set.
     void task.catch(() => this.personal.delete(requestID));
     if (follow) {
@@ -1218,10 +1230,27 @@ export class Host {
     return initial.fingerprint;
   }
 
+  async setAutomaticHelp(enabled: boolean) {
+    if (!quietDiscoveryAvailable()) throw new HTTPError(503, "Automatic help is unavailable on this Host.");
+    await this.updateSettings({ quietDiscovery: enabled });
+    this.emit({ type: "discovery" });
+  }
+
+  private async changeAutomaticHelp(id: number, { enabled, zh }: { enabled: boolean; zh: boolean }) {
+    if (!await this.profile.quietDiscovery.chatEligible(id)) return zh
+      ? "没有更改自动帮助。请在普通聊天或「设置」中更改。" : "Automatic help is unchanged. Use a regular chat or Settings.";
+    await this.setAutomaticHelp(enabled);
+    if (quietDiscoveryEnabled(this.settings) !== enabled) return zh
+      ? "自动帮助设置已变更，请查看「设置」。" : "The automatic help setting changed. Check Settings.";
+    if (zh) return enabled ? "已恢复自动帮助。已有提醒和定时任务不变。" : "已暂停自动帮助。已有提醒和定时任务不变。";
+    return enabled ? "Automatic help resumed. Your reminders and schedules are unchanged." : "Automatic help paused. Your reminders and schedules are unchanged.";
+  }
+
   async updateSettings(change: Partial<HostSettings>) {
     const write = this.settingsWrites.then(async () => {
       const next = { ...this.settings, ...change };
       await writeJSON(this.paths.settings, next);
+      if (quietDiscoveryEnabled(this.settings) !== quietDiscoveryEnabled(next)) this.discoveryEpoch++;
       this.settings = next;
       this.emit({ type: "settings" });
     });

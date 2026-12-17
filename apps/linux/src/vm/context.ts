@@ -48,6 +48,7 @@ export interface VMContext {
   defaultModel(): ModelChoice | undefined;
   emit(event: VMEvent): void;
   onDiscoveryInput?(wake: () => void): () => void;
+  discoveryEpoch?(): number;
   discoveryReports?(): Promise<QuietGoalReport[]>;
   quietConnectorProofs?(): Promise<ReadonlyMap<string, string>>;
   pollQuietConnectors?(signal: AbortSignal): Promise<void>;

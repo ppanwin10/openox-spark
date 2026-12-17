@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host } from "./host";
 import { queueID } from "./message-queue";
-import { computerPlansEnabled, desktopShellEnabled, localSpeechEnabled, modelRoutePinEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
+import { computerPlansEnabled, desktopShellEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -314,6 +314,7 @@ async function settingsBody(host: Host) {
       ...(phoneHostEnabled() ? {} : { secureStore: true, connectors: true }),
       // Decision 0083: a computer that other devices' OpenOx can join, and (part 3b) This iPhone, which takes in a computer's copy.
       ...(combineEnabled() ? { combine: true } : {}),
+      ...(personalInitiativeEnabled() ? { personalInitiative: true } : {}),
       ...(promptClarityEnabled() ? { promptClarity: true } : {}),
       ...(uiPolishEnabled() ? { uiPolish: true } : {}),
       ...(desktopShellEnabled() ? { desktopShell: true } : {}),
@@ -816,8 +817,7 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
     if (!quietDiscoveryAvailable()) throw new HTTPError(503, "Quiet discovery is unavailable on this Host.");
     const body = await payload<{ enabled?: unknown }>(request);
     if (!body || Object.keys(body).length !== 1 || typeof body.enabled !== "boolean") throw new HTTPError(400, "Expected a quiet discovery on/off choice.");
-    await host.updateSettings({ quietDiscovery: body.enabled });
-    host.emit({ type: "discovery" });
+    await host.setAutomaticHelp(body.enabled);
     return json(await settings(host));
   }
   if (parts[0] === "connections" && parts.length === 1) {

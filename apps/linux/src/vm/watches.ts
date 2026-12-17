@@ -1,9 +1,10 @@
 import { contentRevision, OxError, watchDraftSchema, watchInput, watchPatchSchema, watchRevisionSchema, type FunctionCall, type InboxDraft, type WatchView } from "@openox/agent/linux";
-import { personalAgentEnabled, quietDiscoveryEnabled } from "../config";
+import { personalAgentEnabled, personalInitiativeEnabled, quietDiscoveryEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { allowsURL } from "./net";
 import { FunctionApprovals } from "./skills-approval";
+import { Approvals } from "./approvals";
 
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavailable: 503, limit_exceeded: 409 };
@@ -20,6 +21,7 @@ export const watchesModule: VMFactory = context => {
   const enabled = personalAgentEnabled(), store = () => context.profile().watches;
   let abort = new AbortController();
   const approvals = FunctionApprovals.for(context.paths.state);
+  const policy = Approvals.for(context.paths.state);
   let timer: ReturnType<typeof setTimeout> | undefined, active: Promise<unknown> | undefined;
   let closed = false, failure: string | null = null;
   let scheduled = 0;
@@ -49,9 +51,15 @@ export const watchesModule: VMFactory = context => {
       if (!claim) throw new OxError("conflict", "The watch is no longer due or enabled.");
       changed();
       try {
+        const initiative = personalInitiativeEnabled(), epoch = context.discoveryEpoch?.();
+        const quiet = () => quietDiscoveryEnabled(context.settings());
+        const revision = initiative && quiet() ? await policy.quietScope(async (allows, revision) =>
+          allows("feed", [claim.watch.url]) ? revision : undefined).catch(() => undefined) : undefined;
+        const active = () => revision !== undefined && !closed && !context.contentBlocked?.() && quiet()
+          && epoch === context.discoveryEpoch?.() && revision === policy.revision;
         const read = await context.browser.readPublic(claim.watch.url, claim.watch.selector, abort.signal);
         const result = await store().finish(id, claim.token, { fingerprint: contentRevision(read.text), characters: read.text.length,
-          sourceTitle: read.sourceTitle, resolvedUrl: read.resolvedUrl }, notice, quietDiscoveryEnabled(context.settings()) ? read.text : undefined);
+          sourceTitle: read.sourceTitle, resolvedUrl: read.resolvedUrl }, notice, (initiative ? active() : quiet()) ? read.text : undefined);
         if (result.discarded) throw new OxError("conflict", "The watch changed while checking; its old result was discarded.");
         context.logs.info("watches", `check id=${id} outcome=${result.watch.lastOutcome}`);
         if (result.notice) {
@@ -59,6 +67,13 @@ export const watchesModule: VMFactory = context => {
           context.emit({ type: "notifications" });
           context.notify({ id: item.id, tag: item.tag, url: item.targetUrl, urgency: item.urgency,
             title: language => item.title[language], body: language => item.body[language] });
+        }
+        if (result.previous && active()) {
+          const profile = context.profile(), previous = result.previous;
+          try {
+            const main = (await profile.mainConversation()).id;
+            if (main !== null) await policy.quietScope(allows => profile.quietDiscovery.deliver(main, result.watch, previous, allows, () => active() && !profile.busy(main)));
+          } catch (error) { context.logs.warning("quiet-discovery", `update not delivered: ${describe(error)}`); }
         }
         return { watch: result.watch, noticeId: result.notice?.id ?? null };
       } catch (error) {
