@@ -1918,19 +1918,19 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .control-item { flex: 0 0 auto; max-width: none; min-height: 44px; flex-direction: row; gap: 7px; padding: 0 12px; font-size: 14px; line-height: 18px; }
 }
 /* The keys row: one line of the keys a phone keyboard lacks, above the bar (and the device keyboard); it scrolls sideways when narrow. */
-.control-row { flex: none; display: grid; gap: 6px; padding: 7px 8px; background: #121214; border-top: 1px solid rgb(255 255 255 / 0.08); }
+.control-row { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: #121214; border-top: 1px solid rgb(255 255 255 / 0.08); }
 .control-row[hidden], .control-row-keys[hidden] { display: none; }
-.control-row-keys { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.control-row-keys { display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .control-row-keys::-webkit-scrollbar { display: none; }
-.control-row .control-key { min-width: 38px; height: 38px; padding: 0 8px; font-size: 15px; }
+.control-row .control-key { position: relative; min-width: 44px; height: 44px; padding: 0 8px; border: solid transparent; border-width: 3px 2px; border-radius: 11px;
+  background-clip: padding-box; font-size: 15px; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .control-row .control-key.modifier { font-size: 18px; }
 .control-row .control-key.fn-key { font-size: 14px; }
 .control-row .control-key[data-locked] { box-shadow: inset 0 -3px 0 var(--accent); }
-.control-row .control-key[data-locked]::after { content: ""; display: block; width: 4px; height: 4px; margin: 2px auto 0; border-radius: 50%; background: currentColor; }
+.control-row .control-key[data-locked]::after { content: ""; position: absolute; left: calc(50% - 2px); bottom: 4px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 @media (min-width: 760px) { .control-row-keys { justify-content: center; } }
 /* Phones: the keys share the width, so none hides past the edge; F1–F12 take two rows. */
 @media (max-width: 599px) {
-  .control-row-keys { gap: 4px; }
   .control-row .control-key { flex: 1 1 0; min-width: 0; padding: 0; }
   .control-row-keys.fn { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
   .control-row-keys.fn[hidden] { display: none; }
@@ -1941,7 +1941,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   background: rgb(44 44 46 / 0.94); color: #fff; box-shadow: 0 8px 28px rgb(0 0 0 / 0.45); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .control-tip[hidden] { display: none; }
 .control-tip-text { flex: 1 1 auto; margin: 0; font-size: 14px; line-height: 19px; }
-.control-tip-ok { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: #fff; color: #000; font: 600 14px/1 var(--font-rounded); cursor: pointer; }
+.control-tip-ok { flex: none; min-height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: #fff; color: #000; font: 600 14px/1 var(--font-rounded); cursor: pointer; }
 .control-tip-ok[hidden] { display: none; }
 .control-view:has(.control-row:not([hidden])) .control-tip { bottom: calc(var(--control-bar-height, 64px) + 62px + env(safe-area-inset-bottom)); }
 /* Trackpad: the Mac's arrow, drawn where its pointer is going; it fades once it has rested. Touch: a ring fills under a held finger. */

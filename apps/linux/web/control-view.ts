@@ -197,7 +197,10 @@ export class ControlView {
     this.typing.addEventListener("beforeinput", event => this.beforeInput(event));
     this.typing.addEventListener("compositionend", event => this.composed(event));
     this.typing.addEventListener("input", event => this.input(event as InputEvent));
-    this.typing.addEventListener("focus", () => this.keyboardButton.setAttribute("aria-pressed", "true"));
+    this.typing.addEventListener("focus", () => {
+      if (this.shell) this.showRow(true);
+      else this.keyboardButton.setAttribute("aria-pressed", "true");
+    });
     this.typing.addEventListener("blur", () => {
       // Decision 0069 (S12): the device keyboard going away takes the keys row with it, unless a switch between apps is under way.
       if (this.shell) { if (this.opened && !this.switching && this.row && !this.row.hidden && touchScreen()) this.showRow(false); return; }
@@ -240,12 +243,21 @@ export class ControlView {
     new ResizeObserver(() => this.element.style.setProperty("--control-agent-space", `${this.agentElement.offsetHeight}px`)).observe(this.agentElement);
     // Buttons never take focus from the typing field: the device keyboard stays up for ⌘ then a letter, and iOS doesn't swallow the tap
     // that would otherwise only close the keyboard.
-    this.element.addEventListener("pointerdown", event => { if ((event.target as HTMLElement).closest(".control-tool, .control-key, .control-item, .control-tip-ok, .control-agent-action")) event.preventDefault(); });
-    this.element.addEventListener("keydown", event => this.keyDown(event));
+    const keepTyping = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest(".control-tool, .control-key, .control-row, .control-bar, .control-tip, .control-agent-action")) event.preventDefault();
+    };
+    this.element.addEventListener("pointerdown", keepTyping);
+    this.element.addEventListener("mousedown", keepTyping);
+    this.element.addEventListener("keydown", event => { event.stopPropagation(); this.keyDown(event); });
     this.element.addEventListener("keyup", event => this.keyUp(event));
     this.element.addEventListener("paste", event => {
       const value = event.clipboardData?.getData("text/plain");
-      if (value) { event.preventDefault(); this.flush(); this.options.send({ type: "text", text: value.slice(0, 4_000) }); }
+      if (value) {
+        event.preventDefault();
+        this.flush();
+        this.options.send({ type: "text", text: value.slice(0, 4_000) });
+        this.releaseOneShots();
+      }
     });
   }
 
@@ -473,7 +485,10 @@ export class ControlView {
     this.options.send({ type: "modifiers", held });
   }
 
-  private holdsShortcut() { return ["Meta", "Control", "Alt"].some(modifier => this.panelHeld.has(modifier as Modifier) || this.hardwareHeld.has(modifier as Modifier)); }
+  private holdsShortcut() {
+    return this.shell && this.panelHeld.has("Shift") ||
+      modifiers.some(modifier => modifier !== "Shift" && (this.panelHeld.has(modifier) || this.hardwareHeld.has(modifier)));
+  }
 
   private toggleModifier(modifier: Modifier) {
     if (this.shell) {
@@ -508,7 +523,12 @@ export class ControlView {
   /** Lets go of every held modifier (the window lost focus, or the Mac locked). */
   letGo() {
     if (!this.panelHeld.size && !this.hardwareHeld.size) return;
-    this.panelHeld.clear(); this.hardwareHeld.clear(); this.locked.clear(); this.switching = false;
+    this.hardwareHeld.clear();
+    this.releasePanel();
+  }
+
+  private releasePanel() {
+    this.panelHeld.clear(); this.locked.clear(); this.tapped.clear(); this.switching = false;
     this.renderModifiers();
     this.syncHeld();
   }
@@ -595,6 +615,7 @@ export class ControlView {
   private toggleKeyboard() {
     const open = !!this.row?.hidden;
     if (!open) { this.showRow(false); return; }
+    this.hideTip();
     this.showRow(true);
     if (touchScreen()) {
       this.typing.value = sentinel;
@@ -607,7 +628,11 @@ export class ControlView {
     if (!this.row) return;
     this.row.hidden = !open;
     this.keyboardButton.setAttribute("aria-pressed", String(open));
-    if (!open) { this.showFn(false); if (document.activeElement === this.typing) this.typing.blur(); }
+    if (!open) {
+      this.showFn(false);
+      this.releasePanel();
+      if (document.activeElement === this.typing) this.typing.blur();
+    }
   }
 
   private showFn(on: boolean) {
@@ -643,11 +668,12 @@ export class ControlView {
       ...displays.map(({ id, name }, index) => ({ label: name ? t("desktopDisplayNamed", { number: index + 1, name }) : t("desktopDisplay", { number: index + 1 }),
         testID: `control-mac-screen-${index + 1}`, checked: zoomed === id, run: () => this.options.zoom(id) }))];
     // Gestures are a touch screen's; a mouse or trackpad works directly.
-    const help = touchScreen() ? [{ label: t("screenGestures"), testID: "control-mac-gestures", run: () => this.gesturesSheet() }] : [];
+    const field = document.activeElement === this.typing ? this.typing : null;
+    const help = touchScreen() ? [{ label: t("screenGestures"), testID: "control-mac-gestures", run: () => this.gesturesSheet(field) }] : [];
     if (phoneKit()) {
-      actionSheet({ testID: "control-mac-sheet", title: t("screenMac"), field: null, groups: [
-        { rows: moves.map(({ label, shortcut, testID, icon: name, run }) => ({ label, detail: shortcut, testID, icon: icon(name, 20), run })) },
-        ...screens.length ? [{ label: t("controlScreens"), rows: screens.map(row => ({ ...row, icon: icon("monitor", 20) })) }] : [],
+      actionSheet({ testID: "control-mac-sheet", title: t("screenMac"), field, groups: [
+        { rows: moves.map(({ label, shortcut, testID, icon: name, run }) => ({ label, detail: shortcut, testID, icon: icon(name, 20), run, keepsTyping: true })) },
+        ...screens.length ? [{ label: t("controlScreens"), rows: screens.map(row => ({ ...row, icon: icon("monitor", 20), keepsTyping: true })) }] : [],
         ...help.length ? [{ rows: help.map(row => ({ ...row, icon: icon("help", 20) })) }] : []] });
       return;
     }
@@ -656,8 +682,8 @@ export class ControlView {
   }
 
   /** Decision 0069 (S15): both ways' gestures, the current way first. */
-  private gesturesSheet() {
-    const view = sheet({ testID: "control-gestures", className: "kit-action-sheet control-gestures-sheet", label: t("screenGestures"), field: null });
+  private gesturesSheet(field: HTMLTextAreaElement | null) {
+    const view = sheet({ testID: "control-gestures", className: "kit-action-sheet control-gestures-sheet", label: t("screenGestures"), field });
     const ways: PointerWay[] = this.wayNow === "trackpad" ? ["trackpad", "touch"] : ["touch", "trackpad"];
     view.dialog.append(h("h2", { className: "kit-sheet-title", "data-kit-drag": "" }, t("screenGestures")),
       ...ways.map(way => h("section", { className: "kit-group control-gestures-way", "data-testid": `control-gestures-${way}` },
@@ -668,28 +694,33 @@ export class ControlView {
   }
 
   private beforeInput(event: InputEvent) {
-    if (event.isComposing || event.inputType === "insertCompositionText") return;
-    switch (event.inputType) {
-      case "insertText": case "insertReplacementText": {
-        event.preventDefault();
-        const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
-        if (!text) return;
-        if (this.holdsShortcut()) {
-          for (const character of text) { const key = shortcutKey(character); if (key) this.key(key); else this.type(character); }
-        } else this.type(text);
-        this.releaseOneShots();
-        return;
-      }
-      case "insertLineBreak": case "insertParagraph": event.preventDefault(); this.key("Enter"); return;
-      case "deleteContentBackward": case "deleteWordBackward": case "deleteSoftLineBackward": event.preventDefault(); this.key("Backspace"); return;
-      case "deleteContentForward": event.preventDefault(); this.key("Delete"); return;
-      default: return;
+    if (!event.cancelable || event.isComposing || event.inputType === "insertCompositionText") return;
+    const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    if (this.editKey(event.inputType)) event.preventDefault();
+    else if (text && (event.inputType === "insertText" || event.inputType === "insertReplacementText")) {
+      event.preventDefault();
+      this.insert(text);
     }
+  }
+
+  private editKey(type: string) {
+    switch (type) {
+      case "insertLineBreak": case "insertParagraph": this.key("Enter"); return true;
+      case "deleteContentBackward": case "deleteWordBackward": case "deleteSoftLineBackward": this.key("Backspace"); return true;
+      case "deleteContentForward": this.key("Delete"); return true;
+      default: return false;
+    }
+  }
+
+  private insert(text: string) {
+    const key = this.holdsShortcut() ? shortcutKey(text) : null;
+    if (key) this.key(key);
+    else { this.type(text); this.releaseOneShots(); }
   }
 
   /** A word built in an input method (Chinese pinyin, for example) goes once it's chosen. */
   private composed(event: CompositionEvent) {
-    if (event.data) this.type(event.data);
+    if (event.data) { this.type(event.data); this.releaseOneShots(); }
     this.resetTyping();
   }
 
@@ -697,7 +728,7 @@ export class ControlView {
   private input(event: InputEvent) {
     if (event.isComposing) return;
     const value = this.typing.value.replaceAll(sentinel, "");
-    if (value) this.type(value);
+    if (!this.editKey(event.inputType) && value) this.insert(value);
     this.resetTyping();
   }
 

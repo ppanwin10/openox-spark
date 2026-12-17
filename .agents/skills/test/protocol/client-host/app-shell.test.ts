@@ -6297,10 +6297,18 @@ test("App shell RKI-01/02 touching the full width of the arrow keys keeps typing
     const key = (name: string) => page.getByTestId(`control-key-${name}`);
     await keyboard.tap();
     const mark = bridgeMessages.length;
-    const up = (await key("ArrowUp").boundingBox())!, down = (await key("ArrowDown").boundingBox())!;
-    await page.touchscreen.tap(Math.floor((up.x + up.width + down.x) / 2), Math.round(up.y + up.height / 2));
+    const up = (await key("ArrowUp").boundingBox())!;
+    const center = Math.round(up.y + up.height / 2);
+    await page.touchscreen.tap(289, center);
     expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
-    const arrows = ["ArrowDown", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowUp"];
+    await page.touchscreen.tap(291, center);
+    await page.mouse.click(2, center);
+    if (process.env.OX_ENGINE !== "webkit") {
+      const touch = await fingers(page);
+      await touch.slide({ x: up.x + up.width / 2, y: center }, { x: 120, y: center });
+    }
+    expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
+    const arrows = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowUp"];
     for (const name of arrows) await key(name).tap();
     await page.keyboard.insertText("a");
     await key("Escape").tap();
@@ -6313,7 +6321,7 @@ test("App shell RKI-01/02 touching the full width of the arrow keys keeps typing
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Enter");
     await page.keyboard.insertText("ok");
-    const expected = ["ArrowUp", ...arrows, "a", "Escape", "Tab", ...fn, "Space", "Backspace", "Enter", "ok"];
+    const expected = ["ArrowUp", "ArrowDown", ...arrows, "a", "Escape", "Tab", ...fn, "Space", "Backspace", "Enter", "ok"];
     await until(async () => inputs(bridgeMessages, mark).length >= expected.length, "all phone keys reached the Mac");
     expect(inputs(bridgeMessages, mark)).toEqual(expected.map(value => ["a", "ok"].includes(value) ? { type: "text", text: value } : { type: "key", key: value }));
     expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
@@ -6321,11 +6329,17 @@ test("App shell RKI-01/02 touching the full width of the arrow keys keeps typing
     expect(await page.getByTestId("control-row-main").isVisible()).toBe(true);
     for (const width of [375, 402, 844]) {
       await page.setViewportSize({ width, height: width === 844 ? 390 : 812 });
+      await page.waitForFunction(() => {
+        const viewer = document.querySelector('[data-testid="control-view"]');
+        return viewer && Math.abs(viewer.getBoundingClientRect().height - (visualViewport?.height ?? innerHeight)) < 1;
+      }, null, { timeout: 3_000 });
       const targets = await page.getByTestId("control-row-main").evaluate(row => [...row.querySelectorAll("button")].map(button => {
         const { left, right, top, bottom, height } = button.getBoundingClientRect();
         return { left, right, height, inside: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight };
       }));
-      expect(targets.every((t, i) => t.inside && t.height >= 44 && (!i || Math.abs(t.left - targets[i - 1]!.right) < 1))).toBe(true);
+      expect(targets.filter((t, i) => !t.inside || t.height < 44 || (i && Math.abs(t.left - targets[i - 1]!.right) >= 1))).toEqual([]);
+      expect(await typing.evaluate(node => node === document.activeElement)).toBe(true);
+      await shot(page, `rki-keys-${width}`);
     }
     await page.context().close();
   });
