@@ -1029,12 +1029,14 @@ test("MG-12 Files keeps balanced edges and a readable count above the composer, 
       const page = await open(touch ? 375 : 1140, { hash, touch, phone: touch, language: touch ? "zh" : "en", dark: !touch, reducedMotion: touch });
       const files = page.getByTestId("files-chip"), input = page.getByTestId("composer-input");
       const count = touch ? 10 : 1;
-      await input.waitFor();
-      expect(await files.count()).toBe(touch ? 1 : 0);
-      await page.getByTestId("attach-input").setInputFiles(Array.from({ length: touch ? 9 : 1 }, (_, i) => ({
+      await page.getByTestId("agent-message").first().waitFor();
+      if (touch) await files.getByText("· 1", { exact: true }).waitFor();
+      else expect(await files.count()).toBe(0);
+      const attachments = Array.from({ length: touch ? 9 : 1 }, (_, i) => ({
         name: `itinerary-${count - i}.txt`, mimeType: "text/plain", buffer: Buffer.from("Coastal walk"),
-      })));
-      await until(async () => await page.getByTestId("attachment-chip").count() === (touch ? 9 : 1), "all files attached");
+      }));
+      await page.getByTestId("attach-input").setInputFiles(attachments);
+      await until(async () => await page.getByTestId("attachment-chip").count() === attachments.length, "all files attached");
       await input.fill("Save the itinerary");
       await page.getByTestId("send").click();
       await files.getByText(`· ${count}`, { exact: true }).waitFor();
@@ -1048,16 +1050,23 @@ test("MG-12 Files keeps balanced edges and a readable count above the composer, 
         return { left: icon.left - chip.left, right: chip.right - number.right, height: chip.height, gap: box.top - chip.bottom,
           centre: (chip.left + chip.right - box.left - box.right) / 2, fits: count.scrollWidth <= count.clientWidth && number.height <= chip.height / 2 };
       });
+      if (touch) await files.tap(); else await files.press("Enter");
+      const items = page.getByTestId("files-chip-item");
+      await items.first().waitFor();
+      expect(await items.count()).toBe(count);
+      const menu = page.getByTestId("menu");
+      await menu.evaluate(node => Promise.all(node.getAnimations().map(async animation => { await animation.finished; })));
+      await shot(page, `mg12-menu-${count}`);
+      const popup = (await menu.boundingBox())!, chip = (await files.boundingBox())!;
+      expect(popup.y + popup.height).toBeLessThanOrEqual(chip.y - 7);
+      expect(Math.abs(popup.x + popup.width / 2 - chip.x - chip.width / 2)).toBeLessThan(1);
+      expect(await files.getAttribute("aria-label")).toBe(touch ? "10 个文件" : "1 file");
       expect(bounds.left).toBeGreaterThanOrEqual(14);
       expect(bounds.right).toBeCloseTo(bounds.left, 0);
       expect(bounds.height).toBe(touch ? 44 : 36);
       expect(bounds.gap).toBe(8);
       expect(Math.abs(bounds.centre)).toBeLessThan(1);
       expect(bounds.fits).toBe(true);
-      if (touch) await files.tap(); else await files.press("Enter");
-      const items = page.getByTestId("files-chip-item");
-      await items.first().waitFor();
-      expect(await items.count()).toBe(count);
       await page.keyboard.press("Escape");
       if (!touch) expect(await activeTestID(page)).toBe("files-chip");
       await files.click();
@@ -1079,8 +1088,8 @@ test("MG-13 compact chat actions show pointer feedback without moving or activat
     const jump = page.getByTestId("scroll-bottom"), scroller = page.locator(".chat-stage > .scroller");
     await scroller.evaluate(node => { node.scrollTop = 0; });
     await page.locator(".jump.visible").waitFor();
-    await jump.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
-    await page.getByTestId("attach-input").setInputFiles({ name: "coast.txt", mimeType: "text/plain", buffer: Buffer.from("Walk") });
+    await jump.evaluate(node => Promise.all(node.getAnimations().map(async animation => { await animation.finished; })));
+    await page.getByTestId("attach-input").setInputFiles({ name: "coastal-walk-with-a-long-unbroken-filename-that-needs-truncation.txt", mimeType: "text/plain", buffer: Buffer.from("Walk") });
     await page.getByTestId("remove-attachment").waitFor();
     for (const control of [jump, page.getByTestId("remove-attachment")]) {
       const fill = () => control.evaluate(node => getComputedStyle(node).backgroundColor);
@@ -1095,6 +1104,7 @@ test("MG-13 compact chat actions show pointer feedback without moving or activat
       expect(held).toEqual(before);
       expect(await fill()).toBe(rest);
     }
+    expect((await page.getByTestId("attachment-chip").locator(":scope > svg").boundingBox())!.width).toBeGreaterThanOrEqual(14);
     await page.getByTestId("remove-attachment").click();
     await jump.click();
     await page.locator(".jump.visible").waitFor({ state: "detached" });
