@@ -98,7 +98,9 @@ test("RA-45 through the relay only what is on its list is served; the bridge, th
     const secret = (r.f.host.computer as any).secret.toString("hex") as string;
     for (const headers of [{}, { authorization: `Bearer ${secret}` }]) expect((await r.get("/api/computer/bridge", { headers })).status).toBe(404);
     // Groups that need the computer, hold credentials or give the Host new reach: said to be unavailable from here.
-    for (const group of ["computer", "passwords", "secrets", "connectors", "data-controls", "repositories", "folders", "browser-data", "pair"]) {
+    const talk = await r.send({ method: "POST", path: "/api/talk", token: true, body: "{}" });
+    expect([talk.status, talk.json().error]).toEqual([403, "not_available_remotely"]);
+    for (const group of ["computer", "talk", "passwords", "secrets", "connectors", "data-controls", "repositories", "folders", "browser-data", "pair"]) {
       const reply = await r.get(`/api/${group}`, { token: true });
       expect([group, reply.status, reply.json().error]).toEqual([group, 403, "not_available_remotely"]);
     }
