@@ -3562,7 +3562,10 @@ test("App shell AS-46f confirming a sent message makes its actions available wit
       const page = await open(width, { hash: `#/c/${ids.main}` });
       const text = `Slow task 1 at ${width}`;
       const turn = page.getByTestId("user-message").filter({ hasText: text });
-      const height = () => turn.evaluate(node => node.offsetHeight);
+      const height = () => turn.evaluate(node => {
+        if (!(node instanceof HTMLElement)) throw new Error("Expected an HTML message turn");
+        return node.offsetHeight;
+      });
       let resume!: () => void;
       const held = new Promise<void>(resolve => { resume = resolve; });
       await page.route(`${origin}/api/conversations/${ids.main}/messages`, async route => { await held; await route.continue(); });
