@@ -5379,7 +5379,10 @@ function renderConversation(initial = false) {
   else if (follow) keepEnd();
   if (!view.busy && answerPin && !answerPinTimer) answerPinTimer = setTimeout(unpinAnswer, 1_000);
   // L5: the reply is in (its last part was followed above), so the next height change follows the end again.
-  if (!view.busy && replyFollow === view.summary.id && (viewRequested.get(view) ?? 0) > replyAccepted) replyFollow = null;
+  if (!view.busy && replyFollow === view.summary.id && (viewRequested.get(view) ?? 0) > replyAccepted) {
+    replyFollow = null;
+    if (uiPolish() && fingerOnly.matches && atEnd) resyncSoon();
+  }
   // C7: messages held back while this chat was working go once it's free (on the change, so a redraw doesn't ask again and again).
   const wasBusy = chatsBusy.get(view.summary.id);
   chatsBusy.set(view.summary.id, view.busy);
