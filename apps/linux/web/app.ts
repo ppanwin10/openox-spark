@@ -5910,7 +5910,13 @@ function activity(block: Block, liveTrace = false) {
     : !invocations.length ? (typeof trace.completedAt === "number" && trace.completedAt > block.createdAt ? thoughtFor(trace.completedAt - block.createdAt) : t("thought"))
     : `${t("activity")} · ${invocations.length === 1 ? t("step") : t("steps", { count: invocations.length })}`;
   const toggle = h("button", { type: "button", className: "activity-summary", "aria-expanded": expanded ? "true" : "false", "data-testid": "activity-toggle",
-    onclick: () => { if (state.expanded.has(block.id)) state.expanded.delete(block.id); else state.expanded.add(block.id); renderConversation(); } },
+    onclick: () => {
+      const closing = state.expanded.delete(block.id);
+      if (!closing) state.expanded.add(block.id);
+      const keepLatest = closing && uiPolish() && fingerOnly.matches && atEnd;
+      renderConversation();
+      if (keepLatest) resyncSoon();
+    } },
     working ? loader(16) : endedInFailure ? h("span", { className: "step-status error" }, icon("close", 12)) : null,
     h("span", { className: working ? "shimmer" : "" }, label), icon("chevron", 14));
   const details = expanded ? h("div", { className: "activity-steps" }, ...trace.entries.map(entry => {

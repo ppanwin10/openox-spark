@@ -3840,6 +3840,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
     .activity-summary, .settings-nav-head > .phone-only, .settings-head-back, .muse-mode-picker button,
     [data-testid="setting-quiet-discovery"]) { min-width: 44px; min-height: 44px; }
   :root[data-ui-polish] .activity-summary { margin-block: -8px; }
+  :root[data-ui-polish] .activity-steps details.code > summary { min-width: 44px; min-height: 44px; padding-block: 12px; line-height: 20px; }
   :root[data-ui-polish] .settings-nav-head > .phone-only { margin: -4px; }
   :root[data-ui-polish] .muse-settings :is(.settings-nav-head, .settings-head) > .icon-button { z-index: 5; }
   :root[data-ui-polish] .composer:not([data-expanded]) .composer-input { padding-block: 11px; }

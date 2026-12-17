@@ -1281,9 +1281,10 @@ test("MG-17 a transcript Activity row has a full touch target without growing th
         expect(Math.min(area.width, area.height)).toBeGreaterThanOrEqual(44);
         await shot(page, "mg17-transcript-step");
         await code.tap({ position: { x: 20, y: 2 } });
-        await step.locator("pre code").waitFor();
+        const result = step.getByText("3", { exact: true });
+        await result.waitFor();
         await code.tap({ position: { x: 20, y: area.height - 2 } });
-        await step.locator("pre code").waitFor({ state: "hidden" });
+        await result.waitFor({ state: "hidden" });
         await toggle.tap({ position: { x: 20, y: bounds.height - 2 } });
         await step.waitFor({ state: "hidden" });
         await settle(page);
