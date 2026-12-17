@@ -69,6 +69,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-18 | Change supported finished-task, duration and voice preferences in the native client. | Use the actual Host settings and read back on the peer. Keep routines separate and do not capture or upload speech. |
 | NXC-01–02 | Check Computer, start a direct watch and explicitly request control, then hand back or disconnect. | No input while watching. Bind to one current paired viewer and reject stale requests. No change to legacy clients or system grants. |
 | NXC-03–05 | On a synthetic desktop choose a display, tap or scroll, type text, arrows and shortcuts, then change lock state and return to chat. | Deliver the exact ordered events only on the selected display. Keep the phone keyboard up for continued typing. No automatic unlock, replay, lingering modifiers or stale frame. |
+| NXC-02a/05a | Take over a running synthetic task. Try a stale hand-back, then the offered one. Hold a key during loss of access; change the display and lock state. | Only the current pause can be resumed. Release modifiers at loss, reject old events and discard the old display. Repeat RKI-01–05 in native control, including return to the original draft. |
 
 ## Conversational Settings (NAC)
 

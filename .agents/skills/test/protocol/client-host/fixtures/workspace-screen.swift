@@ -35,10 +35,22 @@ struct ScreenJourney {
                 return true
             }
             try await client.send(.tap(x: 0.25, y: 0.5, display: input.display), state: observed)
-            for key in ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Meta+k"] {
+            for key in ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ControlOrMeta+k"] {
                 try await client.send(.key(key), state: observed)
             }
             try await client.send(.text("Hello 你好"), state: observed)
+            let bounds = CGSize(width: 320, height: 480)
+            let viewport = WorkspaceScreenClient.Viewport(size: bounds, image: CGSize(width: 64, height: 40))
+            precondition(viewport.location(CGPoint(x: 80, y: 139)) == nil)
+            let point = viewport.location(CGPoint(x: 80, y: 240))!
+            let end = viewport.location(CGPoint(x: 160, y: 270))!
+            precondition(point.x == 0.25 && point.y == 0.5)
+            try await client.send(.modifiers(["Shift"]), state: observed)
+            try await client.send(.secondClick(point, display: input.display), state: observed)
+            try await client.send(.modifiers([]), state: observed)
+            try await client.send(.gesture(from: point, to: end, duration: 720, display: input.display), state: observed)
+            try await client.send(.gesture(from: point, to: nil, duration: 650, display: input.display), state: observed)
+            try await client.send(.scroll(point, dx: 1, dy: -2, display: input.display), state: observed)
             try await client.control(false, state: observed)
             return false
         }

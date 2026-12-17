@@ -1599,6 +1599,54 @@ test("Computer page TO-02/03/04/05 (decision 0092) the chat's computer icon: on 
   }, true, takeOverGates);
 }, 180_000);
 
+test("NXC-02a a bound watch hands back only the paused task it was offered", async () => {
+  await fixture(true, async ({ phone, api, open, chat, hold, inputs }) => {
+    const id = await titled(api, "Check a test window"), release = hold("observe");
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true });
+    const run = chat(id, [look, look, look], async prompt => prompt.options[0]!);
+    try {
+      await until(async () => (await agentOf(api))?.state === "working", "the agent working");
+      const outcomes = await page.evaluate(async () => {
+        const base = "/api/computer/screen/", stream = new EventSource(base + "stream?viewer=bound");
+        type Status = { viewer: string; control: boolean; handBack?: string; agent?: { state: string } };
+        const next = (control: boolean) => new Promise<Status>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("No screen status")), 5000);
+          const update = (event: MessageEvent) => {
+            const status: Status = JSON.parse(event.data);
+            if (status.control !== control) return;
+            clearTimeout(timer);
+            stream.removeEventListener("status", update);
+            resolve(status);
+          };
+          stream.addEventListener("status", update);
+        });
+        const request = async (status: Status, action: string, body: object) => (await fetch(base + action, {
+          method: action === "control" ? "PUT" : "POST", headers: { "content-type": "application/json",
+            "x-openox-viewer": status.viewer, "x-openox-locked": "false" }, body: JSON.stringify(body),
+        })).status;
+        try {
+          const before = await next(false), taking = next(true);
+          const taken = await request(before, "control", { on: true });
+          const paused = await taking;
+          const stale = await request(paused, "hand-back", { reference: crypto.randomUUID() });
+          const still = await (await fetch("/api/computer")).json();
+          const returned = await request(paused, "hand-back", { reference: paused.handBack });
+          const late = await request(paused, "input", { type: "key", key: "Space" });
+          return [before.agent?.state, taken, paused.agent?.state, stale, still.agent?.state, returned, late];
+        } finally { stream.close(); }
+      });
+      expect(outcomes).toEqual(["working", 200, "paused", 409, "paused", 200, 409]);
+      expect((await agentOf(api))?.state).toBe("working");
+      expect(inputs()).toEqual([]);
+    } finally {
+      if ((await agentOf(api))?.state === "paused") await api("/api/computer/hand-back", "POST");
+      release();
+      await run;
+      await page.context().close();
+    }
+  }, true, takeOverGates);
+}, 90_000);
+
 for (const [way, gates] of takeOverModes) test(`Computer page TO-06/07/08 (decision 0092, ${way}) while the agent works, control watches first with Take over; taking over pauses it with a card; Hand back in control lets it go on, looking again first, and never takes control by itself`, async () => {
   await fixture(true, async ({ phone, api, open, chat, hold, inputs: bridged, holdThinking }) => {
     await nameAgent(api);

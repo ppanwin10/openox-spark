@@ -161,6 +161,48 @@ test("NXC-01/02/05 native control belongs to the exact direct watch and lock sta
   await next.cancel();
 }), 60_000);
 
+test("NXC-05a control releases keys at a permission or display change, and never replays across a lock", () => nativeViewer(async ({ api, phone, mac, bridge }) => {
+  const client = await bridge(), path = "/api/computer/screen/";
+  client.send(twoDisplays);
+  expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+  const watch = events(await api(path + "stream?viewer=bound", phone));
+  const control = (viewer: string) => api(path + "control", phone, { method: "PUT", json: { on: true },
+    headers: { "x-openox-viewer": viewer, "x-openox-locked": "false" } });
+  const first = await watch.next("status");
+  expect((await control(first.viewer)).status).toBe(200);
+  const state = await watch.next("status");
+  expect(state.control).toBeTrue();
+  expect((await api(path + "input", phone, { method: "POST", json: { type: "modifiers", held: ["Meta"] },
+    headers: { "x-openox-viewer": state.viewer, "x-openox-locked": "false" } })).status).toBe(200);
+  await client.next(m => m.type === "input" && m.event.held?.includes("Meta"));
+  client.send({ ...twoDisplays, type: "status", accessibility: false });
+  expect(await watch.next("status")).toMatchObject({ control: false, accessibility: false });
+  await client.next(m => m.type === "input" && m.event.held?.length === 0);
+  const updated = async (change: Partial<typeof twoDisplays>, matches: (status: typeof twoDisplays) => boolean) => {
+    client.send({ ...twoDisplays, ...change, type: "status" });
+    for (let i = 0; i < 5; i++) {
+      const next = await watch.next("status");
+      if (matches(next)) return next;
+    }
+    throw new Error("No matching status");
+  };
+  const available = await updated({}, item => item.accessibility);
+  expect(available.viewer).not.toBe(state.viewer);
+  expect((await control(state.viewer)).status).toBe(409);
+  expect((await control(available.viewer)).status).toBe(200);
+  const single = await updated({ displays: displays.slice(0, 1) }, item => item.displays.length === 1);
+  expect(single.control).toBeFalse();
+  expect((await control(available.viewer)).status).toBe(409);
+  const locked = await updated({ locked: true }, item => item.locked);
+  expect(locked.control).toBeFalse();
+  expect((await control(single.viewer)).status).toBe(409);
+  const unlocked = await updated({ locked: false }, item => !item.locked);
+  expect(unlocked.viewer).not.toBe(locked.viewer);
+  expect((await control(single.viewer)).status).toBe(409);
+  expect(client.messages.filter(m => m.type === "input").map(m => m.event.held)).toEqual([["Meta"], []]);
+  await watch.cancel();
+}), 30_000);
+
 test.if(process.platform === "darwin")("NXC-03/04 real Swift screen client decodes a frame and sends ordered input to the synthetic display", () => nativeViewer(async f => {
   const path = await mkdtemp(join(tmpdir(), "screen-client-"));
   try {
@@ -180,8 +222,16 @@ test.if(process.platform === "darwin")("NXC-03/04 real Swift screen client decod
     expect(await viewer.exited).toBe(0);
     const received = client.messages.filter(item => item.type === "input").map(item => item.event);
     expect(received.slice(0, 3)).toMatchObject(["move", "down", "up"].map(kind => ({ type: "mouse", kind, x: 0.25, y: 0.5, display: monitor })));
-    expect(received.slice(3)).toEqual([...["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Meta+k"].map(key => ({ type: "key", key })),
+    expect(received.slice(3, 9)).toEqual([...["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ControlOrMeta+k"].map(key => ({ type: "key", key })),
       { type: "text", text: "Hello 你好" }]);
+    expect(received.slice(9)).toMatchObject([
+      { type: "modifiers", held: ["Shift"] },
+      ...["move", "down", "up"].map(kind => ({ type: "mouse", kind, x: 0.25, y: 0.5, display: monitor, clicks: kind === "move" ? 0 : 2 })),
+      { type: "modifiers", held: [] },
+      ...["move", "down", "move", "up"].map(kind => ({ type: "mouse", kind, display: monitor })),
+      ...["move", "down", "up"].map(kind => ({ type: "mouse", kind, button: kind === "move" ? "none" : "right", display: monitor })),
+      { type: "scroll", deltaX: 30, deltaY: -60, display: monitor },
+    ]);
   } finally { await rm(path, { recursive: true, force: true }); }
 }), 100_000);
 
