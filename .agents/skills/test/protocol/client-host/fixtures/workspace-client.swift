@@ -64,6 +64,8 @@ struct WorkspaceJourney {
         precondition(connectors.rows.contains { $0.title == "GitHub" })
         let skills = try await client.collection(.skills)
         precondition(skills.rows.contains { $0.title == "review-notes" && $0.enabled == true })
+        let instructions = try await client.skillInstructions("review-notes")
+        precondition(instructions.contains("original text"))
         try await client.setSkill("review-notes", enabled: false)
         for page in [WorkspaceClient.Page.feed, .ideas, .library, .documents, .images, .videos, .podcasts, .system] {
             _ = try await client.collection(page)
@@ -72,6 +74,8 @@ struct WorkspaceJourney {
         precondition(engine == "auto")
         precondition(saved.automaticHelp == true)
         try await client.setAutomaticHelp(false)
+        let paused = try await client.automaticHelp()
+        precondition(paused == false)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
         print(id)
     }

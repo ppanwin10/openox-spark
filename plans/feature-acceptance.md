@@ -38,6 +38,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-01 | Read a busy chat, switch pages, return, stop, review a waiting choice or see a file. | No stale or wrong-chat input. Native controls use the Host's existing contract and state; unported private steps stay in the verified workspace. |
 | NXW-02 | Search and navigate Feed, Ideas, Library, Goals, Connectors and existing Spaces from the native shell. | Show the same available destinations and actual records, not screenshots. Keep authenticated web content isolated and preserve drafts. |
 | NXW-03 | Reopen the same Host’s Settings, identity, personal preferences and voice workflows. | Correct Host and scopes, available handoffs, no automatic microphone, model swap or new secret storage. |
+| NXW-03a | Pause automatic help in Main, then open native Settings and toggle it twice. Select a skill and read it. | Current state, not the launch value. Each tap persists once. Instructions and the skill’s actual on/off state are visible. |
+| NXW-03b | Use the largest Dynamic Type in iPhone chat, the drawer, and the Voice menu. Also check the Mac preview. | Input and Send remain separate; no clipping or competing controls. Roomy button insets and full-row tap targets. |
 
 ## Conversational Settings (NAC)
 
