@@ -3555,6 +3555,41 @@ test("App shell AS-46c on a wide window a wheel scroll up right after sending is
   });
 }, 120_000);
 
+test("App shell AS-46f confirming a sent message makes its actions available without changing the turn's height", async () => {
+  await fixture(true, async ({ ids, open, origin }) => {
+    const shifts = [];
+    for (const width of [1280, 390]) {
+      const page = await open(width, { hash: `#/c/${ids.main}` });
+      const text = `Slow task 1 at ${width}`;
+      const turn = page.getByTestId("user-message").filter({ hasText: text });
+      const height = () => turn.evaluate(node => node.offsetHeight);
+      let resume!: () => void;
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      await page.route(`${origin}/api/conversations/${ids.main}/messages`, async route => { await held; await route.continue(); });
+      let before: number;
+      try {
+        await page.getByTestId("composer-input").fill(text);
+        if (width === 390) await page.getByTestId("send").tap(); else await page.getByTestId("composer-input").press("Enter");
+        await turn.waitFor();
+        expect(await turn.getByRole("button").count()).toBe(0);
+        before = await height();
+        await shot(page, `as46f-pending-${width}`);
+      } finally { resume(); }
+      const more = turn.getByTestId("message-more");
+      await more.waitFor({ state: "attached" });
+      shifts.push({ width, delta: await height() - before });
+      await shot(page, `as46f-accepted-${width}`);
+      await page.locator('[data-testid="send"][data-state="send"]').waitFor({ state: "attached" });
+      if (width === 390) { await turn.locator(".bubble").tap(); await more.tap(); }
+      else { await turn.hover(); await more.click(); }
+      await page.getByTestId("menu").waitFor();
+      await page.keyboard.press("Escape");
+      await page.context().close();
+    }
+    expect(shifts.filter(({ delta }) => Math.abs(delta) > 1)).toEqual([]);
+  });
+}, 60_000);
+
 test("App shell AS-52 on a phone the message box is a pill while it's empty or one line and a card from a second line (the text on top; +, the microphone and send under it) until it's emptied; the change grows from the bottom edge, the text glides and the chat follows; the gate off is unchanged", async () => {
   await fixture(true, async ({ ids, open }) => {
     const shape = (page: Page) => page.evaluate(() => {
