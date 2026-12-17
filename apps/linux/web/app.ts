@@ -3336,7 +3336,7 @@ async function openChatComputer() {
   const status = await api<ChatComputer>("/api/computer").catch(() => null);
   if (status) chatComputer = status;
   const ready = !!status && status.enabled && status.bridge && status.screen && status.accessibility && !hostAway();
-  computerReturn = ready ? location.hash : null;
+  computerReturn = ready ? location.hash || "#/main" : null;
   desktopControlRequested = ready;
   go("#/computer");
 }
