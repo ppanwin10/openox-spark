@@ -160,7 +160,7 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     turn = opened;
     root.dataset.chat = String(turn.chat);
     stopButton.hidden = opened.target !== "task";
-    title.replaceChildren(turn.title || t("untitled"), h("span", {}, turn.host));
+    title.replaceChildren(typeof chat === "object" ? chat.title : turn.title || t("untitled"), h("span", {}, turn.host));
     return opened;
   }
   async function start(choice: Exclude<SpeechChoice, { kind: "unavailable" }>, engine: Receipt["engine"]) {

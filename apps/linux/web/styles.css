@@ -2926,6 +2926,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .web-search-settings .search-choice { cursor: pointer; }
 .web-search-settings .search-choice input { margin: 0 4px 0 2px; accent-color: var(--primary-bg); }
 .web-search-settings .search-choice.disabled { opacity: .55; cursor: default; }
+:root[data-local-speech] .voice-input-settings .search-choice.disabled { opacity: 1; color: var(--text-secondary); }
 
 /* Folders on this Mac, under Connectors (folder access gate) */
 .connector-folders { margin-top: 22px; }
@@ -4256,12 +4257,12 @@ button.away-banner-text { cursor: pointer; }
 .control-agent-hint { margin: 0 0 2px; font-size: 13px; line-height: 17px; color: rgb(255 255 255 / 0.72); }
 :root[data-local-speech] .shell .composer .icon-button.voice-entry {
   display: inline-flex; align-items: center; justify-content: center; width: auto; height: 36px; gap: 5px; flex: none;
-  padding-inline: 12px; border-radius: 999px; font: 500 14px/20px var(--font); color: var(--text); white-space: nowrap;
+  min-width: max-content; padding-inline: 12px; border-radius: 999px; font: 500 14px/20px var(--font); color: var(--text); white-space: nowrap;
 }
 :root[data-local-speech] .voice-entry[aria-expanded="true"] { background: var(--active); }
 :root[data-local-speech] .voice-insert { flex: none; min-height: 36px; padding-inline: 16px; }
 :root[data-local-speech] .menu.voice-menu { width: min(296px, calc(100vw - 24px)); box-sizing: border-box; }
-:root[data-local-speech] .menu.voice-menu .menu-item[data-testid] {
+:root[data-local-speech] .menu.voice-menu .menu-item {
   min-height: 44px; height: auto; padding: 10px 12px; gap: 12px; color: var(--text); font: 500 15px/20px var(--font);
 }
 :root[data-local-speech] .voice-menu small { display: block; margin-top: 2px; color: var(--text-secondary); font: 400 13px/18px var(--font); text-wrap: pretty; }
@@ -4360,7 +4361,7 @@ button.away-banner-text { cursor: pointer; }
 :root[data-desktop-shell] .shell.app-shell .composer { box-sizing: border-box; margin-inline: auto; max-width: 768px; border-radius: 29px;
   background: light-dark(#F1F1F1, #323232); border: none; box-shadow: none; padding-inline: 12px; backdrop-filter: none; -webkit-backdrop-filter: none; }
 :root[data-desktop-shell] .shell.app-shell .composer-controls { min-height: 58px; }
-:root[data-desktop-shell] .shell.app-shell .composer .icon-button { width: 34px; height: 34px; }
+:root[data-desktop-shell] .shell.app-shell .composer .icon-button:where(:not(.voice-entry)) { width: 34px; height: 34px; }
 :root[data-desktop-shell] .shell.app-shell .composer .send-button:not([hidden]) { display: grid; width: 32px; height: 32px; padding: 0; background: var(--accent); }
 :root[data-desktop-shell] .shell.app-shell .composer .send-button:disabled { opacity: .5; }
 :root[data-desktop-shell] .shell.app-shell .muse-chat-header { top: 12px; right: 12px; }
