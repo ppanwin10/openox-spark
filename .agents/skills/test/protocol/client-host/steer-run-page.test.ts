@@ -102,6 +102,7 @@ test("VT-27/31 Voice opens by keyboard without listening, uses installed speech 
       await page.locator(".talk-strip[data-state=sent]").waitFor();
       expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBe(false);
       expect(await (await f.api(file)).text()).toBe(edit);
+      await page.getByTestId("user-message").filter({ hasText: edit }).waitFor({ timeout: 5000 });
       expect((await said(page)).filter(text => text === edit)).toHaveLength(1);
       expect(await box(page).inputValue()).toBe("Keep this draft");
       expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
@@ -258,8 +259,11 @@ test("VT-32 Voice offers Talk before the first Main or side message, reserves on
     for (const main of [true, false]) {
       const page = await f.open(main ? f.phone : f.mac, main ? 390 : 1280, { touch: main, hash: main ? "#/main" : "#/side" });
       try {
-        const chats = async () => (await f.json<{ items: { id: number }[] }>("/api/conversations")).items.map(item => item.id);
-        const original = await chats();
+        const created: string[] = [];
+        page.on("request", request => {
+          const path = new URL(request.url()).pathname;
+          if (request.method() === "POST" && /^\/api\/conversations(\/main)?$/.test(path)) created.push(path);
+        });
         await nativeSpeech(page);
         await box(page).fill("Not part of my request");
         const choose = async () => {
@@ -271,13 +275,14 @@ test("VT-32 Voice offers Talk before the first Main or side message, reserves on
         await choose();
         await page.getByTestId("talk-close").click();
         await choose();
-        expect(await chats()).toEqual(original);
+        expect(created).toEqual([]);
         expect(await page.evaluate(() => Reflect.get(window, "__local").requests)).toBe(0);
         await shot(page, `vt32-start-${main ? "main" : "side"}`);
         await page.getByTestId("talk-start").click();
         await page.getByTestId("talk-finish").waitFor({ timeout: 6000 });
         const chat = Number(await page.getByTestId("talk-strip").getAttribute("data-chat"));
-        expect((await chats()).filter(id => !original.includes(id))).toEqual([chat]);
+        expect(created).toEqual([main ? "/api/conversations/main" : "/api/conversations"]);
+        expect((await view(f, chat)).summary).toMatchObject({ id: chat, lastActivity: null });
         expect((await f.json("/api/conversations/main")).id === chat).toBe(main);
         await page.getByTestId("talk-finish").click();
         const text = main ? "Make a note" : "Save a draft";

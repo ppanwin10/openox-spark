@@ -15,7 +15,9 @@ export function interruptTalk() { current?.interrupt(); }
 export const talkAvailable = () => document.documentElement.hasAttribute("data-voice-steer")
   && !document.documentElement.hasAttribute("data-host-away") && window.isSecureContext && !document.hidden;
 
-export async function openTalk(parent: HTMLElement, chat?: number, guide?: (label: string) => void) {
+type FirstChat = { title: string; host: string; reserve(): Promise<number | null> };
+
+export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, guide?: (label: string) => void) {
   if (!talkAvailable() || !parent.isConnected) return;
   if (current) { current.root.querySelector<HTMLElement>("textarea:not([hidden]),button")?.focus(); return; }
   const before = document.activeElement, lifetime = new AbortController(), options = { signal: lifetime.signal };
@@ -146,10 +148,34 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
     state("review", message, button("cancel", t("cancel"), close),
       ...guide ? [button("guide", t("talkGuide"), () => { const label = words.value.trim(); if (label) { close(); guide(label); } })] : [], submit);
   }
-  async function start(choice: Exclude<SpeechChoice, { kind: "unavailable" }>) {
-    if (!turn || !live() || !talkAvailable()) return;
+  async function bind(id?: number, expected?: Receipt["engine"]) {
+    const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: trial ? 2 : 1,
+      ...id === undefined ? { watch: true } : { chat: id }, ...expected ? { first: true } : {} },
+      live: true, signal: AbortSignal.timeout(5000) });
+    if (!live() || !talkAvailable() || opened.engine !== "browser" && !(trial && opened.engine === "auto")
+      || opened.state !== "ready" || id !== undefined && opened.chat !== id || expected && (opened.engine !== expected || opened.target !== "chat")) {
+      await cancel(opened);
+      throw new APIError(409, t("talkChanged"), "talk_changed");
+    }
+    turn = opened;
+    root.dataset.chat = String(turn.chat);
+    stopButton.hidden = opened.target !== "task";
+    title.replaceChildren(turn.title || t("untitled"), h("span", {}, turn.host));
+    return opened;
+  }
+  async function start(choice: Exclude<SpeechChoice, { kind: "unavailable" }>, engine: Receipt["engine"]) {
+    if (!live() || !talkAvailable() || root.getAttribute("data-state") !== "ready") return;
     state("checking", t("previewLoading"));
     clearTimeout(poll);
+    if (typeof chat === "object") {
+      try {
+        const id = await chat.reserve();
+        if (!live()) return;
+        if (!id || !talkAvailable()) { state("failed", t("talkChanged")); return; }
+        await bind(id, engine);
+      } catch (error) { failed(error); return; }
+    }
+    if (!turn) return;
     await check();
     if (!live() || stopping || turn.state !== "ready" || root.dataset.state !== "checking" || !talkAvailable()) return;
     release = claimMicrophone(close);
@@ -210,34 +236,30 @@ export async function openTalk(parent: HTMLElement, chat?: number, guide?: (labe
   document.addEventListener("visibilitychange", () => { if (document.hidden) interrupt(); }, options);
   window.addEventListener("pagehide", close, options);
   for (const event of ["offline", "openox-background"]) window.addEventListener(event, interrupt, options);
-  try {
-    const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: trial ? 2 : 1, ...chat === undefined ? { watch: true } : { chat } },
-      live: true, signal: AbortSignal.timeout(5000) });
-    if (!live() || !talkAvailable()) { await cancel(opened); return; }
-    if (opened.engine !== "browser" && !(trial && opened.engine === "auto") || opened.state !== "ready" || chat !== undefined && opened.chat !== chat) {
-      await cancel(opened); state("failed", t("talkChanged")); return;
-    }
-    turn = opened;
-    root.dataset.chat = String(turn.chat);
-    stopButton.hidden = opened.target !== "task";
-    title.replaceChildren(turn.title || t("untitled"), h("span", {}, turn.host));
-    const Engine = recognizer();
-    const choice: SpeechChoice = opened.engine === "auto" ? await automaticSpeech()
-      : Engine ? { kind: "service", create: () => new Engine(),
-        message: t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }) }
-      : { kind: "unavailable", message: t("talkUnavailable") };
-    if (!live() || stopping) return;
-    if (choice.kind === "unavailable") { state("unavailable", choice.message); return; }
-    const once = opened.engine === "auto" && choice.kind === "service";
-    const begin = button(once ? "service" : "start", t(once ? "speechServiceOnce" : "talkStart"), () => void start(choice), true);
-    state("ready", opened.engine === "auto" ? `${choice.message} ${t("talkReviewHint")}` : choice.message, begin);
-    poll = setTimeout(() => void check(), 1500);
-    begin.focus({ preventScroll: true });
-  } catch (error) {
+  function failed(error: unknown) {
     if (!live()) return;
     const code = error instanceof APIError ? error.code : undefined;
     if (code === "talk_engine") state("unavailable", t(trial ? "talkAutoEngine" : "talkEngine"),
       h("a", { className: "button secondary", href: "#/settings/voiceinput", "data-testid": "talk-settings", onclick: close }, t("voiceInput")));
     else state("failed", t(code === "talk_busy" ? "talkBusy" : turn ? "speechCheckFailed" : "talkChanged"));
   }
+  try {
+    if (typeof chat === "object") title.replaceChildren(chat.title, h("span", {}, chat.host));
+    const { engine } = typeof chat === "object"
+      ? await api<{ engine: string }>("/api/media/dictation?version=2", { live: true, signal: AbortSignal.timeout(5000) }) : await bind(chat);
+    if (!live()) return;
+    if (engine !== "auto" && engine !== "browser") { failed(new APIError(409, t("talkAutoEngine"), "talk_engine")); return; }
+    const Engine = recognizer();
+    const choice: SpeechChoice = engine === "auto" ? await automaticSpeech()
+      : Engine ? { kind: "service", create: () => new Engine(),
+        message: t("talkNotice", { device: t(nativeShell()?.platform === "ios" ? "whereThisIPhoneName" : nativeShell() ? "thisMachine" : "thisDevice") }) }
+      : { kind: "unavailable", message: t("talkUnavailable") };
+    if (!live() || stopping) return;
+    if (choice.kind === "unavailable") { state("unavailable", choice.message); return; }
+    const once = engine === "auto" && choice.kind === "service";
+    const begin = button(once ? "service" : "start", t(once ? "speechServiceOnce" : "talkStart"), () => void start(choice, engine), true);
+    state("ready", engine === "auto" ? `${choice.message} ${t("talkReviewHint")}` : choice.message, begin);
+    if (turn) poll = setTimeout(() => void check(), 1500);
+    begin.focus({ preventScroll: true });
+  } catch (error) { failed(error); }
 }

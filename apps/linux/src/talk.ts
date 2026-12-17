@@ -65,7 +65,8 @@ export class TalkTurns {
 
   private async start(body: Record<string, unknown>, owner: string) {
     const automatic = body.version === 2 && localSpeechEnabled();
-    if (body.version !== 1 && !automatic || Object.keys(body).length !== 2 || !(body.watch === true ||
+    const first = automatic && body.first === true && body.watch === undefined;
+    if (body.version !== 1 && !automatic || Object.keys(body).length !== (first ? 3 : 2) || !(body.watch === true ||
       typeof body.chat === "number" && Number.isSafeInteger(body.chat) && body.chat > 0)) throw new HTTPError(400, "Choose one speech destination.");
     const host = this.host, viewer = body.watch === true ? host.computer?.watchedTask(owner) : undefined;
     const chat = viewer?.conversation ?? body.chat;
@@ -76,6 +77,7 @@ export class TalkTurns {
     const run = host.talkRun(chat);
     if (host.profile.busy(chat) && !run || viewer && !run) throw stale();
     const summary = await host.profile.summary(chat);
+    if (first && (run || summary.lastActivity !== null)) throw stale();
     const turn: Turn = { id: crypto.randomUUID(), host: host.hostID, owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
       title: summary.title, lastActivity: summary.lastActivity, state: "ready", engine, run, at: Date.now(), route: await host.queueRoute(chat),
       ...viewer ? { viewer, person: host.computer?.personEpoch } : {} };

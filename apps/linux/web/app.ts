@@ -3626,9 +3626,35 @@ function renderChat() {
   updateComposer();
 }
 
+function canOpenChatTalk() {
+  const id = shownId();
+  return talkAvailable() && id !== null && !state.view?.pendingPrompt && !state.unavailableChats.has(id)
+    && (id !== PENDING || state.settings?.features?.localSpeech === true && !contextRoute() && !state.sending && !state.uploading && !state.pendingServices.length);
+}
 function chatTalk() {
   const wrap = main?.querySelector<HTMLElement>(".composer-wrap"), id = shownId();
-  if (wrap && id !== null && id !== PENDING && !state.view?.pendingPrompt && talkAvailable()) void openTalk(wrap, id);
+  if (!wrap || id === null || !canOpenChatTalk()) return;
+  if (id !== PENDING) { void openTalk(wrap, id); return; }
+  const origin = state.route, model = draftChoice(), settings = state.settings;
+  if (!settings || origin.name !== "chat" || !model || !offered(settings, model)) { toast(t("modelUnavailableBody"), "error"); return; }
+  void openTalk(wrap, {
+    title: t(origin.main ? "museMainChat" : "museNewSide"), host: settings.host.id,
+    async reserve() {
+      const current = draftChoice();
+      if (state.route !== origin || !canOpenChatTalk() || !current || !sameConnection(current, model) || current.modelId !== model.modelId
+        || current.thinkingLevel !== model.thinkingLevel || state.settings?.contentEpoch !== settings.contentEpoch
+        || state.settings?.profile.id !== settings.profile.id) return null;
+      state.sending = true;
+      updateComposer();
+      try {
+        const created = await ensureConversation("", false);
+        if (!wrap.isConnected || shownId() !== created) return null;
+        if (moveComposerDown()) transcriptRoot?.replaceChildren();
+        await loadView();
+        return shownId() === created && state.view?.summary.id === created && !state.view.busy && !state.view.pendingPrompt ? created : null;
+      } finally { state.sending = false; updateComposer(); }
+    },
+  });
 }
 function renderConversationHeader() {
   const header = main?.querySelector(".conversation-header");
@@ -3653,7 +3679,7 @@ function renderConversationHeader() {
       h("div", { className: "topbar-start" }, ...sidebarButtons()),
       h(uiPolish() ? "h1" : "span", { className: "muse-chat-title", id: uiPolish() ? "chat-title" : null }, title),
       h("div", { className: "topbar-actions" }, unavailable ? null : picker, more,
-        shell && wide.matches && talkAvailable() && id !== null && !unavailable && !view?.pendingPrompt
+        shell && wide.matches && canOpenChatTalk() && !unavailable
           ? h("button", { type: "button", className: "chat-talk", "data-testid": "chat-talk", onclick: chatTalk }, icon("mic", 16), t("talk")) : null,
         contextRoute() ? h("button", { type: "button", className: "icon-button",
         "aria-label": t("spaceBackWorkbench"), "data-testid": "space-context-close", onclick: () => { const background = contextRoute(); if (background) go(routeHash(background)); } }, icon("close")) : null)));
@@ -3851,7 +3877,7 @@ function renderComposer(id: number | null) {
       tiles: [...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "plus-camera", run: () => choose("camera", camera) }] : []),
         { label: t("photos"), icon: "image", testID: "plus-photos", run: () => choose("photos", images) }],
       rows: [{ label: t("plusAddFiles"), icon: "clip", testID: "plus-files", run: () => choose("files", picker) },
-        ...talkAvailable() && shownId() !== null && !state.view?.pendingPrompt ? [{ label: t("talk"), icon: "mic" as const, testID: "plus-talk", run: chatTalk }] : [],
+        ...canOpenChatTalk() ? [{ label: t("talk"), icon: "mic" as const, testID: "plus-talk", run: chatTalk }] : [],
         { label: t("plusAddVideos"), icon: "playCircle", testID: "plus-videos", run: () => choose("videos", videos) },
         // Decision 0082: services (connectors and sites) need a computer, so This iPhone doesn't offer them.
         ...state.settings?.features?.phone ? [] : [{ label: t("services"), icon: "plug" as const, testID: "plus-services", disabled: keepingFiles(), run: () => { refocus = false; startMention(); } }],
@@ -3884,8 +3910,7 @@ function renderComposer(id: number | null) {
   };
   const ready = () => !isBusy() && !editingHere() && !state.sending && state.uploading === 0 && !!state.settings?.providers.some(provider => provider.configured);
   const makeMic = () => canDictate() ? dictationButton(row, textarea, { key: draftKey, insert: (text, key) => { insert(text, key); }, hold: () => touch.matches, area: () => box,
-    talk: () => talkAvailable() && shownId() !== null && shownId() !== PENDING && !state.view?.pendingPrompt && !editingHere()
-      ? { run: chatTalk, working: isBusy() } : undefined,
+    talk: () => canOpenChatTalk() && !editingHere() ? { run: chatTalk, working: isBusy() } : undefined,
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
   const mic = makeMic();
