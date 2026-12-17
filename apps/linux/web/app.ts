@@ -1206,6 +1206,9 @@ async function loadView() {
         : await api<View>(`/api/conversations/${id}`);
       if (pendingPagePaint) await pendingPagePaint;
       if (state.route.name !== "chat" || state.route.id !== id || searched !== (searchAnchor?.id === id && !searchAnchor.failed ? searchAnchor : undefined)) return;
+      const outgoing = state.optimistic;
+      if (appShell() && outgoing?.id === id && requested <= replyAccepted && !view.busy && !view.pendingPrompt && !view.error
+        && !view.queued?.length && userCount(view) === outgoing.users) return;
       viewCache.delete(id);
       viewCache.set(id, view);
       state.unavailableChats.delete(id);
