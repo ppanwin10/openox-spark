@@ -1036,11 +1036,11 @@ async function checkCancelledPress(page: Page, id: string) {
   expect(await fill()).toBe(rest);
 }
 
-test("MG-12 Files keeps balanced edges and a readable count above the composer, including on touch", async () => {
+test("MG-12 MW-03b Files keeps balanced edges and opens clear of the composer and the Mac window buttons", async () => {
   await gatesOn({ ...desktopGates, OPENOX_SAFE_SPACE: "1" }, () => fixture(true, async ({ open, ids }) => {
     const hash = `#/c/${ids.sides[0]}`;
     for (const touch of [false, true]) {
-      const page = await open(touch ? 375 : 1140, { hash, touch, phone: touch, language: touch ? "zh" : "en", dark: !touch, reducedMotion: touch });
+      const page = await open(touch ? 375 : 1140, { hash, touch, mac: !touch, phone: touch, language: touch ? "zh" : "en", dark: !touch, reducedMotion: touch });
       const files = page.getByTestId("files-chip"), input = page.getByTestId("composer-input");
       const count = touch ? 10 : 1;
       await page.getByTestId("agent-message").first().waitFor();
@@ -1097,7 +1097,11 @@ test("MG-12 Files keeps balanced edges and a readable count above the composer, 
       await items.getByText(`itinerary-${count}.txt`, { exact: true }).click();
       await page.getByTestId("file-viewer").waitFor();
       expect(await page.getByTestId("file-title").innerText()).toBe(`itinerary-${count}.txt`);
-      await page.getByTestId("file-close").click();
+      const close = page.getByTestId("file-close");
+      await shot(page, `mw03b-viewer-${count}`);
+      if (touch) expect((await close.boundingBox())!.x).toBe(12);
+      else expect((await close.boundingBox())!.x).toBeGreaterThanOrEqual(78);
+      await close.click();
       expect(await input.inputValue()).toBe("Keep this draft");
       await page.context().close();
     }
