@@ -3837,7 +3837,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 @media (pointer: coarse), (hover: none) {
   :root[data-ui-polish] .service-chip, :root[data-ui-polish] .bubble-files a.chip { min-height: 44px; }
   :root[data-ui-polish] :is(.chip-remove, .jump, .composer .icon-button, .library-phone-title, .library-phone-actions button,
-    .settings-head-back, .muse-mode-picker button, [data-testid="setting-quiet-discovery"]) { min-width: 44px; min-height: 44px; }
+    .activity-summary, .settings-nav-head > .phone-only, .settings-head-back, .muse-mode-picker button,
+    [data-testid="setting-quiet-discovery"]) { min-width: 44px; min-height: 44px; }
+  :root[data-ui-polish] .activity-summary { margin-block: -8px; }
+  :root[data-ui-polish] .settings-nav-head > .phone-only { margin: -4px; }
+  :root[data-ui-polish] .muse-settings :is(.settings-nav-head, .settings-head) > .icon-button { z-index: 5; }
   :root[data-ui-polish] .composer:not([data-expanded]) .composer-input { padding-block: 11px; }
   :root[data-ui-polish] .library-phone-actions { margin-inline-start: auto; }
   :root[data-ui-polish] .library-phone-create:active:not(:disabled) { background: var(--accent-pressed); }
