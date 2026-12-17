@@ -20,6 +20,32 @@ Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WOR
 | NWP-05–06 | Hover, switch agent tabs and move the Mac window from inert chrome, including while reading chat | No URL preview or unwanted selection. Check the moving selection, active tab content, keyboard and reduced motion, cursor and actual window position. |
 | NWP-07–08 | Mac and paired iPhone, browser control, real gestures and rendered captures | Confirm live data, controls, layout and timing. Record gaps, including any unsupported interactions. |
 
+## Locked Mac in iPhone control (NQU)
+
+Use the isolated remote-control fixture, its simulated Mac, and a real paired iPhone Simulator. No system passwords, screen locks or input to a physical Mac.
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| NQU-01 | Switch `OPENOX_QUICK_UNLOCK` off and compare the browser with the iPhone client on and off. | Existing behavior when off or outside the iPhone controls. No shortcut without a confirmed current lock. |
+| NQU-02 | On the iPhone, watch, take control, and type on a lit locked display without a saved password. Try dark and missing frames. | Native lock screen, no duplicate form, no shortcut and no input behind unavailable imagery. |
+| NQU-03 | With a saved password, tap Unlock Mac and delay the bridge reply and the actual unlock separately. | Exactly one authorized action, no user-entered secret or forwarded tap, no claim before status confirms the unlock. No agent relock. |
+| NQU-04 | Leave control, reconnect, revoke, change saved state, or relock between display and tap. | Stale actions refused. Failures are visible; no automatic retry, grant or handoff. |
+
+## Native daily journeys (NXW)
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| NXW-01 | Read a busy chat, switch pages, return, stop, review a waiting choice or see a file. | No stale or wrong-chat input. Native controls use the Host's existing contract and state; unported private steps stay in the verified workspace. |
+| NXW-02 | Search and navigate Feed, Ideas, Library, Goals, Connectors and existing Spaces from the native shell. | Show the same available destinations and actual records, not screenshots. Keep authenticated web content isolated and preserve drafts. |
+| NXW-03 | Reopen the same Host’s Settings, identity, personal preferences and voice workflows. | Correct Host and scopes, available handoffs, no automatic microphone, model swap or new secret storage. |
+
+## Conversational Settings (NAC)
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| NAC-01–02 | Ask for configuration in a regular chat, select an exact model/account, and request connector setup, disable or removal. | Use the existing setting owner, respect confirmation and verify actual change. Distinguish a disabled connector from a removed one. |
+| NAC-03–04 | Request sign-in and device-only settings; compare denied, temporary, unsupported, background, gate-off and relay states. | A typed handoff opens the specific trusted surface. No arbitrary URL, credentials, permission escalation or false success. |
+
 ## Workspace recovery and task continuity (PUX)
 
 Isolated loopback Host, empty profile, scripted provider. Check the existing paths with each gate off. Do not conflate browser, embedded app, Simulator and physical-device results.

@@ -107,6 +107,84 @@ const framed = (id: number, jpeg: Uint8Array = frame) => {
   return bytes;
 };
 
+test("NQU-01–04: only the controlling paired phone can request a saved unlock for the current lock", async () => {
+  const keys = ["OPENOX_PERSONAL_AGENT", "OPENOX_MUSE_PARITY", "OPENOX_ASSISTANT_VOICE", "OPENOX_RICH_ANSWERS", "OPENOX_COMPUTER_USE",
+    "OPENOX_MAC_UNLOCK", "OPENOX_NATIVE_APPS", "OPENOX_COMPUTER_PAGE", "OPENOX_MUSE_APP_SHELL", "OPENOX_QUICK_UNLOCK"];
+  const prior = new Map(keys.map(key => [key, process.env[key]]));
+  for (const key of keys) process.env[key] = "1";
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(import.meta.dir, "../../../../../apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await answered(chromium).launch({ headless: true });
+  try {
+    await fixture(true, async ({ mac, phone, origin, api, bridge }) => {
+      const request = (reference: string) => api("/api/computer/screen/unlock", phone, { method: "POST", json: { reference } });
+      process.env.OPENOX_QUICK_UNLOCK = "0";
+      expect((await request(crypto.randomUUID())).status).toBe(404);
+      process.env.OPENOX_QUICK_UNLOCK = "1";
+      const link = await bridge(), one = { ...ready, displays: [displays[0]] };
+      const change = (locked: boolean, unlockSaved: boolean) => link.send({ ...one, type: "status", locked, unlockSaved });
+      link.send({ ...one, locked: true });
+      expect((await api("/api/computer/remote", mac, { method: "PUT", json: { enabled: true } })).status).toBe(200);
+      expect((await request(crypto.randomUUID())).status).toBe(409);
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block", hasTouch: true, isMobile: true });
+      const [name, value] = phone.split("=");
+      await context.addCookies([{ name: name!, value: value!, url: origin }]);
+      await context.addInitScript(() => {
+        localStorage.setItem("ox.onboarded", "1");
+        Object.assign(window, { openoxNative: { platform: "ios", version: "fixture", showHosts() {}, fullControl() {} } });
+      });
+      const page = await context.newPage();
+      const image = await browser.newPage({ viewport: { width: 480, height: 300 } });
+      await image.setContent('<body style="background:#314A68">Locked test display</body>');
+      const picture = framed(displays[0]!.id, await image.screenshot({ type: "jpeg" }));
+      await image.close();
+      const commands = () => link.messages.filter(message => message.type === "command" && message.op === "unlock");
+      let timer: ReturnType<typeof setInterval> | undefined;
+      try {
+        await page.goto(`${origin}/#/computer`);
+        await page.getByTestId("desktop-stage").waitFor({ timeout: 10_000 });
+        await page.waitForTimeout(3_300);
+        expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
+        expect(await page.getByTestId("desktop-lock-password").isVisible()).toBe(false);
+        timer = setInterval(() => link.send(picture), 100);
+        await page.getByTestId("desktop-control").click();
+        const action = page.getByTestId("desktop-lock-bar-unlock");
+        await page.getByTestId("desktop-lock-bar").waitFor({ timeout: 5_000 });
+        expect(await action.isVisible()).toBe(false);
+        change(true, true);
+        await action.waitFor({ timeout: 5_000 });
+        expect(await action.innerText()).toBe("Unlock Mac");
+        expect(commands()).toHaveLength(0);
+        const sent = page.waitForRequest(r => r.url().endsWith("/api/computer/screen/unlock"), { timeout: 5_000 });
+        await action.tap();
+        const body = (await sent).postDataJSON();
+        expect(Object.keys(body)).toEqual(["reference"]);
+        const asked = await link.next(message => message.type === "command" && message.op === "unlock");
+        expect(asked.password).toBeUndefined();
+        expect((await request(body.reference)).status).toBe(409);
+        link.send({ type: "result", id: asked.id, ok: true });
+        await page.waitForTimeout(120);
+        expect(await page.getByTestId("desktop-lock-bar").isVisible()).toBe(true);
+        change(false, true);
+        await page.getByTestId("desktop-lock-bar").waitFor({ state: "hidden", timeout: 5_000 });
+        change(true, true);
+        await action.waitFor({ timeout: 5_000 });
+        expect((await request(body.reference)).status).toBe(409);
+        change(true, false);
+        await action.waitFor({ state: "hidden", timeout: 5_000 });
+        expect(commands()).toHaveLength(1);
+        expect(link.messages.filter(message => message.op === "lock" || message.op === "unlock_with" ||
+          message.type === "input" && message.event.type !== "modifiers")).toEqual([]);
+      } finally {
+        clearInterval(timer);
+        await context.close();
+      }
+    });
+  } finally {
+    await browser.close();
+    for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+}, 40_000);
+
 test("Remote control RC-01/02/03/09 without the gate nothing exists; with it, the bridge needs this computer's secret, one at a time, and nothing streams until This Mac turns it on", async () => {
   await fixture(false, async ({ origin, phone, api, data }) => {
     expect((await api("/api/computer", phone)).status).toBe(404);
