@@ -88,10 +88,11 @@ nonisolated struct ComputerAPI: Sendable {
     }
 
     func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, file: URL? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
-                 contentEpoch: Int? = nil) async throws -> Data {
+                 contentEpoch: Int? = nil, idempotencyKey: UUID? = nil) async throws -> Data {
         let session = session(timeout: timeout, resource: timeout * 4)
         defer { session.finishTasksAndInvalidate() }
         var request = try authorized(method, path)
+        if let idempotencyKey { request.setValue(idempotencyKey.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
         if let contentEpoch {
             request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
             if method == "GET" { request.setValue("page", forHTTPHeaderField: "X-OpenOx-View") }

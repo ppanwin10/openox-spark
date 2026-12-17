@@ -17,7 +17,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–18: paire
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
-    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
       ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });

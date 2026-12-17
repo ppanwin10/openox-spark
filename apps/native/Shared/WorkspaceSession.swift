@@ -53,6 +53,11 @@ final class WorkspaceSession {
         let app = AppModel.shared
         return app.preview === self && app.previewHost.map(matches) == true
     }
+
+    func uses(_ source: WorkspaceClient) -> Bool {
+        current && !expired && !offline && client?.connection == source.connection &&
+            client?.device == source.device && client?.epoch == source.epoch
+    }
     var chatID: Int? {
         switch selection {
         case .main: index?.main

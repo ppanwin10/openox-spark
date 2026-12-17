@@ -89,6 +89,7 @@ extension WorkspaceClient {
             let body: String
             let path: String?
             var document: String?
+            var goal: Goal?
             var enabled: Bool?
             var missing = false
         }
@@ -110,12 +111,11 @@ extension WorkspaceClient {
                     path: page.path + "/" + ComputerAPI.segment(item.id))
             }, cursor: list.nextCursor)
         case .goals:
-            struct Goal: Decodable { let id, title, outcome, notes: String; let completed: Bool? }
             struct Goals: Decodable { let goals: [Goal] }
             let list: Goals = try await get("goals")
             return Collection(rows: list.goals.map { goal in
                 Row(id: goal.id, title: goal.title, body: [goal.completed == true ? String(localized: "Completed") : nil, goal.outcome, goal.notes]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), path: "goals/" + ComputerAPI.segment(goal.id))
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), path: "goals/" + ComputerAPI.segment(goal.id), goal: goal)
             })
         case .connectors:
             struct Connection: Decodable {
@@ -164,7 +164,11 @@ extension WorkspaceClient {
     nonisolated struct Document: Sendable {
         let path, text: String
         var markdown: Bool { ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) }
-        var editable: Bool { markdown && text.utf8.count <= 200 * 1024 }
+        var editable: Bool {
+            let owner = path.components(separatedBy: "/")[0].lowercased()
+            return markdown && text.utf8.count <= 200 * 1024 &&
+                !["memory.md", "soul.md", "identity.md", "skills", "repositories"].contains(owner)
+        }
 
         static func supports(_ path: String) -> Bool {
             guard !path.contains("\\"), path.rangeOfCharacter(from: .controlCharacters) == nil,
@@ -187,10 +191,9 @@ extension WorkspaceClient {
         guard result.name == name && result.enabled == enabled else { throw Issue.replaced }
     }
 
-    nonisolated func skillInstructions(_ name: String) async throws -> String {
-        struct Detail: Decodable { let name, instructions: String }
-        let result: Detail = try await get("skills/\(ComputerAPI.segment(name))")
-        guard result.name == name else { throw Issue.replaced }
-        return result.instructions
+    nonisolated func skill(_ name: String) async throws -> Skill {
+        let detail: Skill = try await get("skills/" + ComputerAPI.segment(name))
+        guard detail.name == name else { throw Issue.replaced }
+        return detail
     }
 }

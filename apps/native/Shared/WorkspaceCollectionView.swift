@@ -15,6 +15,8 @@ struct WorkspaceCollectionView: View {
     @State private var retry = 0
     @State private var readingSettings = false
     @State private var choosingModel = false
+    @State private var choosingVoice = false
+    @State private var creating = false
 
     private var matches: [Row] {
         let rows = records?.rows ?? []
@@ -26,6 +28,7 @@ struct WorkspaceCollectionView: View {
         if page == .settings {
             settings
                 .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
+                .sheet(isPresented: $choosingVoice) { WorkspaceVoiceSettings(client: client, session: session) }
                 .task {
                     readingSettings = true
                     await session.refreshAutomaticHelp()
@@ -42,6 +45,10 @@ struct WorkspaceCollectionView: View {
                     .padding(.horizontal, 14)
                     .frame(minHeight: Theme.buttonHeight)
                     .background(Theme.surface, in: Capsule())
+                    if page == .skills || page == .goals {
+                        WorkspaceAction(title: page == .skills ? String(localized: "New skill") : String(localized: "New goal"),
+                                        icon: "plus", id: "create.\(page.id)", size: 44) { creating = true }
+                    }
                     if Page.libraryPages.contains(page) {
                         Menu {
                             ForEach(Page.libraryPages) { category in
@@ -99,9 +106,14 @@ struct WorkspaceCollectionView: View {
             .frame(maxWidth: 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)") { await load(nil) }
+            .sheet(isPresented: $creating) {
+                WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
+            }
             .sheet(item: $selected) { row in
                 if let path = row.document, !row.missing, WorkspaceClient.Document.supports(path) {
                     WorkspaceDocumentView(file: WorkspaceFile(path: path), session: session)
+                } else if let goal = row.goal {
+                    WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
                 } else {
                     WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
                 }
@@ -152,8 +164,20 @@ struct WorkspaceCollectionView: View {
                     }
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/models")
                 } else { destination(String(localized: "Models"), "cpu", "settings/models", index.defaultModel?.modelId) }
-                if index.voiceInput { destination(String(localized: "Voice settings"), "mic", "settings/voiceinput") }
+                if index.voiceInput {
+                    Button { choosingVoice = true } label: {
+                        HStack {
+                            Label(String(localized: "Voice settings"), systemImage: "mic")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/voiceinput")
+                }
                 destination(String(localized: "Host"), "desktopcomputer", "settings/connections", session.host.name)
+            }
+            if index.finishedLine || index.runLimits {
+                WorkspaceTaskPreferences(client: client, session: session, index: index)
             }
             Section(String(localized: "Workspace")) {
                 if index.order.all.contains("connectors") { destination(String(localized: "Connectors"), "square.grid.2x2", "connectors") }
@@ -195,7 +219,8 @@ private struct WorkspaceItemView: View {
     let changed: () -> Void
     @State private var saving = false
     @State private var problem: String?
-    @State private var instructions: String?
+    @State private var skill: WorkspaceClient.Skill?
+    @State private var editing = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -207,14 +232,21 @@ private struct WorkspaceItemView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(verbatim: item.body)
-                    if let instructions { Divider(); Text(verbatim: instructions) }
+                    Text(verbatim: skill?.description ?? item.body)
+                    if let skill { Divider(); WorkspaceText(text: skill.instructions, markdown: true) }
                     else if item.enabled != nil && problem == nil { ProgressView() }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
             if let problem { Text(verbatim: problem).font(.callout) }
-            if let enabled = item.enabled {
+            if let skill {
+                if skill.personal {
+                    Button(String(localized: "Edit skill")) { editing = true }
+                        .buttonStyle(PillButtonStyle(kind: .secondary))
+                        .accessibilityIdentifier("workspace.edit-skill")
+                }
+                let enabled = skill.enabled
                 Button(enabled ? String(localized: "Turn off") : String(localized: "Turn on")) {
+                    guard session.uses(client) else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
                     saving = true
                     Task {
                         defer { saving = false }
@@ -225,6 +257,11 @@ private struct WorkspaceItemView: View {
                         } catch { problem = error.localizedDescription }
                     }
                 }.buttonStyle(PillButtonStyle(kind: .secondary)).disabled(saving).accessibilityIdentifier("workspace.toggle-skill")
+            } else if item.enabled != nil {
+                if problem != nil {
+                    Button(String(localized: "Try Again")) { Task { await loadSkill() } }
+                        .accessibilityIdentifier("workspace.retry-skill")
+                }
             } else if let path = item.path, !item.missing {
                 Button(String(localized: "Open full workspace")) {
                     dismiss()
@@ -237,15 +274,26 @@ private struct WorkspaceItemView: View {
             }
         }
         .padding(20).interactiveDismissDisabled(saving)
-        .task(id: item.id) {
-            guard item.enabled != nil else { return }
-            do { instructions = try await client.skillInstructions(item.id) }
-            catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        .task(id: item.id) { await loadSkill() }
+        .sheet(isPresented: $editing) {
+            if let skill {
+                WorkspaceRecordEditor(.skill(skill), client: client, session: session) {
+                    changed()
+                    Task { await loadSkill() }
+                }
+            }
         }
         #if os(macOS)
         .frame(width: 480, height: 396)
         #else
         .presentationDetents([.medium, .large])
         #endif
+    }
+
+    private func loadSkill() async {
+        guard item.enabled != nil else { return }
+        problem = nil
+        do { skill = try await client.skill(item.id) }
+        catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
 }

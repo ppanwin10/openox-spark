@@ -391,6 +391,7 @@ private struct WorkspaceChat: View {
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
     @State private var choosingVoice = false
+    @State private var voiceSettings = false
     @State private var choosingFiles = false
     @State private var fileTarget: WorkspaceSession.Destination?
     @State private var upload: Task<Void, Never>?
@@ -428,6 +429,9 @@ private struct WorkspaceChat: View {
         }
         .sheet(item: $voice) { mode in
             WorkspaceVoiceView(mode: mode, session: session)
+        }
+        .sheet(isPresented: $voiceSettings) {
+            if let client = session.client { WorkspaceVoiceSettings(client: client, session: session) }
         }
         .sheet(item: $file) { file in
             WorkspaceDocumentView(file: file, session: session)
@@ -710,7 +714,7 @@ private struct WorkspaceChat: View {
         if session.index?.talk == true {
             voiceChoice(String(localized: "Talk"), "waveform", "talk") { voice = .talk }
         }
-        voiceChoice(String(localized: "Voice settings"), "gearshape", "voice-settings") { session.openFull("settings/voiceinput") }
+        voiceChoice(String(localized: "Voice settings"), "gearshape", "voice-settings") { voiceSettings = true }
     }
 
     private func voiceChoice(_ label: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {

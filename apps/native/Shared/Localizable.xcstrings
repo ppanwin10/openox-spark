@@ -825,12 +825,32 @@
         }
       }
     },
+    "Automatic": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        }
+      }
+    },
     "Automatic help": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "自动帮助"
+          }
+        }
+      }
+    },
+    "Automatic uses installed speech recognition when available. No audio is sent by this native chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动模式会优先使用设备上已安装的语音识别功能。原生对话不会上传录音。"
           }
         }
       }
@@ -935,6 +955,16 @@
         }
       }
     },
+    "Change recognition for this workspace?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要更改此工作区的语音识别方式吗？"
+          }
+        }
+      }
+    },
     "Change the model for this chat?": {
       "localizations": {
         "zh-Hans": {
@@ -951,6 +981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这些在这台 iPhone 上改过，但已在 %@ 上删除，所以不会再加回去。"
+          }
+        }
+      }
+    },
+    "Changes apply to this workspace. Don’t include passwords or codes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改将应用于此工作区。请勿填写密码或验证码。"
           }
         }
       }
@@ -1031,6 +1071,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认发送状态"
+          }
+        }
+      }
+    },
+    "Check required fields and text length before saving.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查必填项和文本长度后再保存。"
           }
         }
       }
@@ -1171,6 +1221,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "每条消息最多可附加 10 个本对话中的文件，每个文件不得超过 1 GiB。"
+          }
+        }
+      }
+    },
+    "Clear %@ for this workspace?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要清空此工作区的“%@”吗？"
+          }
+        }
+      }
+    },
+    "Clear text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空内容"
           }
         }
       }
@@ -1665,6 +1735,26 @@
         }
       }
     },
+    "Delete %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要删除“%@”吗？"
+          }
+        }
+      }
+    },
+    "Delete goal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除目标"
+          }
+        }
+      }
+    },
     "Delete this iPhone's OpenOx?": {
       "localizations": {
         "zh-Hans": {
@@ -1731,6 +1821,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除附件“%@”"
+          }
+        }
+      }
+    },
+    "Device speech recognition": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备语音识别"
           }
         }
       }
@@ -1871,6 +1971,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑"
+          }
+        }
+      }
+    },
+    "Edit goal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑目标"
+          }
+        }
+      }
+    },
+    "Edit skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑技能"
           }
         }
       }
@@ -2105,6 +2225,16 @@
         }
       }
     },
+    "Host speech service": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机语音服务"
+          }
+        }
+      }
+    },
     "Hosts": {
       "localizations": {
         "zh-Hans": {
@@ -2251,6 +2381,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "插入"
+          }
+        }
+      }
+    },
+    "Instructions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作步骤"
           }
         }
       }
@@ -2795,6 +2935,26 @@
         }
       }
     },
+    "New goal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建目标"
+          }
+        }
+      }
+    },
+    "New skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建技能"
+          }
+        }
+      }
+    },
     "No QR code was found in that picture.": {
       "localizations": {
         "zh-Hans": {
@@ -2931,6 +3091,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "以后再说"
+          }
+        }
+      }
+    },
+    "Notes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备注"
           }
         }
       }
@@ -3315,6 +3485,26 @@
         }
       }
     },
+    "Other recognition options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他识别方式"
+          }
+        }
+      }
+    },
+    "Outcome": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预期结果"
+          }
+        }
+      }
+    },
     "Pair a Phone…": {
       "localizations": {
         "zh-Hans": {
@@ -3401,6 +3591,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "改为粘贴链接"
+          }
+        }
+      }
+    },
+    "Pause long tasks after": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务超时暂停"
           }
         }
       }
@@ -4095,6 +4295,16 @@
         }
       }
     },
+    "Use the full workspace for recognition on this Host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接这台主机时，请在完整工作区使用语音识别。"
+          }
+        }
+      }
+    },
     "Use the full workspace for this Host.": {
       "localizations": {
         "zh-Hans": {
@@ -4365,6 +4575,16 @@
         }
       }
     },
+    "Saving a goal doesn’t start a task. Linked tasks stay separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存目标不会启动任务，也不会更改关联任务。"
+          }
+        }
+      }
+    },
     "Scan QR Code": {
       "localizations": {
         "zh-Hans": {
@@ -4581,6 +4801,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "上次合并后，你在这台 iPhone 上把助理改名为 %1$@；%2$@ 上它叫 %3$@。要保留哪个名字？"
+          }
+        }
+      }
+    },
+    "Skill name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能名称"
           }
         }
       }
@@ -4825,6 +5055,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在打开工作区" } }
       }
     },
+    "Using this option in the full workspace may send audio to a speech service.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在完整工作区使用此方式时，录音可能会发送至语音识别服务。"
+          }
+        }
+      }
+    },
     "Videos": {
       "localizations": {
         "zh-Hans": {
@@ -4890,6 +5130,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以再等一会儿，也可以重试。" } }
       }
     },
+    "Summarize finished tasks in Main chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在主对话中汇报已完成的任务"
+          }
+        }
+      }
+    },
     "Switch Host": {
       "localizations": {
         "zh-Hans": {
@@ -4936,6 +5186,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "点“重试”。"
+          }
+        }
+      }
+    },
+    "Tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务"
           }
         }
       }
@@ -5186,6 +5446,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@上没有可以复制的内容。"
+          }
+        }
+      }
+    },
+    "These options use voice input in the full workspace. Recording never starts here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择这些方式后，请在完整工作区使用语音输入。这里不会开始录音。"
           }
         }
       }
@@ -5486,6 +5756,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这会打开："
+          }
+        }
+      }
+    },
+    "Title": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标题"
           }
         }
       }
@@ -5840,6 +6120,16 @@
         }
       }
     },
+    "What counts as success?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "怎样才算达成目标？"
+          }
+        }
+      }
+    },
     "What you add or change on this iPhone goes to %@ the next time you combine.": {
       "localizations": {
         "zh-Hans": {
@@ -5866,6 +6156,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@上为它设置的内容会一起带过来，这台 iPhone 上的内容不会被清除。"
+          }
+        }
+      }
+    },
+    "When to use it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用场景"
           }
         }
       }

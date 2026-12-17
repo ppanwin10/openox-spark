@@ -85,7 +85,7 @@ struct WorkspaceJourney {
         precondition(connectors.rows.contains { $0.title == "GitHub" })
         let skills = try await client.collection(.skills)
         precondition(skills.rows.contains { $0.title == "review-notes" && $0.enabled == true })
-        let instructions = try await client.skillInstructions("review-notes")
+        let instructions = try await client.skill("review-notes").instructions
         precondition(instructions.contains("original text"))
         try await client.setSkill("review-notes", enabled: false)
         for page in [WorkspaceClient.Page.feed, .ideas, .library, .documents, .images, .videos, .podcasts, .system] {

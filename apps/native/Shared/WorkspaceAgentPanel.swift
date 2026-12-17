@@ -46,6 +46,7 @@ struct WorkspaceAgentPanel: View {
     @State private var page: Page = .loading
     @State private var retry = 0
     @State private var expanded = true
+    @State private var editing: WorkspaceClient.PanelItem?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private enum Page {
@@ -85,6 +86,9 @@ struct WorkspaceAgentPanel: View {
             }
         }
         .background(Color.workspaceBackground)
+        .sheet(item: $editing) { entry in
+            WorkspaceRecordEditor(.identity(entry), client: client, session: session) { retry += 1 }
+        }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
             page = .loading
@@ -176,6 +180,14 @@ struct WorkspaceAgentPanel: View {
                                         }
                                         .disabled(entry.detail.isEmpty)
                                         .accessibilityIdentifier("workspace.identity.\(entry.id)")
+                                        if entry.revision != nil {
+                                            Button { editing = entry } label: {
+                                                Label(String(localized: "Edit"), systemImage: "pencil")
+                                                    .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(WorkspacePress())
+                                            .accessibilityIdentifier("workspace.edit.\(entry.id)")
+                                        }
                                     } else {
                                         Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
                                     }

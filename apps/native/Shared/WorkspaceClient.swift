@@ -160,6 +160,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let agentName: String
         var automaticHelp: Bool?
         let voiceInput, localSpeech, talk, chatSettings: Bool
+        let finishedLine, runLimits: Bool
     }
 
     private struct Settings: Decodable {
@@ -174,7 +175,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let remoteControl: Bool?
             let connectors: Bool?
             let library: Bool?
-            let personalInitiative, voiceInput, localSpeech, voiceSteer, chatSettings: Bool?
+            let personalInitiative, voiceInput, localSpeech, voiceSteer, chatSettings, runLimits: Bool?
             var pages: [String] {
                 var keys: [String] = []
                 if feed == true { keys.append("feed") }
@@ -189,6 +190,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let profile: Profile
         let contentEpoch: Int
         let modelChoice, modelConnections: Bool?
+        let proactiveMessages: Bool?
         let defaultModel: Model?
         let features: Features?
         let appNavigation: Order?
@@ -223,7 +225,7 @@ nonisolated struct WorkspaceClient: Sendable {
     private struct Conversations: Decodable { let items: [Summary] }
     private struct Identity: Decodable {
         struct Agent: Decodable { let name: String }
-        struct Soul: Decodable { let text: String? }
+        struct Soul: Decodable { let text: String?; let revision: String? }
         let agent: Agent
         let soul: Soul
     }
@@ -251,9 +253,10 @@ nonisolated struct WorkspaceClient: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable) async throws -> T {
+    func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable, request: UUID? = nil) async throws -> T {
         try Task.checkCancellation()
-        let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json", contentEpoch: epoch)
+        let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json",
+                                         contentEpoch: epoch, idempotencyKey: request)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -284,7 +287,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
-                     talk: settings.features?.voiceSteer == true, chatSettings: settings.features?.chatSettings == true)
+                     talk: settings.features?.voiceSteer == true, chatSettings: settings.features?.chatSettings == true,
+                     finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
@@ -424,6 +428,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let id: String
         let title: String
         let detail: String
+        var revision: String?
     }
 
     private static func status(_ key: String) -> String {
@@ -456,12 +461,13 @@ nonisolated struct WorkspaceClient: Sendable {
             let page: History = try await get("approvals/history?limit=30")
             return page.records.map { PanelItem(id: $0.id, title: $0.label, detail: Self.status($0.decision)) }
         case .identity:
-            struct Memory: Decodable { let text: String }
+            struct Memory: Decodable { let text: String; let revision: String? }
             struct Review: Decodable { let memory: Memory }
             async let identity: Identity = get("identity")
             async let review: Review = get("review")
-            return try await [PanelItem(id: "soul", title: String(localized: "Soul"), detail: identity.soul.text ?? ""),
-                              PanelItem(id: "memory", title: String(localized: "Memory"), detail: review.memory.text)]
+            let (soul, memory) = try await (identity.soul, review.memory)
+            return [PanelItem(id: "soul", title: String(localized: "Soul"), detail: soul.text ?? "", revision: soul.revision),
+                    PanelItem(id: "memory", title: String(localized: "Memory"), detail: memory.text, revision: memory.revision)]
         case .inbox:
             struct Notice: Decodable { let id: String; let title, body: [String: String]; let cancelledAt: String? }
             struct Inbox: Decodable { let notifications: [Notice]; let warning: String? }
