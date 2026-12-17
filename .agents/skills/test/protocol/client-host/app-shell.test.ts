@@ -887,6 +887,41 @@ test("MW-03 the Mac bridge knows when the desktop rail can reserve the window co
   }));
 }, 90_000);
 
+test("MW-03a dragging the blank desktop header never selects or scrolls the messages underneath", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, say }) => {
+    const id = ids.sides[0]!;
+    await say(id, "Long reply 7 x100");
+    for (const width of [1140, 820]) {
+      const page = await open(width, { mac: width === 1140, touch: false, height: 650, hash: `#/c/${id}` });
+      const box = page.getByTestId("composer-input"), scroller = page.locator(".chat-stage > .scroller");
+      await page.getByText("Reply 7.", { exact: false }).first().waitFor();
+      await box.fill("Keep this draft");
+      await scroller.hover();
+      await page.mouse.wheel(0, -800);
+      await until(() => scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop > 500), "mid-reply");
+      await settle(page);
+      const top = await scroller.evaluate(node => node.scrollTop);
+      expect(top).toBeGreaterThan(100);
+      const header = (await page.getByTestId("app-header").boundingBox())!;
+      const x = header.x + header.width * 0.29;
+      await page.mouse.move(x, 25);
+      await page.mouse.down();
+      await page.waitForTimeout(650);
+      await page.mouse.move(x + 85, -26, { steps: 14 });
+      await page.mouse.up();
+      expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+      expect(await scroller.evaluate(node => node.scrollTop)).toBe(top);
+      expect(await box.inputValue()).toBe("Keep this draft");
+      await page.mouse.move(x, 250);
+      await page.mouse.down();
+      await page.mouse.move(x + 120, 280, { steps: 8 });
+      await page.mouse.up();
+      expect(await page.evaluate(() => getSelection()?.toString().trim().length)).toBeGreaterThan(3);
+      await page.context().close();
+    }
+  }));
+}, 60_000);
+
 test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same draft across the two breakpoints", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, api }) => {
     const space = ids.spaces["Trip planner"];
