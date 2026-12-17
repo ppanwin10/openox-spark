@@ -73,12 +73,12 @@ export async function enqueueForTask(host: Host, request: Request, id: number, t
   const existing = host.queue.get(body.id);
   if (host.queue.known(body.id)) {
     if (!existing || existing.chat !== id || existing.route !== route || existing.speech || existing.held ||
-      existing.steer !== (steer ? run : undefined) || !!existing.onlyForRun !== steer ||
+      existing.steer !== (steer ? run : undefined) || existing.checkedFor !== target ||
       existing.text !== text || JSON.stringify(existing.files) !== JSON.stringify(files)) throw stale();
   } else {
     if (host.queue.damaged || host.queue.full(id)) throw new HTTPError(409, "The waiting list is full or unavailable.");
-    host.queueMessage(id, { id: body.id, text, files, relayed: false, route, ...timeZone ? { zone: timeZone } : {},
-      ...steer ? { steer: run, onlyForRun: true as const } : {} });
+    host.queueMessage(id, { id: body.id, text, files, relayed: false, route, checkedFor: target, ...timeZone ? { zone: timeZone } : {},
+      ...steer ? { steer: run } : {} });
     host.logs.info("conversation", `queue conversation=${id} characters=${text.length} attachments=${files.length} checked=1 steer=${Number(steer)}`);
   }
   return json({ accepted: true, id: body.id, target, steer }, { status: existing ? 200 : 202 });

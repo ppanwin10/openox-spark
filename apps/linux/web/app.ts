@@ -117,7 +117,7 @@ type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
-  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. Decision 0120: `steer` is meant for the run. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true; steer?: true }[];
+  /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. Decision 0120: `steer` is meant for the run. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true; steer?: true; manual?: true }[];
   /** Decision 0120: the chat works on the person's own request, so a message can go to the run. */ steerable?: true;
   /** Decision 0099: when the request now working began (epoch ms), if the Host started it. */ runStartedAt?: number };
 type Entry = { path: string; name: string; kind: "file" | "directory"; size: number; modified: number };
@@ -1216,7 +1216,7 @@ async function loadView() {
       state.view = view;
       viewRequested.set(view, requested);
       // Decision 0098: after a stop the Host holds what was waiting; this device puts it back in the box.
-      if (sendWhileWorking() && document.visibilityState === "visible" && view.queued?.some(item => item.held)) void takeHeld(id);
+      if (sendWhileWorking() && document.visibilityState === "visible" && view.queued?.some(item => item.held && !item.manual)) void takeHeld(id);
       if (view.summary.temporary) temporaryID = id;
       syncLive(view);
       const rendered = renderConversation();
@@ -2172,20 +2172,24 @@ async function takeHeld(chat: number) {
   } catch {} finally { takingHeld.delete(chat); }
 }
 /** Decision 0098: the person's message waiting for the chat to be free: the offline queue's bubble and words, kept by the Host. */
-function waitingBubble(item: { id: string; text: string; files: string[]; steer?: true }, chat: number, resolve: Resolve) {
+function waitingBubble(item: NonNullable<View["queued"]>[number], chat: number, resolve: Resolve) {
   const cached = queuedElements.get(item.id);
   // Decision 0120: the label follows what the Host says now: a steer whose run ended unread waits like any message.
-  const status = item.steer ? promptClarity() ? "steerWaiting" : "steerSent" : "connQueueBusy";
+  const status = item.manual ? "queueHeld" : item.steer ? promptClarity() ? "steerWaiting" : "steerSent" : "connQueueBusy";
   if (cached?.waitingLabel === status) return cached.element;
   const element = userBubble(item.text, item.files, resolve, true);
   element.dataset.testid = "queued-message";
-  element.dataset.queued = "busy";
+  element.dataset.queued = item.manual ? "held" : "busy";
   if (item.steer) element.dataset.steer = "";
   element.dataset.waiting = "";
   element.classList.add("queued");
-  element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" },
+  element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status", "data-protected": item.manual ? "" : null },
     h("span", {}, t(status)),
-    h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: () => void cancelWaiting(chat, item.id) }, t("connQueuedCancel"))));
+    h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: async (event: Event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      button.disabled = true;
+      try { await cancelWaiting(chat, item.id); } finally { button.disabled = false; }
+    } }, t(item.manual ? "queueReturn" : "connQueuedCancel"))));
   queuedElements.set(item.id, { signature: "waiting", element, waitingLabel: status });
   return element;
 }
@@ -5386,7 +5390,7 @@ function renderConversation(initial = false) {
   if (appShell()) for (const item of queuedFor(view)) elements.push(queuedBubble(item, resolve));
   // Decision 0098: what the person sent while the chat worked, waiting for it to be free (the Host keeps it).
   if (sendWhileWorking()) {
-    const waiting = (view.queued ?? []).filter(item => !item.held);
+    const waiting = (view.queued ?? []).filter(item => !item.held || item.manual);
     for (const [id, cached] of queuedElements) if (cached.signature === "waiting" && !waiting.some(item => item.id === id)) queuedElements.delete(id);
     for (const item of waiting) elements.push(waitingBubble(item, view.summary.id, resolve));
   }

@@ -928,7 +928,7 @@ export class Host {
       try {
         const applied = await this.profile.steer(chat, pending.text || "Please review the attached files.", pending.files, pending.id, () =>
           this.ownRuns.get(chat) === run && (!pending.relayed || run.relay && this.relayChats.has(chat)) &&
-          (!pending.onlyForRun || !!this.queueTarget(chat)) && this.queue.beginSteer(pending));
+          (!pending.checkedFor || pending.checkedFor === this.queueTarget(chat)) && this.queue.beginSteer(pending));
         if (!applied) return;
       } catch (error) {
         this.logs.warning("queue", `a steer could not be handed to the run conversation=${chat}: ${describe(error)}`);

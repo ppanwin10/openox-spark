@@ -154,7 +154,9 @@ test("NXW-12a a direct correction stays with its displayed request and exact rou
     expect(model.work).toHaveLength(1);
     expect((await f.api(path, "POST", { ...message, id: crypto.randomUUID() })).status).toBe(409);
     await f.restart();
-    expect((await view(f, chat)).queued).toMatchObject([{ id: message.id, held: true }]);
+    expect((await view(f, chat)).queued).toMatchObject([{ id: message.id, held: true, manual: true }]);
+    expect(await f.json(path + "/take", "POST", {})).toEqual({ items: [] });
+    expect(await f.json(path + "/" + message.id, "DELETE")).toEqual({ text: message.text, files: [] });
     expect(await f.json(path + "/" + message.id, "DELETE")).toEqual({ text: message.text, files: [] });
     expect(said(await view(f, chat))).toEqual(["first"]);
   }, taskGates, alone);

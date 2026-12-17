@@ -97,7 +97,9 @@ async function conversationView(host: Host, id: number, relayed: boolean) {
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
   // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
-  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech).map(({ id: message, text, files, at, held, steer }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
+  const view = { ...profileView, ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech)
+    .map(({ id: message, text, files, at, held, steer, checkedFor }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {},
+      ...held && checkedFor ? { manual: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
     ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},
     ...target && profileView.busy && !profileView.pendingPrompt && target === host.queueTarget(id) ? { queueTarget: target } : {},
     // Decision 0120: a message can go to this run, which is the person's own and works now, if the device reading the view could join it (one away from home cannot join a run that was started at home).
@@ -625,10 +627,10 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     }
     if (method === "DELETE" && parts.length === 3) {
       // A message that is still waiting, or one taken back a moment ago whose answer may have been lost (the same words again).
-      const waiting = host.queue.get(parts[2]!), item = waiting ?? host.queue.cancelledItem(parts[2]!);
+      const waiting = host.queue.get(parts[2]!), item = waiting ?? host.queue.cancelledItem(parts[2]!, owner);
       if (!item || item.speech || item.chat !== id) throw new HTTPError(404, "This message is no longer waiting.");
       if (waiting) {
-        if (!host.queue.cancel(item.id)) throw new HTTPError(409, "This message is being delivered. Refresh the conversation.");
+        if (!host.queue.cancel(item.id, owner)) throw new HTTPError(409, "This message is being delivered. Refresh the conversation.");
         host.changed(id);
       }
       return json({ text: item.text, files: item.files });
