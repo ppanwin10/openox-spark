@@ -25,7 +25,9 @@ struct WorkspaceCollectionView: View {
     }
 
     var body: some View {
-        if page == .settings {
+        if page == .computer {
+            WorkspaceComputerView(client: client, session: session)
+        } else if page == .settings {
             settings
                 .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
                 .sheet(isPresented: $choosingVoice) { WorkspaceVoiceSettings(client: client, session: session) }

@@ -154,6 +154,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var order: Order
         let spaces: [String: String]
         let computerPath: String
+        let computerTakeOver: Bool
         var defaultModel: Model?
         let modelChoice: Bool
         let canSend: Bool
@@ -172,6 +173,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let ideas: Bool?
             let goals: Bool?
             let computerPage: Bool?
+            let computerTakeOver: Bool?
             let remoteControl: Bool?
             let connectors: Bool?
             let library: Bool?
@@ -235,6 +237,8 @@ nonisolated struct WorkspaceClient: Sendable {
     let device: String?
     let epoch: Int
 
+    var screen: WorkspaceScreenClient { WorkspaceScreenClient(api: api, epoch: epoch) }
+
     func events() async throws -> AsyncThrowingStream<ComputerAPI.Event, any Error> { try api.events() }
 
     static func connect(_ api: ComputerAPI, expectedConnection: String?) async throws -> Self {
@@ -283,6 +287,7 @@ nonisolated struct WorkspaceClient: Sendable {
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
+                     computerTakeOver: settings.features?.computerTakeOver == true && settings.features?.computerPage == true,
                      defaultModel: settings.defaultModel, modelChoice: settings.modelChoice == true && settings.modelConnections == true,
                      canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,

@@ -28,16 +28,16 @@ struct OpenOxApp: App {
                 .environment(model)
                 .tint(Theme.accent)
                 // Decision 0055: full-screen control hides the status bar and home indicator and allows landscape, only while it's open.
-                .statusBarHidden(model.fullControl)
-                .persistentSystemOverlays(model.fullControl ? .hidden : .automatic)
-                .onChange(of: model.fullControl) { _, on in AppDelegate.orientationsChanged(fullControl: on) }
+                .statusBarHidden(model.landscapeAllowed)
+                .persistentSystemOverlays(model.landscapeAllowed ? .hidden : .automatic)
+                .onChange(of: model.landscapeAllowed) { _, on in AppDelegate.orientationsChanged(fullControl: on) }
         }
     }
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        AppModel.shared.fullControl ? .allButUpsideDown : .portrait
+        AppModel.shared.landscapeAllowed ? .allButUpsideDown : .portrait
     }
 
     /// Asks the window to re-read the allowed orientations; closing full-screen control turns the app back to portrait.

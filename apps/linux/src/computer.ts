@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { quickUnlockEnabled, talkGuideEnabled } from "./config";
+import { nativeAppsEnabled, quickUnlockEnabled, talkGuideEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -66,7 +66,9 @@ export function readinessOf(computer: string, readings: Readings | null, keepAwa
   return { computer, kind: readings.laptop ? "laptop" : "desktop", label, ...reason ? { reason } : {}, rows, keepAwake, ...lastSleep ? { lastSleep } : {} };
 }
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
+const boundViewerEnabled = () => nativeAppsEnabled() && appShellEnabled() && remoteControlEnabled() && computerUseEnabled();
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
+  binding?: string; discardFrames?(): void; handoff?: { pause: AgentState; reference: string };
   phoneControl?: boolean; unlockReference?: string;
   held: Modifier[];
   /** Decision 0092: the Host ended this device's control (handed back): until it asks for control again, input still on its way takes nothing. */
@@ -658,6 +660,17 @@ export class Computer {
       this.checkedVersion = checkedVersion;
       this.checkedEvents = value.checkedEvents === true;
       this.state = { display, displays, screen: value.screen === true, accessibility: value.accessibility === true, locked: value.locked === true, unlockSaved: value.unlockSaved === true };
+      const changedDisplay = before.display?.width !== display?.width || before.display?.height !== display?.height ||
+        JSON.stringify(before.displays) !== JSON.stringify(displays);
+      if (changedDisplay || before.locked !== this.state.locked || before.screen !== this.state.screen || before.accessibility !== this.state.accessibility) {
+        for (const viewer of this.viewers.values()) {
+          if (!viewer.binding) continue;
+          viewer.discardFrames?.();
+          if (viewer.control && (changedDisplay || !this.state.accessibility || !this.state.screen || this.state.locked && !this.lockScreenShared())) {
+            this.take(viewer, false);
+          } else this.refreshBinding(viewer);
+        }
+      }
       // Locked again, by the person or by OpenOx: nothing of OpenOx's is left to lock.
       if (this.state.locked) { this.unlockedByOx = false; clearTimeout(this.relockTimer); }
       // Decision 0059: a locked Mac takes no input from devices but releases, so it lets go of the keys devices held; nothing stays held once it's unlocked.
@@ -753,8 +766,13 @@ export class Computer {
     if (viewer) {
       if (this.canUnlock(viewer)) viewer.unlockReference ??= crypto.randomUUID();
       else viewer.unlockReference = undefined;
+      if (viewer.binding && viewer.control && computerTakeOverEnabled() && this.task?.state.kind === "paused") {
+        if (viewer.handoff?.pause !== this.task.state) viewer.handoff = { pause: this.task.state, reference: crypto.randomUUID() };
+      } else viewer.handoff = undefined;
     }
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
+      ...viewer?.binding ? { viewer: viewer.binding, control: viewer.control } : {},
+      ...viewer?.handoff ? { handBack: viewer.handoff.reference } : {},
       ...guide ? { guide: guide.reference } : {},
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
@@ -785,7 +803,8 @@ export class Computer {
     if (action === "unlock" && !sub && request.method === "POST" && macUnlockEnabled()) return await this.unlockRoute(request, device);
     if (action === "screen" && sub === "unlock" && request.method === "POST" && quickUnlockEnabled()) return await this.phoneUnlock(request, device);
     if (action === "agent" && computerUseEnabled()) return await this.agentRoute(request, sub, device);
-    if (!action && request.method === "GET") return json(this.status(device));
+    if (!action && request.method === "GET") return json({ ...this.status(device),
+      ...boundViewerEnabled() && this.directViewer(request, device) ? { boundViewer: true } : {} });
     if (action === "remote" && !sub && request.method === "PUT") {
       if (device.id !== localDeviceID) throw new HTTPError(403, "Turn remote control on or off at the Host computer.");
       const body = await payload<{ enabled?: unknown }>(request);
@@ -832,6 +851,16 @@ export class Computer {
     if (action === "screen" && sub === "stream" && request.method === "GET") return this.stream(request, url, device);
     if (action === "screen" && sub === "input" && request.method === "POST") return await this.input(request, device);
     if (action === "screen" && sub === "control" && request.method === "PUT" && computerUseEnabled()) return await this.control(request, device);
+    if (action === "screen" && sub === "hand-back" && request.method === "POST" && boundViewerEnabled() && computerTakeOverEnabled()) {
+      const body = await payload<{ reference?: unknown }>(request, 256);
+      const viewer = this.inputViewer(request, device);
+      if (!viewer?.binding || !viewer.control || !viewer.handoff || viewer.handoff.reference !== body?.reference ||
+          viewer.handoff.pause !== this.task?.state || this.task.state.kind !== "paused") {
+        throw new HTTPError(409, "This task is no longer waiting for this viewer.");
+      }
+      this.handBack(device);
+      return json({ ok: true });
+    }
     if (action === "hand-back" && !sub && request.method === "POST" && computerUseEnabled() && computerTakeOverEnabled()) {
       this.handBack(device);
       return json(this.status(device));
@@ -920,7 +949,7 @@ export class Computer {
     const token = requestToken(request, this.host.browserCookieName);
     const viewer = [...this.viewers.values()].find(item => item.token === token && item.device.id === device.id && item.unlockReference === body.reference);
     const stale = () => new HTTPError(409, "This lock is no longer available. Check the current screen.");
-    if (!viewer || !this.canUnlock(viewer)) throw stale();
+    if (!viewer || !this.canUnlock(viewer) || viewer.binding && this.inputViewer(request, device) !== viewer) throw stale();
     return this.atLockScreen(async () => {
       const active = await this.host.devices.authenticate(token);
       if (request.signal.aborted || active?.id !== device.id || this.viewers.get(viewer.id) !== viewer ||
@@ -945,22 +974,56 @@ export class Computer {
     if (!this.state.screen) throw new HTTPError(409, "Allow Screen Recording for OpenOx on the Host computer.");
   }
 
+  private directViewer(request: Request, device: DeviceInfo) {
+    return device.kind === "browser" && device.id !== localDeviceID && !requestChannels.has(request) && encryptedTransport(request) && sameOrigin(request);
+  }
+
+  private refreshBinding(viewer: Viewer) {
+    viewer.binding = crypto.randomUUID();
+    viewer.unlockReference = undefined;
+    viewer.handoff = undefined;
+    if (viewer.held.length) {
+      viewer.held = [];
+      this.sendHeld();
+    }
+  }
+
+  private inputViewer(request: Request, device: DeviceInfo) {
+    const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
+    const binding = request.headers.get("x-openox-viewer");
+    if (binding === null && viewer?.binding === undefined) return viewer;
+    if (!binding || !viewer || viewer.binding !== binding || !boundViewerEnabled() || !this.directViewer(request, device) ||
+      !request.headers.has("origin") || viewer.token !== requestToken(request, this.host.browserCookieName) ||
+      request.headers.get("x-openox-locked") !== String(this.state.locked) || request.signal.aborted) {
+      throw new HTTPError(409, "The screen session changed. Open the current viewer.");
+    }
+    this.ready();
+    return viewer;
+  }
+
   private stream(request: Request, url: URL, device: DeviceInfo) {
     const preview = url.searchParams.get("preview") === "1";
+    const bound = url.searchParams.get("viewer") === "bound";
+    if (bound && !boundViewerEnabled()) throw new HTTPError(404, "Not found");
+    if (bound && (preview || !this.directViewer(request, device))) throw new HTTPError(403, "Use the direct, paired viewer.");
     if (preview && device.id !== localDeviceID) throw new HTTPError(403, "Only the Host computer previews its own screens.");
     this.ready();
+    if (!preview && [...this.viewers.values()].some(item => item.device.id === device.id && !item.preview && (bound || item.binding !== undefined))) {
+      throw new HTTPError(409, "Close the current screen viewer on this device first.");
+    }
     const width = clamp(Math.round(Number(url.searchParams.get("width")) || 1280), 320, 3840), height = clamp(Math.round(Number(url.searchParams.get("height")) || 800), 240, 2400);
     let wake: (() => void) | undefined, stopped = false, ending: EndReason | undefined;
     const frames = new Map<number | undefined, Frame>(), notices: { event: string; data: unknown }[] = [];
     const deliver = (frame: Frame) => { frames.set(frame.display, frame); wake?.(); };
     const limit = preview ? throttled(deliver, previewInterval) : undefined;
     const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height, preview,
+      ...bound ? { binding: crypto.randomUUID(), discardFrames: () => frames.clear() } : {},
       phoneControl: quickUnlockEnabled() && !preview && device.kind === "browser" && url.searchParams.get("control") === "ios"
         && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request),
       touch: { pending: null, dragging: false, last: null, pair: null, display: undefined }, control: false, held: [],
       frame: limit?.push ?? deliver,
       notice: (event, data) => { notices.push({ event, data }); wake?.(); },
-      end: reason => { viewer.phoneControl = false; viewer.unlockReference = undefined; ending ??= reason; wake?.(); } };
+      end: reason => { viewer.phoneControl = false; viewer.unlockReference = undefined; if (bound) viewer.binding = ""; ending ??= reason; wake?.(); } };
     const kind = preview ? "screen preview" : "remote session";
     const finish = () => {
       if (stopped) return;
@@ -979,7 +1042,7 @@ export class Computer {
     this.viewers.set(viewer.id, viewer);
     this.host.logs.info("computer", `${kind} started device=${device.id}`);
     this.sync();
-    for (const frame of this.latest.values()) viewer.frame(frame);
+    if (!bound) for (const frame of this.latest.values()) viewer.frame(frame);
     const send = (controller: ReadableStreamDefaultController<Uint8Array>, event: string, data: unknown) =>
       controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
     const body = new ReadableStream<Uint8Array>({
@@ -1006,8 +1069,9 @@ export class Computer {
 
   private async input(request: Request, device: DeviceInfo) {
     const body = await payload<Record<string, unknown>>(request);
-    const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
+    const viewer = this.inputViewer(request, device);
     if (!viewer || !this.bridge || !this.enabled) throw new HTTPError(409, "Open the Desktop page to control this computer.");
+    if (viewer.binding && (!viewer.control || this.state.locked && !this.lockScreenShared())) throw new HTTPError(409, "Start control in the current viewer first.");
     if (this.phoneUnlocking && !releaseOnly(body)) throw new HTTPError(409, "Wait for the Mac to finish unlocking.");
     if (!this.state.accessibility) throw new HTTPError(409, "Allow Accessibility for OpenOx on the Host computer.");
     // Decision 0092: after a hand back only releases go through, so nothing stays held; the rest would take control back from the agent.
@@ -1042,8 +1106,11 @@ export class Computer {
   private async control(request: Request, device: DeviceInfo) {
     const body = await payload<{ on?: unknown }>(request);
     if (typeof body.on !== "boolean") throw new HTTPError(400, "Send whether this device is in control.");
-    const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
+    const viewer = this.inputViewer(request, device);
     if (!viewer) throw new HTTPError(409, "Open the Desktop page to control this computer.");
+    if (viewer.binding && body.on && (!this.state.accessibility || this.state.locked && !this.lockScreenShared())) {
+      throw new HTTPError(409, "This screen is currently watch-only.");
+    }
     this.take(viewer, body.on);
     return json({ ok: true });
   }
@@ -1051,6 +1118,7 @@ export class Computer {
   private take(viewer: Viewer, on: boolean) {
     if (viewer.control === on || !computerUseEnabled()) return;
     viewer.control = on;
+    if (!on && viewer.binding) this.refreshBinding(viewer);
     viewer.unlockReference = undefined;
     if (!on) this.personEpoch++;
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
@@ -1111,9 +1179,11 @@ export class Computer {
     const on = (id: number | undefined) => id === undefined ? {} : { display: id };
     const mouse = (kind: "move" | "down" | "up", point: Point, button: "none" | "left" | "right" = "none", clicks = 0, at = on(target?.id)): DesktopInput =>
       ({ type: "mouse", kind, x: point.x, y: point.y, button, clicks, modifiers: 0, ...at });
-    const click = (point: Point, button: "left" | "right"): DesktopInput[] => [mouse("move", point), mouse("down", point, button, 1), mouse("up", point, button, 1)];
+    const click = (point: Point, button: "left" | "right", clicks = 1): DesktopInput[] =>
+      [mouse("move", point), mouse("down", point, button, clicks), mouse("up", point, button, clicks)];
     switch (body.type) {
       case "mouse": {
+        if (viewer.binding && body.kind !== "move") break;
         const kinds = { move: "move", down: "down", up: "up", cancel: "up" } as const;
         const kind = kinds[body.kind as keyof typeof kinds];
         if (kind && unit(body.x) && unit(body.y) && ["none", "left", "middle", "right"].includes(body.button as string)
@@ -1122,7 +1192,7 @@ export class Computer {
           return [{ type: "mouse", kind, x: body.x, y: body.y, button: body.button as "none" | "left" | "middle" | "right", clicks: body.clicks as number, modifiers: body.modifiers as number, ...on(target?.id) }];
         break;
       }
-      case "tap": if (unit(body.x) && unit(body.y)) return click({ x: body.x, y: body.y }, "left"); break;
+      case "tap": if (unit(body.x) && unit(body.y)) return click({ x: body.x, y: body.y }, "left", viewer.binding && body.clicks === 2 ? 2 : 1); break;
       case "scroll":
         if (unit(body.x) && unit(body.y) && finite(body.deltaX) && finite(body.deltaY))
           return [{ type: "scroll", x: body.x, y: body.y, deltaX: Math.round(clamp(body.deltaX * scale, -5_000, 5_000)), deltaY: Math.round(clamp(body.deltaY * scale, -5_000, 5_000)), ...on(target?.id) }];
@@ -1131,6 +1201,7 @@ export class Computer {
       case "key": if (typeof body.key === "string" && isDesktopKey(body.key)) return [{ type: "key", key: body.key }]; break;
       case "touch": {
         const events = Array.isArray(body.events) ? body.events : [];
+        if (viewer.binding && (events[0]?.kind !== "start" || events.at(-1)?.kind !== "end" || events.at(-1)?.points?.length !== 0)) break;
         const valid = events.length > 0 && events.length <= 240 && events.every(event => isObject(event) && ["start", "move", "end", "cancel"].includes(event.kind as string)
           && finite(event.at) && Array.isArray(event.points) && event.points.length <= 10 && event.points.every(point => isObject(point) && unit(point.x) && unit(point.y)));
         if (!valid) break;

@@ -53,7 +53,7 @@ extension WorkspaceClient {
     }
 
     nonisolated enum Page: String, CaseIterable, Identifiable, Sendable {
-        case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings
+        case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings, computer
         var id: String { rawValue }
         static let libraryPages: [Self] = [.library, .documents, .images, .videos, .podcasts, .system]
         var path: String {
@@ -78,6 +78,7 @@ extension WorkspaceClient {
             case .connectors: String(localized: "Connectors")
             case .skills: String(localized: "Skills")
             case .settings: String(localized: "Settings")
+            case .computer: String(localized: "Computer")
             }
         }
     }
@@ -153,7 +154,7 @@ extension WorkspaceClient {
                 return Row(id: file.id, title: file.name, body: description, path: path,
                            document: page == .library ? nil : file.path, missing: file.missing)
             }, cursor: list.nextCursor)
-        case .settings: throw Issue.incompatible
+        case .settings, .computer: throw Issue.incompatible
         }
     }
 

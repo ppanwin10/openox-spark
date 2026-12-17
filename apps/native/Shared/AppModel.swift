@@ -107,6 +107,10 @@ final class AppModel {
     var pendingLink: String?
     /// Decision 0055: the workspace shows full-screen control of a computer, so the iPhone app hides its status bar and may turn to landscape.
     var fullControl = false
+    #if os(iOS)
+    var nativeViewer = false
+    var landscapeAllowed: Bool { fullControl || nativeViewer }
+    #endif
     /// Decision 0056: the workspace's app shell draws its own glass header and keeps clear of the status bar, so the page reaches the screen's edges.
     var edgeToEdge = false
     @ObservationIgnored weak var webView: WKWebView?

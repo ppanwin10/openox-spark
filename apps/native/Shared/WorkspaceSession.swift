@@ -38,6 +38,7 @@ final class WorkspaceSession {
     private var chosenModels: [Selection: WorkspaceClient.Model] = [:]
     private(set) var chatRequest = 0
     private(set) var panelRevision = 0
+    private(set) var computerRevision = 0
     var reload = 0
     var problem: String?
     var chatProblem: String?
@@ -410,6 +411,7 @@ final class WorkspaceSession {
                     return
                 case "devices":
                     reload += 1
+                case "computer": computerRevision += 1
                 case "settings", "identity", "library", "discovery", "goals", "services", "skills":
                     pending?.cancel()
                     pending = Task {

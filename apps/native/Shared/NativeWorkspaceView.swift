@@ -151,6 +151,11 @@ private struct WorkspaceScreen: View {
             .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge).allowsHitTesting(false)
             Spacer(minLength: 0)
             if session.loading || session.saving { ProgressView().controlSize(.small) }
+            #if os(iOS)
+            if session.page == nil, index.computerTakeOver, session.host.kind == .remote, let client = session.client {
+                WorkspaceChatScreenButton(client: client, session: session)
+            }
+            #endif
             Menu {
                 Button(String(localized: "New chat")) { session.select(.new) }.accessibilityIdentifier("workspace.new")
                 Button(String(localized: "Search")) { sheet = .search }.accessibilityIdentifier("workspace.find")

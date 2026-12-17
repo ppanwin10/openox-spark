@@ -88,10 +88,17 @@ nonisolated struct ComputerAPI: Sendable {
     }
 
     func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, file: URL? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
-                 contentEpoch: Int? = nil, idempotencyKey: UUID? = nil) async throws -> Data {
+                 contentEpoch: Int? = nil, idempotencyKey: UUID? = nil, screen: (viewer: String, locked: Bool)? = nil) async throws -> Data {
         let session = session(timeout: timeout, resource: timeout * 4)
         defer { session.finishTasksAndInvalidate() }
         var request = try authorized(method, path)
+        if let screen {
+            guard path.hasPrefix("/api/computer/screen/"), let address = HostAddress.origin(of: origin),
+                  address.scheme == "https" || HostAddress.isLoopback(address) else { throw HostProbeError.wrongHost }
+            request.setValue(address.absoluteString, forHTTPHeaderField: "Origin")
+            request.setValue(screen.viewer, forHTTPHeaderField: "X-OpenOx-Viewer")
+            request.setValue(String(screen.locked), forHTTPHeaderField: "X-OpenOx-Locked")
+        }
         if let idempotencyKey { request.setValue(idempotencyKey.uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key") }
         if let contentEpoch {
             request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
@@ -144,5 +151,35 @@ nonisolated struct ComputerAPI: Sendable {
         try Task.checkCancellation()
         guard response.expectedContentLength < 0 || data.count == response.expectedContentLength else { throw URLError(.badServerResponse) }
         return data
+    }
+
+    func screenEvents(phone: Bool, epoch: Int, receive: @Sendable (String, Data) async throws -> Bool) async throws {
+        guard let address = HostAddress.origin(of: origin), address.scheme == "https" || HostAddress.isLoopback(address) else {
+            throw HostProbeError.wrongHost
+        }
+        let path = "/api/computer/screen/stream?viewer=bound&width=1600&height=1000" + (phone ? "&control=ios" : "")
+        var request = try authorized("GET", path)
+        request.setValue(address.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(String(epoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
+        let connection = session(timeout: 35, resource: 86_400)
+        defer { connection.invalidateAndCancel() }
+        try await withTaskCancellationHandler {
+            let (stream, response) = try await connection.bytes(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200, response.mimeType == "text/event-stream" else {
+                throw Failure(status: status, code: nil, message: "HTTP \(status)", reach: nil)
+            }
+            var event: String?
+            for try await line in stream.lines {
+                try Task.checkCancellation()
+                if line.hasPrefix("event: ") { event = String(line.dropFirst(7)) }
+                else if let name = event, line.hasPrefix("data: ") {
+                    event = nil
+                    guard line.utf8.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
+                    if try await !receive(name, Data(line.dropFirst(6).utf8)) { return }
+                }
+            }
+            throw URLError(.networkConnectionLost)
+        } onCancel: { connection.invalidateAndCancel() }
     }
 }
