@@ -34,6 +34,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let archived: Bool?
         let temporary: Bool?
         let background: Bool?
+        let mainChat: Bool?
 
         var visible: Bool { archived != true && temporary != true && background != true }
     }
@@ -222,7 +223,7 @@ nonisolated struct WorkspaceClient: Sendable {
     let connection: String
     let epoch: Int
 
-    func events() async throws -> AsyncThrowingStream<String, any Error> { try api.events() }
+    func events() async throws -> AsyncThrowingStream<ComputerAPI.Event, any Error> { try api.events() }
 
     static func connect(_ api: ComputerAPI, expectedConnection: String?) async throws -> Self {
         let session = try await HostProbe.session(origin: api.origin, cookies: api.cookies, connectionID: expectedConnection, caFingerprint: api.caFingerprint)
@@ -255,13 +256,18 @@ nonisolated struct WorkspaceClient: Sendable {
         return (settings, spaces, try spaces.order(pages: flags.pages, saved: settings.appNavigation))
     }
 
+    func chatList() async throws -> [Summary] {
+        let list: Conversations = try await get("conversations")
+        return list.items.filter(\.visible)
+    }
+
     func index() async throws -> Index {
         async let main: ConversationID = get("conversations/main")
-        async let list: Conversations = get("conversations")
+        async let list = chatList()
         async let identity: Identity = get("identity")
         let (settings, spaces, order) = try await navigation()
-        let (id, items, agent) = try await (main.id, list.items, identity.agent)
-        return Index(main: id, chats: items.filter(\.visible), order: order,
+        let (id, items, agent) = try await (main.id, list, identity.agent)
+        return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
                      defaultModel: settings.defaultModel, canSend: settings.features?.deviceContinuity == true, agentName: agent.name,

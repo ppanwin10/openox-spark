@@ -176,11 +176,12 @@ final class WorkspaceSession {
     func followChanges() async {
         guard current, let client else { return }
         var pending: Task<Void, Never>?
-        defer { pending?.cancel() }
+        var pendingList: Task<Void, Never>?
+        defer { pending?.cancel(); pendingList?.cancel() }
         do {
             for try await event in try await client.events() {
                 guard current, !Task.isCancelled else { return }
-                switch event {
+                switch event.name {
                 case "content":
                     fail(WorkspaceClient.Issue.replaced)
                     return
@@ -194,7 +195,10 @@ final class WorkspaceSession {
                         if !saving && !sending { reload += 1 }
                     }
                 case "conversation":
-                    if !sending && !loading && chat?.busy != true && page == nil { chatRequest += 1 }
+                    if event.conversationID == chatID, !sending, !loading, page == nil,
+                       chat?.busy != true || chat?.needsAttention == true { chatRequest += 1 }
+                    pendingList?.cancel()
+                    pendingList = Task { await refreshChatList(client) }
                 case "notifications", "todos", "schedules", "review", "approvals": panelRevision += 1
                 default: break
                 }
@@ -209,6 +213,25 @@ final class WorkspaceSession {
     }
 
     private(set) var streamRevision = 0
+
+    private func refreshChatList(_ client: WorkspaceClient) async {
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+            let rows = try await client.chatList()
+            guard !Task.isCancelled, current, index != nil else { return }
+            if let main = rows.first(where: { $0.mainChat == true }), main.id != index?.main {
+                guard index?.main == nil else { throw WorkspaceClient.Issue.replaced }
+                index?.main = main.id
+                if selection == .main { chatRequest += 1 }
+            }
+            index?.chats = rows
+        } catch {
+            guard !Task.isCancelled, current else { return }
+            if let status = (error as? ComputerAPI.Failure)?.status, [401, 403].contains(status) { fail(error) }
+            else if error as? WorkspaceClient.Issue == .replaced { fail(error) }
+            else { notice = error.localizedDescription }
+        }
+    }
 
     func undoSkill(_ entry: Int, in id: Int) async {
         guard current, let client, chatID == id, !sending else { return }

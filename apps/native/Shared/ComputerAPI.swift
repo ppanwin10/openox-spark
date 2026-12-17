@@ -50,7 +50,13 @@ nonisolated struct ComputerAPI: Sendable {
         return request
     }
 
-    func events() throws -> AsyncThrowingStream<String, any Error> {
+    struct Event: Sendable {
+        let name: String
+        let conversationID: Int?
+    }
+
+    func events() throws -> AsyncThrowingStream<Event, any Error> {
+        struct Conversation: Decodable { let id: Int }
         let request = try authorized("GET", "/api/events")
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { stream in
             let task = Task {
@@ -62,10 +68,17 @@ nonisolated struct ComputerAPI: Sendable {
                     guard status == 200, response.mimeType == "text/event-stream" else {
                         throw Failure(status: status, code: nil, message: "HTTP \(status)", reach: nil)
                     }
-                    for try await line in bytes.lines where line.hasPrefix("event: ") {
+                    var event: String?
+                    for try await line in bytes.lines {
                         try Task.checkCancellation()
-                        let event = String(line.dropFirst(7))
-                        if event != "ping" && event != "stream" { stream.yield(event) }
+                        if line.hasPrefix("event: ") {
+                            event = String(line.dropFirst(7))
+                        } else if let name = event, line.hasPrefix("data: ") {
+                            event = nil
+                            guard name != "ping", name != "stream" else { continue }
+                            let id = name == "conversation" ? try JSONDecoder().decode(Conversation.self, from: Data(line.dropFirst(6).utf8)).id : nil
+                            stream.yield(Event(name: name, conversationID: id))
+                        }
                     }
                     stream.finish()
                 } catch { stream.finish(throwing: error) }
