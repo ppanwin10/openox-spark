@@ -553,6 +553,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         guard message.frameInfo.isMainFrame, owns(message.frameInfo.securityOrigin),
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         if action == "hosts" { model.sheet = .hosts }
+        if action == "native-preview", !isPopup, !offline, model.webView === message.webView,
+           model.previewHost?.id == host.id, model.webView?.microphoneCaptureState == WKMediaCaptureState.none {
+            model.showPreview()
+        }
         if action == "full-control", !isPopup { model.fullControl = body["on"] as? Bool == true }
         // Decision 0081: Try again on the saved page; the live page keeps its own connection.
         if action == "retry", offline {
@@ -682,6 +686,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(bridgeName);
           if (!handler) return;
           const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
+            \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
             edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(platformScript)

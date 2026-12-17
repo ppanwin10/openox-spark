@@ -86,6 +86,7 @@ struct MacRootView: View {
                     }
                 }
                 model.openConsoleWindow = { openWindow(id: "console") }
+                model.showPreviewWindow = { openWindow(id: "native-workspace") }
                 await model.localHost.refresh()
             }
     }

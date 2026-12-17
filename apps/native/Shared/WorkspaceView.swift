@@ -45,6 +45,7 @@ struct RootView: View {
         #endif
         #if os(iOS)
         .sheet(item: $model.download) { DownloadSheet(file: $0) }
+        .fullScreenCover(isPresented: $model.previewPresented) { NativeWorkspaceView() }
         // Decision 0085: the away chat, over its computer's workspace.
         .fullScreenCover(item: Binding(get: { AwayCenter.shared.shown }, set: { AwayCenter.shared.shown = $0 })) { AwayChatView(shown: $0) }
         // Decision 0083 (part 2): a copy that didn't finish, a pairing still watched, the backup's end and Undo on the computer, at launch and on return.

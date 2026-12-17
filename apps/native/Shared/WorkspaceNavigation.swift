@@ -236,7 +236,7 @@ struct WorkspaceRail: View {
                 WorkspaceAction(title: String(localized: "Chat"), icon: "bubble.left", id: "chat", selected: session.page == nil, size: 44, glyph: 21) {
                     session.showChat()
                 }.frame(height: pitch)
-                WorkspaceAction(title: String(localized: "Search chats"), icon: "magnifyingglass", id: "search", size: 44, glyph: 21, action: search)
+                WorkspaceAction(title: String(localized: "Search"), icon: "magnifyingglass", id: "search", size: 44, glyph: 21, action: search)
                     .frame(height: pitch)
                 ScrollView {
                     VStack(spacing: 0) {
@@ -286,7 +286,7 @@ struct WorkspacePhonePages: View {
         Section {
             Button { dismiss(); session.select(.main) } label: { Label(String(localized: "Main chat"), systemImage: "bubble.left") }
                 .accessibilityIdentifier("workspace.main")
-            Button(action: search) { Label(String(localized: "Search chats"), systemImage: "magnifyingglass") }
+            Button(action: search) { Label(String(localized: "Search"), systemImage: "magnifyingglass") }
                 .accessibilityIdentifier("workspace.search")
         }
         Section(String(localized: "Tabs")) {

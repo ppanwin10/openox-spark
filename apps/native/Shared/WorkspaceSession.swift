@@ -15,6 +15,7 @@ final class WorkspaceSession {
     private(set) var client: WorkspaceClient?
     private(set) var index: WorkspaceClient.Index?
     private(set) var selection = Selection.main
+    var searchSource: String?
     private(set) var page: WorkspaceClient.Page?
     private(set) var chat: WorkspaceClient.Chat?
     private(set) var sending = false
@@ -80,6 +81,7 @@ final class WorkspaceSession {
         guard !sending else { return }
         page = nil
         selection = next
+        searchSource = nil
         chat = nil
         chatProblem = nil
         notice = nil
@@ -344,6 +346,7 @@ final class WorkspaceSession {
         #if os(macOS)
         app.showMainWindow?()
         #else
+        app.previewPresented = false
         app.sheet = nil
         #endif
     }

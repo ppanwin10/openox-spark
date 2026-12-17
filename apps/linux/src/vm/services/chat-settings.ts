@@ -1,5 +1,6 @@
 import type { FunctionCall, FunctionHandler } from "@openox/agent/linux";
-import { chatSettingsEnabled, folderAccessEnabled, modelConnectionsEnabled, searchEnginesEnabled, shoppingEnabled, voiceInputEnabled } from "../../config";
+import { chatSettingsEnabled, defaultRunLimitMinutes, folderAccessEnabled, modelConnectionsEnabled, personalInitiativeEnabled,
+  proactiveMessagesEnabled, quietDiscoveryEnabled, runLimitChoices, runLimitsEnabled, searchEnginesEnabled, shoppingEnabled, voiceInputEnabled } from "../../config";
 import type { Services } from "./manager";
 import { connectorIdentity } from "./state";
 import { fail } from "./support";
@@ -8,7 +9,7 @@ export function chatSettings(services: Services, chooseModel: FunctionHandler): 
   const { context, approvals } = services;
   const { providers } = context;
   const current = (call: FunctionCall) => {
-    if (!chatSettingsEnabled() || call.page || call.signal.aborted || !approvals.byPerson(call) || approvals.scheduled(call)
+    if (!chatSettingsEnabled() || call.page || call.signal.aborted || !approvals.personalRequest(call.conversationId)
       || context.relayOrigin?.(call.conversationId)) throw fail("permission_denied", "Use a direct personal chat for Settings.");
   };
   const personal = (handler: FunctionHandler): FunctionHandler => async call => {
@@ -19,6 +20,37 @@ export function chatSettings(services: Services, chooseModel: FunctionHandler): 
   };
   const optional: Record<string, () => boolean> = { websearch: searchEnginesEnabled, shopping: shoppingEnabled, voiceinput: voiceInputEnabled, folders: folderAccessEnabled };
   return {
+    "ox.settings.change": personal(async call => {
+      const { purpose, ...change } = call.args;
+      const key = Object.keys(change)[0], value = key && change[key];
+      const unsupported = () => fail("invalid_argument", "Choose exactly one supported preference and its value.");
+      if (Object.keys(change).length !== 1) throw unsupported();
+      const preference = () => {
+        if (key === "automaticHelp" && personalInitiativeEnabled() && typeof value === "boolean") {
+          return { update: { quietDiscovery: value }, read: () => quietDiscoveryEnabled(context.settings()), title: "Change automatic help" };
+        }
+        if (key === "finishedLine" && proactiveMessagesEnabled() && typeof value === "boolean") {
+          return { update: { finishedLine: value }, read: () => context.settings().finishedLine === true, title: "Change finished task summaries" };
+        }
+        if (key === "runLimitMinutes" && runLimitsEnabled() && typeof value === "number" && runLimitChoices.some(limit => limit === value)) {
+          return { update: { runLimitMinutes: value }, read: () => context.settings().runLimitMinutes ?? defaultRunLimitMinutes, title: "Change the run time limit" };
+        }
+        throw unsupported();
+      };
+      const { title, update, read } = preference(), before = read();
+      if (before === value) return { key, value: before };
+      await approvals.require(call, "ox.settings.change", "ask", { once: true, title, body: String(purpose),
+        args: { setting: key, from: before, to: value } });
+      const changed = () => fail("conflict", "The preference changed. Check Settings before retrying.");
+      await context.updateSettings(update, async () => {
+        await approvals.guard(call);
+        current(call);
+        if (preference().read() !== before) throw changed();
+      });
+      if (read() !== value) throw changed();
+      if (key === "automaticHelp") context.emit({ type: "discovery" });
+      return { key, value };
+    }),
     "ox.settings.open": personal(async call => {
       const { section, domain, provider, connectionId } = call.args;
       if (typeof section !== "string" || optional[section]?.() === false || (domain !== undefined && section !== "services")
@@ -56,7 +88,7 @@ export function chatSettings(services: Services, chooseModel: FunctionHandler): 
       const original = services.preferences.connector(identity);
       if (original?.phase || original && original.definition !== before.definition) throw fail("conflict", "Reconnect this connector in Settings first.");
       if (enabled === !original?.disabled) return { domain, enabled, revision: before.revision };
-      await approvals.require(call, "ox.service.update", "ask", { connection: true, title: enabled ? "Resume connector" : "Pause connector",
+      await approvals.require(call, "ox.service.update", "ask", { once: true, title: enabled ? "Resume connector" : "Pause connector",
         body: "This changes use across the Workspace. It does not disconnect the account or delete the connector.", args: { domain, enabled } });
       current(call);
       const latest = await services.spaceConnectionProof(domain);
@@ -67,7 +99,7 @@ export function chatSettings(services: Services, chooseModel: FunctionHandler): 
         if (!existing) services.preferences.connectorCapacity(identity);
         (file.connectors ??= {})[identity] = { kind: before.kind, repository: before.repository, definition: before.definition, domain,
           disabled: !enabled, revision: before.revision + 1, ...(existing?.sessionDigest ? { sessionDigest: existing.sessionDigest } : {}) };
-      }, () => current(call));
+      }, async () => { await approvals.guard(call); current(call); });
       services.changed();
       const saved = services.preferences.connector(identity);
       if (saved?.revision !== before.revision + 1 || saved.disabled === enabled) throw fail("conflict", "Check the connector in Settings.");

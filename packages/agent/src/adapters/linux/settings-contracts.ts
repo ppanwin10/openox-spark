@@ -9,6 +9,12 @@ const section = Type.Union(["general", "connections", "models", "profile", "secu
   "secrets", "data", "voice", "help", "legal", "browser", "skills", "folders", "websearch", "shopping", "voiceinput"].map(key => Type.Literal(key)));
 
 export const settingsContracts = {
+  "ox.settings.change": {
+    description: "Change exactly one supported preference after a one-time approval. automaticHelp controls unsolicited updates, not existing reminders. finishedLine controls Main chat summaries. runLimitMinutes is one of 30, 60, 120, 240, 480. Use the matching trusted section for private or device-only settings.",
+    inputSchema: Type.Object({ purpose, automaticHelp: Type.Optional(Type.Boolean()), finishedLine: Type.Optional(Type.Boolean()),
+      runLimitMinutes: Type.Optional(Type.Integer()) }, strict),
+    outputSchema: Type.Object({ key: name, value: Type.Union([Type.Boolean(), Type.Integer()]) }, strict),
+  },
   "ox.settings.open": {
     description: "Offer the exact Settings page the person needs in this chat. For sign-in use models with provider and optional connectionId, or services with the connector domain. Use the trusted form for secrets and device choices. This only offers a handoff; it does not apply a setting or prove sign-in.",
     inputSchema: Type.Object({ purpose, section, domain: Type.Optional(domain), provider: Type.Optional(name), connectionId: Type.Optional(name) }, strict),

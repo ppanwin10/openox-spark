@@ -44,7 +44,7 @@ export interface VMContext {
   submit(id: number, text: string, attachments?: string[], origin?: Parameters<LinuxProfile["send"]>[3], requestID?: string,
     schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string): ReturnType<LinuxProfile["send"]>;
   settings(): HostSettings;
-  updateSettings(change: Partial<HostSettings>): Promise<void>;
+  updateSettings(change: Partial<HostSettings>, verify?: () => void | Promise<void>): Promise<void>;
   defaultModel(): ModelChoice | undefined;
   emit(event: VMEvent): void;
   onDiscoveryInput?(wake: () => void): () => void;

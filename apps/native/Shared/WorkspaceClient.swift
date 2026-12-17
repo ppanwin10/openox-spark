@@ -49,10 +49,11 @@ nonisolated struct WorkspaceClient: Sendable {
                 let entry: Int
                 let undone: Bool
             }
-            struct Item: Decodable, Equatable, Sendable { let text: String?; let followThrough: Note?; let skillNote: Learned? }
+            struct Item: Decodable, Equatable, Sendable { let text, source: String?; let followThrough: Note?; let skillNote: Learned? }
             struct Skill: Decodable, Equatable, Sendable { let name: String; let argument: String }
             let type: String
             let text: String?
+            let source: String?
             let files: [String]?
             let schedule: String?
             let generationRequest: String?

@@ -13,6 +13,45 @@ extension WorkspaceClient.Block.Kind.Note {
 }
 
 extension WorkspaceClient {
+    nonisolated struct Search: Decodable, Sendable {
+        struct Hit: Decodable, Identifiable, Sendable {
+            let id, title, kind, snippet: String
+            let request: String?
+        }
+        let available: Bool
+        let requestId: UUID
+        let epoch: Int
+        let items: [Hit]
+        let nextCursor: String?
+        let complete: Bool
+    }
+
+    nonisolated struct Target: Decodable, Sendable {
+        let kind: String
+        let conversationId: Int?
+        let source, path, text: String?
+    }
+
+    nonisolated func search(_ query: String, request: UUID, cursor: String? = nil) async throws -> Search {
+        let suffix = cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? ""
+        let page: Search = try await get("search?q=\(ComputerAPI.segment(query))&requestId=\(request.uuidString.lowercased())" + suffix)
+        guard page.available, page.epoch == epoch, page.requestId == request else { throw Issue.replaced }
+        return page
+    }
+
+    nonisolated func searchTarget(_ id: String) async throws -> Target {
+        struct Checked: Decodable { let available: Bool; let epoch: Int; let target: Target }
+        let checked: Checked = try await get("search/targets/" + ComputerAPI.segment(id))
+        guard checked.available, checked.epoch == epoch else { throw Issue.replaced }
+        return checked.target
+    }
+
+    nonisolated func releaseSearch(_ id: UUID) async throws {
+        struct Reply: Decodable { let cancelled: Bool }
+        let result: Reply = try await write("DELETE", "search/" + id.uuidString.lowercased(), [String: String]())
+        guard result.cancelled else { throw Issue.incompatible }
+    }
+
     nonisolated enum Page: String, CaseIterable, Identifiable, Sendable {
         case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings
         var id: String { rawValue }

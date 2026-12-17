@@ -541,6 +541,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
   }, accent.id === "auto" ? h("img", { src: "/icon.svg", alt: "", width: 18, height: 18 }) : null,
   accent.id === "auto" && accent.id === color ? h("span", { className: "muse-accent-check", "aria-hidden": "true" }, icon("check", 8)) : null)));
   swap(target,
+    !phone && nativeShell()?.previewWorkspace ? group(null, drill(t("nativePreview"), "", () => nativeShell()?.previewWorkspace?.(), "open-native-workspace")) : null,
     group(null, row({ title: t("language"), control: choice([["auto", t("languageAuto")], ["en", "English"], ["zh-Hans", "简体中文"]],
       languagePreference, t("language"), "setting-language", value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })),
     group(t("appearance"), row({ title: t("museMode"), control: mode }), row({ title: t("museThemeColor"), control: colors })),

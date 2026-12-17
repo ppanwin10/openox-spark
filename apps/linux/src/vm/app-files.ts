@@ -159,12 +159,16 @@ export function appFiles(context: VMContext, services: Services) {
       catch (error) { throw new OxError("invalid_argument", error instanceof Error ? error.message : String(error), "Choose an existing provider from ox.provider.list and an exact available model ID from ox.provider.get."); }
     }
     await approvals.require(call, "ox.app.setDefaultModel", defaultPolicy("ox.app.setDefaultModel"),
-      { connection: confirm, body: "Change the default model for new conversations", args: choice ? { provider: choice.provider, ...(choice.connectionId ? { connectionId: choice.connectionId } : {}),
+      { once: confirm, body: "Change the default model for new conversations", args: choice ? { provider: choice.provider, ...(choice.connectionId ? { connectionId: choice.connectionId } : {}),
         model: choice.modelId, thinkingLevel: choice.thinkingLevel ?? null } : null });
     if (await text(undefined, "providers.json") !== revision) throw changed("Provider configuration changed during approval.");
-    if (confirm && (call.signal.aborted || !approvals.byPerson(call) || context.relayOrigin?.(call.conversationId)
-      || !same(choice, providers.validChoice(choice)))) throw changed("The selected account or request changed during approval.");
-    await context.updateSettings({ defaultModel: choice });
+    await context.updateSettings({ defaultModel: choice }, confirm ? async () => {
+      await approvals.guard(call);
+      if (!approvals.personalRequest(call.conversationId) || context.relayOrigin?.(call.conversationId)
+        || pretty(providerCatalog()) !== revision || !same(choice, providers.validChoice(choice))) {
+        throw changed("The selected account or request changed during approval.");
+      }
+    } : undefined);
   }
 
   return {

@@ -322,7 +322,7 @@ export class Host {
       hostID: options.hostID, version: options.version, logs, providers, browser: host.browser,
       paths: { root, state: join(root, "state"), browser: join(root, "browser"), repositories: join(root, "repositories"), local: join(root, "repositories", "local"),
         bundled: join(import.meta.dir, "..", "..", "shared", "Resources", "OxServices.bundle"), scratch: join(root, "scratch") },
-      profile: () => host.profile, submit: (...args) => host.submitTask(false, ...args), settings: () => host.settings, updateSettings: change => host.updateSettings(change),
+      profile: () => host.profile, submit: (...args) => host.submitTask(false, ...args), settings: () => host.settings, updateSettings: (change, verify) => host.updateSettings(change, verify),
       defaultModel: () => host.defaultModel(), emit: event => host.emit(event), notify: notice => host.notify(notice), ...host.commands ? { commands: host.commands } : {},
       onDiscoveryInput: wake => host.subscribe(event => { if (["goals", "todos", "watches", "schedules", "settings", "services", "secrets", "repositories"].includes(event.type)) wake(); }),
       discoveryEpoch: () => host.discoveryEpoch,
@@ -1248,8 +1248,9 @@ export class Host {
     return enabled ? "Automatic help resumed. Your reminders and schedules are unchanged." : "Automatic help paused. Your reminders and schedules are unchanged.";
   }
 
-  async updateSettings(change: Partial<HostSettings>) {
+  async updateSettings(change: Partial<HostSettings>, verify?: () => void | Promise<void>) {
     const write = this.settingsWrites.then(async () => {
+      await verify?.();
       const next = { ...this.settings, ...change };
       await writeJSON(this.paths.settings, next);
       if (quietDiscoveryEnabled(this.settings) !== quietDiscoveryEnabled(next)) this.discoveryEpoch++;

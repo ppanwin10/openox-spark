@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 
 struct NativeWorkspaceView: View {
     @Environment(AppModel.self) private var model
@@ -147,7 +148,7 @@ private struct WorkspaceScreen: View {
             if session.loading || session.saving { ProgressView().controlSize(.small) }
             Menu {
                 Button(String(localized: "New chat")) { session.select(.new) }.accessibilityIdentifier("workspace.new")
-                Button(String(localized: "Search chats")) { sheet = .search }.accessibilityIdentifier("workspace.find")
+                Button(String(localized: "Search")) { sheet = .search }.accessibilityIdentifier("workspace.find")
                 Button(String(localized: "Refresh")) { session.reload += 1 }
                     .disabled(session.loading || session.sending || session.saving).accessibilityIdentifier("workspace.refresh")
                 Button(String(localized: "Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
@@ -190,8 +191,7 @@ private struct WorkspaceChatList: View {
     @State private var searching = false
 
     private var matches: [WorkspaceClient.Summary] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return index.chats.filter { $0.id != index.main && (text.isEmpty || $0.title.localizedCaseInsensitiveContains(text)) }
+        index.chats.filter { $0.id != index.main }
     }
 
     private func choose(_ target: WorkspaceSession.Selection) {
@@ -202,7 +202,7 @@ private struct WorkspaceChatList: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text(String(localized: "Chats")).font(.headline).allowsHitTesting(false)
+                Text(search || searching ? String(localized: "Search") : String(localized: "Chats")).font(.headline).allowsHitTesting(false)
                 Spacer()
                 WorkspaceAction(title: String(localized: "New chat"), icon: "square.and.pencil", id: "new") { choose(.new) }
                 if modal { WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "close-list") { dismiss() } }
@@ -215,32 +215,36 @@ private struct WorkspaceChatList: View {
             if search || searching {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-                    TextField(String(localized: "Search chat titles"), text: $query)
+                    TextField(String(localized: "Search chats and files"), text: $query)
                         .textFieldStyle(.plain).focused($focused).accessibilityIdentifier("workspace.query")
                 }
                 .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
                 .background(Theme.surface, in: Capsule()).padding(.horizontal, 12).padding(.bottom, 10)
             }
-            #if os(macOS)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    if query.isEmpty { row(.main, String(localized: "Main chat"), id: "main", summary: index.chats.first { $0.id == index.main }) }
-                    Text(String(localized: "Side chats")).font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.secondaryText).padding(.horizontal, 12).padding(.vertical, 10)
-                    sideChats
-                }.padding(.horizontal, 12)
-            }
-            #else
-            List {
-                if !search && !searching {
-                    WorkspacePhonePages(session: session, index: index) { searching = true; focused = true }
-                } else if query.isEmpty {
-                    row(.main, String(localized: "Main chat"), id: "main")
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let client = session.client {
+                WorkspaceResults(client: client, session: session, query: query)
+            } else {
+                #if os(macOS)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        row(.main, String(localized: "Main chat"), id: "main", summary: index.chats.first { $0.id == index.main })
+                        Text(String(localized: "Side chats")).font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.secondaryText).padding(.horizontal, 12).padding(.vertical, 10)
+                        sideChats
+                    }.padding(.horizontal, 12)
                 }
-                Section(String(localized: "Side chats")) { sideChats }
+                #else
+                List {
+                    if !search && !searching {
+                        WorkspacePhonePages(session: session, index: index) { searching = true; focused = true }
+                    } else {
+                        row(.main, String(localized: "Main chat"), id: "main")
+                    }
+                    Section(String(localized: "Side chats")) { sideChats }
+                }
+                .listStyle(.insetGrouped)
+                #endif
             }
-            .listStyle(.insetGrouped)
-            #endif
         }
         .onAppear { focused = search }
         .background(Color.workspaceBackground)
@@ -280,6 +284,91 @@ private struct WorkspaceChatList: View {
         .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
         .accessibilityIdentifier("workspace.\(id)")
         .accessibilityAddTraits(current ? .isSelected : [])
+    }
+}
+
+private struct WorkspaceResults: View {
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let query: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var active: UUID?
+    @State private var items: [WorkspaceClient.Search.Hit] = []
+    @State private var cursor: String?
+    @State private var incomplete = false
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            ForEach(items) { item in
+                Button { Task { await open(item) } } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: item.title.isEmpty ? String(localized: "Main chat") : item.title).font(.headline)
+                        Text(verbatim: item.snippet).lineLimit(3).foregroundStyle(Theme.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(WorkspacePress()).disabled(busy).accessibilityIdentifier("workspace.result.\(item.id)")
+            }
+            if busy { ProgressView() }
+            else if let error { Text(verbatim: error) }
+            else if let cursor, let active {
+                Button(String(localized: "Load more")) { Task { await load(active, after: cursor) } }
+                    .accessibilityIdentifier("workspace.more-search")
+            } else if incomplete { Text(String(localized: "Some sources couldn’t be loaded.")) }
+            else if items.isEmpty { Text(String(localized: "No matches")) }
+        }
+        .listStyle(.plain)
+        .task(id: query) {
+            release()
+            items = []
+            error = nil
+            cursor = nil
+            busy = true
+            do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+            let id = UUID()
+            active = id
+            await load(id, after: nil)
+        }
+        .onDisappear { release() }
+    }
+
+    private func load(_ id: UUID, after cursor: String?) async {
+        busy = true
+        defer { if active == id { busy = false } }
+        do {
+            let result = try await client.search(query, request: id, cursor: cursor)
+            guard !Task.isCancelled, active == id else { return }
+            items += result.items.filter { $0.request == nil }
+            self.cursor = result.nextCursor
+            incomplete = !result.complete
+        } catch { if !Task.isCancelled && active == id { self.error = error.localizedDescription } }
+    }
+
+    private func open(_ item: WorkspaceClient.Search.Hit) async {
+        guard let id = active, !busy else { return }
+        busy = true
+        defer { if active == id { busy = false } }
+        do {
+            let target = try await client.searchTarget(item.id)
+            guard active == id else { return }
+            if target.kind == "chat", let chat = target.conversationId {
+                session.select(chat == session.index?.main ? .main : .side(chat))
+                session.searchSource = target.source
+            } else if target.kind == "file", let path = target.path {
+                session.openFull(WorkspaceClient.filePath(path))
+            } else { throw WorkspaceClient.Issue.incompatible }
+            dismiss()
+        } catch { if active == id { self.error = error.localizedDescription } }
+    }
+
+    private func release() {
+        guard let id = active else { return }
+        active = nil
+        Task {
+            do { try await client.releaseSearch(id) }
+            catch { Log.workspace.warning("Unable to close a workspace search; its Host expiry still applies") }
+        }
     }
 }
 
@@ -324,7 +413,7 @@ private struct WorkspaceChat: View {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     ForEach(chat.blocks) { block in
-                        if let message = block.message, !message.isEmpty { bubble(message, block: block) }
+                        if let message = block.message, !message.isEmpty { bubble(message, block: block).id(block.id) }
                         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
                             Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
                         }
@@ -392,6 +481,15 @@ private struct WorkspaceChat: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("workspace.transcript")
+            .task(id: session.searchSource) {
+                guard let source = session.searchSource else { return }
+                if let matched = chat.blocks.first(where: { block in
+                    block.kind.source == source || block.kind.items?.contains { $0.source == source } == true
+                }) {
+                    reader.scrollTo(matched.id, anchor: .center)
+                } else { session.notice = String(localized: "Open full workspace to see the original result.") }
+                session.searchSource = nil
+            }
             .task(id: chat.summary.unread && !chat.busy && phase == .active) {
                 if phase == .active && chat.summary.unread && !chat.busy { await session.markRead(chat.summary.id) }
             }

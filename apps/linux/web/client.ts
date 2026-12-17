@@ -780,6 +780,7 @@ export type NativeFile = { id: string; name: string; size: number; type: string 
 export type NativeSpeech = (request: { action: "status"; language: string } | { action: "start"; language: string; id: string }
   | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
+  previewWorkspace?(): void;
   speech?: NativeSpeech;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */
