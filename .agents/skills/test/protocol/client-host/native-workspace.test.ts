@@ -20,19 +20,22 @@ test.if(process.platform === "darwin")("NWP-01–05: a paired Swift client and a
     expect(await compile.exited).toBe(0);
     await fixture(async f => {
       const model = await useModel(f), side = await newChat(f);
+      await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Existing side chat" });
+      const original = await f.until(() => view(f, side), item => !item.busy);
+      expect(original.busy).toBe(false);
       const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, side,
         connection: f.host.settings.profile.id })]), stdout: "pipe", stderr: "inherit" });
       const result = await new Response(client.stdout).text();
       expect(await client.exited).toBe(0);
       const main = Number(result.trim());
       expect((await f.json("/api/conversations/main")).id).toBe(main);
-      expect((await view(f, side)).blocks).toEqual([]);
+      expect((await view(f, side)).blocks).toEqual(original.blocks);
       const chat = await f.until(() => view(f, main), item => !item.busy);
       expect(chat.busy).toBe(false);
-      expect(model.requests).toHaveLength(1);
+      expect(model.requests).toHaveLength(2);
       expect((await f.json("/api/settings")).appNavigation).toEqual({ tabs: ["feed", "connectors", "ideas", "goals"], others: ["library"] });
-      const page = await f.open(f.mac, 1200);
-      await page.getByText("Answer 1", { exact: true }).first().waitFor();
+      const page = await f.open(f.mac, 390, { touch: true });
+      await page.getByText("Answer 2", { exact: true }).first().waitFor();
       expect(await page.getByTestId("user-message").allTextContents()).toHaveLength(1);
       expect(await page.getByTestId("user-message").innerText()).toContain("Morning note");
       expect(await page.getByTestId("app-tabbar").locator(".app-tab").evaluateAll(items => items.map(i => i.getAttribute("aria-label"))))

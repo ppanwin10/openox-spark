@@ -68,6 +68,19 @@ final class AppModel {
     static let shared = AppModel()
 
     let store = HostStore()
+    static let nativeWorkspace = (Bundle.main.object(forInfoDictionaryKey: "OXNativeWorkspace") as? String)?.uppercased() == "YES"
+    var preview: WorkspaceSession?
+    var previewHost: HostRecord? {
+        guard Self.nativeWorkspace, !fullControl, let host = store.selected,
+              host.kind == .thisMac || (host.kind == .remote && host.connectionID != nil) else { return nil }
+        return host
+    }
+
+    func preparePreview() {
+        guard let host = previewHost else { preview = nil; return }
+        if preview?.matches(host) != true || preview?.expired == true { preview = WorkspaceSession(host: host) }
+    }
+
     var sheet: AppSheet?
     var navigation: NavigationRequest?
     var download: DownloadedFile?

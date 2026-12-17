@@ -44,6 +44,8 @@
 	<string>$(OX_PHONE_RECOVERY)</string>
 	<key>OXLocalSpeech</key>
 	<string>$(OX_LOCAL_SPEECH)</string>
+	<key>OXNativeWorkspace</key>
+	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXMacWorkspaceChrome</key>
 	<string>$(OX_MAC_WORKSPACE_CHROME)</string>
 	<key>OXComputerPlans</key>

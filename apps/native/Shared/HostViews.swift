@@ -413,6 +413,9 @@ struct HostsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var removing: HostRecord?
+    #if os(iOS)
+    @State private var preview = false
+    #endif
     /// Decision 0083 (part 3a): in builds with This iPhone, a computer is left (Leave…) rather than removed.
     @State private var leaving: HostRecord?
 
@@ -458,6 +461,15 @@ struct HostsView: View {
                     Text(String(localized: "Each Host keeps its own sign-in and data. Switching never moves chats between Hosts."))
                 }
                 Section {
+                    #if os(iOS)
+                    if model.previewHost != nil {
+                        Button {
+                            model.preparePreview()
+                            preview = true
+                        } label: { Label(String(localized: "Native workspace preview"), systemImage: "rectangle.split.3x1") }
+                        .accessibilityIdentifier("workspace.preview")
+                    }
+                    #endif
                     Button { model.sheet = .add(.scan) } label: { Label(String(localized: "Add a Host"), systemImage: "plus") }
                         .accessibilityIdentifier("hosts.add")
                 }
@@ -469,6 +481,7 @@ struct HostsView: View {
             .navigationTitle(String(localized: "Hosts"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .fullScreenCover(isPresented: $preview) { NativeWorkspaceView() }
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

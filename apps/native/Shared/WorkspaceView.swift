@@ -19,6 +19,7 @@ struct RootView: View {
             }
             if let banner = model.banner { BannerView(banner: banner).padding(.top, 12) }
         }
+        .onChange(of: model.store.selectedID) { _, _ in model.preview = nil }
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .add(let mode): AddHostView(mode: mode)

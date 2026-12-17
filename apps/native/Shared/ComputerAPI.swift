@@ -29,7 +29,8 @@ nonisolated struct ComputerAPI: Sendable {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, contentType: String? = nil, timeout: TimeInterval = 30) async throws -> Data {
+    func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
+                 contentEpoch: Int? = nil) async throws -> Data {
         let delegate = ProbeDelegate(origin: origin, fingerprint: caFingerprint)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
@@ -42,6 +43,7 @@ nonisolated struct ComputerAPI: Sendable {
         guard let url = URL(string: path, relativeTo: origin)?.absoluteURL else { throw Failure(status: 400, code: nil, message: "bad path", reach: nil) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
+        if let contentEpoch { request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch") }
         for (field, value) in HTTPCookie.requestHeaderFields(with: cookies) { request.setValue(value, forHTTPHeaderField: field) }
         if let json {
             request.httpBody = try JSONSerialization.data(withJSONObject: json)

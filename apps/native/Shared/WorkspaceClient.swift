@@ -1,0 +1,325 @@
+import Foundation
+
+nonisolated struct WorkspaceClient: Sendable {
+    enum Issue: LocalizedError {
+        case notPaired, incompatible, replaced, route, orderChanged, unconfirmed
+
+        var errorDescription: String? {
+            switch self {
+            case .notPaired: String(localized: "Pair with this computer before opening its workspace.")
+            case .incompatible: String(localized: "Use the full workspace for this Host.")
+            case .replaced: String(localized: "This workspace changed. Reopen it before continuing.")
+            case .route: String(localized: "Check the model and account in the full workspace before sending.")
+            case .orderChanged: String(localized: "The order changed on another device. Refresh before moving items.")
+            case .unconfirmed: String(localized: "Delivery is unconfirmed. Check the original message before sending again.")
+            }
+        }
+    }
+
+    struct Model: Codable, Equatable, Sendable {
+        let provider: String
+        let modelId: String
+        let connectionId: String?
+        let thinkingLevel: String?
+        var pinned: Bool { !(connectionId ?? "").isEmpty && !modelId.isEmpty && !provider.isEmpty }
+    }
+
+    struct Summary: Decodable, Identifiable, Sendable {
+        let id: Int
+        let title: String
+        let model: Model?
+        let favorite: Bool
+        let unread: Bool
+        let busy: Bool
+        let archived: Bool?
+        let temporary: Bool?
+        let background: Bool?
+
+        var visible: Bool { archived != true && temporary != true && background != true }
+    }
+
+    struct Block: Decodable, Identifiable, Equatable, Sendable {
+        struct Kind: Decodable, Equatable, Sendable {
+            struct Item: Decodable, Equatable, Sendable { let text: String? }
+            struct Skill: Decodable, Equatable, Sendable { let name: String; let argument: String }
+            let type: String
+            let text: String?
+            let files: [String]?
+            let schedule: String?
+            let generationRequest: String?
+            let skill: Skill?
+            let items: [Item]?
+            let failure: Bool?
+        }
+        let id: String
+        let kind: Kind
+        var fromPerson: Bool { kind.type == "userText" && kind.schedule == nil && kind.generationRequest == nil }
+        var message: String? {
+            if fromPerson {
+                if let skill = kind.skill { return "/\(skill.name) \(skill.argument)" }
+                return kind.text
+            }
+            guard kind.type == "agentContent" else { return nil }
+            let text = kind.items?.compactMap(\.text).joined(separator: "\n\n")
+            return text == "" ? nil : text
+        }
+        var needsFullView: Bool {
+            if fromPerson { return kind.files?.isEmpty == false }
+            if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil } == true }
+            return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
+        }
+    }
+
+    struct Chat: Decodable, Sendable {
+        struct Prompt: Decodable, Sendable { let id: String }
+        struct Queued: Decodable, Sendable { let id: String }
+        let summary: Summary
+        let blocks: [Block]
+        let busy: Bool
+        let pendingPrompt: Prompt?
+        let queued: [Queued]?
+        let error: String?
+        var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }
+    }
+
+    struct Order: Codable, Equatable, Sendable {
+        var tabs: [String]
+        var others: [String]
+        var all: [String] { tabs + others }
+
+        func moving(_ item: String, toTabs: Bool, at index: Int) -> Self {
+            guard all.contains(item) else { return self }
+            var next = Order(tabs: tabs.filter { $0 != item }, others: others.filter { $0 != item })
+            if toTabs {
+                next.tabs.insert(item, at: max(0, min(3, index, next.tabs.count)))
+                if next.tabs.count > 4 { next.others.insert(next.tabs.removeLast(), at: 0) }
+            } else {
+                next.others.insert(item, at: max(0, min(index, next.others.count)))
+            }
+            return next
+        }
+    }
+
+    struct Index: Sendable {
+        var main: Int?
+        var chats: [Summary]
+        var order: Order
+        let spaces: [String: String]
+        let computerPath: String
+        let defaultModel: Model?
+        let canSend: Bool
+        let agentName: String
+    }
+
+    private struct Settings: Decodable {
+        struct Profile: Decodable { let id: String }
+        struct Features: Decodable {
+            let appShell: Bool?
+            let deviceContinuity: Bool?
+            let feed: Bool?
+            let ideas: Bool?
+            let goals: Bool?
+            let computerPage: Bool?
+            let remoteControl: Bool?
+            let connectors: Bool?
+            let library: Bool?
+            var pages: [String] {
+                var keys: [String] = []
+                if feed == true { keys.append("feed") }
+                if ideas == true { keys.append("ideas") }
+                if goals == true { keys.append("goals") }
+                if computerPage == true || remoteControl == true { keys.append("computer") }
+                if connectors == true { keys.append("connectors") }
+                if library == true { keys.append("library") }
+                return keys
+            }
+        }
+        let profile: Profile
+        let contentEpoch: Int
+        let defaultModel: Model?
+        let features: Features?
+        let appNavigation: Order?
+    }
+
+    private struct Spaces: Decodable {
+        struct Space: Decodable {
+            let id: String
+            let name: String
+            var key: String { "space:" + id }
+        }
+        let main: [Space]
+        let sidebar: [Space]
+
+        func order(pages: [String], saved: Order?) throws -> Order {
+            let top = main.map(\.key), bottom = sidebar.map(\.key)
+            let keys = pages + top + bottom
+            guard top.count + bottom.count <= 500, Set(keys).count == keys.count else { throw Issue.incompatible }
+            let preferred = ["feed", "ideas", "goals", pages.contains("computer") ? "computer" : "library"]
+            var tabs = saved?.tabs.filter { pages.contains($0) || top.contains($0) } ?? pages.filter(preferred.contains)
+            var others = saved?.others.filter { pages.contains($0) || bottom.contains($0) } ?? []
+            tabs += top.filter { !tabs.contains($0) }
+            others = pages.filter { !tabs.contains($0) && !others.contains($0) } + others + bottom.filter { !others.contains($0) }
+            let result = Order(tabs: Array(tabs.prefix(4)), others: Array(tabs.dropFirst(4)) + others)
+            guard result.all.count == keys.count, Set(result.all) == Set(keys) else { throw Issue.incompatible }
+            return result
+        }
+    }
+
+    private struct ConversationID: Decodable { let id: Int? }
+    private struct Conversations: Decodable { let items: [Summary] }
+    private struct Identity: Decodable {
+        struct Agent: Decodable { let name: String }
+        struct Soul: Decodable { let text: String? }
+        let agent: Agent
+        let soul: Soul
+    }
+
+    private let api: ComputerAPI
+    let connection: String
+    let epoch: Int
+
+    static func connect(_ api: ComputerAPI, expectedConnection: String?) async throws -> Self {
+        let session = try await HostProbe.session(origin: api.origin, cookies: api.cookies, connectionID: expectedConnection, caFingerprint: api.caFingerprint)
+        guard session.paired else { throw Issue.notPaired }
+        let settings = try JSONDecoder().decode(Settings.self, from: await api.request("GET", "/api/settings"))
+        guard settings.profile.id == session.host.connectionId, !settings.profile.id.isEmpty else { throw HostProbeError.wrongHost }
+        guard settings.features?.appShell == true, settings.contentEpoch >= 0 else { throw Issue.incompatible }
+        return Self(api: api, connection: settings.profile.id, epoch: settings.contentEpoch)
+    }
+
+    private func get<T: Decodable>(_ path: String) async throws -> T {
+        try Task.checkCancellation()
+        let data = try await api.request("GET", "/api/" + path, timeout: 12, contentEpoch: epoch)
+        try Task.checkCancellation()
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable) async throws -> T {
+        try Task.checkCancellation()
+        let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json", contentEpoch: epoch)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func navigation() async throws -> (Settings, Spaces, Order) {
+        async let places: Spaces = get("spaces/navigation")
+        let settings: Settings = try await get("settings")
+        guard settings.profile.id == connection, settings.contentEpoch == epoch else { throw Issue.replaced }
+        guard let flags = settings.features, flags.appShell == true else { throw Issue.incompatible }
+        let spaces = try await places
+        return (settings, spaces, try spaces.order(pages: flags.pages, saved: settings.appNavigation))
+    }
+
+    func index() async throws -> Index {
+        async let main: ConversationID = get("conversations/main")
+        async let list: Conversations = get("conversations")
+        async let identity: Identity = get("identity")
+        let (settings, spaces, order) = try await navigation()
+        let (id, items, agent) = try await (main.id, list.items, identity.agent)
+        return Index(main: id, chats: items.filter(\.visible), order: order,
+                     spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
+                     computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
+                     defaultModel: settings.defaultModel, canSend: settings.features?.deviceContinuity == true, agentName: agent.name)
+    }
+
+    func save(_ order: Order, replacing previous: Order) async throws {
+        struct Saved: Decodable { let appNavigation: Order }
+        guard order != previous else { return }
+        guard order.all.count == previous.all.count, Set(order.all) == Set(previous.all),
+              try await navigation().2 == previous else { throw Issue.orderChanged }
+        let result: Saved = try await write("PUT", "settings/app-navigation", order)
+        guard result.appNavigation == order else { throw Issue.orderChanged }
+    }
+
+    func chat(_ id: Int) async throws -> Chat {
+        let view: Chat = try await get("conversations/\(id)")
+        guard view.summary.id == id, view.summary.visible else { throw Issue.replaced }
+        return view
+    }
+
+    func reserve(main: Bool, model: Model) async throws -> Int {
+        guard model.pinned else { throw Issue.route }
+        let result: ConversationID = try await write("POST", main ? "conversations/main" : "conversations", ["model": model])
+        guard let id = result.id, id >= 0 else { throw Issue.incompatible }
+        return id
+    }
+
+    private struct Proof: Decodable {
+        let requestId: UUID
+        let accepted: Bool?
+        let inputApplied: Bool
+        let replayed: Bool
+    }
+
+    func send(_ text: String, to id: Int, model: Model, requestID: UUID) async throws {
+        struct Submission: Encodable { let text: String; let expectedModel: Model; let requestId: String }
+        guard model.pinned else { throw Issue.route }
+        let value = Submission(text: text, expectedModel: model, requestId: requestID.uuidString.lowercased())
+        let proof: Proof = try await write("POST", "conversations/\(id)/messages", value)
+        guard proof.accepted == true, proof.requestId == requestID, proof.inputApplied != proof.replayed else { throw Issue.unconfirmed }
+    }
+
+    func receipt(for requestID: UUID, in id: Int) async throws {
+        let proof: Proof = try await get("conversations/\(id)/submissions/\(requestID.uuidString.lowercased())")
+        guard proof.requestId == requestID, proof.replayed, !proof.inputApplied else { throw Issue.unconfirmed }
+    }
+
+    enum Tab: String, CaseIterable, Identifiable, Sendable {
+        case activity, approvals, identity, inbox
+        var id: String { rawValue }
+    }
+
+    struct PanelItem: Identifiable, Sendable {
+        let id: String
+        let title: String
+        let detail: String
+    }
+
+    private static func status(_ key: String) -> String {
+        switch key {
+        case "active": String(localized: "Active")
+        case "running": String(localized: "Running")
+        case "paused": String(localized: "Paused")
+        case "completed": String(localized: "Completed")
+        case "expired": String(localized: "Expired")
+        case "approved": String(localized: "Approved")
+        case "alwaysApproved": String(localized: "Always approved")
+        case "allowedByPolicy": String(localized: "Allowed by policy")
+        case "denied": String(localized: "Denied")
+        case "cancelled": String(localized: "Cancelled")
+        case "blockedByPolicy": String(localized: "Blocked by policy")
+        default: key
+        }
+    }
+
+    func panel(_ tab: Tab) async throws -> [PanelItem] {
+        switch tab {
+        case .activity:
+            struct Schedule: Decodable { let id, name, state: String; let summary: String? }
+            struct Activity: Decodable { let schedules: [Schedule] }
+            let page: Activity = try await get("schedules")
+            return page.schedules.map { PanelItem(id: $0.id, title: $0.name, detail: [$0.summary, Self.status($0.state)].compactMap { $0 }.joined(separator: " · ")) }
+        case .approvals:
+            struct Entry: Decodable { let id, label, decision: String }
+            struct History: Decodable { let records: [Entry] }
+            let page: History = try await get("approvals/history?limit=30")
+            return page.records.map { PanelItem(id: $0.id, title: $0.label, detail: Self.status($0.decision)) }
+        case .identity:
+            struct Memory: Decodable { let text: String }
+            struct Review: Decodable { let memory: Memory }
+            async let identity: Identity = get("identity")
+            async let review: Review = get("review")
+            return try await [PanelItem(id: "soul", title: String(localized: "Soul"), detail: identity.soul.text ?? ""),
+                              PanelItem(id: "memory", title: String(localized: "Memory"), detail: review.memory.text)]
+        case .inbox:
+            struct Notice: Decodable { let id: String; let title, body: [String: String]; let cancelledAt: String? }
+            struct Inbox: Decodable { let notifications: [Notice]; let warning: String? }
+            let inbox: Inbox = try await get("notifications")
+            guard inbox.warning == nil else { throw Issue.incompatible }
+            let locale = Bundle.main.preferredLocalizations.first ?? "en"
+            return try inbox.notifications.filter { $0.cancelledAt == nil }.map { notice in
+                guard let title = notice.title[locale] ?? notice.title["en"], let detail = notice.body[locale] ?? notice.body["en"] else { throw Issue.incompatible }
+                return PanelItem(id: notice.id, title: title, detail: detail)
+            }
+        }
+    }
+}

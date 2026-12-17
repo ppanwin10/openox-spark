@@ -26,6 +26,19 @@ struct OpenOxApp: App {
         }
         .defaultSize(width: 980, height: 760)
         .handlesExternalEvents(matching: [])
+
+        #if OX_NATIVE_WORKSPACE
+        Window(String(localized: "Native workspace preview"), id: "native-workspace") {
+            NativeWorkspaceView()
+                .environment(model)
+                .tint(Theme.accent)
+                .preferredColorScheme(model.workspaceTheme?.host == model.store.selectedID ? model.workspaceTheme?.scheme : nil)
+                .frame(minWidth: 768, minHeight: 520)
+        }
+        .defaultSize(width: 1200, height: 800)
+        .windowStyle(.hiddenTitleBar)
+        .handlesExternalEvents(matching: [])
+        #endif
     }
 }
 
@@ -114,6 +127,7 @@ struct HostSwitchItems: View {
 
 struct HostCommands: Commands {
     let model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
@@ -121,6 +135,14 @@ struct HostCommands: Commands {
             HostMenuContent().environment(model)
         }
         CommandGroup(before: .toolbar) {
+            if AppModel.nativeWorkspace {
+                Button(String(localized: "Native workspace preview")) {
+                    model.preparePreview()
+                    openWindow(id: "native-workspace")
+                }
+                .disabled(model.previewHost == nil)
+                .accessibilityIdentifier("workspace.preview")
+            }
             Button(String(localized: "Reload")) { model.reload() }.keyboardShortcut("r")
             ZoomCommands().environment(model)
             Divider()

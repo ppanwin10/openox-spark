@@ -43,6 +43,8 @@
 	<string>$(OX_PHONE_RECOVERY)</string>
 	<key>OXLocalSpeech</key>
 	<string>$(OX_LOCAL_SPEECH)</string>
+	<key>OXNativeWorkspace</key>
+	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
 	<key>OXCombineDifference</key>

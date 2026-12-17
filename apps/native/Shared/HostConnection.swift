@@ -279,6 +279,14 @@ enum WebsiteData {
 
     static func store(for id: UUID) -> WKWebsiteDataStore {
         if let existing = stores[id] { return existing }
+        #if DEBUG && os(macOS)
+        if UserDefaults.standard.bool(forKey: "OpenOxAutomation"), UserDefaults.standard.bool(forKey: "EphemeralWorkspace"),
+           UserDefaults.standard.string(forKey: "StateDirectory") != nil {
+            let store = WKWebsiteDataStore.nonPersistent()
+            stores[id] = store
+            return store
+        }
+        #endif
         let store = WKWebsiteDataStore(forIdentifier: id)
         stores[id] = store
         return store

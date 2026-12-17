@@ -27,6 +27,8 @@ struct WorkspaceJourney {
         let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         let initial = try await client.index()
         precondition(initial.main == nil && initial.chats.map(\.id) == [input.side])
+        let original = try await client.chat(input.side)
+        precondition(original.blocks.compactMap(\.message) == ["Existing side chat", "Answer 1"])
         let order = initial.order.moving("connectors", toTabs: true, at: 1)
         try await client.save(order, replacing: initial.order)
         let reopened = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
@@ -54,7 +56,7 @@ struct WorkspaceJourney {
             chat = try await client.chat(id)
         }
         precondition(!chat.busy && chat.summary.id == id && chat.summary.model == route)
-        precondition(chat.blocks.compactMap(\.message) == ["Morning note", "Answer 1"])
+        precondition(chat.blocks.compactMap(\.message) == ["Morning note", "Answer 2"])
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
         print(id)
     }

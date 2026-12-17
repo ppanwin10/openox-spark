@@ -1,0 +1,328 @@
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+struct WorkspaceAction: View {
+    let title: String
+    let icon: String
+    let id: String
+    var selected = false
+    var size: CGFloat = 36
+    var glyph: CGFloat = 17
+    var action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focused: Bool
+    @State private var hovered = false
+    @State private var presses = 0
+
+    var body: some View {
+        Button {
+            if !reduceMotion { presses += 1 }
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: glyph, weight: .regular))
+                .symbolEffect(.pulse, options: .nonRepeating, value: presses)
+                .foregroundStyle(hovered || selected || focused ? Theme.text : Theme.text.opacity(0.84))
+                .frame(width: size, height: size)
+                .background(selected || hovered ? Theme.surface : Color.clear, in: Circle())
+                .frame(minWidth: Theme.buttonHeight, minHeight: Theme.buttonHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .focused($focused)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: hovered)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("workspace.\(id)")
+        .workspaceHint(title, visible: hovered || focused)
+    }
+}
+
+struct WorkspacePress: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.62 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+#if os(macOS)
+private struct WorkspaceHint: PreferenceKey {
+    struct Target { let title: String; let bounds: Anchor<CGRect> }
+    static let defaultValue: Target? = nil
+    static func reduce(value: inout Target?, nextValue: () -> Target?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+struct WorkspaceWindowHandle: NSViewRepresentable {
+    final class Handle: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ nsView: Handle, context: Context) {}
+}
+#endif
+
+extension View {
+    @ViewBuilder func workspaceHint(_ label: String, visible: Bool) -> some View {
+        #if os(macOS)
+        anchorPreference(key: WorkspaceHint.self, value: .bounds) { visible ? .init(title: label, bounds: $0) : nil }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func workspaceHints(reduced: Bool) -> some View {
+        #if os(macOS)
+        overlayPreferenceValue(WorkspaceHint.self) { target in
+            GeometryReader { proxy in
+                if let target {
+                    let box = proxy[target.bounds]
+                    let rail = box.midX < 78
+                    Text(verbatim: target.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(2)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .foregroundStyle(Theme.text)
+                        .background(Color(light: 0xEDEDEF, dark: 0x343436), in: Capsule())
+                        .frame(maxWidth: 196, alignment: rail ? .leading : .center)
+                        .position(x: rail ? 174 : min(proxy.size.width - 103, max(103, box.midX)),
+                                  y: rail ? box.midY : box.minY < 46 ? box.maxY + 22 : box.minY - 23)
+                        .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.08)))
+                        .accessibilityHidden(true)
+                }
+            }.allowsHitTesting(false)
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+private struct WorkspaceDestination {
+    let title: String
+    let icon: String
+    let path: String
+
+    init(_ key: String, in index: WorkspaceClient.Index) {
+        switch key {
+        case "feed": (title, icon, path) = (String(localized: "Feed"), "newspaper", "feed")
+        case "ideas": (title, icon, path) = (String(localized: "Ideas"), "lightbulb", "ideas")
+        case "goals": (title, icon, path) = (String(localized: "Goals"), "checkmark.square", "goals")
+        case "computer": (title, icon, path) = (String(localized: "Computer"), "desktopcomputer", index.computerPath)
+        case "connectors": (title, icon, path) = (String(localized: "Connectors"), "point.3.connected.trianglepath.dotted", "connectors")
+        case "library": (title, icon, path) = (String(localized: "Library"), "square.grid.2x2", "library/spaces")
+        default:
+            title = index.spaces[key] ?? String(localized: "Space")
+            icon = "square.stack.3d.up"
+            path = "spaces/" + ComputerAPI.segment(String(key.dropFirst("space:".count)))
+        }
+    }
+
+    static let create = "create-space?from=%23%2Flibrary%2Fspaces"
+}
+
+private struct WorkspaceMoves: View {
+    let key: String
+    let order: WorkspaceClient.Order
+    let session: WorkspaceSession
+
+    var body: some View {
+        let top = order.tabs.contains(key)
+        let section = top ? order.tabs : order.others
+        if let position = section.firstIndex(of: key) {
+            Button(top ? String(localized: "Remove from Tabs") : String(localized: "Move to Tabs")) {
+                session.move(order.moving(key, toTabs: !top, at: top ? 0 : order.tabs.count))
+            }.accessibilityIdentifier("workspace.section.\(key)")
+            if position > 0 {
+                Button(String(localized: "Move up")) { session.move(order.moving(key, toTabs: top, at: position - 1)) }
+                    .accessibilityIdentifier("workspace.up.\(key)")
+            }
+            if position + 1 < section.count {
+                Button(String(localized: "Move down")) { session.move(order.moving(key, toTabs: top, at: position + 1)) }
+                    .accessibilityIdentifier("workspace.down.\(key)")
+            }
+        }
+    }
+}
+
+#if os(macOS)
+struct WorkspaceRail: View {
+    let session: WorkspaceSession
+    let index: WorkspaceClient.Index
+    let search: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
+    @GestureState private var drag: Lift?
+    @State private var cancelled = false
+    private let pitch: CGFloat = 54
+    private let gap: CGFloat = 16
+
+    private struct Lift {
+        let key: String
+        let offset: CGSize
+    }
+
+    private var order: WorkspaceClient.Order { index.order }
+    private var height: CGFloat { CGFloat(order.all.count) * pitch + gap }
+    private var motion: Animation? { reduced ? nil : .smooth(duration: 0.19) }
+
+    private func y(_ key: String, in order: WorkspaceClient.Order) -> CGFloat {
+        let row = order.all.firstIndex(of: key) ?? 0
+        return CGFloat(row) * pitch + (row < order.tabs.count ? 0 : gap)
+    }
+
+    private func destination(_ lift: Lift) -> WorkspaceClient.Order {
+        let center = y(lift.key, in: order) + pitch / 2 + lift.offset.height
+        guard !cancelled, abs(lift.offset.width) < 65, center >= 0, center <= height else { return order }
+        let split = CGFloat(order.tabs.count) * pitch
+        let top = center < split + gap / 2
+        let row = Int((top ? center : center - split - gap) / pitch)
+        return order.moving(lift.key, toTabs: top, at: row)
+    }
+
+    private func gesture(_ key: String) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named("workspace.rail"))
+            .updating($drag) { value, state, _ in state = Lift(key: key, offset: value.translation) }
+            .onEnded { value in
+                let next = destination(Lift(key: key, offset: value.translation))
+                if phase == .active { withAnimation(motion) { session.move(next) } }
+            }
+    }
+
+    private var pages: some View {
+        let preview = drag.map(destination) ?? order
+        return ZStack(alignment: .top) {
+            Divider().frame(width: 28)
+                .offset(y: CGFloat(preview.tabs.count) * pitch + gap / 2)
+                .animation(motion, value: preview.tabs.count)
+            ForEach(order.all, id: \.self) { key in
+                let item = WorkspaceDestination(key, in: index)
+                let lifted = drag?.key == key && !cancelled
+                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", size: 44, glyph: 21) {
+                    if drag == nil { session.openFull(item.path) }
+                }
+                .frame(width: 78, height: pitch)
+                .background {
+                    if lifted { Circle().fill(Theme.surface).frame(width: 46, height: 46).shadow(color: .black.opacity(0.2), radius: 8, y: 4) }
+                }
+                .contentShape(Rectangle())
+                .highPriorityGesture(gesture(key))
+                .contextMenu { WorkspaceMoves(key: key, order: order, session: session) }
+                .zIndex(lifted ? 1 : 0)
+                .offset(y: lifted ? y(key, in: order) + (drag?.offset.height ?? 0) : y(key, in: preview))
+                .animation(lifted ? nil : motion, value: preview)
+            }
+        }
+        .frame(width: 78, height: height, alignment: .top)
+        .coordinateSpace(name: "workspace.rail")
+        .disabled(session.saving || session.loading)
+        .onChange(of: drag?.key) { _, key in if key == nil { cancelled = false } }
+        .onExitCommand { if drag != nil { cancelled = true } }
+        .onChange(of: phase) { _, value in if value != .active && drag != nil { cancelled = true } }
+        .transformPreference(WorkspaceHint.self) { if drag != nil { $0 = nil } }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                WorkspaceWindowHandle().frame(height: max(52, min(136, geometry.size.height - height - 258)))
+                WorkspaceAction(title: String(localized: "Chat"), icon: "bubble.left", id: "chat", selected: true, size: 44, glyph: 21) {
+                    session.select(.main)
+                }.frame(height: pitch)
+                WorkspaceAction(title: String(localized: "Search chats"), icon: "magnifyingglass", id: "search", size: 44, glyph: 21, action: search)
+                    .frame(height: pitch)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        pages
+                        WorkspaceAction(title: String(localized: "Create a space"), icon: "plus.square", id: "create", size: 44, glyph: 21) {
+                            session.openFull(WorkspaceDestination.create)
+                        }.frame(height: pitch)
+                    }
+                }.scrollIndicators(.hidden)
+                WorkspaceAction(title: String(localized: "Settings"), icon: "line.3.horizontal", id: "settings", size: 44, glyph: 20) {
+                    session.openFull("settings")
+                }.padding(.bottom, 12)
+            }.frame(width: 78)
+        }.frame(width: 78)
+    }
+}
+#else
+struct WorkspacePhoneTabs: View {
+    let session: WorkspaceSession
+    let index: WorkspaceClient.Index
+    let showDrawer: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            WorkspaceAction(title: String(localized: "Main chat"), icon: "bubble.left", id: "chat", selected: true, size: 44, glyph: 21) {
+                session.select(.main)
+            }.frame(maxWidth: .infinity)
+            ForEach(index.order.tabs, id: \.self) { key in
+                let item = WorkspaceDestination(key, in: index)
+                WorkspaceAction(title: item.title, icon: item.icon, id: "tab.\(key)", size: 44, glyph: 21) {
+                    session.openFull(item.path)
+                }.frame(maxWidth: .infinity)
+            }
+            WorkspaceAction(title: String(localized: "More"), icon: "ellipsis", id: "more", size: 44, glyph: 21, action: showDrawer)
+                .frame(maxWidth: .infinity)
+        }.padding(.horizontal, 8)
+    }
+}
+
+struct WorkspacePhonePages: View {
+    let session: WorkspaceSession
+    let index: WorkspaceClient.Index
+    let search: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Section {
+            Button { dismiss(); session.select(.main) } label: { Label(String(localized: "Main chat"), systemImage: "bubble.left") }
+                .accessibilityIdentifier("workspace.main")
+            Button(action: search) { Label(String(localized: "Search chats"), systemImage: "magnifyingglass") }
+                .accessibilityIdentifier("workspace.search")
+        }
+        Section(String(localized: "Tabs")) {
+            ForEach(index.order.all, id: \.self) { key in
+                let item = WorkspaceDestination(key, in: index)
+                VStack(spacing: 0) {
+                    if key == index.order.others.first { Divider() }
+                    HStack {
+                        Button { session.openFull(item.path) } label: {
+                            Label(item.title, systemImage: item.icon).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }.buttonStyle(.plain).accessibilityIdentifier("workspace.page.\(key)")
+                        Menu { WorkspaceMoves(key: key, order: index.order, session: session) } label: {
+                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(item.title)
+                        .accessibilityIdentifier("workspace.moves.\(key)")
+                    }
+                }
+                .listRowSeparator(.hidden)
+            }
+            .onMove { offsets, destination in
+                let order = index.order
+                guard let source = offsets.first, offsets.count == 1 else { return }
+                let position = source < destination ? destination - 1 : destination
+                guard source != position else { return }
+                let top = position < order.tabs.count
+                session.move(order.moving(order.all[source], toTabs: top, at: top ? position : position - order.tabs.count))
+            }
+            .disabled(session.saving || session.loading)
+        }
+        Section {
+            Button { session.openFull(WorkspaceDestination.create) } label: { Label(String(localized: "Create a space"), systemImage: "plus.square") }
+                .accessibilityIdentifier("workspace.create")
+            Button { session.openFull("settings") } label: { Label(String(localized: "Settings"), systemImage: "gearshape") }
+                .accessibilityIdentifier("workspace.settings")
+        }
+    }
+}
+#endif
