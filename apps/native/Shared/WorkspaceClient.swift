@@ -29,7 +29,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let title: String
         let model: Model?
         let favorite: Bool
-        let unread: Bool
+        var unread: Bool
         let busy: Bool
         let archived: Bool?
         let temporary: Bool?
@@ -40,7 +40,16 @@ nonisolated struct WorkspaceClient: Sendable {
 
     struct Block: Decodable, Identifiable, Equatable, Sendable {
         struct Kind: Decodable, Equatable, Sendable {
-            struct Item: Decodable, Equatable, Sendable { let text: String? }
+            struct Note: Decodable, Equatable, Sendable {
+                let kind: String
+                let name, summary, url, section, domain, provider, connectionId: String?
+            }
+            struct Learned: Decodable, Equatable, Sendable {
+                let name, change, title: String
+                let entry: Int
+                let undone: Bool
+            }
+            struct Item: Decodable, Equatable, Sendable { let text: String?; let followThrough: Note?; let skillNote: Learned? }
             struct Skill: Decodable, Equatable, Sendable { let name: String; let argument: String }
             let type: String
             let text: String?
@@ -50,9 +59,13 @@ nonisolated struct WorkspaceClient: Sendable {
             let skill: Skill?
             let items: [Item]?
             let failure: Bool?
+            let promptKind, promptId, detail, persistentScope: String?
+            let secure: Bool?
         }
         let id: String
         let kind: Kind
+        var note: Kind.Note? { kind.items?.first?.followThrough }
+        var learned: Kind.Learned? { kind.items?.first?.skillNote }
         var fromPerson: Bool { kind.type == "userText" && kind.schedule == nil && kind.generationRequest == nil }
         var message: String? {
             if fromPerson {
@@ -60,26 +73,45 @@ nonisolated struct WorkspaceClient: Sendable {
                 return kind.text
             }
             guard kind.type == "agentContent" else { return nil }
-            let text = kind.items?.compactMap(\.text).joined(separator: "\n\n")
+            let text = kind.items?.compactMap { item -> String? in
+                if let note = item.followThrough, ["initiative", "finished"].contains(note.kind) { return note.summary }
+                return item.text
+            }.joined(separator: "\n\n")
             return text == "" ? nil : text
         }
         var needsFullView: Bool {
-            if fromPerson { return kind.files?.isEmpty == false }
+            if fromPerson || learned != nil { return false }
+            if let note, ["scheduled", "generation", "settings", "initiative", "finished"].contains(note.kind) { return false }
             if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil } == true }
             return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
         }
     }
 
     struct Chat: Decodable, Sendable {
-        struct Prompt: Decodable, Sendable { let id: String }
+        struct Prompt: Decodable, Sendable {
+            let id: String
+            let prompt: String
+            let options: [String]
+            let secure, handedOff: Bool?
+            let requiresApp, allowsCustomAnswer: Bool
+            var simple: Bool {
+                !requiresApp && !allowsCustomAnswer && secure != true && handedOff != true && options == ["Approve", "Deny"]
+            }
+        }
         struct Queued: Decodable, Sendable { let id: String }
-        let summary: Summary
+        var summary: Summary
         let blocks: [Block]
         let busy: Bool
         let pendingPrompt: Prompt?
         let queued: [Queued]?
         let error: String?
+        let runStartedAt: Int?
         var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }
+        var approval: Block? {
+            guard let prompt = pendingPrompt, prompt.simple else { return nil }
+            return blocks.last { $0.kind.promptId == prompt.id && $0.kind.promptKind == "approval" &&
+                $0.kind.persistentScope == nil && $0.kind.secure != true }
+        }
     }
 
     struct Order: Codable, Equatable, Sendable {
@@ -109,6 +141,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let defaultModel: Model?
         let canSend: Bool
         let agentName: String
+        var automaticHelp: Bool?
+        let voiceInput, localSpeech, talk, chatSettings: Bool
     }
 
     private struct Settings: Decodable {
@@ -123,6 +157,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let remoteControl: Bool?
             let connectors: Bool?
             let library: Bool?
+            let personalInitiative, voiceInput, localSpeech, voiceSteer, chatSettings: Bool?
             var pages: [String] {
                 var keys: [String] = []
                 if feed == true { keys.append("feed") }
@@ -139,6 +174,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let defaultModel: Model?
         let features: Features?
         let appNavigation: Order?
+        let quietDiscovery: Bool?
     }
 
     private struct Spaces: Decodable {
@@ -178,6 +214,8 @@ nonisolated struct WorkspaceClient: Sendable {
     let connection: String
     let epoch: Int
 
+    func events() async throws -> AsyncThrowingStream<String, any Error> { try api.events() }
+
     static func connect(_ api: ComputerAPI, expectedConnection: String?) async throws -> Self {
         let session = try await HostProbe.session(origin: api.origin, cookies: api.cookies, connectionID: expectedConnection, caFingerprint: api.caFingerprint)
         guard session.paired else { throw Issue.notPaired }
@@ -187,14 +225,14 @@ nonisolated struct WorkspaceClient: Sendable {
         return Self(api: api, connection: settings.profile.id, epoch: settings.contentEpoch)
     }
 
-    private func get<T: Decodable>(_ path: String) async throws -> T {
+    func get<T: Decodable>(_ path: String) async throws -> T {
         try Task.checkCancellation()
         let data = try await api.request("GET", "/api/" + path, timeout: 12, contentEpoch: epoch)
         try Task.checkCancellation()
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable) async throws -> T {
+    func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable) async throws -> T {
         try Task.checkCancellation()
         let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json", contentEpoch: epoch)
         return try JSONDecoder().decode(T.self, from: data)
@@ -218,7 +256,54 @@ nonisolated struct WorkspaceClient: Sendable {
         return Index(main: id, chats: items.filter(\.visible), order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
-                     defaultModel: settings.defaultModel, canSend: settings.features?.deviceContinuity == true, agentName: agent.name)
+                     defaultModel: settings.defaultModel, canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
+                     automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
+                     voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
+                     talk: settings.features?.voiceSteer == true, chatSettings: settings.features?.chatSettings == true)
+    }
+
+    func setAutomaticHelp(_ enabled: Bool) async throws {
+        let result: Settings = try await write("PUT", "settings/quiet-discovery", ["enabled": enabled])
+        guard result.profile.id == connection, result.contentEpoch == epoch, result.quietDiscovery == enabled else { throw Issue.replaced }
+    }
+
+    func automaticHelp() async throws -> Bool? {
+        let settings: Settings = try await get("settings")
+        guard settings.profile.id == connection, settings.contentEpoch == epoch else { throw Issue.replaced }
+        return settings.features?.personalInitiative == true ? settings.quietDiscovery : nil
+    }
+
+    func voiceEngine(in id: Int?) async throws -> String {
+        struct Choice: Decodable { let engine: String }
+        let result: Choice = try await get("media/dictation?version=2" + (id.map { "&conversation=\($0)" } ?? ""))
+        return result.engine
+    }
+
+    func markRead(_ id: Int) async throws {
+        struct Read: Decodable { let read: Bool }
+        let result: Read = try await write("POST", "conversations/\(id)/read", [String: String]())
+        guard result.read else { throw Issue.incompatible }
+    }
+
+    func undoSkill(_ entry: Int, in id: Int) async throws {
+        struct Receipt: Decodable { let undone: Bool }
+        let receipt: Receipt = try await write("POST", "conversations/\(id)/skill-undo", ["entry": entry])
+        guard receipt.undone else { throw Issue.replaced }
+    }
+
+    func answer(_ prompt: Chat.Prompt, in id: Int, approve: Bool) async throws {
+        struct Reply: Decodable { let answered: Bool }
+        guard prompt.simple else { throw Issue.incompatible }
+        let result: Reply = try await write("POST", "conversations/\(id)/respond", ["promptId": prompt.id, "answer": approve ? "Approve" : "Deny"])
+        guard result.answered else { throw Issue.replaced }
+    }
+
+    func stop(_ id: Int, started: Int) async throws {
+        struct Reply: Decodable { let wasRunning: Bool }
+        let current = try await chat(id)
+        guard current.busy, current.runStartedAt == started else { throw Issue.replaced }
+        let result: Reply = try await write("POST", "conversations/\(id)/stop?started=\(started)", [String: Int]())
+        guard result.wasRunning else { throw Issue.replaced }
     }
 
     func save(_ order: Order, replacing previous: Order) async throws {

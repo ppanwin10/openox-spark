@@ -26,6 +26,11 @@ final class AppleSpeech {
         active = nil
     }
 
+    func append(_ data: Data, to id: UUID) throws -> String {
+        guard let active, active.id == id else { throw Failure.interrupted }
+        return try active.append(data)
+    }
+
     func handle(_ body: [String: String]) async throws -> String {
         guard let action = body["action"] else { throw Failure.invalid }
         if action == "status", let tag = body["language"] { return await Self.status(tag) }

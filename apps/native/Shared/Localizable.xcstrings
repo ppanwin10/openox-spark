@@ -605,6 +605,16 @@
         }
       }
     },
+    "Allow microphone access to use voice input.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许使用麦克风后，即可进行语音输入。"
+          }
+        }
+      }
+    },
     "Allowed by policy": {
       "localizations": {
         "zh-Hans": {
@@ -685,6 +695,16 @@
         }
       }
     },
+    "Appearance and language": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外观与语言"
+          }
+        }
+      }
+    },
     "Apple's on-device model": {
       "localizations": {
         "zh-Hans": {
@@ -705,12 +725,32 @@
         }
       }
     },
+    "Approve": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批准"
+          }
+        }
+      }
+    },
     "Approved": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已批准"
+          }
+        }
+      }
+    },
+    "Automatic help": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动帮助"
           }
         }
       }
@@ -761,6 +801,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "按规则阻止"
+          }
+        }
+      }
+    },
+    "Browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器"
           }
         }
       }
@@ -1405,6 +1455,16 @@
         }
       }
     },
+    "Data controls": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据管理"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "zh-Hans": {
@@ -1461,6 +1521,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "已拒绝"
+          }
+        }
+      }
+    },
+    "Deny": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝"
+          }
+        }
+      }
+    },
+    "Devices": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备"
+          }
+        }
+      }
+    },
+    "Documents": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档"
           }
         }
       }
@@ -1615,12 +1705,32 @@
         }
       }
     },
+    "Finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
+      }
+    },
     "Finishing…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "即将完成…"
+          }
+        }
+      }
+    },
+    "General": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常规"
           }
         }
       }
@@ -1645,6 +1755,16 @@
         }
       }
     },
+    "Get relevant updates when something changes. Your reminders and schedules are separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有你关心的新进展时，主动告诉你。关闭后，不影响已设置的提醒和定时任务。"
+          }
+        }
+      }
+    },
     "Getting ready…": {
       "localizations": {
         "zh-Hans": {
@@ -1661,6 +1781,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标"
+          }
+        }
+      }
+    },
+    "Help & support": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮助与支持"
           }
         }
       }
@@ -1785,6 +1915,16 @@
         }
       }
     },
+    "Images": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片"
+          }
+        }
+      }
+    },
     "In the Tailscale menu, choose Connect. If it's already connected, disconnect and connect again.": {
       "localizations": {
         "zh-Hans": {
@@ -1811,6 +1951,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "收件箱"
+          }
+        }
+      }
+    },
+    "Insert": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插入"
           }
         }
       }
@@ -2075,6 +2225,16 @@
         }
       }
     },
+    "Legal info": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "法律信息"
+          }
+        }
+      }
+    },
     "Let this Mac sleep": {
       "localizations": {
         "zh-Hans": {
@@ -2091,6 +2251,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "资料库"
+          }
+        }
+      }
+    },
+    "Listening on this device…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在本机听写…"
+          }
+        }
+      }
+    },
+    "Load more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载更多"
+          }
+        }
+      }
+    },
+    "Local recognition is unavailable or was interrupted. No audio was sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机语音识别暂不可用或已中断。没有上传任何音频。"
           }
         }
       }
@@ -2171,6 +2361,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入消息"
+          }
+        }
+      }
+    },
+    "Models": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型"
           }
         }
       }
@@ -2315,6 +2515,16 @@
         }
       }
     },
+    "No matches": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的内容"
+          }
+        }
+      }
+    },
     "No matching chats": {
       "localizations": {
         "zh-Hans": {
@@ -2375,12 +2585,32 @@
         }
       }
     },
+    "Not connected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未连接"
+          }
+        }
+      }
+    },
     "Not now": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "以后再说"
+          }
+        }
+      }
+    },
+    "Nothing here yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无内容"
           }
         }
       }
@@ -2451,6 +2681,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "好"
+          }
+        }
+      }
+    },
+    "On": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启"
           }
         }
       }
@@ -2825,6 +3065,26 @@
         }
       }
     },
+    "Permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限"
+          }
+        }
+      }
+    },
+    "Podcasts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播客"
+          }
+        }
+      }
+    },
     "Point the camera at the pairing QR code on your Host's console or in Settings › Devices.": {
       "localizations": {
         "zh-Hans": {
@@ -2985,6 +3245,26 @@
         }
       }
     },
+    "Recognize on this device and add the words to your draft. Nothing is sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本机将语音转成文字，插入草稿，不会自动发送。"
+          }
+        }
+      }
+    },
+    "Recognize on this device, review the words, then send. Your draft stays separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本机识别语音，确认文字后再发送。原草稿会保留。"
+          }
+        }
+      }
+    },
     "Refresh": {
       "localizations": {
         "zh-Hans": {
@@ -3021,6 +3301,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试发送原消息"
+          }
+        }
+      }
+    },
+    "Review your words": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认识别内容"
           }
         }
       }
@@ -3065,6 +3355,26 @@
         }
       }
     },
+    "Search this list": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在列表中搜索"
+          }
+        }
+      }
+    },
+    "Secure store": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全存储"
+          }
+        }
+      }
+    },
     "Select a computer": {
       "localizations": {
         "zh-Hans": {
@@ -3095,6 +3405,16 @@
         }
       }
     },
+    "Some sources couldn’t be loaded.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分来源暂时无法加载。"
+          }
+        }
+      }
+    },
     "Soul": {
       "localizations": {
         "zh-Hans": {
@@ -3115,12 +3435,62 @@
         }
       }
     },
+    "Spaces": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空间"
+          }
+        }
+      }
+    },
+    "Speech to text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音转文字"
+          }
+        }
+      }
+    },
+    "System files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统文件"
+          }
+        }
+      }
+    },
     "Tabs": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "标签页"
+          }
+        }
+      }
+    },
+    "Talk": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音对话"
+          }
+        }
+      }
+    },
+    "The microphone is unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "麦克风暂不可用。"
           }
         }
       }
@@ -3145,6 +3515,16 @@
         }
       }
     },
+    "This item is unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此项暂不可用。"
+          }
+        }
+      }
+    },
     "This model isn’t available. Choose another.": {
       "localizations": {
         "zh-Hans": {
@@ -3161,6 +3541,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作区已更改，请重新打开后再继续。"
+          }
+        }
+      }
+    },
+    "Turn off": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
+    "Turn on": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启"
+          }
+        }
+      }
+    },
+    "Undo": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
+          }
+        }
+      }
+    },
+    "Undone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销"
+          }
+        }
+      }
+    },
+    "Use Voice in the full workspace for this chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在完整工作区中使用此对话的语音功能。"
           }
         }
       }
@@ -3825,12 +4255,62 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在打开工作区" } }
       }
     },
+    "Videos": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频"
+          }
+        }
+      }
+    },
+    "Voice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音"
+          }
+        }
+      }
+    },
+    "Voice and avatar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音与头像"
+          }
+        }
+      }
+    },
+    "Voice settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音设置"
+          }
+        }
+      }
+    },
     "Working…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "正在处理…"
+          }
+        }
+      }
+    },
+    "Workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区"
           }
         }
       }

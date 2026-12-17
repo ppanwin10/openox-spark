@@ -205,8 +205,8 @@ struct WorkspaceRail: View {
             ForEach(order.all, id: \.self) { key in
                 let item = WorkspaceDestination(key, in: index)
                 let lifted = drag?.key == key && !cancelled
-                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", size: 44, glyph: 21) {
-                    if drag == nil { session.openFull(item.path) }
+                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21) {
+                    if drag == nil { session.navigate(item.path) }
                 }
                 .frame(width: 78, height: pitch)
                 .background {
@@ -233,8 +233,8 @@ struct WorkspaceRail: View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 WorkspaceWindowHandle().frame(height: max(52, min(136, geometry.size.height - height - 258)))
-                WorkspaceAction(title: String(localized: "Chat"), icon: "bubble.left", id: "chat", selected: true, size: 44, glyph: 21) {
-                    session.select(.main)
+                WorkspaceAction(title: String(localized: "Chat"), icon: "bubble.left", id: "chat", selected: session.page == nil, size: 44, glyph: 21) {
+                    session.showChat()
                 }.frame(height: pitch)
                 WorkspaceAction(title: String(localized: "Search chats"), icon: "magnifyingglass", id: "search", size: 44, glyph: 21, action: search)
                     .frame(height: pitch)
@@ -246,8 +246,8 @@ struct WorkspaceRail: View {
                         }.frame(height: pitch)
                     }
                 }.scrollIndicators(.hidden)
-                WorkspaceAction(title: String(localized: "Settings"), icon: "line.3.horizontal", id: "settings", size: 44, glyph: 20) {
-                    session.openFull("settings")
+                WorkspaceAction(title: String(localized: "Settings"), icon: "line.3.horizontal", id: "settings", selected: session.page == .settings, size: 44, glyph: 20) {
+                    session.navigate("settings")
                 }.padding(.bottom, 12)
             }.frame(width: 78)
         }.frame(width: 78)
@@ -261,13 +261,13 @@ struct WorkspacePhoneTabs: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            WorkspaceAction(title: String(localized: "Main chat"), icon: "bubble.left", id: "chat", selected: true, size: 44, glyph: 21) {
+            WorkspaceAction(title: String(localized: "Main chat"), icon: "bubble.left", id: "chat", selected: session.page == nil, size: 44, glyph: 21) {
                 session.select(.main)
             }.frame(maxWidth: .infinity)
             ForEach(index.order.tabs, id: \.self) { key in
                 let item = WorkspaceDestination(key, in: index)
-                WorkspaceAction(title: item.title, icon: item.icon, id: "tab.\(key)", size: 44, glyph: 21) {
-                    session.openFull(item.path)
+                WorkspaceAction(title: item.title, icon: item.icon, id: "tab.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21) {
+                    session.navigate(item.path)
                 }.frame(maxWidth: .infinity)
             }
             WorkspaceAction(title: String(localized: "More"), icon: "ellipsis", id: "more", size: 44, glyph: 21, action: showDrawer)
@@ -295,8 +295,10 @@ struct WorkspacePhonePages: View {
                 VStack(spacing: 0) {
                     if key == index.order.others.first { Divider() }
                     HStack {
-                        Button { session.openFull(item.path) } label: {
-                            Label(item.title, systemImage: item.icon).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        Button { dismiss(); session.navigate(item.path) } label: {
+                            Label(item.title, systemImage: item.icon)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("workspace.page.\(key)")
                         Menu { WorkspaceMoves(key: key, order: index.order, session: session) } label: {
                             Image(systemName: "ellipsis").frame(width: 44, height: 44)
@@ -306,6 +308,7 @@ struct WorkspacePhonePages: View {
                     }
                 }
                 .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 10))
             }
             .onMove { offsets, destination in
                 let order = index.order
@@ -320,7 +323,7 @@ struct WorkspacePhonePages: View {
         Section {
             Button { session.openFull(WorkspaceDestination.create) } label: { Label(String(localized: "Create a space"), systemImage: "plus.square") }
                 .accessibilityIdentifier("workspace.create")
-            Button { session.openFull("settings") } label: { Label(String(localized: "Settings"), systemImage: "gearshape") }
+            Button { dismiss(); session.navigate("settings") } label: { Label(String(localized: "Settings"), systemImage: "gearshape") }
                 .accessibilityIdentifier("workspace.settings")
         }
     }

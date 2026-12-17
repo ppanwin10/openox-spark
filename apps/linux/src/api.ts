@@ -653,6 +653,12 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     return json({ id: rerun.id }, { status: 202 });
   }
   if (method === "POST" && action === "stop") {
+    if (url.searchParams.has("started")) {
+      const started = host.profile.runStartedAt(id);
+      if (started === undefined || url.searchParams.getAll("started").length !== 1 || String(started) !== url.searchParams.get("started")) {
+        throw new HTTPError(409, "The original request is no longer running. Nothing was stopped.");
+      }
+    }
     return json({ wasRunning: await host.stopConversation(id) });
   }
   if (method === "POST" && action === "respond") {

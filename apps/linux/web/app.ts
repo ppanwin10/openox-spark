@@ -6105,8 +6105,22 @@ function hashFor(route: Route) {
 }
 
 function settingsLocation() {
-  const [name, tab] = location.hash.replace(/^#\/?/, "").split("/");
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
+  const [name, tab] = path!.split("/");
   if (name !== "settings") return null;
+  if (query !== undefined) {
+    const params = new URLSearchParams(query);
+    const connector = params.get("connector");
+    if (state.settings?.features?.chatSettings && tab === "services" && params.size === 1 && connector && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(connector)) {
+      return { tab: "services" as const, connector };
+    }
+    const provider = params.get("provider"), connection = params.get("connection");
+    if (state.settings?.features?.chatSettings && tab === "models" && provider && params.size === (connection ? 2 : 1)
+      && state.settings.providers.some(row => row.id === provider && (!connection || row.connectionId === connection))) {
+      return { tab: "models" as const, provider, connection: connection ?? undefined };
+    }
+    return { tab: null };
+  }
   const allowed = museMode() ? [...settingsTabs, ...museSettingsTabs, ...state.settings?.features?.richPages ? richSettingsTabs : []] : settingsTabs;
   if (tab === "skills" && !(allowed as string[]).includes(tab)) return { tab: "profile" as SettingsTab };
   return { tab: (allowed as string[]).includes(tab ?? "") ? tab as SettingsTab : null };
@@ -6241,6 +6255,8 @@ function route() {
     else if (!settingsOpen()) settingsReplace = false;
     closeDrawer();
     if (!target.tab && wide.matches) history.replaceState(null, "", "#/settings/general");
+    if (target.connector) showConnector(target.connector);
+    if (target.provider) focusModelConnection(target.connection, target.provider);
     openSettings(settingsHost, target.tab);
     return;
   }
@@ -6410,6 +6426,8 @@ async function start() {
   if (settings) {
     settingsReplace = true;
     if (!settings.tab && wide.matches) history.replaceState(null, "", "#/settings/general");
+    if (settings.connector) showConnector(settings.connector);
+    if (settings.provider) focusModelConnection(settings.connection, settings.provider);
     openSettings(settingsHost, settings.tab);
   }
   if (file) openFile(file);

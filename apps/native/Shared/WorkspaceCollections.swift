@@ -1,0 +1,135 @@
+import Foundation
+
+extension WorkspaceClient.Block.Kind.Note {
+    nonisolated var settingsPath: String? {
+        guard let section, ["general", "connections", "models", "profile", "security", "about", "permissions", "services", "repositories",
+            "secrets", "data", "voice", "help", "legal", "browser", "skills", "folders", "websearch", "shopping", "voiceinput"].contains(section) else { return nil }
+        if section == "services", let domain { return "settings/services?connector=" + ComputerAPI.segment(domain) }
+        if section == "models", let provider {
+            return "settings/models?provider=" + ComputerAPI.segment(provider) + (connectionId.map { "&connection=" + ComputerAPI.segment($0) } ?? "")
+        }
+        return "settings/" + section
+    }
+}
+
+extension WorkspaceClient {
+    nonisolated enum Page: String, CaseIterable, Identifiable, Sendable {
+        case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings
+        var id: String { rawValue }
+        static let libraryPages: [Self] = [.library, .documents, .images, .videos, .podcasts, .system]
+        var path: String {
+            switch self {
+            case .library: "library/spaces"
+            case .documents, .images, .videos, .podcasts, .system: "library/" + rawValue
+            case .skills: "settings/skills"
+            default: rawValue
+            }
+        }
+        var title: String {
+            switch self {
+            case .feed: String(localized: "Feed")
+            case .ideas: String(localized: "Ideas")
+            case .goals: String(localized: "Goals")
+            case .library: String(localized: "Spaces")
+            case .documents: String(localized: "Documents")
+            case .images: String(localized: "Images")
+            case .videos: String(localized: "Videos")
+            case .podcasts: String(localized: "Podcasts")
+            case .system: String(localized: "System files")
+            case .connectors: String(localized: "Connectors")
+            case .skills: String(localized: "Skills")
+            case .settings: String(localized: "Settings")
+            }
+        }
+    }
+
+    nonisolated struct Collection: Sendable {
+        struct Row: Identifiable, Sendable {
+            let id: String
+            let title: String
+            let body: String
+            let path: String?
+            var enabled: Bool?
+            var missing = false
+        }
+        let rows: [Row]
+        var cursor: String?
+        var incomplete = false
+    }
+
+    nonisolated func collection(_ page: Page, cursor: String? = nil) async throws -> Collection {
+        typealias Row = Collection.Row
+        let query = "?limit=60" + (cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? "")
+        switch page {
+        case .feed, .ideas:
+            struct Article: Decodable { let id, name, body: String; let why: String? }
+            struct Articles: Decodable { let items: [Article]; let nextCursor: String? }
+            let list: Articles = try await get(page.path + query)
+            return Collection(rows: list.items.map { item in
+                Row(id: item.id, title: item.name, body: [item.body, item.why].compactMap { $0 }.joined(separator: "\n\n"),
+                    path: page.path + "/" + ComputerAPI.segment(item.id))
+            }, cursor: list.nextCursor)
+        case .goals:
+            struct Goal: Decodable { let id, title, outcome, notes: String; let completed: Bool? }
+            struct Goals: Decodable { let goals: [Goal] }
+            let list: Goals = try await get("goals")
+            return Collection(rows: list.goals.map { goal in
+                Row(id: goal.id, title: goal.title, body: [goal.completed == true ? String(localized: "Completed") : nil, goal.outcome, goal.notes]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), path: "goals/" + ComputerAPI.segment(goal.id))
+            })
+        case .connectors:
+            struct Connection: Decodable {
+                struct Status: Decodable { let state: String; let connected: Bool }
+                let id, name, description, domain: String
+                let available: Bool
+                let status: Status
+            }
+            struct Directory: Decodable { let connectors: [Connection]; let coverage: String }
+            let list: Directory = try await get("connectors")
+            return Collection(rows: list.connectors.map { item in
+                let state = item.status.state == "paused" ? String(localized: "Paused") :
+                    item.status.connected ? String(localized: "Connected") : String(localized: "Not connected")
+                return Row(id: item.id, title: item.name, body: state + "\n" + item.description,
+                           path: "settings/services?connector=" + ComputerAPI.segment(item.domain), missing: !item.available)
+            }, incomplete: list.coverage != "complete")
+        case .skills:
+            struct Skill: Decodable { let name, description: String; let enabled: Bool }
+            struct Skills: Decodable { let skills: [Skill] }
+            let list: Skills = try await get("skills")
+            return Collection(rows: list.skills.map { Row(id: $0.name, title: $0.name, body: $0.description, path: nil, enabled: $0.enabled) })
+        case .library, .documents, .images, .videos, .podcasts, .system:
+            struct File: Decodable {
+                let id, name: String
+                let description, path: String?
+                let size: Int64?
+                let missing: Bool
+            }
+            struct Listing: Decodable { let spaces, items: [File]?; let nextCursor: String? }
+            let list: Listing = try await get(page == .library ? "spaces" + query : "library" + query + "&category=" + page.rawValue)
+            guard let items = page == .library ? list.spaces : list.items else { throw Issue.incompatible }
+            return Collection(rows: items.map { file in
+                let path = page == .library ? "spaces/" + ComputerAPI.segment(file.id) : file.path.map(Self.filePath)
+                let description = file.description ?? file.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+                return Row(id: file.id, title: file.name, body: description, path: path, missing: file.missing)
+            }, cursor: list.nextCursor)
+        case .settings: throw Issue.incompatible
+        }
+    }
+
+    nonisolated static func filePath(_ path: String) -> String {
+        "file/" + path.components(separatedBy: "/").map(ComputerAPI.segment).joined(separator: "/")
+    }
+
+    nonisolated func setSkill(_ name: String, enabled: Bool) async throws {
+        struct Receipt: Decodable { let name: String; let enabled: Bool }
+        let result: Receipt = try await write("PUT", "skills/\(ComputerAPI.segment(name))/enabled", ["enabled": enabled])
+        guard result.name == name && result.enabled == enabled else { throw Issue.replaced }
+    }
+
+    nonisolated func skillInstructions(_ name: String) async throws -> String {
+        struct Detail: Decodable { let name, instructions: String }
+        let result: Detail = try await get("skills/\(ComputerAPI.segment(name))")
+        guard result.name == name else { throw Issue.replaced }
+        return result.instructions
+    }
+}

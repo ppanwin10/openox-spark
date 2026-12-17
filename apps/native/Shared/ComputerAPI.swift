@@ -29,22 +29,60 @@ nonisolated struct ComputerAPI: Sendable {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
-                 contentEpoch: Int? = nil) async throws -> Data {
+    private func session(timeout: TimeInterval, resource: TimeInterval) -> URLSession {
         let delegate = ProbeDelegate(origin: origin, fingerprint: caFingerprint)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = timeout * 4
+        configuration.timeoutIntervalForResource = resource
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        guard let url = URL(string: path, relativeTo: origin)?.absoluteURL else { throw Failure(status: 400, code: nil, message: "bad path", reach: nil) }
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+
+    private func authorized(_ method: String, _ path: String) throws -> URLRequest {
+        guard let url = URL(string: path, relativeTo: origin)?.absoluteURL, HostAddress.sameOrigin(url, origin) else {
+            throw Failure(status: 400, code: nil, message: "bad path", reach: nil)
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
-        if let contentEpoch { request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch") }
         for (field, value) in HTTPCookie.requestHeaderFields(with: cookies) { request.setValue(value, forHTTPHeaderField: field) }
+        return request
+    }
+
+    func events() throws -> AsyncThrowingStream<String, any Error> {
+        let request = try authorized("GET", "/api/events")
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { stream in
+            let task = Task {
+                let connection = session(timeout: 50, resource: 86_400)
+                defer { connection.invalidateAndCancel() }
+                do {
+                    let (bytes, response) = try await connection.bytes(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard status == 200, response.mimeType == "text/event-stream" else {
+                        throw Failure(status: status, code: nil, message: "HTTP \(status)", reach: nil)
+                    }
+                    for try await line in bytes.lines where line.hasPrefix("event: ") {
+                        try Task.checkCancellation()
+                        let event = String(line.dropFirst(7))
+                        if event != "ping" && event != "stream" { stream.yield(event) }
+                    }
+                    stream.finish()
+                } catch { stream.finish(throwing: error) }
+            }
+            stream.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
+                 contentEpoch: Int? = nil) async throws -> Data {
+        let session = session(timeout: timeout, resource: timeout * 4)
+        defer { session.finishTasksAndInvalidate() }
+        var request = try authorized(method, path)
+        if let contentEpoch {
+            request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
+            if method == "GET" { request.setValue("page", forHTTPHeaderField: "X-OpenOx-View") }
+        }
         if let json {
             request.httpBody = try JSONSerialization.data(withJSONObject: json)
             request.setValue("application/json", forHTTPHeaderField: "content-type")

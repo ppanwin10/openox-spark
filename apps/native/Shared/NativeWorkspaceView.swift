@@ -55,7 +55,7 @@ private struct WorkspaceScreen: View {
                         #if os(macOS)
                         WorkspaceRail(session: session, index: index) { sheet = .search }
                         Divider()
-                        if showList {
+                        if showList && session.page == nil {
                             WorkspaceChatList(session: session, index: index)
                                 .frame(width: 238)
                             Divider()
@@ -63,7 +63,12 @@ private struct WorkspaceScreen: View {
                         #endif
                         VStack(spacing: 0) {
                             header(index, wide: geometry.size.width >= 1024, panelFits: geometry.size.width >= 1080)
-                            WorkspaceChat(session: session)
+                            if let page = session.page {
+                                WorkspaceCollectionView(page: page, client: client, session: session, index: index)
+                                    .id(page)
+                            } else {
+                                WorkspaceChat(session: session)
+                            }
                             #if os(iOS)
                             if !index.order.tabs.isEmpty {
                                 WorkspacePhoneTabs(session: session, index: index) { sheet = .chats }
@@ -71,7 +76,7 @@ private struct WorkspaceScreen: View {
                             #endif
                         }
                         #if os(macOS)
-                        if showPanel {
+                        if showPanel && session.page == nil {
                             Divider()
                             WorkspaceAgentPanel(client: client, index: index, session: session) { panel = false }
                                 .frame(width: 359)
@@ -115,6 +120,9 @@ private struct WorkspaceScreen: View {
             }
         }
         .task(id: session.reload) { await session.connect() }
+        .task(id: scenePhase == .active && session.index != nil ? session.streamRevision : -1) {
+            if scenePhase == .active && session.index != nil { await session.followChanges() }
+        }
         .onChange(of: scenePhase) { old, phase in
             if phase == .active && old != .active && !session.loading { session.reload += 1 }
         }
@@ -124,16 +132,17 @@ private struct WorkspaceScreen: View {
         HStack(spacing: 6) {
             WorkspaceAction(title: String(localized: "Chats"), icon: "sidebar.left", id: "chats") {
                 #if os(macOS)
-                if wide { hideList.toggle() } else { sheet = .chats }
+                if session.page != nil { session.showChat() }
+                else if wide { hideList.toggle() } else { sheet = .chats }
                 #else
                 sheet = .chats
                 #endif
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: session.title).font(.headline)
+                Text(verbatim: session.page?.title ?? session.title).font(.headline)
                 Text(verbatim: session.host.name).font(.caption).foregroundStyle(Theme.secondaryText)
             }
-            .lineLimit(1).allowsHitTesting(false)
+            .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge).allowsHitTesting(false)
             Spacer(minLength: 0)
             if session.loading || session.saving { ProgressView().controlSize(.small) }
             Menu {
@@ -141,10 +150,10 @@ private struct WorkspaceScreen: View {
                 Button(String(localized: "Search chats")) { sheet = .search }.accessibilityIdentifier("workspace.find")
                 Button(String(localized: "Refresh")) { session.reload += 1 }
                     .disabled(session.loading || session.sending || session.saving).accessibilityIdentifier("workspace.refresh")
-                Button(String(localized: "Open full workspace")) { session.openFull(session.fullPath) }
+                Button(String(localized: "Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
                     .accessibilityIdentifier("workspace.full")
             } label: {
-                Image(systemName: "ellipsis").frame(width: Theme.buttonHeight, height: Theme.buttonHeight).contentShape(Circle())
+                Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: Theme.buttonHeight, height: Theme.buttonHeight).contentShape(Circle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -152,7 +161,7 @@ private struct WorkspaceScreen: View {
             .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
             WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {
                 #if os(macOS)
-                if panelFits { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
+                if panelFits && session.page == nil { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
                 else { sheet = .agent }
                 #else
                 sheet = .agent
@@ -268,6 +277,7 @@ private struct WorkspaceChatList: View {
             .background(current ? Theme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(WorkspacePress())
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
         .accessibilityIdentifier("workspace.\(id)")
         .accessibilityAddTraits(current ? .isSelected : [])
     }
@@ -277,7 +287,10 @@ private struct WorkspaceChat: View {
     @Bindable var session: WorkspaceSession
     @Environment(\.scenePhase) private var phase
     @State private var following = true
+    @State private var voice: WorkspaceVoiceMode?
+    @State private var choosingVoice = false
     @FocusState private var editing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -299,7 +312,10 @@ private struct WorkspaceChat: View {
             }
             composer
         }
-        .task(id: session.chatRequest) { if phase == .active { await session.readChat() } }
+        .task(id: phase == .active ? session.chatRequest : -1) { if phase == .active { await session.readChat() } }
+        .sheet(item: $voice) { mode in
+            WorkspaceVoiceView(mode: mode, session: session)
+        }
         .onChange(of: session.selection) { _, _ in following = true }
     }
 
@@ -309,13 +325,62 @@ private struct WorkspaceChat: View {
                 LazyVStack(spacing: 16) {
                     ForEach(chat.blocks) { block in
                         if let message = block.message, !message.isEmpty { bubble(message, block: block) }
-                        if let schedule = block.kind.schedule {
+                        if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
                             Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
                         }
-                        if block.needsFullView { fullButton }
+                        if block.fromPerson, let files = block.kind.files, !files.isEmpty {
+                            ForEach(files, id: \.self) { file in
+                                Button {
+                                    session.openFull(WorkspaceClient.filePath(file))
+                                } label: {
+                                    Label((file as NSString).lastPathComponent, systemImage: "doc")
+                                        .lineLimit(1).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
+                                        .background(Theme.surface, in: Capsule())
+                                }
+                                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.file.\(block.id)")
+                            }
+                        }
+                        if let learned = block.learned {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wrench.and.screwdriver")
+                                Text(verbatim: learned.title).lineLimit(2)
+                                if learned.undone { Text(String(localized: "Undone")) }
+                                else {
+                                    Button(String(localized: "Undo")) { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } }
+                                        .disabled(session.sending)
+                                        .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
+                                }
+                            }.font(.callout).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
+                        } else if let note = block.note, note.kind == "settings", let path = note.settingsPath, session.index?.chatSettings == true {
+                            Button { session.openFull(path) } label: {
+                                Label([String(localized: "Settings"), note.domain ?? note.provider].compactMap { $0 }.joined(separator: " · "), systemImage: "gearshape")
+                                    .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
+                            }
+                            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.chat-settings")
+                        } else if block.needsFullView && block.kind.type != "confirm" { fullButton }
+                    }
+                    if let prompt = chat.pendingPrompt, let approval = chat.approval {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(verbatim: prompt.prompt).font(.body.weight(.medium))
+                            if let detail = approval.kind.detail { Text(verbatim: detail).font(.callout).textSelection(.enabled) }
+                            HStack(spacing: 12) {
+                                Button(String(localized: "Deny")) { Task { await session.respond(to: chat, approve: false) } }
+                                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.deny")
+                                Button(String(localized: "Approve")) { Task { await session.respond(to: chat, approve: true) } }
+                                    .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.approve")
+                            }.disabled(session.sending)
+                        }.padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
                     }
                     if chat.busy && !chat.needsAttention {
-                        HStack { ProgressView().controlSize(.small); Text(String(localized: "Working…")).font(.callout); Spacer() }
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(String(localized: "Working…")).font(.callout)
+                            Spacer()
+                            if chat.runStartedAt != nil {
+                                Button(String(localized: "Stop")) { Task { await session.respond(to: chat) } }
+                                    .disabled(session.sending).accessibilityIdentifier("workspace.stop")
+                            } else { fullButton }
+                        }
                     }
                     if let error = chat.error { Text(verbatim: error).font(.callout).textSelection(.enabled) }
                     Color.clear.frame(height: 1).id("end")
@@ -327,6 +392,9 @@ private struct WorkspaceChat: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("workspace.transcript")
+            .task(id: chat.summary.unread && !chat.busy && phase == .active) {
+                if phase == .active && chat.summary.unread && !chat.busy { await session.markRead(chat.summary.id) }
+            }
             .onChange(of: chat.blocks.last) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
         }
     }
@@ -361,42 +429,48 @@ private struct WorkspaceChat: View {
     private var composer: some View {
         VStack(spacing: 8) {
             if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
-            if session.chat?.needsAttention == true {
+            if session.chat?.needsAttention == true && session.chat?.approval == nil {
                 Text(String(localized: "This chat needs your attention.")).font(.callout)
                 fullButton
             } else if !session.routeReady && (session.chatID == nil || session.chat != nil) {
                 Text(String(localized: "Check the model and account in the full workspace before sending.")).font(.callout)
                 fullButton
             }
-            HStack(alignment: .bottom, spacing: 8) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
+                AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
+            layout {
                 TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .lineLimit(1...6)
+                    .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : 6))
                     .font(.body)
                     .focused($editing)
                     .disabled(session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
                     .padding(.leading, 13).padding(.vertical, 10)
-                    .frame(minHeight: Theme.buttonHeight)
+                    .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                     .accessibilityIdentifier("workspace.message")
                     .onSubmit { Task { await session.submit() } }
-                Button { Task { await session.submit() } } label: {
-                    if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
-                    else if let action = session.delivery {
-                        Text(deliveryLabel(action)).font(.callout.weight(.medium)).padding(.horizontal, 14)
-                            .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule())
-                    } else {
-                        Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))
-                            .frame(width: 36, height: 36)
-                            .foregroundStyle(session.canSend ? Color.workspaceBackground : Theme.secondaryText)
-                            .background(session.canSend ? Theme.text : Color.workspaceBackground, in: Circle())
-                            .frame(width: 44, height: 44).contentShape(Circle())
+                HStack(spacing: 8) {
+                    if session.index?.voiceInput == true && session.delivery == nil { voiceMenu }
+                    Button { Task { await session.submit() } } label: {
+                        if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
+                        else if let action = session.delivery {
+                            Text(deliveryLabel(action)).font(.callout.weight(.medium)).padding(.horizontal, 14)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule())
+                        } else {
+                            Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))
+                                .frame(width: 36, height: 36)
+                                .foregroundStyle(session.canSend ? Color.workspaceBackground : Theme.secondaryText)
+                                .background(session.canSend ? Theme.text : Color.workspaceBackground, in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Circle())
+                        }
                     }
+                    .accessibilityLabel(session.delivery.map(deliveryLabel) ?? String(localized: "Send"))
+                    .accessibilityIdentifier("workspace.send")
+                    .buttonStyle(WorkspacePress())
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!session.canSend)
                 }
-                .accessibilityLabel(session.delivery.map(deliveryLabel) ?? String(localized: "Send"))
-                .accessibilityIdentifier("workspace.send")
-                .buttonStyle(WorkspacePress())
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!session.canSend)
             }
             .padding(6)
             .background(Color(light: 0xF2F2F3, dark: 0x323232), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -405,6 +479,51 @@ private struct WorkspaceChat: View {
             }
         }
         .frame(maxWidth: 768).padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    @ViewBuilder private var voiceMenu: some View {
+        #if os(macOS)
+        Button { choosingVoice = true } label: { voiceLabel }
+            .buttonStyle(WorkspacePress())
+            .disabled(session.sending)
+            .accessibilityIdentifier("workspace.voice")
+            .popover(isPresented: $choosingVoice, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 4) { voiceChoices }
+                    .buttonStyle(.borderless)
+                    .padding(12)
+            }
+        #else
+        Menu { voiceChoices } label: { voiceLabel }
+            .menuOrder(.fixed)
+            .disabled(session.sending)
+            .accessibilityIdentifier("workspace.voice")
+        #endif
+    }
+
+    private var voiceLabel: some View {
+        Label(String(localized: "Voice"), systemImage: "waveform")
+            .font(.callout.weight(.medium)).labelStyle(.titleAndIcon)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .padding(.horizontal, 14).frame(minHeight: 36).background(Color.workspaceBackground, in: Capsule())
+            .frame(minHeight: 44).contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var voiceChoices: some View {
+        voiceChoice(String(localized: "Speech to text"), "text.cursor", "dictation") { voice = .dictation }
+        if session.index?.talk == true {
+            voiceChoice(String(localized: "Talk"), "waveform", "talk") { voice = .talk }
+        }
+        voiceChoice(String(localized: "Voice settings"), "gearshape", "voice-settings") { session.openFull("settings/voiceinput") }
+    }
+
+    private func voiceChoice(_ label: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button { choosingVoice = false; action() } label: {
+            Label(label, systemImage: symbol)
+                #if os(macOS)
+                .frame(width: 176, height: 36, alignment: .leading).contentShape(Rectangle())
+                #endif
+        }
+        .accessibilityIdentifier("workspace.\(id)")
     }
 
     private func deliveryLabel(_ delivery: WorkspaceSession.Delivery) -> String {

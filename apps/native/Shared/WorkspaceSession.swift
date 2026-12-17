@@ -15,6 +15,7 @@ final class WorkspaceSession {
     private(set) var client: WorkspaceClient?
     private(set) var index: WorkspaceClient.Index?
     private(set) var selection = Selection.main
+    private(set) var page: WorkspaceClient.Page?
     private(set) var chat: WorkspaceClient.Chat?
     private(set) var sending = false
     private(set) var saving = false
@@ -22,6 +23,7 @@ final class WorkspaceSession {
     private(set) var expired = false
     private var drafts: [Selection: Draft] = [:]
     private(set) var chatRequest = 0
+    private(set) var panelRevision = 0
     var reload = 0
     var problem: String?
     var chatProblem: String?
@@ -54,7 +56,7 @@ final class WorkspaceSession {
         }
     }
     var fullPath: String { chatID.map { "c/\($0)" } ?? (selection == .main ? "main" : "side") }
-    private var route: WorkspaceClient.Model? { chatID == nil ? index?.defaultModel : chat?.summary.model }
+    var route: WorkspaceClient.Model? { chatID == nil ? index?.defaultModel : chat?.summary.model }
     var text: String {
         get { drafts[selection]?.text ?? "" }
         set {
@@ -76,11 +78,76 @@ final class WorkspaceSession {
 
     func select(_ next: Selection) {
         guard !sending else { return }
+        page = nil
         selection = next
         chat = nil
         chatProblem = nil
         notice = nil
         chatRequest += 1
+    }
+
+    func navigate(_ path: String) {
+        guard !sending else { return }
+        guard let next = WorkspaceClient.Page.allCases.first(where: { $0.path == path }) else { openFull(path); return }
+        page = next
+        notice = nil
+    }
+
+    func showChat() {
+        select(selection)
+    }
+
+    func refreshAutomaticHelp() async {
+        guard current, let client, index?.automaticHelp != nil, !saving else { return }
+        do {
+            let enabled = try await client.automaticHelp()
+            guard current, !Task.isCancelled, !saving else { return }
+            index?.automaticHelp = enabled
+        } catch {
+            if !Task.isCancelled { notice = error.localizedDescription }
+        }
+    }
+
+    func changeAutomaticHelp(_ enabled: Bool) {
+        guard current, let client, let previous = index?.automaticHelp, previous != enabled, !loading, !saving else { return }
+        index?.automaticHelp = enabled
+        notice = nil
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await client.setAutomaticHelp(enabled) }
+            catch {
+                guard current else { return }
+                index?.automaticHelp = previous
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    func markRead(_ id: Int) async {
+        guard current, page == nil, id == chatID, chat?.summary.unread == true, let client else { return }
+        do {
+            try await client.markRead(id)
+            guard current, chatID == id else { return }
+            chat?.summary.unread = false
+            if let row = index?.chats.firstIndex(where: { $0.id == id }) { index?.chats[row].unread = false }
+        } catch {
+            if !Task.isCancelled && chatID == id { notice = error.localizedDescription }
+        }
+    }
+
+    func respond(to value: WorkspaceClient.Chat, approve: Bool? = nil) async {
+        guard current, let client, let id = chatID, id == value.summary.id, !sending else { return }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        do {
+            if let approve, let prompt = value.pendingPrompt, value.approval != nil {
+                try await client.answer(prompt, in: id, approve: approve)
+            } else if approve == nil, let started = value.runStartedAt {
+                try await client.stop(id, started: started)
+            } else { throw WorkspaceClient.Issue.replaced }
+            notice = nil
+        } catch { notice = error.localizedDescription }
     }
 
     func connect() async {
@@ -104,6 +171,51 @@ final class WorkspaceSession {
         }
     }
 
+    func followChanges() async {
+        guard current, let client else { return }
+        var pending: Task<Void, Never>?
+        defer { pending?.cancel() }
+        do {
+            for try await event in try await client.events() {
+                guard current, !Task.isCancelled else { return }
+                switch event {
+                case "content":
+                    fail(WorkspaceClient.Issue.replaced)
+                    return
+                case "devices":
+                    reload += 1
+                case "settings", "identity", "library", "discovery", "goals", "services", "skills":
+                    pending?.cancel()
+                    pending = Task {
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard !Task.isCancelled, current else { return }
+                        if !saving && !sending { reload += 1 }
+                    }
+                case "conversation":
+                    if !sending && !loading && chat?.busy != true && page == nil { chatRequest += 1 }
+                case "notifications", "todos", "schedules", "review", "approvals": panelRevision += 1
+                default: break
+                }
+            }
+            guard !Task.isCancelled, current else { return }
+            await connect()
+            if index != nil { streamRevision += 1 }
+        } catch {
+            guard !Task.isCancelled, current else { return }
+            fail(error)
+        }
+    }
+
+    private(set) var streamRevision = 0
+
+    func undoSkill(_ entry: Int, in id: Int) async {
+        guard current, let client, chatID == id, !sending else { return }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        do { try await client.undoSkill(entry, in: id); notice = nil }
+        catch { notice = error.localizedDescription }
+    }
+
     private func fail(_ error: any Error) {
         let status = (error as? ComputerAPI.Failure)?.status
         switch error {
@@ -125,7 +237,7 @@ final class WorkspaceSession {
         guard let client, let id = chatID else { chat = nil; return }
         let request = chatRequest
         do {
-            while current && request == chatRequest {
+            while current && page == nil && request == chatRequest {
                 let result = try await client.chat(id)
                 guard current, request == chatRequest, !Task.isCancelled else { return }
                 chat = result
@@ -152,18 +264,7 @@ final class WorkspaceSession {
         notice = nil
         defer { sending = false; chatRequest += 1 }
         do {
-            let id: Int
-            if let chatID { id = chatID }
-            else {
-                id = try await client.reserve(main: selection == .main, model: model)
-                guard current else { return }
-                if selection == .main { index?.main = id }
-                else {
-                    drafts[.new] = nil
-                    selection = .side(id)
-                    drafts[selection] = draft
-                }
-            }
+            let id = try await reserve(using: model, client: client)
             if case .check(let request) = draft.delivery {
                 do { try await client.receipt(for: request, in: id) }
                 catch let error as ComputerAPI.Failure where error.status == 404 {
@@ -183,8 +284,38 @@ final class WorkspaceSession {
             drafts[selection] = nil
         } catch {
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
-            notice = error.localizedDescription
+            notice = (error as? ComputerAPI.Failure)?.code == "model_route_changed" ? nil : error.localizedDescription
         }
+    }
+
+    private func reserve(using model: WorkspaceClient.Model, client: WorkspaceClient) async throws -> Int {
+        if let chatID { return chatID }
+        let before = selection
+        let id = try await client.reserve(main: before == .main, model: model)
+        guard current, selection == before else { throw WorkspaceClient.Issue.replaced }
+        if before == .main { index?.main = id }
+        else {
+            selection = .side(id)
+            drafts[selection] = drafts.removeValue(forKey: .new)
+        }
+        return id
+    }
+
+    func prepareTalk() async throws -> Int {
+        guard current, !sending, let client, let route, routeReady, delivery == nil,
+              chat?.busy != true, chat?.needsAttention != true else { throw WorkspaceClient.Issue.route }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        return try await reserve(using: route, client: client)
+    }
+
+    func sendTalk(_ words: String, id: Int, model: WorkspaceClient.Model, request: UUID) async throws {
+        guard current, !sending, let client, id == chatID, model == route, delivery == nil else { throw WorkspaceClient.Issue.route }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        let latest = try await client.chat(id)
+        guard !latest.busy, !latest.needsAttention, latest.summary.model == model, current, id == chatID else { throw WorkspaceClient.Issue.route }
+        try await client.send(words, to: id, model: model, requestID: request)
     }
 
     func move(_ next: WorkspaceClient.Order) {
@@ -209,7 +340,7 @@ final class WorkspaceSession {
             return
         }
         let app = AppModel.shared
-        app.open(url, in: host)
+        app.navigation = NavigationRequest(hostID: host.id, url: url)
         #if os(macOS)
         app.showMainWindow?()
         #else

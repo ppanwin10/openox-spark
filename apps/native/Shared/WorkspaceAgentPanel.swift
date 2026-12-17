@@ -69,15 +69,15 @@ struct WorkspaceAgentPanel: View {
                     VStack(spacing: 10) {
                         Text(verbatim: String(index.agentName.prefix(1)).uppercased())
                             .font(.system(size: 48, weight: .medium, design: .rounded))
-                            .frame(width: 116, height: 116)
+                            .frame(width: 128, height: 128)
                             .background(Theme.surface, in: Circle())
                             .accessibilityHidden(true)
-                        Text(verbatim: index.agentName).font(.title2.weight(.medium)).multilineTextAlignment(.center)
+                        Text(verbatim: index.agentName).font(.title.weight(.medium)).multilineTextAlignment(.center)
                         Label(session.chat?.busy == true ? String(localized: "Working…") : String(localized: "Connected"),
                               systemImage: "bolt.fill")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
                     }
-                    .padding(.bottom, 6)
+                    .padding(.vertical, 16)
                     tabs
                     content
                 }
@@ -85,7 +85,7 @@ struct WorkspaceAgentPanel: View {
             }
         }
         .background(Color.workspaceBackground)
-        .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)") {
+        .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
             page = .loading
             do {
@@ -167,16 +167,40 @@ struct WorkspaceAgentPanel: View {
                                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: entry.title).font(.body.weight(.medium))
-                                    Text(verbatim: entry.detail.isEmpty ? (entry.id == "memory" ? String(localized: "No saved memories") : selected.empty) : entry.detail)
-                                        .font(.callout).foregroundStyle(Theme.secondaryText)
+                                    if selected == .identity {
+                                        DisclosureGroup {
+                                            Text(verbatim: entry.detail)
+                                                .font(.callout).textSelection(.enabled)
+                                        } label: {
+                                            Text(verbatim: identitySummary(entry)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                                        }
+                                        .disabled(entry.detail.isEmpty)
+                                        .accessibilityIdentifier("workspace.identity.\(entry.id)")
+                                    } else {
+                                        Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
+                                    }
                                 }.textSelection(.enabled)
                             }.accessibilityIdentifier("workspace.panel.\(entry.id)")
                         }
+                        if selected == .identity {
+                            Button { close(); session.navigate("settings/skills") } label: {
+                                Label(String(localized: "Skills"), systemImage: "wrench.and.screwdriver")
+                                    .padding(.horizontal, 16).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
+                            }
+                            .buttonStyle(WorkspacePress())
+                            .accessibilityIdentifier("workspace.agent.skills")
+                        }
                     }
+
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("workspace.panel.\(selected.rawValue)")
         }
+    }
+
+    private func identitySummary(_ entry: WorkspaceClient.PanelItem) -> String {
+        let lines = entry.detail.split(whereSeparator: \.isNewline)
+        if let summary = lines.first(where: { !$0.hasPrefix("#") }) { return String(summary) }
+        return entry.id == "memory" ? String(localized: "No saved memories") : String(localized: "No guidance yet")
     }
 }
