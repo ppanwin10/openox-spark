@@ -216,6 +216,39 @@ test("VT-01/02/04/10 explicit device recognition, idle receipt, route change and
   }, speechGates, alone);
 }, 90_000);
 
+test("VT-26 Automatic needs the new protocol and a change of engine invalidates both review and waiting speech", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f);
+    const chat = await newChat(f);
+    const open = (id: number) => f.api("/api/talk", "POST", { version: 2, chat: id });
+    expect((await open(chat)).status).toBe(400);
+    process.env.OPENOX_LOCAL_SPEECH = "1";
+    expect((await f.api("/api/talk", "POST", { version: 1, chat })).status).toBe(409);
+    const start = await open(chat);
+    expect(start.status).toBe(201);
+    const turn = await start.json() as Turn;
+    expect(turn).toMatchObject({ engine: "auto", state: "ready", target: "chat" });
+    await chooseSpeech(f);
+    expect((await sendPhrase(f, turn, "Wrong engine")).status).toBe(409);
+    expect(model.work).toHaveLength(0);
+    await f.json("/api/voice-input", "PUT", { engine: "auto" });
+    const busy = await working(f, model, "Make a chart");
+    try {
+      const correction = await (await open(busy)).json() as Turn;
+      expect(correction).toMatchObject({ engine: "auto", target: "task" });
+      expect((await sendPhrase(f, correction, "Do not deliver")).status).toBe(202);
+      await chooseSpeech(f);
+      model.release();
+      expect((await idle(f, busy)).busy).toBe(false);
+      expect((await speechState(f, correction)).state).toBe("review");
+      expect(JSON.stringify(model.work)).not.toContain("Do not deliver");
+      expect(f.host.queue.list(busy)).toEqual([]);
+    } finally { model.release(); }
+    await f.json("/api/voice-input", "PUT", { engine: "gemini" });
+    expect((await open(chat)).status).toBe(409);
+  }, { ...speechGates, OPENOX_LOCAL_SPEECH: "0" }, alone);
+}, 90_000);
+
 test("VT-08/10 losing the run before delivery or restarting the Host never drains speech as typed work", async () => {
   await fixture(async f => {
     const model = await useRouted(f);

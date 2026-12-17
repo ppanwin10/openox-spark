@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { fixture, shot, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
-import { callTool, newChat, useModel, view, working, type Model } from "./fixtures/held-model";
+import { callTool, lastUser, newChat, useModel, view, working, type Model } from "./fixtures/held-model";
 
 // Decision 0120 (SR-P1): the chat's composer while the run is the person's own, on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark, with a fake provider as
 // the scripted model: Send goes to the run, "Send after it finishes" waits as in 0098, the bubble reads "Sent to the run" with Cancel and turns into the person's message when the run reads it.
@@ -21,6 +21,165 @@ const fits = (page: Page) => page.evaluate(() => {
 
 const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1",
   OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+
+const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1" };
+const nativeSpeech = async (page: Page, available = true) => {
+  await simulatedSpeech(page);
+  await page.evaluate(ready => {
+    const state = { requests: 0, chunks: 0, cancels: 0, fail: false, delay: false, release() {}, stream: undefined as MediaStream | undefined };
+    Reflect.set(window, "__local", state);
+    const sound = new AudioContext({ sampleRate: 16000 });
+    const source = sound.createOscillator();
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => {
+      state.requests++;
+      await sound.resume();
+      const output = sound.createMediaStreamDestination();
+      source.connect(output);
+      if (state.requests === 1) source.start();
+      state.stream = output.stream;
+      if (state.delay) await new Promise<void>(resolve => { state.release = resolve; });
+      return output.stream;
+    } });
+    Reflect.set(window, "openoxNative", { platform: ready ? "macos" : "ios", version: "fixture",
+      async speech({ action, audio }: { action: string; audio?: string }) {
+        if (action === "status") return ready ? "ready" : "missing";
+        if (action === "audio") {
+          if (!audio || !atob(audio).length || state.fail) throw new Error("Audio rejected");
+          state.chunks++;
+          return "Write a note";
+        }
+        if (action === "finish") return "Write a note. The train leaves at two.";
+        if (action === "cancel") state.cancels++;
+        return "";
+      } });
+  }, available);
+};
+
+test("VT-27 Automatic uses the installed recognizer, keeps audio off the network and writes only the reviewed words", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const page = await open(f, f.mac, 1280, chat);
+    const file = `/api/files/content?path=conversations/${chat}/Train.txt`;
+    const uploads: string[] = [];
+    page.on("request", request => { if (request.url().includes("/media/transcriptions")) uploads.push(request.method()); });
+    try {
+      await nativeSpeech(page);
+      await box(page).fill("Keep this draft");
+      await page.getByTestId("chat-talk").click();
+      const strip = page.getByTestId("talk-strip");
+      await page.locator(".talk-strip:not([data-state='checking'])[data-state]").waitFor();
+      expect(await strip.getAttribute("data-state")).toBe("ready");
+      expect(await strip.innerText()).toMatch(/on this Mac/i);
+      expect(await page.evaluate(() => Reflect.get(window, "__local").requests)).toBe(0);
+      await shot(page, "vt27-ready");
+      await page.getByTestId("talk-start").click();
+      await strip.filter({ hasText: "Write a note" }).waitFor({ timeout: 8000 });
+      expect(await page.getByTestId("talk-send").count()).toBe(0);
+      await page.getByTestId("talk-finish").click();
+      const words = page.getByTestId("talk-words");
+      await words.waitFor();
+      expect(await words.inputValue()).toContain("at two");
+      expect(await page.evaluate(() => Reflect.get(window, "__local").stream.active)).toBe(false);
+      expect(model.requests).toHaveLength(0);
+      expect((await f.api(file)).status).toBe(404);
+      const edit = "Write a note. The train leaves at three.";
+      await words.fill(edit);
+      await shot(page, "vt27-review");
+      model.plan = request => request.messages.some(item => item.role === "tool") ? undefined :
+        callTool("execute", { purpose: "Write note", source: `return await ox.fs.write({ purpose: "Save note", path: "Train.txt", content: ${JSON.stringify(lastUser(request))} });` });
+      await page.getByTestId("talk-send").click();
+      await page.locator(".talk-strip[data-state=sent]").waitFor();
+      expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBe(false);
+      expect(await (await f.api(file)).text()).toBe(edit);
+      expect((await said(page)).filter(text => text === edit)).toHaveLength(1);
+      expect(await box(page).inputValue()).toBe("Keep this draft");
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+      expect(uploads).toEqual([]);
+      await page.getByTestId("talk-close").click();
+      await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
+      const choice = page.getByTestId("voice-input-auto");
+      await choice.waitFor();
+      expect(await choice.innerText()).toMatch(/on this Mac/i);
+      expect(await choice.locator("input").isChecked()).toBe(true);
+      await shot(page, "vt27-settings");
+    } finally { await page.context().close(); }
+  }, automatic);
+}, 90_000);
+
+test("VT-28 unavailable language asks before service use on phone, never changes Automatic or converts a provider choice", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    await f.json("/api/voice-input", "PUT", { engine: "auto" });
+    const page = await open(f, f.phone, 375, chat, { dark: true, touch: true, language: "zh" });
+    try {
+      await nativeSpeech(page, false);
+      const starts = () => page.evaluate(() => Reflect.get(window, "__speech").starts);
+      await box(page).fill("保留草稿");
+      await page.getByTestId("attach").tap();
+      await page.getByTestId("plus-talk").tap();
+      const strip = page.getByTestId("talk-strip");
+      await page.locator(".talk-strip[data-state]").waitFor();
+      expect(await strip.innerText()).toContain("语音服务");
+      const once = page.getByTestId("talk-service");
+      expect(await once.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+      expect(await starts()).toBe(0);
+      await shot(page, "vt28-once");
+      await once.tap();
+      await page.getByTestId("talk-finish").waitFor();
+      expect(await starts()).toBe(1);
+      await page.getByTestId("talk-cancel").tap();
+      await page.getByTestId("dictate").tap();
+      await page.getByTestId("speech-consent").waitFor({ timeout: 5000 });
+      await shot(page, "vt28-consent");
+      await page.getByTestId("dialog-cancel").tap();
+      expect(await starts()).toBe(1);
+      expect((await f.json("/api/voice-input")).engine).toBe("auto");
+      await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
+      await page.getByTestId("voice-input-auto").waitFor();
+      expect(await page.getByTestId("voice-input-auto").innerText()).toContain("中文");
+      expect(await page.getByTestId("voice-input-gemini").innerText()).toContain("听写");
+      await shot(page, "vt28-settings");
+      await f.json("/api/voice-input", "PUT", { engine: "gemini" });
+      await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
+      await page.getByTestId("attach").tap();
+      await page.getByTestId("plus-talk").tap();
+      await page.getByTestId("talk-settings").waitFor();
+      expect(await strip.innerText()).toContain("自动");
+      expect(await starts()).toBe(1);
+      expect(model.requests).toHaveLength(0);
+    } finally { await page.context().close(); }
+  }, automatic);
+}, 90_000);
+
+test("VT-29 local dictation finishes, fails closed after audio errors, and releases a late grant after leaving Talk", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const page = await open(f, f.mac, 1280, chat);
+    try {
+      await nativeSpeech(page);
+      const mic = page.getByTestId("dictate");
+      await mic.click();
+      await page.getByTestId("recording-heard").filter({ hasText: "Write a note" }).waitFor({ timeout: 5000 });
+      await page.getByTestId("dictation-stop").click();
+      await page.getByTestId("recording").waitFor({ state: "detached" });
+      expect(await box(page).inputValue()).toContain("at two.");
+      await page.evaluate(() => { Reflect.get(window, "__local").fail = true; });
+      await mic.click();
+      await page.waitForFunction(() => Reflect.get(window, "__local").cancels > 0);
+      await page.getByTestId("recording").waitFor({ state: "detached" });
+      expect(await page.evaluate(() => Reflect.get(window, "__local").stream.active)).toBe(false);
+      await page.evaluate(() => { Reflect.get(window, "__local").delay = true; });
+      await page.getByTestId("chat-talk").click();
+      await page.getByTestId("talk-start").click();
+      await page.waitForFunction(() => Reflect.get(window, "__local").requests === 3);
+      await page.evaluate(() => { window.dispatchEvent(new Event("openox-background")); Reflect.get(window, "__local").release(); });
+      await page.waitForFunction(() => !Reflect.get(window, "__local").stream.active);
+      expect(await page.getByTestId("talk-strip").count()).toBe(0);
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+      expect(model.requests).toHaveLength(0);
+    } finally { await page.context().close(); }
+  }, automatic);
+}, 90_000);
 
 test("VT-02/06/09 review before steering on desktop and phone, keep drafts and resolve a lost reply without reposting", async () => {
   await fixture(async f => {

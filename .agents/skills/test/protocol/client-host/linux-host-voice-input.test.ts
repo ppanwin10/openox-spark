@@ -124,6 +124,27 @@ test("VI-03/04: Automatic with a custom chat model never uses Gemini; it uses th
   });
 }, 60_000);
 
+test("VT-26 Automatic never uploads to an available provider, including from old clients or after a preference change", async () => {
+  await session({ OPENOX_VOICE_INPUT: "1", OPENOX_LOCAL_SPEECH: "1" }, { provider: "gemini", media: true }, async run => {
+    const route = `/api/media/dictation?conversation=${run.chat}`;
+    expect((await run.api(route)).body.engine).toBe("none");
+    expect((await run.api(`${route}&version=2`)).body.engine).toBe("auto");
+    expect((await transcribe(run)).status).toBe(409);
+    const send = () => run.api(`/api/media/transcriptions?conversation=${run.chat}&engine=gemini`, { body: recording, type: "audio/webm" });
+    await run.api("/api/voice-input", { method: "PUT", json: { engine: "gemini" } });
+    expect((await run.api(`${route}&version=2`)).body.engine).toBe("gemini");
+    await run.api("/api/voice-input", { method: "PUT", json: { engine: "media" } });
+    expect((await send()).status).toBe(409);
+    await run.api("/api/voice-input", { method: "PUT", json: { engine: "auto" } });
+    expect((await send()).status).toBe(409);
+    expect(run.gemini).toEqual([]);
+    expect(run.media).toBe(0);
+    await run.api("/api/voice-input", { method: "PUT", json: { engine: "gemini" } });
+    expect((await send()).body.text).toBe("Remind me to call the dentist.");
+    expect(run.gemini).toHaveLength(1);
+  });
+}, 60_000);
+
 test("VI-05: without the gate voice input is unchanged (speech service only)", async () => {
   await session({}, { provider: "gemini" }, async run => {
     expect((await transcribe(run)).status).toBe(503);
