@@ -57,6 +57,21 @@ struct WorkspaceJourney {
         }
         precondition(!chat.busy && chat.summary.id == id && chat.summary.model == route)
         precondition(chat.blocks.compactMap(\.message) == ["Morning note", "Answer 2"])
+        try await client.markRead(id)
+        let goals = try await client.collection(.goals)
+        precondition(goals.rows.contains { $0.title == "Museum visit" && $0.body.contains("Plan the afternoon") })
+        let connectors = try await client.collection(.connectors)
+        precondition(connectors.rows.contains { $0.title == "GitHub" })
+        let skills = try await client.collection(.skills)
+        precondition(skills.rows.contains { $0.title == "review-notes" && $0.enabled == true })
+        try await client.setSkill("review-notes", enabled: false)
+        for page in [WorkspaceClient.Page.feed, .ideas, .library, .documents, .images, .videos, .podcasts, .system] {
+            _ = try await client.collection(page)
+        }
+        let engine = try await client.voiceEngine(in: id)
+        precondition(engine == "auto")
+        precondition(saved.automaticHelp == true)
+        try await client.setAutomaticHelp(false)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
         print(id)
     }
