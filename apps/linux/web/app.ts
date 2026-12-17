@@ -3567,6 +3567,17 @@ function renderChat() {
     h("span", { className: "typing-dots", "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", {})))
     : h("div", { className: "working", "data-testid": "working", role: "status" }, loader(16), h("span", { className: "shimmer" }, t("working")));
   const scroller = h("div", { className: "scroller" }, transcriptRoot);
+  const guardMaskedHeader = (event: MouseEvent) => {
+    if (!desktopShell() || !shellHeader || event.button !== 0 || event.type === "click" && event.detail === 0) return;
+    if (event instanceof PointerEvent && event.pointerType !== "mouse") return;
+    const header = shellHeader.element.getBoundingClientRect();
+    const fadeStart = header.bottom - 20;
+    if (event.clientY < header.top || event.clientY >= fadeStart || event.clientX < header.left || event.clientX >= header.right) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  scroller.addEventListener("pointerdown", guardMaskedHeader, true);
+  scroller.addEventListener("click", guardMaskedHeader, true);
   leftEnd = touchingList = false; placedTop = 0; placedSize = "";
   if (safeSpace()) {
     const release = () => { openingCard = undefined; };

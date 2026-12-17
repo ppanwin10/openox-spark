@@ -909,9 +909,12 @@ test("MW-03a dragging the blank desktop header never selects or scrolls the mess
       await page.waitForTimeout(650);
       await page.mouse.move(x + 85, -26, { steps: 14 });
       await page.mouse.up();
-      expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+      expect(await page.evaluate(() => getSelection()?.toString().length)).toBe(0);
       expect(await scroller.evaluate(node => node.scrollTop)).toBe(top);
       expect(await box.inputValue()).toBe("Keep this draft");
+      await page.mouse.move(x, 25);
+      await page.mouse.wheel(0, -120);
+      await until(() => scroller.evaluate((node, previous) => node.scrollTop < previous, top), "wheel over header");
       await page.mouse.move(x, 250);
       await page.mouse.down();
       await page.mouse.move(x + 120, 280, { steps: 8 });
