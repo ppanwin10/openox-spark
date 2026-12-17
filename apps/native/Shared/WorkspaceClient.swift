@@ -60,13 +60,20 @@ nonisolated struct WorkspaceClient: Sendable {
             let skill: Skill?
             let items: [Item]?
             let failure: Bool?
-            let promptKind, promptId, detail, persistentScope: String?
+            let promptKind, promptId, title, detail, persistentScope: String?
             let secure: Bool?
         }
         let id: String
         let kind: Kind
         var note: Kind.Note? { kind.items?.first?.followThrough }
         var learned: Kind.Learned? { kind.items?.first?.skillNote }
+        var procedure: (name: String, description: String, instructions: String)? {
+            guard kind.promptKind == "approval", let detail = kind.detail,
+                  let fields = try? JSONDecoder().decode([String: String].self, from: Data(detail.utf8)),
+                  fields.count == 3, let name = fields["name"], let description = fields["description"],
+                  let instructions = fields["instructions"], kind.title == "Create personal skill /\(name)" else { return nil }
+            return (name, description, instructions)
+        }
         var fromPerson: Bool { kind.type == "userText" && kind.schedule == nil && kind.generationRequest == nil }
         var message: String? {
             if fromPerson {

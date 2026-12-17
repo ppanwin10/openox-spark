@@ -432,12 +432,18 @@ private struct WorkspaceChat: View {
                         if let learned = block.learned {
                             HStack(spacing: 10) {
                                 Image(systemName: "wrench.and.screwdriver")
-                                Text(verbatim: learned.title).lineLimit(2)
+                                Text(verbatim: learned.title).fontWeight(.medium).lineLimit(2)
                                 if learned.undone { Text(String(localized: "Undone")) }
                                 else {
-                                    Button(String(localized: "Undo")) { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } }
-                                        .disabled(session.sending)
-                                        .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
+                                    Button { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } } label: {
+                                        Text(String(localized: "Undo")).fontWeight(.semibold)
+                                            .padding(.horizontal, 14).frame(minHeight: 36)
+                                            .background(Theme.surface, in: Capsule())
+                                            .frame(minHeight: 44).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(WorkspacePress())
+                                    .disabled(session.sending)
+                                    .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
                                 }
                             }.font(.callout).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
                         } else if let note = block.note, note.kind == "settings", let path = note.settingsPath, session.index?.chatSettings == true {
@@ -451,7 +457,18 @@ private struct WorkspaceChat: View {
                     if let prompt = chat.pendingPrompt, let approval = chat.approval {
                         VStack(alignment: .leading, spacing: 12) {
                             Text(verbatim: prompt.prompt).font(.body.weight(.medium))
-                            if let detail = approval.kind.detail { Text(verbatim: detail).font(.callout).textSelection(.enabled) }
+                            if let procedure = approval.procedure {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Label(procedure.name, systemImage: "wrench.and.screwdriver").font(.headline)
+                                    Text(verbatim: procedure.description).font(.callout)
+                                    Divider()
+                                    Text(verbatim: procedure.instructions).lineSpacing(4)
+                                }
+                                .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
+                                .textSelection(.enabled)
+                            } else if let detail = approval.kind.detail {
+                                Text(verbatim: detail).font(.callout).textSelection(.enabled)
+                            }
                             HStack(spacing: 12) {
                                 Button(String(localized: "Deny")) { Task { await session.respond(to: chat, approve: false) } }
                                     .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.deny")
