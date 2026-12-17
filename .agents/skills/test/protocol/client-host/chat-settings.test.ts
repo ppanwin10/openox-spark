@@ -98,6 +98,8 @@ test("NXW-20 pause on a paired phone, resume in chat and refuse the old detail w
       await page.getByTestId("connector-status").filter({ hasText: "暂停" }).waitFor({ timeout: 5_000 });
       expect(await f.json(path)).toMatchObject({ definition: original.definition, revision: original.revision + 1, status: { state: "paused" } });
       await shot(page, "nxw20-paused");
+      expect(await page.getByTestId("connector-connect").count()).toBe(0);
+      expect(await action.innerText()).toBe("恢复使用");
       await ask(f, model, id, "connector", { domain, enabled: true }, "Approve");
       expect((await f.api(path + "/enabled", "PUT", change)).status).toBe(409);
       expect((await f.api(path + "/enabled", "PUT", { ...change, confirm: false })).status).toBe(400);
