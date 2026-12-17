@@ -3535,6 +3535,14 @@ test("App shell AS-46c on a wide window a wheel scroll up right after sending is
     const scroller = page.locator(".chat-stage > .scroller");
     const area = (await scroller.boundingBox())!;
     await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    await page.evaluate(() => {
+      let frames = 6;
+      const redraw = () => {
+        document.dispatchEvent(new Event("content-change"));
+        if (--frames) requestAnimationFrame(redraw);
+      };
+      requestAnimationFrame(redraw);
+    });
     await page.mouse.wheel(0, -2_000);
     await page.waitForTimeout(200);
     const away = () => scroller.evaluate(element => Math.round(element.scrollHeight - element.clientHeight - element.scrollTop));
