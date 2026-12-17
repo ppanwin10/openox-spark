@@ -3804,6 +3804,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 }
 :root[data-ui-polish] .muse-search-head:focus-within { border-radius: 24px 24px 12px 12px; }
 :root[data-ui-polish] :is(button, .app-row, .app-tab, .conversation-row) { touch-action: manipulation; }
+:root[data-ui-polish] .muse-agent-tabs { padding: 4px; }
+:root[data-ui-polish] .muse-agent-tabs button::before { inset-block: -8px; }
+:root[data-ui-polish] .muse-agent button.muse-section-heading {
+  width: calc(100% + 16px); margin-inline: -8px; padding-inline: 8px; border-radius: 10px; font-weight: 500; }
+:root[data-ui-polish] .muse-agent button.muse-section-heading:active { background: var(--active); }
 :root[data-ui-polish] :is(.service-chips, .attachment-chips, .bubble-files) { gap: 8px; }
 :root[data-ui-polish] .service-chips { align-items: center; }
 :root[data-ui-polish] .service-chip { min-height: 36px; height: auto; }
@@ -3812,6 +3817,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-ui-polish] .files-count { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--text-secondary), var(--text) 20%); }
 @media (prefers-reduced-motion: no-preference) {
   :root[data-ui-polish] .files-menu[data-side="top"] { transform-origin: bottom center; animation-name: appear; }
+  :root[data-ui-polish] .muse-agent button.muse-section-heading[aria-expanded] svg { transition: transform 150ms ease-out; }
 }
 :root[data-ui-polish] .attachment-chips { padding-top: 8px; }
 :root[data-ui-polish] .attachment-chips .chip { background: color-mix(in srgb, var(--composer-bg), var(--text) 8%); }
@@ -3821,7 +3827,21 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-ui-polish] :is(button.service-chip, .jump) { background: var(--surface-secondary); -webkit-backdrop-filter: none; backdrop-filter: none; }
 @media (pointer: coarse), (hover: none) {
   :root[data-ui-polish] .service-chip, :root[data-ui-polish] .bubble-files a.chip { min-height: 44px; }
-  :root[data-ui-polish] :is(.chip-remove, .jump, .composer .icon-button) { min-width: 44px; min-height: 44px; }
+  :root[data-ui-polish] :is(.chip-remove, .jump, .composer .icon-button, .library-phone-title, .library-phone-actions button,
+    .settings-head-back, .muse-mode-picker button, [data-testid="setting-quiet-discovery"]) { min-width: 44px; min-height: 44px; }
+  :root[data-ui-polish] .composer:not([data-expanded]) .composer-input { padding-block: 11px; }
+  :root[data-ui-polish] .library-phone-actions { margin-inline-start: auto; }
+  :root[data-ui-polish] .library-phone-create:active:not(:disabled) { background: var(--accent-pressed); }
+  :root[data-ui-polish] .muse-settings .setting-row:has(.muse-accent-picker) { flex-direction: column; align-items: flex-start; gap: 8px; }
+  :root[data-ui-polish] .muse-settings .setting-control:has(.muse-accent-picker) {
+    margin-inline: -4px; width: calc(100% + 8px); max-width: none; justify-content: center; }
+  :root[data-ui-polish] .muse-settings .muse-accent-picker { flex-wrap: wrap; justify-content: center; gap: 8px; margin: 0; }
+  :root[data-ui-polish] .muse-accent-picker button { flex: none; width: 44px; height: 44px; }
+  :root[data-ui-polish] .muse-accent-picker button::before { border-color: var(--border); }
+  :root[data-ui-polish] .muse-accent-check { right: 6px; bottom: 5px; }
+}
+@media (max-width: 599px) and (pointer: coarse) {
+  :root[data-ui-polish] .muse-settings .muse-accent-picker { max-width: 252px; }
 }
 :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .plus-sheet .plus-tile, .press-emoji) {
   transition: transform 150ms ease-out; }
@@ -3831,6 +3851,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-ui-polish] .files-menu { animation: none; }
 }
 @media (hover: hover) and (pointer: fine) {
+  :root[data-ui-polish] .muse-agent button.muse-section-heading:hover:not(:active) { background: var(--hover); }
   :root[data-ui-polish] :is(button.service-chip, .bubble-files a.chip, .jump):hover { background-color: color-mix(in srgb, var(--surface-secondary), var(--text) 5%); }
   :root[data-ui-polish] :is(.chip-remove, .chat-talk):hover { background-color: var(--hover); }
   :root[data-ui-polish] :is(.app-circle, .app-tab, .app-avatar, .app-row, .app-search, .app-row-more, .conversation-row, .icon-button,

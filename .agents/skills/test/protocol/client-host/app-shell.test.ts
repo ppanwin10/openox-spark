@@ -1176,8 +1176,10 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     const size = async (id: string) => {
       const control = page.getByTestId(id);
       await control.waitFor();
-      const { width, height } = (await control.boundingBox())!;
-      expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+      expect(await control.evaluate(node => {
+        const { width, height } = node.getBoundingClientRect();
+        return Math.round(Math.min(width, height));
+      })).toBeGreaterThanOrEqual(44);
     };
     const palette = page.locator(".muse-accent-picker button");
     await palette.first().waitFor();
@@ -1216,6 +1218,12 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     await input.fill("");
     expect(await page.locator(".composer[data-expanded]").count()).toBe(0);
     await page.context().close();
+    const tablet = await open(1024, { touch: true, hash: "#/settings/general" });
+    const label = tablet.locator(".setting-row:has(.muse-accent-picker) .setting-title");
+    await label.waitFor();
+    await shot(tablet, "mg15-tablet");
+    expect(await label.evaluate(node => node.clientHeight <= parseFloat(getComputedStyle(node).lineHeight) + 1)).toBe(true);
+    await tablet.context().close();
   }));
 }, 60_000);
 
