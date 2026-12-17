@@ -3556,7 +3556,7 @@ test("App shell AS-46c on a wide window a wheel scroll up right after sending is
 }, 120_000);
 
 test("App shell AS-46f confirming a sent message makes its actions available without changing the turn's height", async () => {
-  await fixture(true, async ({ ids, open, origin }) => {
+  await fixture(true, async ({ ids, open, origin, host }) => {
     const shifts = [];
     for (const width of [1280, 390]) {
       const page = await open(width, { hash: `#/c/${ids.main}` });
@@ -3571,6 +3571,12 @@ test("App shell AS-46f confirming a sent message makes its actions available wit
         await page.getByTestId("composer-input").fill(text);
         if (width === 390) await page.getByTestId("send").tap(); else await page.getByTestId("composer-input").press("Enter");
         await turn.waitFor();
+        const refresh = page.waitForResponse(response => response.url() === `${origin}/api/conversations/${ids.main}` && response.request().method() === "GET");
+        host.emit({ type: "conversation", id: ids.main });
+        const earlier = await refresh;
+        expect((await earlier.json() as View).busy).toBe(false);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        expect(await page.getByTestId("working").isVisible()).toBe(true);
         expect(await turn.getByRole("button").count()).toBe(0);
         before = await height();
         await shot(page, `as46f-pending-${width}`);
