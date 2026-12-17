@@ -1,0 +1,103 @@
+import { expect, test } from "bun:test";
+import { callTool, newChat, useModel, view, type Model } from "./fixtures/held-model";
+import { fixture, shot, type Fixture } from "./fixtures/model-browser";
+import { completions } from "./fixtures/provider-fakes";
+
+const flags = { OPENOX_CHAT_SETTINGS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1",
+  OPENOX_PROACTIVE_AGENT: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_EVIDENCE_ONLY: "1" };
+const isolated = { browser: false, name: "settings-actions" };
+
+async function ask(f: Fixture, model: Model, id: number, action: string, fields: object, answer?: "Approve" | "Deny") {
+  const tool = "ox_settings_" + action;
+  let offered = false, called = false;
+  model.plan = (request: { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] }) => {
+    const names = request.tools?.map(t => t.function.name) ?? [];
+    if (names.length === 1 && names.includes("ox_evidence_route")) return callTool("ox_evidence_route", { kind: "direct", language: "en" });
+    if (called || !names.includes(tool)) return completions("Check the result.");
+    offered = true;
+    called = true;
+    return callTool(tool, { purpose: "Review this setting", ...fields });
+  };
+  const path = `/api/conversations/${id}`;
+  await f.json(`${path}/messages`, "POST", { text: `Please ${action} for this workspace.` });
+  const state = await f.until(() => view(f, id), result => result.pendingPrompt || !result.busy);
+  expect(offered).toBe(true);
+  if (answer) {
+    expect(state.pendingPrompt?.options).toEqual(["Approve", "Deny"]);
+    await f.json(`${path}/respond`, "POST", { promptId: state.pendingPrompt.id, answer });
+  } else expect(state.pendingPrompt).toBeUndefined();
+  const finished = await f.until(() => view(f, id), result => !result.busy);
+  expect(finished.busy).toBe(false);
+  return JSON.stringify(finished.blocks);
+}
+
+test("NAC-01 changing the exact default requires approval and does not retarget this chat", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const current = (await f.json("/api/settings")).defaultModel;
+    const choice = { ...current, modelId: "deepseek-v4-pro" };
+    await ask(f, model, chat, "chooseModel", { model: choice }, "Deny");
+    expect((await f.json("/api/settings")).defaultModel).toEqual(current);
+    await ask(f, model, chat, "chooseModel", { model: choice }, "Approve");
+    expect((await f.json("/api/settings")).defaultModel).toMatchObject(choice);
+    expect((await view(f, chat)).summary.model).toEqual(current);
+    await ask(f, model, chat, "chooseModel", { model: { ...choice, connectionId: crypto.randomUUID() } });
+    expect((await f.json("/api/settings")).defaultModel).toMatchObject(choice);
+  }, flags, isolated);
+}, 40_000);
+
+test("NAC-02 pause a connector, reload and resume without deleting or detaching its definition", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const domain = "github.com";
+    const detail = () => f.json(`/api/connectors/${domain}`);
+    const before = await detail();
+    await ask(f, model, id, "connector", { domain, enabled: false }, "Approve");
+    expect(await detail()).toMatchObject({ domain, definition: before.definition, revision: before.revision + 1, status: { state: "paused", connected: false } });
+    await f.restart();
+    expect((await detail()).status.state).toBe("paused");
+    await ask(f, model, id, "connector", { domain, enabled: true }, "Approve");
+    expect(await detail()).toMatchObject({ domain, definition: before.definition, revision: before.revision + 2, status: before.status });
+  }, flags, isolated);
+}, 40_000);
+
+test("NAC-03 trusted handoff opens the requested connector; no automatic sign-in or secret in the request", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const path = "/api/connectors/github.com", original = await f.json(path);
+    await ask(f, model, id, "open", { section: "services", domain: "github.com" });
+    for (const phone of [false, true]) {
+      const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1280, { hash: `#/c/${id}`, language: phone ? "zh" : "en", touch: phone, dark: phone });
+      await page.getByTestId("chat-open-settings").click({ timeout: 5_000 });
+      await page.getByTestId("connector-detail").waitFor({ timeout: 5_000 });
+      expect(await page.getByTestId("settings").innerText()).toContain(original.name);
+      expect(await page.locator('input[type="password"]:visible').count()).toBe(0);
+      await shot(page, phone ? "nac-phone" : "nac-mac");
+      await page.context().close();
+    }
+    expect((await f.json(path)).revision).toBe(original.revision);
+    expect(f.opened).toEqual([]);
+  }, flags);
+}, 40_000);
+
+test("NAC-04 no arbitrary route, temporary chat or gate-off settings capability; explicit initiative pause is shared", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const id = (await f.json("/api/conversations", "POST", { temporary: true })).id;
+    expect(await ask(f, model, id, "open", { section: "models" })).not.toContain('"kind":"settings"');
+    expect(await ask(f, model, chat, "open", { section: "https://example.test" })).not.toContain('"kind":"settings"');
+    const page = await f.open(f.phone, 390, { touch: true, hash: "#/settings/general" });
+    const toggle = page.getByTestId("automatic-help-switch");
+    await toggle.waitFor({ timeout: 5_000 });
+    expect(await toggle.isChecked()).toBe(true);
+    await toggle.uncheck();
+    expect((await f.until(() => f.json("/api/settings"), settings => settings.quietDiscovery === false)).quietDiscovery).toBe(false);
+    await page.context().close();
+  }, flags);
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "Check my settings" });
+    expect((await f.until(() => view(f, id), state => !state.busy)).busy).toBe(false);
+    expect(JSON.stringify(model.requests)).not.toContain("ox_settings_");
+  }, {}, isolated);
+}, 50_000);
