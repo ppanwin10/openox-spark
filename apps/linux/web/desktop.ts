@@ -1,4 +1,4 @@
-import { api, APIError, failed, formDialog, privateConnection, revealButton, toast } from "./client";
+import { api, APIError, failed, formDialog, nativeShell, privateConnection, revealButton, toast } from "./client";
 import { ControlView, type AgentLine, type ControlInput } from "./control-view";
 import type { PageHost } from "./capabilities";
 import { callout, cardChip, cardHead, setChip } from "./computer-card";
@@ -20,7 +20,7 @@ export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; s
   /** `by` (decision 0092): what a paused agent waits for: a device in control, or someone at the computer itself. */
   agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped"; by?: "control" | "local" } | null;
   /** Decision 0059: a locked Mac can be unlocked from the screen's lock panel. */
-  unlock?: boolean };
+  unlock?: boolean; quickUnlock?: string | null };
 export type DesktopFrame = { data: string; width: number; height: number; display?: number; stamp?: string };
 export type ComputerUseStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean; local: boolean;
   /** Decision 0058: how the Mac gets past its lock screen when the agent needs it. */
@@ -253,7 +253,10 @@ class DesktopView {
     this.lockBar = h("div", { className: "desktop-lock-bar", role: "status", hidden: true, "data-testid": "desktop-lock-bar" },
       h("span", { className: "desktop-lock-bar-icon", "aria-hidden": "true" }, icon("lock", 15)), h("span", { className: "desktop-lock-bar-text", "data-testid": "desktop-lock-bar-text" }),
       h("button", { type: "button", className: "desktop-lock-bar-unlock", "data-testid": "desktop-lock-bar-unlock",
-        onclick: () => void unlockFromHere(this.current?.name ?? "") }, t("lockBarUnlock")));
+        onclick: (event: Event) => {
+          if (!this.phoneLock()) void unlockFromHere(this.current?.name ?? "");
+          else if (event.isTrusted) void this.unlockFromControl();
+        } }, t("lockBarUnlock")));
     // Nothing in the panel or the bar reaches the stage, so a tap or a key there never becomes the Mac's input or takes focus from the field.
     for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "touchstart", "touchmove", "wheel", "contextmenu", "click", "dblclick",
       "keydown", "keyup", "keypress", "beforeinput", "input", "paste", "compositionstart", "compositionend"])
@@ -526,6 +529,7 @@ class DesktopView {
 
   /** Decision 0070: with its lock screen showing (or about to), the line says how to type at it; otherwise 0059's line. */
   private lockedLine(status: DesktopStatus) {
+    if (this.phoneLock()) return this.say("desktopLockTitle", status.name);
     if (this.lockView !== "waiting" && this.lockView !== "picture") return this.say("desktopLocked", status.name);
     return this.say(status.accessibility ? "desktopLockedScreen" : "desktopLockTitle", status.name);
   }
@@ -534,10 +538,37 @@ class DesktopView {
    * Decision 0092: watching the agent in full-screen control, the bar says it's locked, with Unlock from here (typing at it needs control). */
   private syncLock() {
     const watching = this.watchingAgent && this.controlView.open;
+    const action = this.lockBar.querySelector<HTMLButtonElement>(".desktop-lock-bar-unlock")!;
+    const phone = this.phoneLock();
+    this.lockBar.toggleAttribute("data-phone-control", phone);
+    action.hidden = phone && (!this.control || !this.current?.quickUnlock || !this.events || !!this.pausedNote);
+    action.disabled = phone && this.unlocking;
+    action.textContent = t(phone ? "quickUnlockMac" : "lockBarUnlock");
     this.lockBar.hidden = !(this.control || watching) || this.lockView !== "picture";
-    this.lockBar.querySelector(".desktop-lock-bar-text")!.textContent = t(watching ? "lockBarWatching" : "lockBarText");
-    this.barUnlock.hidden = this.control || (this.lockView !== "waiting" && this.lockView !== "picture") || !this.current?.accessibility;
+    if (phone && this.control && this.lockView === "panel") this.lockBar.hidden = false;
+    this.lockBar.querySelector(".desktop-lock-bar-text")!.textContent = t(phone && this.unlocking ? "desktopLockUnlocking" :
+      phone && this.lockView === "panel" ? "quickUnlockNoPicture" : watching ? "lockBarWatching" : "lockBarText");
+    this.barUnlock.hidden = phone || this.control || (this.lockView !== "waiting" && this.lockView !== "picture") || !this.current?.accessibility;
     if (this.client()) this.syncBar();
+  }
+
+  private phoneLock() { return this.current?.quickUnlock !== undefined && nativeShell()?.platform === "ios"; }
+
+  private async unlockFromControl() {
+    const reference = this.current?.quickUnlock, stream = this.events;
+    if (!reference || !stream || this.closed || this.pausedNote || !this.control || !this.current?.locked ||
+      !this.ownLockScreen() || document.hidden || this.unlocking) return;
+    this.unlocking = true;
+    this.syncLock();
+    try {
+      const reply = await api<{ unlocked: boolean }>("/api/computer/screen/unlock", { method: "POST", json: { reference } });
+      if (reply.unlocked !== true) throw new Error(t("quickUnlockUnconfirmed"));
+    } catch (error) {
+      if (!this.closed && stream === this.events) failed(error);
+    } finally {
+      this.unlocking = false;
+      if (!this.closed) this.syncLock();
+    }
   }
 
   /** Decision 0070: a Mac's own lock screen is shown, and typed at, only in the app shell and on a private connection, as its password is (0059). */
@@ -603,6 +634,11 @@ class DesktopView {
       }
     }
     this.stage.toggleAttribute("data-locked", locked);
+    if (this.phoneLock() && locked) {
+      this.lock.hidden = true;
+      this.syncLock();
+      return;
+    }
     if (!locked) {
       if (!this.lock.hidden) {
         this.lock.hidden = true;
@@ -864,7 +900,7 @@ class DesktopView {
     const local = this.current?.local === true, screens = local ? this.previewScreens : this.screens;
     const size = this.wanted();
     this.requested = size;
-    const events = new EventSource(`/api/computer/screen/stream?width=${size.width}&height=${size.height}${local ? "&preview=1" : ""}`);
+    const events = new EventSource(`/api/computer/screen/stream?width=${size.width}&height=${size.height}${local ? "&preview=1" : this.phoneLock() ? "&control=ios" : ""}`);
     this.events = events;
     let first = true;
     events.addEventListener("status", event => {
@@ -919,6 +955,7 @@ class DesktopView {
     this.controlView.agentLine(null);
     this.events?.close();
     this.events = undefined;
+    if (this.phoneLock()) this.syncLock();
     this.requested = undefined;
     this.told = false;
     this.screens.clear();
@@ -1062,6 +1099,7 @@ class DesktopView {
   }
 
   private send(input: Input) {
+    if (this.phoneLock() && this.unlocking && !releases(input)) return;
     if (!this.control && this.watchingAgent && !releases(input)) { this.noteWatching(); return; }
     if (this.handingBack && !releases(input)) return;
     // Decision 0059: nothing goes to a locked Mac's lock screen from the stage or the keys (its panel unlocks it), except releases, so nothing stays held.

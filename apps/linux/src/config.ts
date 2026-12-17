@@ -63,6 +63,8 @@ export const computerPlansEnabled = () => fastComputerUseEnabled() && computerOu
 export const computerEventsEnabled = () => computerPlansEnabled() && process.env.OPENOX_COMPUTER_EVENTS === "1";
 /** Decisions 0058 and 0059: a locked Mac is unlocked with a saved password (the Mac app types it), or the user unlocks it from a device or at the Mac. */
 export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX_MAC_UNLOCK === "1";
+export const quickUnlockEnabled = () => macUnlockEnabled() && remoteControlEnabled() && appShellEnabled() && nativeAppsEnabled()
+  && process.env.OPENOX_QUICK_UNLOCK === "1";
 /** Decision 0054: one Computer page for the Host's status, screen sharing, computer use and devices; it replaces the Desktop entry and the Mac app's console window. */
 export const computerPageEnabled = () => process.env.OPENOX_COMPUTER_PAGE === "1";
 /** Decision 0088: the Computer page from where it's opened: the screen first with a tap to control, plain words, and details under a closed Advanced. */

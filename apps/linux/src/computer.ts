@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { talkGuideEnabled } from "./config";
+import { quickUnlockEnabled, talkGuideEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -67,6 +67,7 @@ export function readinessOf(computer: string, readings: Readings | null, keepAwa
 }
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
+  phoneControl?: boolean; unlockReference?: string;
   held: Modifier[];
   /** Decision 0092: the Host ended this device's control (handed back): until it asks for control again, input still on its way takes nothing. */
   handedBack?: boolean;
@@ -243,8 +244,10 @@ export class Computer {
   /** Decision 0058: the Mac app types the saved password at the lock screen; this waits for the Mac to report it unlocked.
    * One at a time: two chats needing the Mac share the same attempt, so their keystrokes never mix. */
   private unlocking?: Promise<UnlockOutcome>;
+  private phoneUnlocking = false;
+  private confirmedUnlocked = false;
   unlock() {
-    this.unlocking ??= this.atLockScreen(() => this.unlockOnce()).finally(() => { this.unlocking = undefined; });
+    this.unlocking ??= this.atLockScreen(() => this.unlockOnce("agent")).finally(() => { this.unlocking = undefined; });
     return this.unlocking;
   }
   /** Decision 0059: the saved password and a device's are typed at the lock screen one at a time, so their keys never mix. */
@@ -254,7 +257,7 @@ export class Computer {
     this.typing = next.catch(() => {});
     return next;
   }
-  private async unlockOnce(): Promise<UnlockOutcome> {
+  private async unlockOnce(owner: "agent" | "person"): Promise<UnlockOutcome> {
     if (!this.state.locked) return "already";
     // Decision 0070: with the app shell, the Mac app waits for the lock screen, clears its field and tries twice, which can take longer.
     const result = await this.command("unlock", appShellEnabled() ? { careful: true } : {}, appShellEnabled() ? 30_000 : 20_000);
@@ -268,6 +271,7 @@ export class Computer {
     // The Mac app's status follows its reply.
     for (let tries = 0; tries < 50 && this.state.locked; tries++) await Bun.sleep(100);
     if (this.state.locked) { this.host.logs.info("computer", "unlock error=still_locked"); return "failed"; }
+    if (owner === "person") return this.bridge && this.confirmedUnlocked ? "unlocked" : "unavailable";
     if (theirs) { this.host.logs.info("computer", "unlocked by the person"); return "already"; }
     this.unlockedByOx = true;
     this.relockTries = 0;
@@ -565,7 +569,7 @@ export class Computer {
     clearTimeout(this.announcing);
     this.announcing = setTimeout(() => {
       this.host.emit({ type: "computer" });
-      for (const viewer of this.viewers.values()) viewer.notice("status", this.status(viewer.device));
+      for (const viewer of this.viewers.values()) viewer.notice("status", this.status(viewer.device, viewer));
     }, 200);
     this.announcing.unref?.();
   }
@@ -620,6 +624,7 @@ export class Computer {
     this.checkedEpoch++;
     this.clearGuide(false);
     this.bridge = null;
+    this.confirmedUnlocked = false;
     this.state = { display: null, displays: [], screen: false, accessibility: false, locked: false, unlockSaved: false };
     this.frameSizes.clear();
     this.latest.clear();
@@ -642,6 +647,7 @@ export class Computer {
       const display = isObject(value.display) && finite(value.display.width) && finite(value.display.height) && value.display.width > 0 && value.display.height > 0
         ? { width: Math.round(value.display.width), height: Math.round(value.display.height) } : main ? { width: main.width, height: main.height } : null;
       const before = this.state;
+      this.confirmedUnlocked = value.locked === false;
       const checkedVersion = value.checkedPlan === 1 ? 1 : 0;
       if (checkedVersion !== this.checkedVersion || value.locked === true || value.accessibility !== true || value.screen !== true ||
         checkedVersion === 1 && (before.display?.width !== display?.width || before.display?.height !== display?.height ||
@@ -737,8 +743,17 @@ export class Computer {
   /** Decision 0064: keep the Mac from idle sleep while it's on power (the Mac app holds the assertion). */
   get keepAwakeOnPower() { return appShellEnabled() && this.host.settings.keepAwakeOnPower === true; }
 
-  status(device: DeviceInfo) {
+  private canUnlock(viewer: Viewer) {
+    return quickUnlockEnabled() && viewer.phoneControl && viewer.control && this.enabled
+      && this.bridge && this.state.screen && this.state.accessibility && this.state.locked && this.state.unlockSaved && !this.phoneUnlocking;
+  }
+
+  status(device: DeviceInfo, viewer?: Viewer) {
     const guide = this.currentGuide(device.id);
+    if (viewer) {
+      if (this.canUnlock(viewer)) viewer.unlockReference ??= crypto.randomUUID();
+      else viewer.unlockReference = undefined;
+    }
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       ...guide ? { guide: guide.reference } : {},
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
@@ -747,6 +762,7 @@ export class Computer {
       ...computerUseEnabled() ? { agent: this.task && { ...labelOf(this.task), state: this.task.state.kind, ...waitingOf(this.task) } } : {},
       // Decision 0059: a locked Mac can be unlocked from the screen's lock panel.
       ...macUnlockEnabled() ? { unlock: true } : {},
+      ...quickUnlockEnabled() && device.kind === "browser" ? { quickUnlock: viewer?.unlockReference ?? null } : {},
       // Decision 0064: the last sleep and the keep-awake switch, for the Computer tab.
       ...appShellEnabled() ? { power: this.power, keepAwake: this.keepAwakeOnPower } : {},
       ...alwaysOnEnabled() ? { readiness: this.readiness() } : {} };
@@ -767,6 +783,7 @@ export class Computer {
       return json({ ...box, display: guide.display, stamp: guide.stamp, remaining: Math.max(0, guide.expires - performance.now()) });
     }
     if (action === "unlock" && !sub && request.method === "POST" && macUnlockEnabled()) return await this.unlockRoute(request, device);
+    if (action === "screen" && sub === "unlock" && request.method === "POST" && quickUnlockEnabled()) return await this.phoneUnlock(request, device);
     if (action === "agent" && computerUseEnabled()) return await this.agentRoute(request, sub, device);
     if (!action && request.method === "GET") return json(this.status(device));
     if (action === "remote" && !sub && request.method === "PUT") {
@@ -894,6 +911,34 @@ export class Computer {
     return json({ unlocked: true, ...outcome === "already" ? { already: true } : {} });
   }
 
+  private async phoneUnlock(request: Request, device: DeviceInfo) {
+    if (requestChannels.has(request) || !encryptedTransport(request) || !request.headers.has("origin") || !sameOrigin(request) || device.kind !== "browser") {
+      throw new HTTPError(403, "Use the direct, paired screen control.");
+    }
+    const body = await payload<{ reference?: unknown }>(request, 256);
+    if (!body || typeof body.reference !== "string" || Object.keys(body).length !== 1) throw new HTTPError(400, "Choose the current lock.");
+    const token = requestToken(request, this.host.browserCookieName);
+    const viewer = [...this.viewers.values()].find(item => item.token === token && item.device.id === device.id && item.unlockReference === body.reference);
+    const stale = () => new HTTPError(409, "This lock is no longer available. Check the current screen.");
+    if (!viewer || !this.canUnlock(viewer)) throw stale();
+    return this.atLockScreen(async () => {
+      const active = await this.host.devices.authenticate(token);
+      if (request.signal.aborted || active?.id !== device.id || this.viewers.get(viewer.id) !== viewer ||
+        viewer.unlockReference !== body.reference || !this.canUnlock(viewer)) throw stale();
+      this.phoneUnlocking = true;
+      this.broadcast();
+      try {
+        const result = await this.unlockOnce("person");
+        if (result !== "unlocked" || !viewer.control || !this.enabled || !this.viewers.has(viewer.id)) throw stale();
+        this.host.logs.info("computer", `unlock confirmed from control device=${device.id}`);
+        return json({ unlocked: true });
+      } finally {
+        this.phoneUnlocking = false;
+        this.broadcast();
+      }
+    });
+  }
+
   private ready() {
     if (!this.enabled) throw new HTTPError(409, "Remote control is off. Turn it on at the Host computer.");
     if (!this.bridge) throw new HTTPError(409, "OpenOx isn't running on the Host computer.");
@@ -910,10 +955,12 @@ export class Computer {
     const deliver = (frame: Frame) => { frames.set(frame.display, frame); wake?.(); };
     const limit = preview ? throttled(deliver, previewInterval) : undefined;
     const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height, preview,
+      phoneControl: quickUnlockEnabled() && !preview && device.kind === "browser" && url.searchParams.get("control") === "ios"
+        && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request),
       touch: { pending: null, dragging: false, last: null, pair: null, display: undefined }, control: false, held: [],
       frame: limit?.push ?? deliver,
       notice: (event, data) => { notices.push({ event, data }); wake?.(); },
-      end: reason => { ending ??= reason; wake?.(); } };
+      end: reason => { viewer.phoneControl = false; viewer.unlockReference = undefined; ending ??= reason; wake?.(); } };
     const kind = preview ? "screen preview" : "remote session";
     const finish = () => {
       if (stopped) return;
@@ -938,7 +985,7 @@ export class Computer {
     const body = new ReadableStream<Uint8Array>({
       start: controller => {
         controller.enqueue(encoder.encode("retry: 2000\n\n"));
-        send(controller, "status", this.status(device));
+        send(controller, "status", this.status(device, viewer));
       },
       pull: async controller => {
         if (!frames.size && !notices.length && !ending && !stopped) await new Promise<void>(resolve => {
@@ -961,6 +1008,7 @@ export class Computer {
     const body = await payload<Record<string, unknown>>(request);
     const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
     if (!viewer || !this.bridge || !this.enabled) throw new HTTPError(409, "Open the Desktop page to control this computer.");
+    if (this.phoneUnlocking && !releaseOnly(body)) throw new HTTPError(409, "Wait for the Mac to finish unlocking.");
     if (!this.state.accessibility) throw new HTTPError(409, "Allow Accessibility for OpenOx on the Host computer.");
     // Decision 0092: after a hand back only releases go through, so nothing stays held; the rest would take control back from the agent.
     const handedBack = computerTakeOverEnabled() && viewer.handedBack === true && !viewer.control;
@@ -1003,6 +1051,7 @@ export class Computer {
   private take(viewer: Viewer, on: boolean) {
     if (viewer.control === on || !computerUseEnabled()) return;
     viewer.control = on;
+    viewer.unlockReference = undefined;
     if (!on) this.personEpoch++;
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);
     if (on) this.interrupt("control", viewer.device.name);
@@ -1158,7 +1207,7 @@ export class Computer {
 
   /** Viewers hear about the bridge, lock and permission state; the bridge hears what to capture and who is watching. */
   private broadcast() {
-    for (const viewer of this.viewers.values()) viewer.notice("status", this.status(viewer.device));
+    for (const viewer of this.viewers.values()) viewer.notice("status", this.status(viewer.device, viewer));
     if (!this.bridge) this.endAll("bridge");
   }
 

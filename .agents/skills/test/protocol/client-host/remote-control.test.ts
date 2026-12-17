@@ -142,11 +142,12 @@ test("NQU-01–04: only the controlling paired phone can request a saved unlock 
       try {
         await page.goto(`${origin}/#/computer`);
         await page.getByTestId("desktop-stage").waitFor({ timeout: 10_000 });
+        if (await page.getByTestId("whats-new").isVisible()) await page.getByTestId("whats-new-done").click();
         await page.waitForTimeout(3_300);
         expect(await page.getByTestId("desktop-lock").isVisible()).toBe(false);
         expect(await page.getByTestId("desktop-lock-password").isVisible()).toBe(false);
         timer = setInterval(() => link.send(picture), 100);
-        await page.getByTestId("desktop-control").click();
+        await page.getByTestId("desktop-control").click({ timeout: 5_000 });
         const action = page.getByTestId("desktop-lock-bar-unlock");
         await page.getByTestId("desktop-lock-bar").waitFor({ timeout: 5_000 });
         expect(await action.isVisible()).toBe(false);
@@ -155,6 +156,7 @@ test("NQU-01–04: only the controlling paired phone can request a saved unlock 
         expect(await action.innerText()).toBe("Unlock Mac");
         expect(commands()).toHaveLength(0);
         const sent = page.waitForRequest(r => r.url().endsWith("/api/computer/screen/unlock"), { timeout: 5_000 });
+        const received = page.waitForResponse(r => r.url().endsWith("/api/computer/screen/unlock"), { timeout: 8_000 });
         await action.tap();
         const body = (await sent).postDataJSON();
         expect(Object.keys(body)).toEqual(["reference"]);
@@ -165,6 +167,7 @@ test("NQU-01–04: only the controlling paired phone can request a saved unlock 
         await page.waitForTimeout(120);
         expect(await page.getByTestId("desktop-lock-bar").isVisible()).toBe(true);
         change(false, true);
+        expect(await (await received).json()).toEqual({ unlocked: true });
         await page.getByTestId("desktop-lock-bar").waitFor({ state: "hidden", timeout: 5_000 });
         change(true, true);
         await action.waitFor({ timeout: 5_000 });
