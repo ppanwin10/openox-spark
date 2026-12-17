@@ -88,6 +88,7 @@ extension WorkspaceClient {
             let title: String
             let body: String
             let path: String?
+            var document: String?
             var enabled: Bool?
             var missing = false
         }
@@ -149,7 +150,8 @@ extension WorkspaceClient {
             return Collection(rows: items.map { file in
                 let path = page == .library ? "spaces/" + ComputerAPI.segment(file.id) : file.path.map(Self.filePath)
                 let description = file.description ?? file.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
-                return Row(id: file.id, title: file.name, body: description, path: path, missing: file.missing)
+                return Row(id: file.id, title: file.name, body: description, path: path,
+                           document: page == .library ? nil : file.path, missing: file.missing)
             }, cursor: list.nextCursor)
         case .settings: throw Issue.incompatible
         }
@@ -157,6 +159,26 @@ extension WorkspaceClient {
 
     nonisolated static func filePath(_ path: String) -> String {
         "file/" + path.components(separatedBy: "/").map(ComputerAPI.segment).joined(separator: "/")
+    }
+
+    nonisolated struct Document: Sendable {
+        let path, text: String
+        var markdown: Bool { ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) }
+        var editable: Bool { markdown && text.utf8.count <= 200 * 1024 }
+
+        static func supports(_ path: String) -> Bool {
+            guard !path.contains("\\"), path.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !path.components(separatedBy: "/").contains(where: { ["", ".", ".."].contains($0) }) else { return false }
+            return ["md", "markdown", "txt", "csv", "tsv", "json", "jsonl", "toml", "yaml", "yml", "log", "py", "js",
+                    "ts", "css", "swift", "sql", "sh", "rs", "go", "java", "cpp", "c", "h"].contains((path as NSString).pathExtension.lowercased())
+        }
+    }
+
+    nonisolated func saveDocument(_ original: Document, text: String) async throws {
+        struct Receipt: Decodable { let path: String }
+        guard Document.supports(original.path), original.editable, text.utf8.count <= 200 * 1024 else { throw Issue.preview }
+        let result: Receipt = try await write("PUT", "files/text", ["path": original.path, "previous": original.text, "text": text])
+        guard result.path == original.path else { throw Issue.replaced }
     }
 
     nonisolated func setSkill(_ name: String, enabled: Bool) async throws {

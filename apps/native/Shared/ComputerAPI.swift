@@ -123,4 +123,25 @@ nonisolated struct ComputerAPI: Sendable {
         let data = try await request(method, path, json: json, timeout: timeout)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
+
+    func contents(of path: String, limit: Int, contentEpoch: Int) async throws -> Data {
+        var request = try authorized("GET", "/api/files/content?path=" + Self.segment(path))
+        request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
+        request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")
+        let connection = session(timeout: 15, resource: 60)
+        defer { connection.invalidateAndCancel() }
+        let (bytes, response) = try await connection.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw Failure(status: status, code: nil, message: "HTTP \(status)", reach: nil) }
+        guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+        var data = Data()
+        data.reserveCapacity(max(0, Int(response.expectedContentLength)))
+        for try await byte in bytes {
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        guard response.expectedContentLength < 0 || data.count == response.expectedContentLength else { throw URLError(.badServerResponse) }
+        return data
+    }
 }

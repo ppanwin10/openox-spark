@@ -30,7 +30,7 @@ struct NativeWorkspaceView: View {
 
 private struct WorkspaceScreen: View {
     enum Sheet: String, Identifiable {
-        case chats, search, agent
+        case chats, search, agent, model
         var id: String { rawValue }
     }
 
@@ -88,7 +88,9 @@ private struct WorkspaceScreen: View {
                     }
                     .workspaceHints(reduced: reduced)
                     .sheet(item: $sheet) { item in
-                        if item == .agent {
+                        if item == .model {
+                            WorkspaceModelPicker(session: session, forNewChats: false)
+                        } else if item == .agent {
                             WorkspaceAgentPanel(client: client, index: index, session: session) { sheet = nil }
                                 .workspaceHints(reduced: reduced)
                                 #if os(macOS)
@@ -150,6 +152,10 @@ private struct WorkspaceScreen: View {
             Menu {
                 Button(String(localized: "New chat")) { session.select(.new) }.accessibilityIdentifier("workspace.new")
                 Button(String(localized: "Search")) { sheet = .search }.accessibilityIdentifier("workspace.find")
+                if session.page == nil && index.modelChoice {
+                    Button(String(localized: "Model for this chat")) { sheet = .model }
+                        .accessibilityIdentifier("workspace.choose-model")
+                }
                 Button(String(localized: "Refresh")) { session.reload += 1 }
                     .disabled(session.loading || session.sending || session.saving).accessibilityIdentifier("workspace.refresh")
                 Button(String(localized: "Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
@@ -294,6 +300,7 @@ private struct WorkspaceResults: View {
     let query: String
     @Environment(\.dismiss) private var dismiss
     @State private var active: UUID?
+    @State private var file: WorkspaceFile?
     @State private var items: [WorkspaceClient.Search.Hit] = []
     @State private var cursor: String?
     @State private var incomplete = false
@@ -320,6 +327,7 @@ private struct WorkspaceResults: View {
             else if items.isEmpty { Text(String(localized: "No matches")) }
         }
         .listStyle(.plain)
+        .sheet(item: $file) { file in WorkspaceDocumentView(file: file, session: session) }
         .task(id: query) {
             release()
             items = []
@@ -357,6 +365,7 @@ private struct WorkspaceResults: View {
                 session.select(chat == session.index?.main ? .main : .side(chat))
                 session.searchSource = target.source
             } else if target.kind == "file", let path = target.path {
+                if WorkspaceClient.Document.supports(path) { file = WorkspaceFile(path: path); return }
                 session.openFull(WorkspaceClient.filePath(path))
             } else { throw WorkspaceClient.Issue.incompatible }
             dismiss()
@@ -382,6 +391,7 @@ private struct WorkspaceChat: View {
     @State private var choosingFiles = false
     @State private var fileTarget: WorkspaceSession.Destination?
     @State private var upload: Task<Void, Never>?
+    @State private var file: WorkspaceFile?
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -409,6 +419,9 @@ private struct WorkspaceChat: View {
         .sheet(item: $voice) { mode in
             WorkspaceVoiceView(mode: mode, session: session)
         }
+        .sheet(item: $file) { file in
+            WorkspaceDocumentView(file: file, session: session)
+        }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             guard let target = fileTarget else { return }
             fileTarget = nil
@@ -426,68 +439,14 @@ private struct WorkspaceChat: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    ForEach(chat.blocks) { block in
-                        if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
-                        if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
-                            Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
+                    ForEach(chat.requests) { request in
+                        if let header = request.header { row(header, in: chat) }
+                        if !request.steps.isEmpty || !request.decisions.isEmpty {
+                            WorkspaceActivity(request: request)
                         }
-                        if block.fromPerson, let files = block.kind.files, !files.isEmpty {
-                            ForEach(files, id: \.self) { file in
-                                Button {
-                                    session.openFull(WorkspaceClient.filePath(file))
-                                } label: {
-                                    Label((file as NSString).lastPathComponent, systemImage: "doc")
-                                        .lineLimit(1).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
-                                        .background(Theme.surface, in: Capsule())
-                                }
-                                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.file.\(block.id)")
-                            }
-                        }
-                        if let learned = block.learned {
-                            HStack(spacing: 10) {
-                                Image(systemName: "wrench.and.screwdriver")
-                                Text(verbatim: learned.title).fontWeight(.medium).lineLimit(2)
-                                if learned.undone { Text(String(localized: "Undone")) }
-                                else {
-                                    Button { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } } label: {
-                                        Text(String(localized: "Undo")).fontWeight(.semibold)
-                                            .padding(.horizontal, 14).frame(minHeight: 36)
-                                            .background(Theme.surface, in: Capsule())
-                                            .frame(minHeight: 44).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(WorkspacePress())
-                                    .disabled(session.sending)
-                                    .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
-                                }
-                            }.font(.callout).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
-                        } else if let note = block.note, note.kind == "settings", let path = note.settingsPath, session.index?.chatSettings == true {
-                            Button { session.openFull(path) } label: {
-                                Label([String(localized: "Settings"), note.domain ?? note.provider].compactMap { $0 }.joined(separator: " · "), systemImage: "gearshape")
-                                    .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
-                            }
-                            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.chat-settings")
-                        } else if block.kind.type == "confirm" {
-                            if block.kind.promptId == nil, let prompt = block.kind.prompt {
-                                WorkspaceDecisionReceipt(block: block, prompt: prompt)
-                            }
-                        } else if block.needsFullView { fullButton }
+                        ForEach(request.body) { block in row(block, in: chat) }
                     }
-                    if let prompt = chat.pendingPrompt, let decision = chat.decision {
-                        WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: decision)
-                            .id(prompt.id)
-                    }
-                    if chat.busy && !chat.needsAttention {
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text(String(localized: "Working…")).font(.callout)
-                            Spacer()
-                            if chat.runStartedAt != nil {
-                                Button(String(localized: "Stop")) { Task { await session.respond(to: chat) } }
-                                    .disabled(session.sending).accessibilityIdentifier("workspace.stop")
-                            } else { fullButton }
-                        }
-                    }
-                    if let error = chat.error { Text(verbatim: error).font(.callout).textSelection(.enabled) }
+                    footer(chat)
                     Color.clear.frame(height: 1).id("end")
                         .onAppear { following = true }.onDisappear { following = false }
                 }
@@ -513,6 +472,73 @@ private struct WorkspaceChat: View {
         }
     }
 
+    @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat) -> some View {
+        if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
+        if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
+            Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
+        }
+        if block.fromPerson, let files = block.kind.files, !files.isEmpty {
+            ForEach(Array(files.enumerated()), id: \.offset) { index, path in
+                Button {
+                    if WorkspaceClient.Document.supports(path) { file = WorkspaceFile(path: path) }
+                    else { session.openFull(WorkspaceClient.filePath(path)) }
+                } label: {
+                    Label((path as NSString).lastPathComponent, systemImage: "doc")
+                        .lineLimit(1).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
+                        .background(Theme.surface, in: Capsule())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.file.\(block.id).\(index)")
+            }
+        }
+        if let learned = block.learned {
+            HStack(spacing: 10) {
+                Image(systemName: "wrench.and.screwdriver")
+                Text(verbatim: learned.title).fontWeight(.medium).lineLimit(2)
+                if learned.undone { Text(String(localized: "Undone")) }
+                else {
+                    Button { Task { await session.undoSkill(learned.entry, in: chat.summary.id) } } label: {
+                        Text(String(localized: "Undo")).fontWeight(.semibold)
+                            .padding(.horizontal, 14).frame(minHeight: 36)
+                            .background(Theme.surface, in: Capsule())
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress())
+                    .disabled(session.sending)
+                    .accessibilityIdentifier("workspace.undo-skill.\(learned.entry)")
+                }
+            }.font(.callout).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
+        } else if let note = block.note, note.kind == "settings", let path = note.settingsPath, session.index?.chatSettings == true {
+            Button { session.openFull(path) } label: {
+                Label([String(localized: "Settings"), note.domain ?? note.provider].compactMap { $0 }.joined(separator: " · "), systemImage: "gearshape")
+                    .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.chat-settings")
+        } else if block.kind.type == "confirm" {
+            if block.kind.promptId == nil, let prompt = block.kind.prompt {
+                WorkspaceDecisionReceipt(block: block, prompt: prompt)
+            }
+        } else if block.needsFullView { fullButton }
+    }
+
+    @ViewBuilder private func footer(_ chat: WorkspaceClient.Chat) -> some View {
+        if let prompt = chat.pendingPrompt, let decision = chat.decision {
+            WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: decision)
+                .id(prompt.id)
+        }
+        if chat.busy && !chat.needsAttention {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(String(localized: "Working…")).font(.callout)
+                Spacer()
+                if chat.runStartedAt != nil {
+                    Button(String(localized: "Stop")) { Task { await session.respond(to: chat) } }
+                        .disabled(session.sending).accessibilityIdentifier("workspace.stop")
+                } else { fullButton }
+            }
+        }
+        if let error = chat.error { Text(verbatim: error).font(.callout).textSelection(.enabled) }
+    }
+
     private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> some View {
         let target = chat.target(for: block)
         return HStack(alignment: .bottom, spacing: 4) {
@@ -520,7 +546,7 @@ private struct WorkspaceChat: View {
                 Spacer(minLength: 0)
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
             }
-            Text(verbatim: message)
+            WorkspaceText(text: message, markdown: !block.fromPerson)
                 #if os(macOS)
                 .font(.system(size: 16)).lineSpacing(3)
                 #else
@@ -554,8 +580,12 @@ private struct WorkspaceChat: View {
                 Text(String(localized: "This chat needs your attention.")).font(.callout)
                 fullButton
             } else if !session.routeReady && (session.chatID == nil || session.chat != nil) {
-                Text(String(localized: "Check the model and account in the full workspace before sending.")).font(.callout)
-                fullButton
+                if session.index?.modelChoice == true {
+                    Text(String(localized: "Check the model and account in the chat menu before sending.")).font(.callout)
+                } else {
+                    Text(String(localized: "Check the model and account in the full workspace before sending.")).font(.callout)
+                    fullButton
+                }
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
             let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :

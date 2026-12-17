@@ -15,7 +15,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–11,13: paired nat
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
-    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
       ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });
@@ -29,11 +29,11 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–11,13: paired nat
       await f.json("/api/skills", "POST", { name: "review-notes", description: "Use when reviewing notes.", instructions: "Check the supplied notes against the original text." });
       await f.host.profile.writeFile("route.md", "# Morning\nPark");
       await f.host.profile.writeFile("empty.txt", "");
-      await f.host.profile.writeFile("too-much.txt", "a".repeat(1_048_577));
+      await f.host.profile.writeFile("too-much.txt", new Uint8Array(1_048_577).fill(97));
       const accountPath = "/api/settings/providers/openrouter/key";
       await f.json(accountPath, "PUT", { key: crypto.randomUUID() });
-      const settings = await f.json<{ providers: { id: string; configured: boolean; connectionId: string }[] }>(accountPath, "PUT", { key: crypto.randomUUID(), action: "add" });
-      const accounts = settings.providers.filter(provider => provider.id === "openrouter" && provider.configured);
+      const catalog = await f.json<{ providers: { id: string; configured: boolean; connectionId: string }[] }>(accountPath, "PUT", { key: crypto.randomUUID(), action: "add" });
+      const accounts = catalog.providers.filter(provider => provider.id === "openrouter" && provider.configured);
       expect(accounts).toHaveLength(2);
       for (const [index, account] of accounts.entries()) {
         await f.json(`/api/settings/connections/${account.connectionId}`, "PATCH", { alias: index ? "Personal" : "Work" });

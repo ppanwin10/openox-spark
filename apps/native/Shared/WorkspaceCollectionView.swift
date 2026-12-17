@@ -14,6 +14,7 @@ struct WorkspaceCollectionView: View {
     @State private var loading = false
     @State private var retry = 0
     @State private var readingSettings = false
+    @State private var choosingModel = false
 
     private var matches: [Row] {
         let rows = records?.rows ?? []
@@ -24,6 +25,7 @@ struct WorkspaceCollectionView: View {
     var body: some View {
         if page == .settings {
             settings
+                .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
                 .task {
                     readingSettings = true
                     await session.refreshAutomaticHelp()
@@ -98,7 +100,11 @@ struct WorkspaceCollectionView: View {
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)") { await load(nil) }
             .sheet(item: $selected) { row in
-                WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
+                if let path = row.document, !row.missing, WorkspaceClient.Document.supports(path) {
+                    WorkspaceDocumentView(file: WorkspaceFile(path: path), session: session)
+                } else {
+                    WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
+                }
             }
         }
     }
@@ -135,7 +141,17 @@ struct WorkspaceCollectionView: View {
                         .accessibilityIdentifier("workspace.automatic-help")
                 }
                 destination(String(localized: "Appearance and language"), "paintbrush", "settings/general")
-                destination(String(localized: "Models"), "cpu", "settings/models", index.defaultModel?.modelId)
+                if index.modelChoice {
+                    Button { choosingModel = true } label: {
+                        HStack(spacing: 12) {
+                            Label(String(localized: "Models"), systemImage: "cpu")
+                            Spacer()
+                            if let model = index.defaultModel { Text(verbatim: model.modelId).lineLimit(1).foregroundStyle(Theme.secondaryText) }
+                            Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/models")
+                } else { destination(String(localized: "Models"), "cpu", "settings/models", index.defaultModel?.modelId) }
                 if index.voiceInput { destination(String(localized: "Voice settings"), "mic", "settings/voiceinput") }
                 destination(String(localized: "Host"), "desktopcomputer", "settings/connections", session.host.name)
             }

@@ -925,6 +925,16 @@
         }
       }
     },
+    "Change the model for this chat?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要切换本次对话的模型吗？"
+          }
+        }
+      }
+    },
     "Changed on this iPhone since, but deleted on %@, so they stay deleted.": {
       "localizations": {
         "zh-Hans": {
@@ -1021,6 +1031,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认电脑已开机并已联网。"
+          }
+        }
+      }
+    },
+    "Check the model and account in the chat menu before sending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在对话菜单中确认模型和账号后再发送。"
           }
         }
       }
@@ -1151,6 +1171,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "关闭"
+          }
+        }
+      }
+    },
+    "Collapsed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已收起"
           }
         }
       }
@@ -1445,6 +1475,16 @@
         }
       }
     },
+    "Continue here": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这里继续"
+          }
+        }
+      }
+    },
     "Continue sends only what's missing. Cancel removes what was sent to %@.": {
       "localizations": {
         "zh-Hans": {
@@ -1575,6 +1615,16 @@
         }
       }
     },
+    "Default for new chats": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新对话的默认模型"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "zh-Hans": {
@@ -1661,6 +1711,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "设备"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃更改"
+          }
+        }
+      }
+    },
+    "Discard changes?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要放弃更改吗？"
           }
         }
       }
@@ -1765,6 +1835,26 @@
         }
       }
     },
+    "Edit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑"
+          }
+        }
+      }
+    },
+    "Empty file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空文件"
+          }
+        }
+      }
+    },
     "Enter Address and Code": {
       "localizations": {
         "zh-Hans": {
@@ -1795,6 +1885,16 @@
         }
       }
     },
+    "Expanded": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开"
+          }
+        }
+      }
+    },
     "Expired": {
       "localizations": {
         "zh-Hans": {
@@ -1811,6 +1911,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出"
+          }
+        }
+      }
+    },
+    "Failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败"
           }
         }
       }
@@ -2031,6 +2141,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "如果电脑的地址变了，请在电脑上打开 OpenOx，选择“主机 › 配对手机…”，重新配对这台 %@。"
+          }
+        }
+      }
+    },
+    "If you continue here, your next message can share this chat’s history and draft with %@. A new chat leaves them here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果在这里继续，下次发送消息时，本次对话的历史记录和草稿可能会一并发送给 %@。新建对话不会转移这些内容。"
           }
         }
       }
@@ -2491,6 +2611,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入消息"
+          }
+        }
+      }
+    },
+    "Model for this chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次对话使用的模型"
           }
         }
       }
@@ -2975,6 +3105,16 @@
         }
       }
     },
+    "Open in browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在浏览器中打开"
+          }
+        }
+      }
+    },
     "Open it and choose Keep OpenOx running": {
       "localizations": {
         "zh-Hans": {
@@ -2985,12 +3125,32 @@
         }
       }
     },
+    "Open link?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要打开此链接吗？"
+          }
+        }
+      }
+    },
     "Open the console from the Host menu while the Host on this Mac is running.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "这台 Mac 上的主机运行时，可从“主机”菜单打开管理台。"
+          }
+        }
+      }
+    },
+    "Open the full workspace to view this file.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在完整工作区中查看此文件。"
           }
         }
       }
@@ -3321,6 +3481,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "低"
+          }
+        }
+      }
+    },
+    "Manage connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理连接"
+          }
+        }
+      }
+    },
+    "Markdown files are limited to 200 KiB.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown 文件不得超过 200 KiB。"
           }
         }
       }
@@ -5396,6 +5576,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "将使用这台 Mac 上已有的主机数据。"
+          }
+        }
+      }
+    },
+    "Wait for the current task or delivery check to finish.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请等当前任务结束或消息发送状态确认后再更改。"
           }
         }
       }

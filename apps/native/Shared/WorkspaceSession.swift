@@ -32,6 +32,7 @@ final class WorkspaceSession {
     private(set) var loading = false
     private(set) var expired = false
     private var drafts: [Selection: Draft] = [:]
+    private var chosenModels: [Selection: WorkspaceClient.Model] = [:]
     private(set) var chatRequest = 0
     private(set) var panelRevision = 0
     var reload = 0
@@ -66,7 +67,48 @@ final class WorkspaceSession {
         }
     }
     var fullPath: String { chatID.map { "c/\($0)" } ?? (selection == .main ? "main" : "side") }
-    var route: WorkspaceClient.Model? { chatID == nil ? index?.defaultModel : chat?.summary.model }
+    var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
+    var hasDraft: Bool { drafts[selection] != nil }
+    var canChooseModel: Bool {
+        !expired && !sending && !saving && !loading && delivery == nil && index?.modelChoice == true &&
+            (chatID == nil || chat != nil && chat?.busy == false && chat?.needsAttention == false)
+    }
+
+    func chooseModel(_ choice: WorkspaceClient.Model, replacing previous: WorkspaceClient.Model?,
+                     in target: Selection?, id: Int?, fresh: Bool = false) async throws {
+        guard current, let client, !saving, !sending, !loading, index?.modelChoice == true else { throw WorkspaceClient.Issue.route }
+        if let target {
+            guard target == selection, id == chatID, route == previous, canChooseModel else { throw WorkspaceClient.Issue.route }
+        }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        if target == nil {
+            try await client.changeModel(to: choice, replacing: previous, in: nil)
+            guard current, !expired else { throw WorkspaceClient.Issue.replaced }
+            index?.defaultModel = choice
+        } else if fresh {
+            let created = try await client.reserve(main: false, model: choice)
+            guard current, !expired else { throw WorkspaceClient.Issue.replaced }
+            selection = .side(created)
+            searchSource = nil
+            chat = nil
+            chatProblem = nil
+        } else {
+            if let id {
+                try await client.changeModel(to: choice, replacing: previous, in: id)
+                guard current, !expired, chatID == id else { throw WorkspaceClient.Issue.replaced }
+                chat = try await client.chat(id)
+                guard current, !expired, chat?.summary.model == choice else { throw WorkspaceClient.Issue.route }
+            } else {
+                guard try await client.models().offers(choice), current, !expired, chatID == nil else { throw WorkspaceClient.Issue.route }
+                chosenModels[selection] = choice
+            }
+            if let draft = drafts[selection] {
+                drafts[selection] = Draft(text: draft.text, model: choice, files: draft.files, quote: draft.quote)
+            }
+        }
+        notice = nil
+    }
     var text: String {
         get { drafts[selection]?.text ?? "" }
         set {
@@ -336,6 +378,7 @@ final class WorkspaceSession {
         }
         if expired {
             drafts.removeAll()
+            chosenModels.removeAll()
             client = nil
         }
         problem = error.localizedDescription
@@ -406,6 +449,7 @@ final class WorkspaceSession {
         let before = selection
         let id = try await client.reserve(main: before == .main, model: model)
         guard current, !expired, selection == before, self.client?.epoch == client.epoch else { throw WorkspaceClient.Issue.replaced }
+        chosenModels[before] = nil
         if before == .main { index?.main = id }
         else {
             selection = .side(id)

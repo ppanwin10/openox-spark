@@ -5,6 +5,48 @@ import AppKit
 import UIKit
 #endif
 
+struct WorkspaceActivity: View {
+    let request: WorkspaceClient.Request
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(reduced ? nil : .easeOut(duration: 0.16)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "list.bullet")
+                    Text(String(localized: "Activity"))
+                    if !request.steps.isEmpty { Text("\(request.steps.count)").monospacedDigit() }
+                    Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .font(.callout.weight(.medium))
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress())
+            .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            .accessibilityIdentifier("workspace.activity.\(request.id)")
+            if expanded {
+                ForEach(request.steps) { step in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        switch step.state {
+                        case .running: Image(systemName: "clock").accessibilityLabel(String(localized: "Running"))
+                        case .failed: Image(systemName: "xmark.circle").accessibilityLabel(String(localized: "Failed"))
+                        case .succeeded: Image(systemName: "checkmark.circle").accessibilityLabel(String(localized: "Completed"))
+                        }
+                        Text(verbatim: step.purpose.isEmpty ? step.name : step.purpose).textSelection(.enabled)
+                    }.font(.callout).padding(.vertical, 4)
+                }
+                ForEach(request.decisions) { block in
+                    if let prompt = block.kind.prompt { WorkspaceDecisionReceipt(block: block, prompt: prompt) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WorkspaceDraftAccessories: View {
     let session: WorkspaceSession
     let cancel: () -> Void

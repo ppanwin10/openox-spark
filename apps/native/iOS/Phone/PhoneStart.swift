@@ -131,19 +131,6 @@ struct PhoneModelView: View {
         }
     }
 
-    private func levelName(_ value: String) -> String {
-        switch value {
-        case "off": selected?.levels.contains("off") == true ? String(localized: "Off") : String(localized: "Default")
-        case "minimal": String(localized: "Minimal")
-        case "low": String(localized: "Low")
-        case "medium": String(localized: "Medium")
-        case "high": String(localized: "High")
-        case "xhigh": String(localized: "Extra high")
-        case "max": String(localized: "Max")
-        default: value
-        }
-    }
-
     @ViewBuilder private var modelRows: some View {
         NavigationLink {
             List(models.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search) }) { option in
@@ -172,7 +159,7 @@ struct PhoneModelView: View {
         if let selected, selected.levels.contains(where: { $0 != "off" }) {
             Picker(String(localized: "Reasoning"), selection: $level) {
                 ForEach(["off"] + selected.levels.filter { $0 != "off" }, id: \.self) { value in
-                    Text(levelName(value)).tag(value)
+                    Text(WorkspaceClient.modelLevelName(value, levels: selected.levels)).tag(value)
                 }
             }
             .accessibilityIdentifier("phone-model.reasoning")

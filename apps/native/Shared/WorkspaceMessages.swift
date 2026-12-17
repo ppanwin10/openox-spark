@@ -1,6 +1,36 @@
 import Foundation
 
 extension WorkspaceClient {
+    nonisolated struct Step: Decodable, Equatable, Identifiable, Sendable {
+        enum State: String, CodingKey { case running, failed, succeeded }
+        let id, name, purpose: String
+        let state: State
+        private enum Keys: String, CodingKey { case id, name, purpose, outcome }
+
+        init(from decoder: Decoder) throws {
+            let row = try decoder.container(keyedBy: Keys.self)
+            id = try row.decode(String.self, forKey: .id)
+            name = try row.decode(String.self, forKey: .name)
+            purpose = try row.decode(String.self, forKey: .purpose)
+            let keys = try row.nestedContainer(keyedBy: State.self, forKey: .outcome).allKeys
+            guard keys.count == 1, let result = keys.first else { throw Issue.incompatible }
+            state = result
+        }
+    }
+
+    nonisolated struct Trace: Decodable, Equatable, Sendable {
+        struct Entry: Decodable, Equatable, Sendable { let invocation: Step? }
+        let entries: [Entry]
+    }
+
+    nonisolated struct Request: Identifiable, Sendable {
+        let id: String
+        var header: Block?
+        var steps: [Step] = []
+        var decisions: [Block] = []
+        var body: [Block] = []
+    }
+
     nonisolated struct Attachment: Codable, Identifiable, Equatable, Sendable {
         static let limit = 10
         let path, name: String
@@ -89,6 +119,21 @@ extension WorkspaceClient {
 }
 
 extension WorkspaceClient.Chat {
+    nonisolated var requests: [WorkspaceClient.Request] {
+        var result: [WorkspaceClient.Request] = []
+        for block in blocks {
+            let kind = block.kind
+            let start = kind.type == "userText" && kind.steer != true || kind.run != nil
+            if start || result.isEmpty { result.append(.init(id: block.id)) }
+            let index = result.count - 1
+            if start && (kind.type == "userText" || kind.run == "scheduled") { result[index].header = block }
+            else if let trace = kind.trace { result[index].steps += trace.entries.compactMap(\.invocation) }
+            else if kind.type == "confirm", kind.promptId == nil, kind.promptKind == "approval" { result[index].decisions.append(block) }
+            else if kind.type != "run" { result[index].body.append(block) }
+        }
+        return result
+    }
+
     nonisolated func target(for block: WorkspaceClient.Block) -> WorkspaceClient.MessageTarget? {
         let source = block.fromPerson ? block.kind.source : block.kind.items?.count == 1 ? block.kind.items?.first?.source : nil
         guard let source, let target = messageActions?.targets[source],

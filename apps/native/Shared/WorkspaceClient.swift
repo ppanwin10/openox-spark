@@ -2,7 +2,7 @@ import Foundation
 
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
-        case notPaired, incompatible, replaced, route, orderChanged, unconfirmed, attachment, reaction
+        case notPaired, incompatible, replaced, route, orderChanged, unconfirmed, attachment, reaction, preview
 
         var errorDescription: String? {
             switch self {
@@ -14,6 +14,7 @@ nonisolated struct WorkspaceClient: Sendable {
             case .unconfirmed: String(localized: "Delivery is unconfirmed. Check the original message before sending again.")
             case .attachment: String(localized: "Choose up to 10 files from this chat, each no larger than 1 GiB.")
             case .reaction: String(localized: "Couldn’t confirm the reaction. Refresh the chat to check it.")
+            case .preview: String(localized: "Open the full workspace to view this file.")
             }
         }
     }
@@ -52,9 +53,12 @@ nonisolated struct WorkspaceClient: Sendable {
                 let entry: Int
                 let undone: Bool
             }
-            struct Item: Decodable, Equatable, Sendable { let text, source: String?; let followThrough: Note?; let skillNote: Learned? }
+            struct Item: Decodable, Equatable, Sendable { let text, source, progress: String?; let followThrough: Note?; let skillNote: Learned? }
             struct Skill: Decodable, Equatable, Sendable { let name: String; let argument: String }
             let type: String
+            let run: String?
+            let steer: Bool?
+            let trace: Trace?
             let text: String?
             let source: String?
             let files: [String]?
@@ -88,14 +92,14 @@ nonisolated struct WorkspaceClient: Sendable {
             guard kind.type == "agentContent" else { return nil }
             let text = kind.items?.compactMap { item -> String? in
                 if let note = item.followThrough, ["initiative", "finished"].contains(note.kind) { return note.summary }
-                return item.text
+                return item.text ?? item.progress
             }.joined(separator: "\n\n")
             return text == "" ? nil : text
         }
         var needsFullView: Bool {
             if fromPerson || learned != nil { return false }
             if let note, ["scheduled", "generation", "settings", "initiative", "finished"].contains(note.kind) { return false }
-            if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil } == true }
+            if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil && $0.progress == nil } == true }
             return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
         }
     }
@@ -144,7 +148,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var order: Order
         let spaces: [String: String]
         let computerPath: String
-        let defaultModel: Model?
+        var defaultModel: Model?
+        let modelChoice: Bool
         let canSend: Bool
         let agentName: String
         var automaticHelp: Bool?
@@ -177,6 +182,7 @@ nonisolated struct WorkspaceClient: Sendable {
         }
         let profile: Profile
         let contentEpoch: Int
+        let modelChoice, modelConnections: Bool?
         let defaultModel: Model?
         let features: Features?
         let appNavigation: Order?
@@ -267,7 +273,8 @@ nonisolated struct WorkspaceClient: Sendable {
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
-                     defaultModel: settings.defaultModel, canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
+                     defaultModel: settings.defaultModel, modelChoice: settings.modelChoice == true && settings.modelConnections == true,
+                     canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
                      talk: settings.features?.voiceSteer == true, chatSettings: settings.features?.chatSettings == true)
@@ -294,6 +301,15 @@ nonisolated struct WorkspaceClient: Sendable {
         struct Read: Decodable { let read: Bool }
         let result: Read = try await write("POST", "conversations/\(id)/read", [String: String]())
         guard result.read else { throw Issue.incompatible }
+    }
+
+    func document(_ path: String) async throws -> Document {
+        guard Document.supports(path) else { throw Issue.preview }
+        do {
+            let data = try await api.contents(of: path, limit: 1_048_576, contentEpoch: epoch)
+            guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { throw Issue.preview }
+            return Document(path: path, text: text)
+        } catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
     }
 
     func undoSkill(_ entry: Int, in id: Int) async throws {
