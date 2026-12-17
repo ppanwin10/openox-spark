@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture, type Fixture } from "./fixtures/model-browser";
-import { completions } from "./fixtures/provider-fakes";
+import { completions, native } from "./fixtures/provider-fakes";
 import { callTool, deepseekChat, newChat, textOf, view, type Wire } from "./fixtures/held-model";
 import { handleAPI } from "../../../../../apps/linux/src/api";
 import { requestChannels } from "../../../../../apps/linux/src/auth";
@@ -135,7 +135,7 @@ test("NXW-12a a direct correction stays with its displayed request and exact rou
       const request = new Request(f.origin + path, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(message) });
       requestChannels.set(request, { hostname: "relay.test", client: "203.0.113.5" });
       expect((await handleAPI(f.host, request, new URL(request.url))).status).toBe(403);
-      expect((await fetch(f.origin + path, { method: "POST", body: JSON.stringify(message) })).status).toBe(401);
+      expect((await native(f.origin + path, { method: "POST", body: JSON.stringify(message) })).status).toBe(401);
       expect((await f.api(path, "POST", { ...message, expectedModel: { ...summary.model, connectionId: crypto.randomUUID() } })).status).toBe(409);
       expect((await f.api(path, "POST", { ...message, attachments: ["conversations/999/other.txt"] })).status).toBe(400);
       expect((await f.api(path, "POST", { ...message, target: crypto.randomUUID() })).status).toBe(409);
@@ -153,8 +153,36 @@ test("NXW-12a a direct correction stays with its displayed request and exact rou
     expect(done.queued).toMatchObject([{ id: message.id, text: message.text, held: true }]);
     expect(model.work).toHaveLength(1);
     expect((await f.api(path, "POST", { ...message, id: crypto.randomUUID() })).status).toBe(409);
+    await f.restart();
+    expect((await view(f, chat)).queued).toMatchObject([{ id: message.id, held: true }]);
     expect(await f.json(path + "/" + message.id, "DELETE")).toEqual({ text: message.text, files: [] });
     expect(said(await view(f, chat))).toEqual(["first"]);
+  }, taskGates, alone);
+}, 60_000);
+
+test("NXW-12c cancelling a checked correction while its step opens prevents late delivery", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f);
+    const chat = await working(f, model), path = `/api/conversations/${chat}/queued`;
+    const { queueTarget, summary } = await view(f, chat);
+    const message = { id: crypto.randomUUID(), text: "Withdraw this", attachments: [], steer: true, target: queueTarget, expectedModel: summary.model };
+    const send = f.host.profile.steer.bind(f.host.profile);
+    let cancelled = false;
+    f.host.profile.steer = async (...args) => {
+      const result = await f.api(`${path}/${message.id}`, "DELETE");
+      cancelled = result.ok;
+      return send(...args);
+    };
+    try {
+      expect((await f.api(path, "POST", message)).status).toBe(202);
+      model.release();
+      const done = await idle(f, chat);
+      expect(cancelled).toBe(true);
+      expect(done.busy).toBe(false);
+      expect(model.work).toHaveLength(2);
+      expect(said(done)).toEqual(["first"]);
+      expect(JSON.stringify(model.work[1]!.messages)).not.toContain(message.text);
+    } finally { model.release(); f.host.profile.steer = send; }
   }, taskGates, alone);
 }, 60_000);
 
