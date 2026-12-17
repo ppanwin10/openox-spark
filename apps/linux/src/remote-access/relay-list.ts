@@ -17,7 +17,7 @@ export const relayRoutes: Readonly<Record<string, readonly string[]>> = {
 
 /** Groups that need the computer, give the Host new reach or hold credentials: not served in the pilot, and said so. */
 export const relayRefused: ReadonlySet<string> = new Set([
-  "computer", "passwords", "secrets", "browser-data", "browser-extensions", "repositories", "folders", "services", "service-imports", "connectors", "data-controls", "combine", "phone",
+  "computer", "talk", "passwords", "secrets", "browser-data", "browser-extensions", "repositories", "folders", "services", "service-imports", "connectors", "data-controls", "combine", "phone",
   // Pairing a new device through the relay waits for a long single-use link code; the typed code is not safe to offer on the internet.
   "pair",
 ]);
