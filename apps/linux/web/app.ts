@@ -4782,15 +4782,32 @@ function movedUp(scroller: HTMLElement) {
 }
 let chatLayout: ResizeObserver | undefined;
 let chatChrome: MutationObserver | undefined, openingCard: HTMLElement | undefined;
+function readingPosition(scroller: HTMLElement, transcript: HTMLElement) {
+  const top = scroller.getBoundingClientRect().top, line = top + presenceCover(scroller);
+  const rows = transcript.children;
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (rows[mid]!.getBoundingClientRect().bottom <= line) low = mid + 1;
+    else high = mid;
+  }
+  const row = rows.item(low);
+  return row && { row, offset: row.getBoundingClientRect().top - top };
+}
 /** App shell: the floating message box's height is the space the newest message settles above, and a list at its newest message stays there as sizes change. */
 function watchChatLayout(element: HTMLElement) {
   chatLayout?.disconnect(); chatLayout = undefined;
   chatChrome?.disconnect(); chatChrome = undefined; openingCard = undefined;
-  const wrap = element.querySelector<HTMLElement>(":scope > .composer-wrap"), scroller = transcriptRoot?.parentElement;
-  if (!appShell() || !wrap || !scroller) return;
+  const wrap = element.querySelector<HTMLElement>(":scope > .composer-wrap"), transcript = transcriptRoot, scroller = transcript?.parentElement;
+  if (!appShell() || !wrap || !transcript || !scroller) return;
+  let width = scroller.clientWidth, reading: ReturnType<typeof readingPosition> = null;
+  scroller.addEventListener("onscrollend" in scroller ? "scrollend" : "scroll", () => {
+    if (scroller.clientWidth !== width) return;
+    reading = atEnd || headingToEnd || keyboardPin ? null : readingPosition(scroller, transcript);
+  }, { passive: true });
   const measure = () => {
     if (!element.isConnected || scroller !== transcriptRoot?.parentElement) return;
-    const follow = atEnd || keyboardPin || (openingCard?.isConnected && !leftEnd), cover = `${Math.round(wrap.offsetHeight)}px`;
+    const cover = `${Math.round(wrap.offsetHeight)}px`;
     if (element.style.getPropertyValue("--app-cover-bottom") !== cover) element.style.setProperty("--app-cover-bottom", cover);
     if (safeSpace()) {
       const pill = document.querySelector<HTMLElement>(".connection-pill");
@@ -4802,7 +4819,17 @@ function watchChatLayout(element: HTMLElement) {
       element.style.setProperty("--app-visible-top", `${Math.ceil(presenceCover(scroller))}px`);
     }
     layoutSpacer();
-    if (follow) keepEnd();
+    if (width !== scroller.clientWidth) {
+      width = scroller.clientWidth;
+      if (reading?.row.parentElement === transcript && !touchingList && !headingToEnd && !keyboardPin && !answerPin && !searchAnchor) {
+        const shift = reading.row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - reading.offset;
+        if (Math.abs(shift) > 1) {
+          leaveEnd();
+          place(scroller, scroller.scrollTop + shift);
+        }
+      }
+    }
+    if (atEnd || keyboardPin || (openingCard?.isConnected && !leftEnd)) keepEnd();
     updateJump();
   };
   chatLayout = new ResizeObserver(measure);
