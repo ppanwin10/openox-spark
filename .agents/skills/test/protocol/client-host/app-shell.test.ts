@@ -9298,6 +9298,7 @@ test("App shell CF-18 (decision 0105, 2b-1) nothing the copy keeps is stored in 
     await until(async () => (await storedCopy(page, text))?.inPlain === true && (await storedCopy(page, title))?.inPlain === true && keeps(await storedCopy(page), "/api/feed"), "the chat kept");
     const indexed = Object.values((await storedCopy(page))!.records).map(entry => entry.id);
     expect(indexed.some(id => id.startsWith("feed"))).toBeTrue();
+    expect(indexed.every(id => /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))).toBeTrue();
     // Everything the page stored, every store, key and value as bytes and text.
     const dump = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
@@ -9311,18 +9312,26 @@ test("App shell CF-18 (decision 0105, 2b-1) nothing the copy keeps is stored in 
         else parts.push(String(value));
       };
       const stores = [...db.objectStoreNames];
-      let records = 0;
+      const entryKeys: IDBValidKey[] = [];
       try {
         for (const store of stores) await new Promise<void>((resolve, reject) => {
           const transaction = db.transaction(store), keys = transaction.objectStore(store).getAllKeys(), values = transaction.objectStore(store).getAll();
-          transaction.oncomplete = () => { keys.result.forEach((key, at) => { parts.push(String(key)); write(values.result[at]); }); if (store === "entries") records = keys.result.length; resolve(); };
+          transaction.oncomplete = () => {
+            keys.result.forEach((key, at) => {
+              if (store === "entries") entryKeys.push(key);
+              else parts.push(String(key));
+              write(values.result[at]);
+            });
+            resolve();
+          };
           transaction.onerror = () => reject(transaction.error);
         });
       } finally { db.close(); }
-      return { stores: stores.sort(), records, text: parts.join("\n") };
+      return { stores: stores.sort(), entryKeys, text: parts.join("\n") };
     });
     expect(dump.stores).toEqual(["data", "entries", "files", "keys", "outbox", "parts"]);
-    expect(dump.records).toBeGreaterThan(4);
+    expect(dump.entryKeys.length).toBeGreaterThan(4);
+    expect(dump.entryKeys).toEqual(indexed.sort());
     for (const secret of [title, text, "/api/", "conversations", "feed", "Birthday gift for Mia", "Book a tee time"]) expect([secret, dump.text.includes(secret)]).toEqual([secret, false]);
     await page.context().close();
   });
