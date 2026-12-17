@@ -1223,7 +1223,9 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     expect(await page.getByTestId("muse-accent-purple").getAttribute("aria-pressed")).toBe("true");
     await page.getByTestId("muse-accent-auto").tap();
     await page.getByTestId("settings-back").tap();
-    await page.getByTestId("muse-settings-list-close").tap();
+    await settleSettings(page);
+    await size("muse-settings-list-close");
+    await page.getByTestId("muse-settings-list-close").tap({ position: { x: 22, y: 2 } });
     await page.getByTestId("settings").waitFor({ state: "hidden" });
     await page.evaluate(() => { location.hash = "#/library/spaces"; });
     for (const id of ["library-phone-title", "library-phone-options", "library-phone-create"]) await size(id);
@@ -1250,6 +1252,32 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     await shot(tablet, "mg15-tablet");
     expect(await label.evaluate(node => node.clientHeight <= parseFloat(getComputedStyle(node).lineHeight) + 1)).toBe(true);
     await tablet.context().close();
+  }));
+}, 60_000);
+
+test("MG-17 a transcript Activity row has a full touch target without growing the pointer row", async () => {
+  await gatesOn({ ...desktopGates, OPENOX_CLEAR_STATUS: "1" }, () => fixture(true, async ({ open, ids, say }) => {
+    const request = "Check the list length";
+    spokenScripts.set(request, { source: "return [1, 2, 3].length;", reply: () => "Three items." });
+    try { await say(ids.main, request); } finally { spokenScripts.delete(request); }
+    for (const width of [1280, 375]) {
+      const page = await open(width);
+      const toggle = page.getByTestId("activity-toggle"), input = page.getByTestId("composer-input");
+      await toggle.waitFor();
+      await input.fill("Leave this draft");
+      const bounds = (await toggle.boundingBox())!;
+      if (width === 1280) expect(bounds.height).toBe(28);
+      else {
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+        await toggle.tap({ position: { x: 20, y: 2 } });
+        await page.getByTestId("activity-step").waitFor();
+        await shot(page, "mg17-transcript-step");
+        await toggle.tap({ position: { x: 20, y: bounds.height - 2 } });
+        await page.getByTestId("activity-step").waitFor({ state: "hidden" });
+        expect(await input.inputValue()).toBe("Leave this draft");
+      }
+      await page.context().close();
+    }
   }));
 }, 60_000);
 
