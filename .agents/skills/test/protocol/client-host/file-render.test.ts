@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { homedir, networkInterfaces, tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "../../../../../apps/linux/src/vm/file-tools";
 import { holdDownloads, offlineLaunch } from "../../../../../apps/linux/src/vm/offline-browser";
 import { chromium } from "../../../../../apps/linux/node_modules/playwright-core";
+import { checkDownloadBurst } from "./fixtures/download-burst";
 import { fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
 
@@ -266,29 +267,11 @@ test("RO-07 with OPENOX_RENDER_OFFLINE a page that downloads a file (here a 24 M
   expect(open).toBeGreaterThanOrEqual(24 * 1024 * 1024);
 }, 120_000);
 
-/** The hidden temp files this browser makes in the person's Downloads folder. A page's download is written there by the browser itself, under a name it picks, before the download is refused or cancelled; neither accepting nor
- * refusing downloads, Playwright's downloadsPath, the profile's download folder nor another HOME moves it in this Chromium (each tried), and a browser closed while it is written leaves the file behind. */
-const downloadsFolder = join(homedir(), "Downloads");
-const tempFiles = async () => (await readdir(downloadsFolder).catch(() => [] as string[])).filter(name => name.startsWith(".com.google.chrome.for.testing."));
-/** A page that makes a 200 MB blob and opens twelve windows, each of which downloads it. */
-const fanOut = `<!doctype html><html><body><p>downloads</p><script>`
-  + `const url = URL.createObjectURL(new Blob([new Uint8Array(200 * 1024 * 1024)]));`
-  + ` for (let i = 0; i < 12; i++) setTimeout(() => { const w = window.open("about:blank"); if (!w) return; w.document.write('<a id="a" download="x.bin" href="' + url + '">x</a><script>document.getElementById("a").click()<\\/script>'); w.document.close(); }, i * 60);`
-  + `</script></body></html>`;
-
 test.skipIf(process.platform !== "darwin")("RO-08 with OPENOX_RENDER_OFFLINE a page whose windows start many big downloads (twelve of 200 MB) leaves nothing in the person's Downloads folder, and the browser closes at once instead of after thirty seconds", async () => {
-  const before = new Set(await tempFiles());
-  const started = Date.now();
-  let left: string[] = [];
-  try {
-    await withGate(true, () => render(fanOut, "png"));
-  } finally {
-    // Whatever the browser left is removed, so that a failure here does not fill the folder.
-    left = (await tempFiles()).filter(name => !before.has(name));
-    for (const name of left) await rm(join(downloadsFolder, name), { force: true });
-  }
-  expect(left).toEqual([]);
-  expect(Date.now() - started).toBeLessThan(15_000);
+  await checkDownloadBurst(async body => {
+    const png = await withGate(true, () => render(`<!doctype html><html><body>${body}</body></html>`, "png"));
+    expect(ascii(png, 1, 4)).toBe("PNG");
+  });
 }, 120_000);
 
 test("RO-09 holdDownloads cancels every download of every window as it begins (a window opened later too); settle() closes the windows, waits for the cancels, and gives up after its limit", async () => {
@@ -305,13 +288,17 @@ test("RO-09 holdDownloads cancels every download of every window as it begins (a
   first.handlers.download!(download("first"));
   const later = fakePage();
   pages.push(later); opened(later); later.handlers.download!(download("later"));
+  const during = fakePage();
+  first.close = async () => {
+    first.closed = true;
+    pages.push(during); opened(during); during.handlers.download!(download("during"));
+  };
   const started = Date.now();
   await held.settle();
-  // Both were cancelled (and settle waited for the 80 ms each took), both were heard of as they began, and both windows are closed.
-  expect(cancelled.sort()).toEqual(["first", "later"]);
-  expect(heard).toBe(2);
+  expect(cancelled.sort()).toEqual(["during", "first", "later"]);
+  expect(heard).toBe(3);
   expect(Date.now() - started).toBeGreaterThanOrEqual(70);
-  expect(pages.map(page => page.closed)).toEqual([true, true]);
+  expect(pages.map(page => page.closed)).toEqual([true, true, true]);
   // A cancel that never ends holds the browser's closing for the limit and no longer.
   const stuck = fakePage();
   pages.push(stuck); opened(stuck); stuck.handlers.download!({ cancel: () => new Promise(() => {}) });

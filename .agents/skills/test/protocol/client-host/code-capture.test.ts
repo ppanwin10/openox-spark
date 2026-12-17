@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { homedir, networkInterfaces, tmpdir } from "node:os";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { browsersOpen, browsersStarted } from "../../../../../apps/linux/src/vm/capture";
 import { CaptureMarks, hashOf } from "../../../../../apps/linux/src/vm/capture-marks";
 import { contentHash } from "../../../../../apps/linux/src/vm/content-state";
+import { checkDownloadBurst } from "./fixtures/download-burst";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { chunk, completions } from "./fixtures/provider-fakes";
 
@@ -370,29 +371,22 @@ test("CAP-04g a click step does not leave the page a free launch of another prog
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);
 
-/** The hidden temp files the browser makes in the person's Downloads folder (a page's download is written there by the browser itself before it is refused or cancelled, and a browser closed while it is written leaves the file; see RO-08). */
-const downloadsFolder = join(homedir(), "Downloads");
-const tempFiles = async () => (await readdir(downloadsFolder).catch(() => [] as string[])).filter(name => name.startsWith(".com.google.chrome.for.testing."));
-
 test.skipIf(process.platform !== "darwin")("CAP-04h a page whose windows start many big downloads (twelve of 200 MB) leaves nothing in the person's Downloads folder, and the picture is taken in seconds instead of after thirty", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "ox-downloads-")));
-  const before = new Set(await tempFiles());
-  let left: string[] = [];
-  const started = Date.now();
   try {
-    await writeFile(join(root, "index.html"), page(`<p>downloads</p><script>const url = URL.createObjectURL(new Blob([new Uint8Array(200 * 1024 * 1024)]));`
-      + ` for (let i = 0; i < 12; i++) setTimeout(() => { const w = window.open("about:blank"); if (!w) return; w.document.write('<a id="a" download="x.bin" href="' + url + '">x</a><script>document.getElementById("a").click()<\\/script>'); w.document.close(); }, i * 60);</script>`, ""));
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { stdout: "pipe", stderr: "pipe" });
-    const timer = setTimeout(() => child.kill(), 100_000);
-    try { await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); } finally { clearTimeout(timer); }
+    await checkDownloadBurst(async body => {
+      await writeFile(join(root, "index.html"), page(body, ""));
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "fixtures/capture-dns-probe.ts"), root, "index.html"], { stdout: "pipe", stderr: "pipe" });
+      const timer = setTimeout(() => child.kill(), 100_000);
+      try {
+        const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        expect(exit, err).toBe(0);
+        expect(JSON.parse(out.trim().split("\n").at(-1)!).text).toContain("downloads");
+      } finally { clearTimeout(timer); }
+    });
   } finally {
-    // Whatever the browser left is removed, so that a failure here does not fill the folder.
-    left = (await tempFiles()).filter(name => !before.has(name));
-    for (const name of left) await rm(join(downloadsFolder, name), { force: true });
     await rm(root, { recursive: true, force: true });
   }
-  expect(left).toEqual([]);
-  expect(Date.now() - started).toBeLessThan(15_000);
 }, 120_000);
 
 test("CAP-04i a download a page starts is cancelled and the picture's notes say so, as they say of a window it opens or a dialog it shows", async () => {
