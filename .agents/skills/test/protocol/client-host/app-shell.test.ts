@@ -1037,7 +1037,7 @@ async function checkCancelledPress(page: Page, id: string) {
   expect(await fill()).toBe(rest);
 }
 
-test("MG-12 MW-03b Files keeps balanced edges and opens clear of the composer and the Mac window buttons", async () => {
+test("MG-12 MW-03b MW-08a Files keeps balanced edges and opens clear of the composer and the Mac window buttons", async () => {
   await gatesOn({ ...desktopGates, OPENOX_SAFE_SPACE: "1" }, () => fixture(true, async ({ open, ids }) => {
     const hash = `#/c/${ids.sides[0]}`;
     for (const touch of [false, true]) {
@@ -1104,6 +1104,22 @@ test("MG-12 MW-03b Files keeps balanced edges and opens clear of the composer an
       else expect((await close.boundingBox())!.x).toBeGreaterThanOrEqual(78);
       await close.click();
       expect(await input.inputValue()).toBe("Keep this draft");
+      if (!touch) {
+        const toggle = page.getByTestId("app-menu-button");
+        await toggle.click();
+        await page.getByTestId("muse-sidebar").waitFor({ state: "hidden" });
+        await shot(page, "mw08a-collapsed");
+        expect((await files.boundingBox())!.y).toBe(chip.y);
+        expect(await page.getByTestId("composer").evaluate(node => innerHeight - node.getBoundingClientRect().bottom)).toBe(16);
+        await page.getByTestId("desktop-feed").click();
+        await page.getByTestId("feed-prompt").waitFor();
+        expect(await page.getByTestId("discovery-page-feed").evaluate(node => getComputedStyle(node).getPropertyValue("--app-page-bottom").trim())).toBe("0px");
+        await page.getByTestId("desktop-chat").click();
+        await page.getByTestId(`conversation-${ids.sides[0]}`).waitFor({ state: "attached" });
+        await toggle.click();
+        await page.getByTestId(`conversation-${ids.sides[0]}`).click();
+        expect(await input.inputValue()).toBe("Keep this draft");
+      }
       await page.context().close();
     }
   }));
