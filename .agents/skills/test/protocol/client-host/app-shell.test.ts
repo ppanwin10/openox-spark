@@ -1208,6 +1208,7 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     await palette.first().waitFor();
     await settleSettings(page);
     await size("settings-back");
+    await size("settings-close");
     await size("setting-quiet-discovery");
     for (const width of [375, 320]) {
       await page.setViewportSize({ width, height: 812 });
@@ -1222,10 +1223,10 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     await page.getByTestId("muse-accent-purple").tap();
     expect(await page.getByTestId("muse-accent-purple").getAttribute("aria-pressed")).toBe("true");
     await page.getByTestId("muse-accent-auto").tap();
-    await page.getByTestId("settings-back").tap();
+    await page.getByTestId("settings-back").tap({ position: { x: 22, y: 2 }, timeout: 3_000 });
     await settleSettings(page);
     await size("muse-settings-list-close");
-    await page.getByTestId("muse-settings-list-close").tap({ position: { x: 22, y: 2 } });
+    await page.getByTestId("muse-settings-list-close").tap({ position: { x: 22, y: 2 }, timeout: 3_000 });
     await page.getByTestId("settings").waitFor({ state: "hidden" });
     await page.evaluate(() => { location.hash = "#/library/spaces"; });
     for (const id of ["library-phone-title", "library-phone-options", "library-phone-create"]) await size(id);
