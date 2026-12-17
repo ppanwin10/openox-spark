@@ -1502,6 +1502,36 @@ test("Computer page TO-01 (decision 0092) without OPENOX_COMPUTER_TAKE_OVER: no 
   }, true, simpleGates);
 }, 120_000);
 
+test("Computer page RKI-05 Done restores the launch chat without a fragment, the selected side chat or Computer itself", async () => {
+  await fixture(true, async ({ phone, open, api, inputs }) => {
+    const side = await titled(api, "Afternoon walk");
+    const page = await open(phone.cookie, 390, { hash: "", native: "ios", touch: true });
+    const computer = page.getByTestId("app-computer");
+    const draft = page.getByTestId("composer-input");
+    await computer.waitFor();
+    expect(new URL(page.url()).hash).toBe("");
+    await page.evaluate(() => localStorage.setItem("ox.screen.tip", "seen"));
+    for (const hash of ["#/main", `#/c/${side}`]) {
+      if (hash !== "#/main") await page.evaluate(target => { location.hash = target; }, hash);
+      await draft.fill(`Unsent ${hash}`);
+      await computer.tap();
+      await page.getByTestId("control-keyboard").tap();
+      await page.getByTestId("control-done").tap();
+      await page.getByTestId("control-view").waitFor({ state: "detached" });
+      expect(new URL(page.url()).hash).toBe(hash);
+      expect(await draft.inputValue()).toBe(`Unsent ${hash}`);
+    }
+    await page.evaluate(() => { location.hash = "#/computer"; });
+    await live(page);
+    await page.getByTestId("desktop-stage").tap();
+    await page.getByTestId("control-done").tap();
+    await page.getByTestId("control-view").waitFor({ state: "detached" });
+    expect(new URL(page.url()).hash).toBe("#/computer");
+    expect(inputs().filter(event => event.type !== "modifiers")).toEqual([]);
+    await page.context().close();
+  }, true, takeOverGates);
+}, 60_000);
+
 test("Computer page TO-02/03/04/05 (decision 0092) the chat's computer icon: on a paired phone's chats only; a tap opens control and Done comes back; it opens the Computer page when control isn't possible; a dot while the agent uses the computer", async () => {
   await fixture(true, async ({ host, phone, mac, pair, api, open, chat, hold, send }) => {
     await nameAgent(api);

@@ -28,6 +28,7 @@ Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WOR
 | RKI-02 | Tap Esc, Tab, fn, F1–F12, forward Delete and each modifier. Exercise text, composition, paste, Return and Backspace. Cancel a press and drag off a key. | Verify exact order at the bridge. A one-shot or locked modifier behaves as shown and releases correctly. No duplicate, cancelled or stale input. |
 | RKI-03 | Use Trackpad, Touch, Zoom, Mac moves, the displays, Gestures, the Keyboard toggle and Done. | Viewer-only actions never reach the desktop. Verify actual input for gestures and shortcuts. Keyboard dismissal is intentional. |
 | RKI-04 | Compare watch-only and control, Hand back, background, reconnect and an unavailable display. Check legacy control and hardware input. | Keep input scoped to the live controlling viewer, release held state and do not change the original control or lock rules. |
+| RKI-05 | Start on the initial chat with no URL fragment. Enter full-screen control, open Keyboard, then Done. Compare a side chat and direct Computer entry. | Restore the originating chat and its unsent draft, or the Computer page only if that is where control began. |
 
 ## Locked Mac in iPhone control (NQU)
 
