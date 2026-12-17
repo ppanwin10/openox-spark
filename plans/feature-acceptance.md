@@ -54,6 +54,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-05 | On a paired computer use the General shortcut, search for words inside a chat or file, switch query and close. | Only a compatible, selected Apple client offers the preview. The verified original target opens; earlier results are released and failed searches remain visible. |
 | NXW-06 | Review a personal procedure before saving and undo it afterwards. | Preserve the complete approval disclosure, display instructions as actual lines, and keep the learned-note action reachable. A different or incomplete payload must retain its original disclosure. |
 | NXW-07 | Keep an unsent draft while another paired client answers the open approval, then renames a side chat. | Remove the old actions, display the Host result and refresh the list without a navigation or manual reload. Never resubmit, change the active chat or replace the draft. |
+| NXW-08 | In the native preview attach files, including duplicate and non-ASCII names. Cancel or detach, send a file alone and recheck the original receipt. | Files belong only to the intended chat. Keep the actual stored path and exact model. No duplicate submission, stale-route delivery, implicit deletion, or different chat on failure. |
+| NXW-09 | Reply or react to a particular message in a paired conversation. Check the other client and try a stale reference. | Use the original source and revision. Preserve the per-chat draft and reflect the actual saved outcome. |
+| NXW-10 | A multi-option prompt or scoped approval arrives. Answer here or on another device, then try the previous decision. | Only current, explicitly offered answers work. No automatic grant, sensitive input or repeated answer. |
+| NXW-11 | Return to an earlier response with files and task steps. | Read real content and task details. Never load remote content automatically or interrupt the reader. |
+| NXW-12 | Edit while work is running, then cancel, disconnect, change accounts or return. | Keep the original job and message identities or hold the draft. No implicit transfer or replay. |
+| NXW-13 | Open settings and collection details on a paired Host, change a supported preference or cancel. | Check the current Host, effect and second-client readback. Keep private and unsupported steps explicit. |
 
 ## Conversational Settings (NAC)
 

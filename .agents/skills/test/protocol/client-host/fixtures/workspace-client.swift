@@ -8,6 +8,7 @@ struct WorkspaceJourney {
         let peer: String
         let connection: String
         let side: Int
+        let document: String
     }
 
     static func main() async throws {
@@ -134,6 +135,75 @@ struct WorkspaceJourney {
         precondition(renamed)
         try await client.markRead(id)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
+        try await messages(client, peer: peer, input: input, model: route)
         print(id)
+    }
+
+    static func messages(_ client: WorkspaceClient, peer: WorkspaceClient, input: Input, model: WorkspaceClient.Model) async throws {
+        let chat = try await client.reserve(main: false, model: model)
+        let url = URL(fileURLWithPath: input.document)
+        do {
+            _ = try await client.attach(url.deletingLastPathComponent(), to: chat, model: model)
+            preconditionFailure("Accepted a directory")
+        } catch WorkspaceClient.Issue.attachment {}
+        let wrong = WorkspaceClient.Model(provider: model.provider, modelId: model.modelId, connectionId: UUID().uuidString, thinkingLevel: model.thinkingLevel)
+        do {
+            _ = try await client.attach(url, to: chat, model: wrong)
+            preconditionFailure("Uploaded after changing accounts")
+        } catch WorkspaceClient.Issue.route {}
+        let first = try await client.attach(url, to: chat, model: model)
+        let second = try await client.attach(url, to: chat, model: model)
+        precondition(first.name == url.lastPathComponent && second.name == "行程 + # (2).txt")
+        do {
+            try await client.send("Wrong chat", to: input.side, model: model, requestID: UUID(), attachments: [second])
+            preconditionFailure("Cross-chat attachment")
+        } catch WorkspaceClient.Issue.attachment {}
+        do {
+            try await client.send("", to: chat, model: model, requestID: UUID(), attachments: Array(repeating: first, count: 11))
+            preconditionFailure("Silently truncated attachments")
+        } catch WorkspaceClient.Issue.attachment {}
+        let request = UUID()
+        try await client.send("", to: chat, model: model, requestID: request, attachments: [second])
+        try await client.receipt(for: request, in: chat)
+        try await client.send("", to: chat, model: model, requestID: request, attachments: [second])
+        var view = try await peer.chat(chat)
+        for _ in 0..<100 where view.busy {
+            try await Task.sleep(for: .milliseconds(50))
+            view = try await peer.chat(chat)
+        }
+        precondition(view.blocks.filter(\.fromPerson).map(\.kind.files) == [[second.path]])
+        guard let answer = view.blocks.last(where: { $0.kind.type == "agentContent" }),
+              let target = view.target(for: answer) else { throw WorkspaceClient.Issue.incompatible }
+        let quote = try await client.source(target.ref)
+        precondition(quote.excerpt == "Answer 5")
+        try await client.react("👍", to: target, in: view)
+        let reacted = try await peer.chat(chat)
+        precondition(reacted.target(for: answer)?.emoji == "👍")
+        do {
+            try await client.react("🎉", to: target, in: view)
+            preconditionFailure("Overwrote a newer reaction")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        guard let selected = reacted.target(for: answer) else { throw WorkspaceClient.Issue.incompatible }
+        try await peer.react("👍", to: selected, in: reacted)
+        let removed = try await client.chat(chat)
+        guard let empty = removed.target(for: answer), empty.emoji == nil else { throw WorkspaceClient.Issue.unconfirmed }
+        try await peer.react("👍", to: empty, in: removed)
+        try await client.send("Choose a format", to: chat, model: model, requestID: UUID(), reply: target.ref)
+        for _ in 0..<100 {
+            view = try await client.chat(chat)
+            if view.pendingPrompt != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let pending = view.pendingPrompt, view.decision?.kind.promptKind == "choice" else { throw WorkspaceClient.Issue.incompatible }
+        precondition(pending.options == ["Markdown", "PDF"])
+        do {
+            try await peer.answer(pending, in: chat, option: "   ")
+            preconditionFailure("Sent a blank custom answer")
+        } catch WorkspaceClient.Issue.incompatible {}
+        try await client.answer(pending, in: chat, option: "PDF")
+        do {
+            try await peer.answer(pending, in: chat, option: "Markdown")
+            preconditionFailure("Answered the same question twice")
+        } catch WorkspaceClient.Issue.replaced {}
     }
 }
