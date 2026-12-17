@@ -9,8 +9,6 @@ struct WorkspaceFile: Identifiable {
 struct WorkspaceText: View {
     let text: String
     let markdown: Bool
-    @State private var link: URL?
-    @Environment(\.openURL) private var openURL
 
     private var content: Text {
         guard markdown, text.utf8.count <= 200 * 1024,
@@ -21,6 +19,15 @@ struct WorkspaceText: View {
     }
 
     var body: some View {
+        content.modifier(WorkspaceLinkReview())
+    }
+}
+
+struct WorkspaceLinkReview: ViewModifier {
+    @State private var link: URL?
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
         content
             .environment(\.openURL, OpenURLAction { url in
                 link = url
@@ -28,7 +35,7 @@ struct WorkspaceText: View {
             })
             .alert(String(localized: "Open link?"), isPresented: Binding(get: { link != nil }, set: { if !$0 { link = nil } }), presenting: link) { url in
                 Button(String(localized: "Cancel"), role: .cancel) {}
-                if ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil, url.user == nil, url.password == nil {
+                if HostAddress.origin(of: url) != nil {
                     Button(String(localized: "Open in browser")) { openURL(url) }
                         .accessibilityIdentifier("workspace.open-link")
                 }

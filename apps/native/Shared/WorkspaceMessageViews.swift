@@ -157,6 +157,41 @@ struct WorkspaceDraftAccessories: View {
     }
 }
 
+struct WorkspaceUpdate: View {
+    let note: WorkspaceClient.Block.Kind.Note
+    let session: WorkspaceSession
+
+    var body: some View {
+        let finished = note.kind == "finished"
+        let name = note.name ?? ""
+        VStack(alignment: .leading, spacing: 6) {
+            Label(finished ? String(localized: "Finished: \(name)") : String(localized: "Update · \(name)"),
+                  systemImage: finished ? "checkmark.circle" : "clock")
+                .font(.callout.weight(.medium))
+            if let summary = note.summary, !summary.isEmpty { Text(verbatim: summary).textSelection(.enabled) }
+            if let url = note.updateSource, let site = url.host {
+                Link(destination: url) {
+                    Label(String(localized: "Source: \(site)"), systemImage: "arrow.up.forward")
+                        .font(.callout).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .modifier(WorkspaceLinkReview())
+                .accessibilityIdentifier("workspace.update-source")
+            } else if finished, let chat = note.chat, chat > 0 {
+                Button {
+                    session.select(chat == session.index?.main ? .main : .side(chat))
+                } label: {
+                    Label(String(localized: "Open"), systemImage: "arrow.right").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(session.sending)
+                .accessibilityIdentifier("workspace.finished-chat.\(chat)")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WorkspaceMessageMenu: View {
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat

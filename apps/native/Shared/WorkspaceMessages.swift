@@ -210,7 +210,7 @@ extension WorkspaceClient.Chat {
             if start && (kind.type == "userText" || kind.run == "scheduled") { result[index].header = block }
             else if let trace = kind.trace { result[index].steps += trace.entries.compactMap(\.invocation) }
             else if kind.type == "confirm", kind.promptId == nil, kind.promptKind == "approval" { result[index].decisions.append(block) }
-            else if kind.type != "run" { result[index].body.append(block) }
+            else if kind.type != "run" { result[index].body.append(contentsOf: block.visibleParts) }
         }
         return result
     }

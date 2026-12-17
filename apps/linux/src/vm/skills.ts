@@ -287,6 +287,8 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
           let expected: string | undefined;
           if (reviewed) {
             if (!owner || requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Use a direct paired workspace.");
+            const supplied = request.headers.get("x-openox-content-epoch");
+            if ((supplied !== null || epoch) && supplied !== String(epoch)) throw new HTTPError(409, "The workspace changed. Review the skill again.");
             const body = await payload<{ confirm?: unknown; expectedRevision?: unknown }>(request, 1024);
             if (body?.confirm !== true || typeof body.expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedRevision) ||
               Object.keys(body).length !== 2) throw new HTTPError(400, "Confirm the personal skill you reviewed.");

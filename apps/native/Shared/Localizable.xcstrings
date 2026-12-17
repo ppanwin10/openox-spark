@@ -2265,12 +2265,32 @@
         }
       }
     },
+    "Feed update requested": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已请求更新动态"
+          }
+        }
+      }
+    },
     "Finish": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "完成"
+          }
+        }
+      }
+    },
+    "Finished: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成：%@"
           }
         }
       }
@@ -2521,6 +2541,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "灵感"
+          }
+        }
+      }
+    },
+    "Ideas requested": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已请求生成灵感"
           }
         }
       }
@@ -4415,6 +4445,16 @@
         }
       }
     },
+    "Schedule: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务：%@"
+          }
+        }
+      }
+    },
     "Scheduled tasks": {
       "localizations": {
         "zh-Hans": {
@@ -4561,6 +4601,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "个性"
+          }
+        }
+      }
+    },
+    "Source: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源：%@"
           }
         }
       }
@@ -6656,6 +6706,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先更新这台 iPhone 上的 OpenOx，才能保留副本。"
+          }
+        }
+      }
+    },
+    "Update · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新动态 · %@"
           }
         }
       }

@@ -492,7 +492,7 @@ private struct WorkspaceChat: View {
             .accessibilityIdentifier("workspace.transcript")
             .task(id: session.searchSource) {
                 guard let source = session.searchSource else { return }
-                if let matched = chat.blocks.first(where: { block in
+                if let matched = chat.blocks.lazy.flatMap(\.visibleParts).first(where: { block in
                     block.kind.source == source || block.kind.items?.contains { $0.source == source } == true
                 }) {
                     reader.scrollTo(matched.id, anchor: .center)
@@ -509,7 +509,10 @@ private struct WorkspaceChat: View {
 
     @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat) -> some View {
         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
-            Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
+            Label(String(localized: "Schedule: \(schedule)"), systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
+        } else if let note = block.note, note.kind == "generation" {
+            Label(note.name == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"), systemImage: "clock")
+                .font(.caption).foregroundStyle(Theme.secondaryText)
         }
         if block.fromPerson, let files = block.kind.files, !files.isEmpty {
             ForEach(Array(files.enumerated()), id: \.offset) { index, path in
@@ -525,7 +528,9 @@ private struct WorkspaceChat: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
+        if let note = block.note, note.kind == "initiative" || note.kind == "finished" {
+            WorkspaceUpdate(note: note, session: session).id(block.id)
+        } else if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
         if let learned = block.learned {
             HStack(spacing: 10) {
                 Image(systemName: "wrench.and.screwdriver")

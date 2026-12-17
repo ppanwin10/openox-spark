@@ -48,6 +48,12 @@ nonisolated struct WorkspaceClient: Sendable {
             struct Note: Decodable, Equatable, Sendable {
                 let kind: String
                 let name, summary, url, section, domain, provider, connectionId: String?
+                let chat: Int?
+                var updateSource: URL? {
+                    guard kind == "initiative", let url, let source = URL(string: url),
+                          HostAddress.origin(of: source) != nil else { return nil }
+                    return source
+                }
             }
             struct Learned: Decodable, Equatable, Sendable {
                 let name, change, title: String
@@ -67,7 +73,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let schedule: String?
             let generationRequest: String?
             let skill: Skill?
-            let items: [Item]?
+            var items: [Item]?
             let failure: Bool?
             let promptKind, promptId, prompt, title, detail, persistentScope, answer, resolution: String?
             let options: [String]?
@@ -77,6 +83,14 @@ nonisolated struct WorkspaceClient: Sendable {
         let kind: Kind
         var note: Kind.Note? { kind.items?.first?.followThrough }
         var learned: Kind.Learned? { kind.items?.first?.skillNote }
+        var visibleParts: [Block] {
+            guard kind.type == "agentContent", let items = kind.items, items.count > 1 else { return [self] }
+            return items.enumerated().map { index, item in
+                var part = kind
+                part.items = [item]
+                return Block(id: index == 0 ? id : "\(id).\(index)", kind: part)
+            }
+        }
         var procedure: (name: String, description: String, instructions: String)? {
             guard kind.promptKind == "approval", let detail = kind.detail,
                   let fields = try? JSONDecoder().decode([String: String].self, from: Data(detail.utf8)),

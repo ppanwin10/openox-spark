@@ -45,8 +45,8 @@ struct WorkspaceJourney {
             let readback = try await peer.chat(id)
             let targets = readback.requests.flatMap(\.body).compactMap { readback.target(for: $0) }
             precondition(targets.count == 2 && targets[0].emoji == nil && targets[1].emoji == "❤️")
-            precondition(body.contains { $0.note?.kind == "initiative" && $0.note?.url == "https://museum.example/open" })
-            precondition(body.contains { $0.note?.kind == "finished" && $0.note?.name == "Check the map" })
+            precondition(body.contains { $0.note?.updateSource?.absoluteString == "https://museum.example/open" })
+            precondition(body.contains { $0.note?.kind == "finished" && $0.note?.name == "Check the map" && $0.note?.chat != nil })
             return
         }
         if let busy = input.busy {
