@@ -58,6 +58,16 @@ struct WorkspaceJourney {
         precondition(!chat.busy && chat.summary.id == id && chat.summary.model == route)
         precondition(chat.blocks.compactMap(\.message) == ["Morning note", "Answer 2"])
         try await client.markRead(id)
+        let searchID = UUID()
+        let matches = try await client.search("existing side", request: searchID)
+        guard let hit = matches.items.first(where: { $0.kind == "message" }) else { throw WorkspaceClient.Issue.incompatible }
+        let target = try await client.searchTarget(hit.id)
+        precondition(target.conversationId == input.side && target.source != nil)
+        try await client.releaseSearch(searchID)
+        do {
+            _ = try await client.searchTarget(hit.id)
+            preconditionFailure("Expired search result still opens")
+        } catch let error as ComputerAPI.Failure where error.status == 404 {}
         let goals = try await client.collection(.goals)
         precondition(goals.rows.contains { $0.title == "Museum visit" && $0.body.contains("Plan the afternoon") })
         let connectors = try await client.collection(.connectors)

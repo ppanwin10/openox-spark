@@ -41,6 +41,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-03a | Pause automatic help in Main, then open native Settings and toggle it twice. Select a skill and read it. | Current state, not the launch value. Each tap persists once. Instructions and the skill’s actual on/off state are visible. |
 | NXW-03b | Use the largest Dynamic Type in iPhone chat, the drawer, and the Voice menu. Also check the Mac preview. | Input and Send remain separate; no clipping or competing controls. Roomy button insets and full-row tap targets. |
 | NXW-04 | With native chat open, change a preference on a second client; post a learned skill receipt and undo it. Interrupt or revoke the session. | Original Host events refresh visible data without replacing the draft. Display the original procedure and Undo action, never an invented chat message. Drop private data on revocation. |
+| NXW-05 | On a paired computer use the General shortcut, search for words inside a chat or file, switch query and close. | Only a compatible, selected Apple client offers the preview. The verified original target opens; earlier results are released and failed searches remain visible. |
 
 ## Conversational Settings (NAC)
 
@@ -48,6 +49,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | --- | --- | --- |
 | NAC-01–02 | Ask for configuration in a regular chat, select an exact model/account, and request connector setup, disable or removal. | Use the existing setting owner, respect confirmation and verify actual change. Distinguish a disabled connector from a removed one. |
 | NAC-03–04 | Request sign-in and device-only settings; compare denied, temporary, unsupported, background, gate-off and relay states. | A typed handoff opens the specific trusted surface. No arbitrary URL, credentials, permission escalation or false success. |
+| NAC-05–06 | Change allowed task preferences. Prepare account sign-in and exercise local connector setup/removal with a scripted provider. | The Host rechecks its target on approval, changes only the requested value, keeps private input in the trusted UI, and distinguishes removal, pause and chat detachment. |
 
 ## Workspace recovery and task continuity (PUX)
 

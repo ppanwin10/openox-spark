@@ -122,3 +122,45 @@ test("NXW-01–02 native handoff opens just the named connector and stale Stop c
     } finally { model.release(); }
   }, { ...flags, OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1" });
 }, 30_000);
+
+test("NAC-05 approved choices change only the requested setting; rejected and disabled choices do not write", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    await ask(f, model, id, "change", { automaticHelp: false }, "Approve");
+    expect((await f.json("/api/settings")).quietDiscovery).toBe(false);
+    await ask(f, model, id, "change", { runLimitMinutes: 120 }, "Deny");
+    expect(await f.json("/api/run-limit")).toEqual({ minutes: 60 });
+    await ask(f, model, id, "change", { runLimitMinutes: 120 }, "Approve");
+    expect(await f.json("/api/run-limit")).toEqual({ minutes: 120 });
+    await ask(f, model, id, "change", { finishedLine: true }, "Approve");
+    expect((await f.json("/api/routines")).finishedLine.enabled).toBe(true);
+    await ask(f, model, id, "change", { automaticHelp: true, runLimitMinutes: 240 });
+    expect((await f.json("/api/settings")).quietDiscovery).toBe(false);
+    expect(await f.json("/api/run-limit")).toEqual({ minutes: 120 });
+  }, { ...flags, OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_LIMITS: "1", OPENOX_PROACTIVE_MESSAGES: "1" }, isolated);
+}, 40_000);
+
+test("NAC-06 / NXW-05 provider handoff is a preview, native entry is an explicit choice, not a browser destination", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    await ask(f, model, id, "open", { section: "models", provider: "openai" });
+    const page = await f.open(f.mac, 1200, { hash: `#/c/${id}` });
+    await page.getByTestId("chat-open-settings").click({ timeout: 5_000 });
+    const door = page.getByTestId("door-sign-in-openai");
+    await door.waitFor({ timeout: 5_000 });
+    expect(await door.evaluate(node => node === document.activeElement)).toBe(true);
+    expect(f.opened).toEqual([]);
+    await page.goto(`${f.origin}/#/settings/general`);
+    await page.getByTestId("automatic-help-switch").waitFor();
+    expect(await page.getByTestId("open-native-workspace").count()).toBe(0);
+    await page.addInitScript(() => {
+      Reflect.set(window, "openoxNative", { platform: "ios", showHosts() {}, previewWorkspace() { document.body.dataset.opened = "yes"; } });
+    });
+    await page.reload();
+    const open = page.getByTestId("open-native-workspace");
+    await open.waitFor({ timeout: 5_000 });
+    expect(await page.locator("body").getAttribute("data-opened")).toBeNull();
+    await open.click();
+    expect(await page.locator("body").getAttribute("data-opened")).toBe("yes");
+  }, { ...flags, OPENOX_NATIVE_APPS: "1" });
+}, 40_000);
