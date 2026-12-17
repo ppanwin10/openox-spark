@@ -60,7 +60,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-11 | Return to an earlier response with files and task steps. | Read real content and task details. Never load remote content automatically or interrupt the reader. |
 | NXW-12 | Edit while work is running, then cancel, disconnect, change accounts or return. | Keep the original job and message identities or hold the draft. No implicit transfer or replay. |
 | NXW-13 | Open settings and collection details on a paired Host, change a supported preference or cancel. | Check the current Host, effect and second-client readback. Keep private and unsupported steps explicit. |
-| NXW-14 | With files and voice enabled on a paired 402 pt phone, open a quote, edit a document, then search the model picker at maximum text size. | Standard Voice target 44–50 pt high with a complete single-line label. App-owned editing targets at least 44 pt on phone. Show Reasoning and model rows without clipping. Cancel leaves the draft and account unchanged. |
+| NXW-14 | With files and voice enabled on a paired 402 pt phone, open a quote, edit a document, then search the model picker at maximum text size. | Standard Voice target 44–50 pt high with a complete single-line label. App-owned editing targets at least 44 pt on phone. Show Reasoning and the first result under each account without clipping or a blank row. Cancel leaves the draft and account unchanged. |
 
 ## Conversational Settings (NAC)
 

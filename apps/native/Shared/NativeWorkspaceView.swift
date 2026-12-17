@@ -69,7 +69,7 @@ private struct WorkspaceScreen: View {
                                 WorkspaceCollectionView(page: page, client: client, session: session, index: index)
                                     .id(page)
                             } else {
-                                WorkspaceChat(session: session)
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374)
                             }
                             #if os(iOS)
                             if !index.order.tabs.isEmpty {
@@ -384,6 +384,7 @@ private struct WorkspaceResults: View {
 
 private struct WorkspaceChat: View {
     @Bindable var session: WorkspaceSession
+    let narrow: Bool
     @Environment(\.scenePhase) private var phase
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
@@ -473,7 +474,6 @@ private struct WorkspaceChat: View {
     }
 
     @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat) -> some View {
-        if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
             Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
         }
@@ -488,8 +488,10 @@ private struct WorkspaceChat: View {
                         .background(Theme.surface, in: Capsule())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.file.\(block.id).\(index)")
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
+        if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
         if let learned = block.learned {
             HStack(spacing: 10) {
                 Image(systemName: "wrench.and.screwdriver")
@@ -541,9 +543,9 @@ private struct WorkspaceChat: View {
 
     private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> some View {
         let target = chat.target(for: block)
+        let alignment: Alignment = block.fromPerson ? .trailing : .leading
         return HStack(alignment: .bottom, spacing: 4) {
             if block.fromPerson {
-                Spacer(minLength: 0)
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
             }
             WorkspaceText(text: message, markdown: !block.fromPerson)
@@ -558,13 +560,13 @@ private struct WorkspaceChat: View {
                 .padding(.vertical, 11).padding(.horizontal, 15)
                 .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : Color(light: 0xF4F4F5, dark: 0x1F1F20),
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-                .frame(maxWidth: 612, alignment: block.fromPerson ? .trailing : .leading)
                 .accessibilityIdentifier("workspace.message.\(block.id)")
             if !block.fromPerson {
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
-                Spacer(minLength: 0)
             }
         }
+        .frame(maxWidth: 660, alignment: alignment)
+        .frame(maxWidth: .infinity, alignment: alignment)
     }
 
     private var fullButton: some View {
@@ -588,7 +590,7 @@ private struct WorkspaceChat: View {
                 }
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
-            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
+            let layout = narrow || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
                 AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
             layout {
                 TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
@@ -599,6 +601,8 @@ private struct WorkspaceChat: View {
                     .disabled(session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
                     .padding(.leading, 13).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editing = true }
                     .accessibilityIdentifier("workspace.message")
                     .onSubmit { Task { await session.submit() } }
                 HStack(spacing: 8) {
@@ -630,6 +634,7 @@ private struct WorkspaceChat: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!session.canSend)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .padding(6)
             .background(Color(light: 0xF2F2F3, dark: 0x323232), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -663,6 +668,7 @@ private struct WorkspaceChat: View {
         Label(String(localized: "Voice"), systemImage: "waveform")
             .font(.callout.weight(.medium)).labelStyle(.titleAndIcon)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .lineLimit(1).fixedSize()
             .padding(.horizontal, 14).frame(minHeight: 36).background(Color.workspaceBackground, in: Capsule())
             .frame(minHeight: 44).contentShape(Rectangle())
     }

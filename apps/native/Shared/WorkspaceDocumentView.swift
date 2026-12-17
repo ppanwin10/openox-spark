@@ -58,22 +58,32 @@ struct WorkspaceDocumentView: View {
                 Text(verbatim: file.name).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if editing {
-                    Button(String(localized: "Cancel")) {
+                    Button {
                         if dirty { discard = true } else { editing = false }
+                    } label: {
+                        Text(String(localized: "Cancel")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
+                    .buttonStyle(WorkspacePress())
                     .accessibilityIdentifier("workspace.document-cancel")
-                    Button(String(localized: "Save")) { Task { await save() } }
-                        .disabled(!dirty || text.utf8.count > 200 * 1024 || saving)
-                        .accessibilityIdentifier("workspace.document-save")
+                    Button { Task { await save() } } label: {
+                        Text(String(localized: "Save")).fontWeight(.semibold)
+                            .foregroundStyle(dirty && text.utf8.count <= 200 * 1024 ? Theme.text : Theme.secondaryText)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress())
+                    .disabled(!dirty || text.utf8.count > 200 * 1024 || saving)
+                    .accessibilityIdentifier("workspace.document-save")
                 } else {
                     if original?.editable == true {
-                        Button(String(localized: "Edit")) { editing = true }
-                            .frame(minHeight: 44).accessibilityIdentifier("workspace.document-edit")
+                        Button { editing = true } label: {
+                            Text(String(localized: "Edit")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-edit")
                     }
                     WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-document", size: 44) { dismiss() }
                 }
             }
             .disabled(saving)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .frame(minHeight: 44)
             if let original {
                 if editing {
@@ -104,10 +114,12 @@ struct WorkspaceDocumentView: View {
                 }
             }
             if !editing {
-                Button(String(localized: "Open full workspace")) {
+                Button {
                     dismiss()
                     session.openFull(WorkspaceClient.filePath(file.path))
-                }.frame(minHeight: 44).accessibilityIdentifier("workspace.document-full")
+                } label: {
+                    Text(String(localized: "Open full workspace")).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-full")
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)

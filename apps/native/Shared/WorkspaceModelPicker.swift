@@ -14,6 +14,7 @@ struct WorkspaceModelPicker: View {
     @State private var saving = false
     @State private var problem: String?
     @State private var reload = 0
+    @FocusState private var searching: Bool
 
     private var selected: WorkspaceClient.ModelOption? { catalog?.choices.first { $0.matches(choice) } }
     private var canChange: Bool { !saving && (forNewChats || session.canChooseModel) }
@@ -31,30 +32,8 @@ struct WorkspaceModelPicker: View {
                 Spacer()
                 WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "model-close", size: 44) { dismiss() }
                     .disabled(saving)
-            }
+            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             if let catalog {
-                if let selected {
-                    Text(verbatim: selected.name + " · " + selected.connection)
-                        .font(.callout.weight(.medium)).lineLimit(3)
-                    if selected.levels.contains(where: { $0 != "off" }) {
-                        Picker(String(localized: "Reasoning"), selection: Binding(
-                            get: { choice?.thinkingLevel ?? "off" },
-                            set: { choice = selected.model(level: $0) }
-                        )) {
-                            ForEach(["off"] + selected.levels.filter { $0 != "off" }, id: \.self) { level in
-                                Text(WorkspaceClient.modelLevelName(level, levels: selected.levels)).tag(level)
-                            }
-                        }
-                        .disabled(!canChange || selected.unavailable)
-                        .accessibilityIdentifier("workspace.model-level")
-                    }
-                } else if let choice {
-                    Text(verbatim: choice.modelId + " · " + String(localized: "This model isn’t available. Choose another."))
-                        .font(.callout)
-                }
-                if !forNewChats && !session.canChooseModel {
-                    Text(String(localized: "Wait for the current task or delivery check to finish.")).font(.callout)
-                }
                 options(catalog)
             } else if problem == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,19 +43,27 @@ struct WorkspaceModelPicker: View {
                 Button(String(localized: "Refresh")) { reload += 1 }.accessibilityIdentifier("workspace.model-refresh")
             }
             HStack {
-                Button(String(localized: "Manage connections")) {
+                Button {
                     dismiss()
                     session.openFull("settings/models")
-                }.disabled(saving).accessibilityIdentifier("workspace.manage-models")
+                } label: {
+                    Text(String(localized: "Manage connections")).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(saving).accessibilityIdentifier("workspace.manage-models")
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
-                Button(String(localized: "Save")) {
+                let disabled = !canChange || selected?.unavailable != false || choice == original || problem != nil
+                Button {
                     if needsConsent { confirming = true } else { save() }
+                } label: {
+                    Text(String(localized: "Save")).fontWeight(.medium)
+                        .padding(.horizontal, 18).frame(minHeight: 44).fixedSize()
+                        .foregroundStyle(disabled ? Theme.secondaryText : Color.workspaceBackground)
+                        .background(disabled ? Theme.surface : Theme.text, in: Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canChange || selected?.unavailable != false || choice == original || problem != nil)
+                .buttonStyle(WorkspacePress()).disabled(disabled)
                 .accessibilityIdentifier("workspace.model-save")
-            }.frame(minHeight: 44)
+            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
         .padding(20)
         #if os(macOS)
@@ -95,6 +82,43 @@ struct WorkspaceModelPicker: View {
         .task(id: reload) { await load() }
     }
 
+    @ViewBuilder private var currentChoice: some View {
+        if let selected {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: selected.name).font(.body.weight(.medium))
+                Text(verbatim: selected.connection).font(.callout).foregroundStyle(Theme.secondaryText)
+                if selected.levels.contains(where: { $0 != "off" }) {
+                    Menu {
+                        ForEach(["off"] + selected.levels.filter { $0 != "off" }, id: \.self) { level in
+                            let label = WorkspaceClient.modelLevelName(level, levels: selected.levels)
+                            Button { choice = selected.model(level: level) } label: {
+                                if (choice?.thinkingLevel ?? "off") == level { Label(label, systemImage: "checkmark") }
+                                else { Text(label) }
+                            }
+                            .accessibilityIdentifier("workspace.level.\(level)")
+                        }
+                    } label: {
+                        HStack {
+                            Text(String(localized: "Reasoning"))
+                            Spacer()
+                            Text(WorkspaceClient.modelLevelName(choice?.thinkingLevel ?? "off", levels: selected.levels))
+                            Image(systemName: "chevron.up.chevron.down").font(.caption)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .menuIndicator(.hidden).menuStyle(.borderlessButton).menuOrder(.fixed)
+                    .disabled(!canChange || selected.unavailable)
+                    .accessibilityIdentifier("workspace.model-level")
+                }
+            }
+        } else if let choice {
+            Text(verbatim: choice.modelId + " · " + String(localized: "This model isn’t available. Choose another."))
+                .font(.callout)
+        }
+        if !forNewChats && !session.canChooseModel {
+            Text(String(localized: "Wait for the current task or delivery check to finish.")).font(.callout)
+        }
+    }
+
     private func options(_ catalog: WorkspaceClient.ModelList) -> some View {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = needle.isEmpty ? catalog.choices : catalog.choices.filter { row in
@@ -102,17 +126,36 @@ struct WorkspaceModelPicker: View {
         }
         let groups = Dictionary(grouping: filtered, by: \.connectionId)
         return VStack {
-            TextField(String(localized: "Search models"), text: $query)
-                .textFieldStyle(.roundedBorder).accessibilityIdentifier("workspace.model-search")
-            if filtered.isEmpty {
-                ContentUnavailableView(String(localized: "No matches"), systemImage: "magnifyingglass")
-            } else {
-                List {
-                    ForEach(filtered.compactMap { groups[$0.connectionId]?.first?.id == $0.id ? $0 : nil }) { first in
-                        Section(first.connection) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
+                TextField(String(localized: "Search models"), text: $query)
+                    .textFieldStyle(.plain).autocorrectionDisabled().focused($searching)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .accessibilityIdentifier("workspace.model-search")
+            }
+            .font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .background(Theme.surface, in: Capsule()).contentShape(Capsule())
+            .onTapGesture { searching = true }
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 6) { currentChoice }
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .padding(.vertical, 12).id("selection")
+                        if filtered.isEmpty { Text(String(localized: "No matches")).foregroundStyle(Theme.secondaryText) }
+                        ForEach(filtered.filter { groups[$0.connectionId]?.first?.id == $0.id }, id: \.connectionId) { first in
+                            Text(verbatim: first.connection)
+                                .font(.headline).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .accessibilityAddTraits(.isHeader)
+                                .padding(.top, 20).padding(.bottom, 8)
                             ForEach(groups[first.connectionId] ?? []) { row in
                                 Button {
                                     choice = row.carrying(choice?.thinkingLevel)
+                                    searching = false
+                                    reader.scrollTo("selection", anchor: .top)
                                 } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 3) {
@@ -123,16 +166,18 @@ struct WorkspaceModelPicker: View {
                                         Spacer()
                                         if row.matches(choice) { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                                     }
-                                    .frame(minHeight: 44).contentShape(Rectangle())
+                                    .padding(.vertical, 10).frame(minHeight: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(WorkspacePress())
                                 .accessibilityAddTraits(row.matches(choice) ? .isSelected : [])
                                 .disabled(!canChange || row.unavailable)
                                 .accessibilityIdentifier("workspace.model.\(row.id)")
+                                Divider()
                             }
                         }
                     }
-                }.listStyle(.plain)
+                    .padding(.horizontal, 4)
+                }.scrollDismissesKeyboard(.interactively)
             }
         }
     }
