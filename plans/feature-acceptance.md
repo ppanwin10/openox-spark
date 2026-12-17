@@ -72,6 +72,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXC-01–02 | Check Computer, start a direct watch and explicitly request control, then hand back or disconnect. | No input while watching. Bind to one current paired viewer and reject stale requests. No change to legacy clients or system grants. |
 | NXC-03–05 | On a synthetic desktop choose a display, tap or scroll, type text, arrows and shortcuts, then change lock state and return to chat. | Deliver the exact ordered events only on the selected display. Keep the phone keyboard up for continued typing. No automatic unlock, replay, lingering modifiers or stale frame. |
 | NXC-02a/05a | Take over a running synthetic task. Try a stale hand-back, then the offered one. Hold a key during loss of access; change the display and lock state. | Only the current pause can be resumed. Release modifiers at loss, reject old events and discard the old display. Repeat RKI-01–05 in native control, including return to the original draft. |
+| NXC-04b | Keep the iOS software keyboard up during live frame changes. Tap Mac → Spotlight at 95 and 140 ms, repeat all shortcuts and type. | The sheet closes on a real selection, one intended shortcut reaches the bridge and typing continues. No clipped top target, color emoji keycap or enabled-looking keyboard in watch mode. |
+| NXW-21 | Tap the title row at (65,174) on a 402 pt phone, type, cancel a dirty or destructive edit, and inspect both identity editors and the largest chat header. | The field owns the row, Cancel is visible, peer state stays unchanged, Edit controls have distinct identifiers and the chat and Host remain legible. |
 
 ## Conversational Settings (NAC)
 
