@@ -55,7 +55,7 @@ const nativeSpeech = async (page: Page, available = true) => {
   }, available);
 };
 
-test("VT-27 Automatic uses the installed recognizer, keeps audio off the network and writes only the reviewed words", async () => {
+test("VT-27/31 Voice opens by keyboard without listening, uses installed speech and writes only the reviewed words", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f);
     const page = await open(f, f.mac, 1280, chat);
@@ -65,7 +65,18 @@ test("VT-27 Automatic uses the installed recognizer, keeps audio off the network
     try {
       await nativeSpeech(page);
       await box(page).fill("Keep this draft");
-      await page.getByTestId("chat-talk").click();
+      const voice = page.getByTestId("dictate");
+      expect(await voice.innerText()).toContain("Voice");
+      await voice.press("Enter");
+      const menu = page.getByRole("menu");
+      expect(await menu.innerText()).toContain("Speech to text");
+      expect(await menu.innerText()).toContain("draft");
+      expect(await menu.innerText()).toContain("Talk");
+      await shot(page, "vt31-menu");
+      await page.keyboard.press("Escape");
+      expect(await voice.evaluate(el => el === document.activeElement)).toBe(true);
+      await voice.click();
+      await page.getByTestId("voice-talk").click();
       const strip = page.getByTestId("talk-strip");
       await page.locator(".talk-strip:not([data-state='checking'])[data-state]").waitFor();
       expect(await strip.getAttribute("data-state")).toBe("ready");
@@ -96,7 +107,8 @@ test("VT-27 Automatic uses the installed recognizer, keeps audio off the network
       expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
       expect(uploads).toEqual([]);
       await page.getByTestId("talk-close").click();
-      await page.evaluate(() => { location.hash = "#/settings/voiceinput"; });
+      await voice.click();
+      await page.getByTestId("voice-settings").click();
       const choice = page.getByTestId("voice-input-auto");
       await choice.waitFor();
       expect(await choice.innerText()).toMatch(/on this Mac/i);
@@ -115,8 +127,15 @@ test("VT-28 unavailable language asks before service use on phone, never changes
       await nativeSpeech(page, false);
       const starts = () => page.evaluate(() => Reflect.get(window, "__speech").starts);
       await box(page).fill("保留草稿");
-      await page.getByTestId("attach").tap();
-      await page.getByTestId("plus-talk").tap();
+      const voice = page.getByTestId("dictate");
+      expect(await voice.innerText()).toContain("语音");
+      await voice.tap();
+      expect(await page.getByTestId("voice-dictate").innerText()).toContain("语音转文字");
+      expect(await page.getByTestId("voice-talk").innerText()).toContain("语音对话");
+      expect(await page.getByRole("menu").evaluate(node => node.getBoundingClientRect().bottom <= document.querySelector('[data-testid="dictate"]')!.getBoundingClientRect().top &&
+        node.scrollWidth <= node.clientWidth && [...node.querySelectorAll("button")].every(el => el.getBoundingClientRect().height >= 44))).toBe(true);
+      await shot(page, "vt31-phone-menu");
+      await page.getByTestId("voice-talk").tap();
       const strip = page.getByTestId("talk-strip");
       await page.locator(".talk-strip[data-state]").waitFor();
       expect(await strip.innerText()).toContain("语音服务");
@@ -128,7 +147,8 @@ test("VT-28 unavailable language asks before service use on phone, never changes
       await page.getByTestId("talk-finish").waitFor();
       expect(await starts()).toBe(1);
       await page.getByTestId("talk-cancel").tap();
-      await page.getByTestId("dictate").tap();
+      await voice.tap();
+      await page.getByTestId("voice-dictate").tap();
       await page.getByTestId("speech-consent").waitFor({ timeout: 5000 });
       await shot(page, "vt28-consent");
       await page.getByTestId("dialog-cancel").tap();
@@ -157,14 +177,21 @@ test("VT-29 local dictation finishes, fails closed after audio errors, and relea
     const page = await open(f, f.mac, 1280, chat);
     try {
       await nativeSpeech(page);
-      const mic = page.getByTestId("dictate");
-      await mic.click();
+      const dictate = async () => {
+        await page.getByTestId("dictate").click();
+        await page.getByTestId("voice-dictate").click({ timeout: 3000 });
+      };
+      await box(page).fill("Draft.");
+      await dictate();
       await page.getByTestId("recording-heard").filter({ hasText: "Write a note" }).waitFor({ timeout: 5000 });
+      expect(await page.getByTestId("dictation-send").count()).toBe(0);
+      expect(await page.getByTestId("dictation-stop").innerText()).toBe("Insert");
+      await shot(page, "vt31-insert");
       await page.getByTestId("dictation-stop").click();
       await page.getByTestId("recording").waitFor({ state: "detached" });
-      expect(await box(page).inputValue()).toContain("at two.");
+      expect(await box(page).inputValue()).toBe("Draft. Write a note. The train leaves at two.");
       await page.evaluate(() => { Reflect.get(window, "__local").fail = true; });
-      await mic.click();
+      await dictate();
       await page.waitForFunction(() => Reflect.get(window, "__local").cancels > 0);
       await page.getByTestId("recording").waitFor({ state: "detached" });
       expect(await page.evaluate(() => Reflect.get(window, "__local").stream.active)).toBe(false);
@@ -176,6 +203,45 @@ test("VT-29 local dictation finishes, fails closed after audio errors, and relea
       await page.waitForFunction(() => !Reflect.get(window, "__local").stream.active);
       expect(await page.getByTestId("talk-strip").count()).toBe(0);
       expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+      expect(model.requests).toHaveLength(0);
+    } finally { await page.context().close(); }
+  }, automatic);
+}, 90_000);
+
+test("VT-28/29 enforce local browser speech; an unsupported browser or failed preference read cannot start capture", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const page = await open(f, f.mac, 1280, chat);
+    try {
+      await simulatedSpeech(page);
+      await page.evaluate(() => {
+        const Engine = Reflect.get(window, "SpeechRecognition");
+        Engine.available = async (options: { processLocally: boolean }) => options.processLocally ? "available" : "unavailable";
+        const original = Engine.prototype.start;
+        Engine.prototype.processLocally = false;
+        Engine.prototype.start = function () { Reflect.set(window, "localOnly", this.processLocally); original.call(this); };
+      });
+      await page.getByTestId("chat-talk").click();
+      await page.locator(".talk-strip[data-state]").waitFor();
+      expect(await page.getByTestId("talk-start").count()).toBe(1);
+      await page.getByTestId("talk-start").click();
+      await page.getByTestId("talk-finish").waitFor();
+      expect(await page.evaluate(() => Reflect.get(window, "localOnly"))).toBe(true);
+      await page.getByTestId("talk-cancel").click();
+      await page.evaluate(() => {
+        for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) Object.defineProperty(window, name, { value: undefined, configurable: true });
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: () => { Reflect.set(window, "recorded", true); throw new Error("unexpected"); } });
+      });
+      await page.getByTestId("chat-talk").click();
+      await page.getByTestId("talk-status").filter({ hasText: /type/i }).waitFor();
+      expect(await page.getByTestId("talk-start").count()).toBe(0);
+      await shot(page, "vt28-unavailable");
+      await page.getByTestId("talk-close").click();
+      await page.route("**/api/media/dictation?*", route => route.fulfill({ status: 503, json: { error: "Unavailable" } }));
+      await page.getByTestId("dictate").click();
+      await page.getByTestId("voice-dictate").click();
+      await page.getByTestId("toast-error").waitFor({ timeout: 4000 });
+      expect(await page.evaluate(() => Reflect.get(window, "recorded"))).toBeUndefined();
       expect(model.requests).toHaveLength(0);
     } finally { await page.context().close(); }
   }, automatic);

@@ -106,6 +106,7 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | VT-28 | Missing language or unsupported browser, denial and explicit provider at compact width. Try Talk and the composer. | Name possible external processing before a one-time choice. Cancelling starts nothing. Keep Automatic selected. Providers remain dictation only; typing stays available. |
 | VT-29 | Local dictation, interruption, permission arriving late, partial and failed recognition. | Stop inserts final words. Cancel, loss of visibility and failures release audio, never retry on another service or send a partial command. |
 | VT-30 | Browser, paired iPhone and Mac, with and without `OX_LOCAL_SPEECH`. Inspect English and Chinese, both themes, keyboard, reduced motion and landscape. Feed generated speech to installed languages. | Only an eligible foreground workspace can stream to installed Apple speech. No download or microphone for a probe. Inspect recordings and screenshots; distinguish simulated input from real microphone acceptance. |
+| VT-31 | Find Voice beside a draft using a keyboard or a phone. Dismiss, choose Speech to text, Talk and Voice settings. | Both modes explain their purpose before listening. Insert appends to the draft without sending. Talk keeps its separate review. No overlap, lost focus or unintended mic on open. Keep existing shortcuts and the original mic when off. |
 
 ## Feature map
 
