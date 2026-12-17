@@ -1277,6 +1277,7 @@ test("MG-17 a transcript Activity row has a full touch target without growing th
         await toggle.tap({ position: { x: 20, y: 2 } });
         const step = page.getByTestId("activity-step"), code = step.locator("details.code > summary");
         await code.waitFor();
+        expect(await input.evaluate(node => document.activeElement === node)).toBe(true);
         const area = (await code.boundingBox())!;
         expect(Math.min(area.width, area.height)).toBeGreaterThanOrEqual(44);
         await shot(page, "mg17-transcript-step");
