@@ -101,3 +101,24 @@ test("NAC-04 no arbitrary route, temporary chat or gate-off settings capability;
     expect(JSON.stringify(model.requests)).not.toContain("ox_settings_");
   }, {}, isolated);
 }, 50_000);
+
+test("NXW-01–02 native handoff opens just the named connector and stale Stop cannot cancel a later run", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const page = await f.open(f.phone, 390, { touch: true, hash: "#/settings/services?connector=github.com" });
+    await page.getByTestId("connector-detail").waitFor({ timeout: 4_000 });
+    expect(await page.getByTestId("connector-detail").innerText()).toContain("GitHub");
+    expect(f.opened).toEqual([]);
+    await page.context().close();
+    model.hold();
+    try {
+      await f.json(`/api/conversations/${id}/messages`, "POST", { text: "Work on this" });
+      const run = await f.until(() => view(f, id), chat => !!chat.runStartedAt);
+      expect(run.runStartedAt).toBeGreaterThan(0);
+      const stop = `/api/conversations/${id}/stop`;
+      expect((await f.api(`${stop}?started=${run.runStartedAt - 1}`, "POST", {})).status).toBe(409);
+      expect((await view(f, id)).busy).toBe(true);
+      expect(await f.json(`${stop}?started=${run.runStartedAt}`, "POST", {})).toEqual({ wasRunning: true });
+    } finally { model.release(); }
+  }, { ...flags, OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_SIGNALS: "1" });
+}, 30_000);
