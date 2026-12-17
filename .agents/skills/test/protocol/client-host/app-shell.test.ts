@@ -26,6 +26,7 @@ const replies: Record<string, string> = {
   "Plan a weekend in Big Sur": "Here's a relaxed two-day plan with a coastal drive, a short hike and dinner with a view.",
   "Find a birthday gift for Mia": "I found three ideas under $60. Want me to watch them for a price drop?",
   "Compare running shoes": "The Pegasus is lighter; the Ghost is softer. Both are on sale this week.",
+  "Show the coastal route": "Allow time for lunch.\n\n```mermaid\nflowchart LR\nA[Walk] --> B[Lunch] --> C[Train]\n```",
 };
 
 type View = { busy: boolean; error?: string | null; messages: { role: string; content: unknown }[] };
@@ -1125,6 +1126,24 @@ test("MG-13 compact chat actions show pointer feedback without moving or activat
     await jump.click();
     await page.locator(".jump.visible").waitFor({ state: "detached" });
     expect(await jump.evaluate(node => { node.focus(); return document.activeElement === node; })).toBe(false);
+    await page.context().close();
+  }));
+}, 60_000);
+
+test("MG-13a touch focus does not move a diagram before the first tap opens it", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, say }) => {
+    await say(ids.main, "Show the coastal route");
+    const page = await open(390, { touch: true });
+    const diagram = page.getByTestId("diagram"), close = page.getByTestId("diagram-close");
+    await diagram.tap();
+    await close.waitFor({ timeout: 5_000 });
+    await close.tap();
+    await close.waitFor({ state: "detached" });
+    const reply = page.getByTestId("agent-message").filter({ has: diagram });
+    await reply.getByText("Allow time for lunch.", { exact: true }).tap();
+    await reply.getByTestId("message-more").tap();
+    await page.getByTestId("menu").waitFor();
+    await page.keyboard.press("Escape");
     await page.context().close();
   }));
 }, 60_000);
