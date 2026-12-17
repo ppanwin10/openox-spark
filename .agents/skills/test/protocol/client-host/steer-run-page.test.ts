@@ -22,7 +22,19 @@ const fits = (page: Page) => page.evaluate(() => {
 const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1",
   OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1" };
+const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
+const setupContrast = (page: Page) => page.getByTestId("voice-input-gemini").evaluate(row => {
+  const rgb = (s: string) => s.match(/\d+/g)!.slice(0, 3).map(Number);
+  const luminance = (c: number[]) => c.reduce((v, component, i) => {
+    const x = component / 255;
+    return v + [0.2126, 0.7152, 0.0722][i]! * (x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4);
+  }, 0);
+  const bg = rgb(getComputedStyle(row.closest(".permission-card")!).backgroundColor);
+  const alpha = Number(getComputedStyle(row).opacity);
+  const text = rgb(getComputedStyle(row.querySelector("small")!).color).map((v, i) => v * alpha + bg[i]! * (1 - alpha));
+  const a = luminance(bg), b = luminance(text);
+  return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+});
 const nativeSpeech = async (page: Page, available = true) => {
   await simulatedSpeech(page);
   await page.evaluate(ready => {
@@ -64,8 +76,19 @@ test("VT-27/31 Voice opens by keyboard without listening, uses installed speech 
     page.on("request", request => { if (request.url().includes("/media/transcriptions")) uploads.push(request.method()); });
     try {
       await nativeSpeech(page);
-      await box(page).fill("Keep this draft");
       const voice = page.getByTestId("dictate");
+      await voice.waitFor();
+      for (const draft of ["", "Keep this draft"]) {
+        await box(page).fill(draft);
+        expect(await voice.evaluate(el => {
+          const mic = el.querySelector("svg")!.getBoundingClientRect(), button = el.getBoundingClientRect();
+          const label = document.createRange();
+          label.selectNodeContents(el.lastChild!);
+          return { desktop: document.documentElement.hasAttribute("data-desktop-shell"), glyph: mic.width >= 16,
+            padded: mic.left - button.left >= 10 && button.right - label.getBoundingClientRect().right >= 10,
+            clear: button.right < document.querySelector('[data-testid="send"]')!.getBoundingClientRect().left };
+        })).toEqual({ desktop: true, glyph: true, padded: true, clear: true });
+      }
       expect(await voice.innerText()).toContain("Voice");
       await voice.press("Enter");
       const menu = page.getByRole("menu");
@@ -114,6 +137,7 @@ test("VT-27/31 Voice opens by keyboard without listening, uses installed speech 
       await choice.waitFor();
       expect(await choice.innerText()).toMatch(/on this Mac/i);
       expect(await choice.locator("input").isChecked()).toBe(true);
+      expect(await setupContrast(page)).toBeGreaterThanOrEqual(4.5);
       await shot(page, "vt27-settings");
     } finally { await page.context().close(); }
   }, automatic);
@@ -164,6 +188,7 @@ test("VT-28 unavailable language asks before service use on phone, never changes
       await page.getByTestId("voice-input-auto").waitFor();
       expect(await page.getByTestId("voice-input-auto").innerText()).toContain("中文");
       expect(await page.getByTestId("voice-input-gemini").innerText()).toContain("听写");
+      expect(await setupContrast(page)).toBeGreaterThanOrEqual(4.5);
       await shot(page, "vt28-settings");
       await f.json("/api/voice-input", "PUT", { engine: "gemini" });
       await page.evaluate(id => { location.hash = `#/c/${id}`; }, chat);
@@ -280,6 +305,7 @@ test("VT-32 Voice offers Talk before the first Main or side message, reserves on
         await shot(page, `vt32-start-${main ? "main" : "side"}`);
         await page.getByTestId("talk-start").click();
         await page.getByTestId("talk-finish").waitFor({ timeout: 6000 });
+        if (main) expect(await page.locator(".talk-title").innerText()).toContain("Main chat");
         const chat = Number(await page.getByTestId("talk-strip").getAttribute("data-chat"));
         expect(created).toEqual([main ? "/api/conversations/main" : "/api/conversations"]);
         expect((await view(f, chat)).summary).toMatchObject({ id: chat, lastActivity: null });
