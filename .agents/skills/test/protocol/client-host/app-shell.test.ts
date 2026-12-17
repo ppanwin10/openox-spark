@@ -1022,6 +1022,87 @@ test("MW-08/09 desktop density, enabled and empty send states, Stop and the agen
   }));
 }, 90_000);
 
+test("MG-12 Files keeps balanced edges and a readable count above the composer, including on touch", async () => {
+  await gatesOn({ ...desktopGates, OPENOX_SAFE_SPACE: "1" }, () => fixture(true, async ({ open, ids }) => {
+    const hash = `#/c/${ids.sides[0]}`;
+    for (const touch of [false, true]) {
+      const page = await open(touch ? 375 : 1140, { hash, touch, phone: touch, language: touch ? "zh" : "en", dark: !touch, reducedMotion: touch });
+      const files = page.getByTestId("files-chip"), input = page.getByTestId("composer-input");
+      const count = touch ? 10 : 1;
+      await input.waitFor();
+      expect(await files.count()).toBe(touch ? 1 : 0);
+      await page.getByTestId("attach-input").setInputFiles(Array.from({ length: touch ? 9 : 1 }, (_, i) => ({
+        name: `itinerary-${count - i}.txt`, mimeType: "text/plain", buffer: Buffer.from("Coastal walk"),
+      })));
+      await until(async () => await page.getByTestId("attachment-chip").count() === (touch ? 9 : 1), "all files attached");
+      await input.fill("Save the itinerary");
+      await page.getByTestId("send").click();
+      await files.getByText(`· ${count}`, { exact: true }).waitFor();
+      await until(async () => await page.getByTestId("send").getAttribute("data-state") === "send", "reply complete");
+      await input.fill("Keep this draft");
+      await shot(page, `mg12-files-${count}`);
+      const bounds = await files.evaluate(node => {
+        const chip = node.getBoundingClientRect(), icon = node.querySelector("svg")!.getBoundingClientRect();
+        const count = node.querySelector(".files-count")!, number = count.getBoundingClientRect();
+        const box = document.querySelector(".composer")!.getBoundingClientRect();
+        return { left: icon.left - chip.left, right: chip.right - number.right, height: chip.height, gap: box.top - chip.bottom,
+          centre: (chip.left + chip.right - box.left - box.right) / 2, fits: count.scrollWidth <= count.clientWidth && number.height <= chip.height / 2 };
+      });
+      expect(bounds.left).toBeGreaterThanOrEqual(14);
+      expect(bounds.right).toBeCloseTo(bounds.left, 0);
+      expect(bounds.height).toBe(touch ? 44 : 36);
+      expect(bounds.gap).toBe(8);
+      expect(Math.abs(bounds.centre)).toBeLessThan(1);
+      expect(bounds.fits).toBe(true);
+      if (touch) await files.tap(); else await files.press("Enter");
+      const items = page.getByTestId("files-chip-item");
+      await items.first().waitFor();
+      expect(await items.count()).toBe(count);
+      await page.keyboard.press("Escape");
+      if (!touch) expect(await activeTestID(page)).toBe("files-chip");
+      await files.click();
+      await items.getByText(`itinerary-${count}.txt`, { exact: true }).click();
+      await page.getByTestId("file-viewer").waitFor();
+      expect(await page.getByTestId("file-title").innerText()).toBe(`itinerary-${count}.txt`);
+      await page.getByTestId("file-close").click();
+      expect(await input.inputValue()).toBe("Keep this draft");
+      await page.context().close();
+    }
+  }));
+}, 90_000);
+
+test("MG-13 compact chat actions show pointer feedback without moving or activating on release outside", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, say, ids }) => {
+    await say(ids.main, "Long reply 7 x60");
+    const page = await open(1140, { height: 650 });
+    await page.getByText("Reply 7.", { exact: false }).first().waitFor();
+    const jump = page.getByTestId("scroll-bottom"), scroller = page.locator(".chat-stage > .scroller");
+    await scroller.evaluate(node => { node.scrollTop = 0; });
+    await page.locator(".jump.visible").waitFor();
+    await jump.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+    await page.getByTestId("attach-input").setInputFiles({ name: "coast.txt", mimeType: "text/plain", buffer: Buffer.from("Walk") });
+    await page.getByTestId("remove-attachment").waitFor();
+    for (const control of [jump, page.getByTestId("remove-attachment")]) {
+      const fill = () => control.evaluate(node => getComputedStyle(node).backgroundColor);
+      const rest = await fill(), before = await control.boundingBox();
+      await control.hover();
+      const hover = await fill();
+      await page.mouse.down();
+      const pressed = await fill(), held = await control.boundingBox();
+      await page.mouse.move(4, 240);
+      await page.mouse.up();
+      expect(new Set([rest, hover, pressed]).size).toBe(3);
+      expect(held).toEqual(before);
+      expect(await fill()).toBe(rest);
+    }
+    await page.getByTestId("remove-attachment").click();
+    await jump.click();
+    await page.locator(".jump.visible").waitFor({ state: "detached" });
+    expect(await jump.evaluate(node => { node.focus(); return document.activeElement === node; })).toBe(false);
+    await page.context().close();
+  }));
+}, 60_000);
+
 test("MW-12 the desktop Library uses the existing sections, narrowing switches back to the title menu", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
     const page = await open(1280, { language: "zh", dark: true, hash: "#/library/spaces" });
