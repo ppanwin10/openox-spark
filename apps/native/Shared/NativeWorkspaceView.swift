@@ -41,6 +41,7 @@ private struct WorkspaceScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Group {
@@ -66,7 +67,7 @@ private struct WorkspaceScreen: View {
                         }
                         #endif
                         VStack(spacing: 0) {
-                            header(index, wide: geometry.size.width >= 1024, panelFits: geometry.size.width >= 1080)
+                            header(index, width: geometry.size.width)
                             if let page = session.page {
                                 WorkspaceCollectionView(page: page, client: client, session: session, index: index)
                                     .id(page)
@@ -134,21 +135,35 @@ private struct WorkspaceScreen: View {
         }
     }
 
-    private func header(_ index: WorkspaceClient.Index, wide: Bool, panelFits: Bool) -> some View {
+    @ViewBuilder private func header(_ index: WorkspaceClient.Index, width: CGFloat) -> some View {
+        #if os(iOS)
+        let separateTitle = width < 375 || textSize.isAccessibilitySize
+        if separateTitle {
+            HStack {
+                Text(verbatim: session.page?.title ?? session.title).font(.headline)
+                Spacer(minLength: 12)
+                Text(verbatim: session.host.name).font(.callout).foregroundStyle(Theme.secondaryText)
+            }.lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 20)
+        }
+        #else
+        let separateTitle = false
+        #endif
         HStack(spacing: 6) {
             WorkspaceAction(title: String(localized: "Chats"), icon: "sidebar.left", id: "chats") {
                 #if os(macOS)
                 if session.page != nil { session.showChat() }
-                else if wide { hideList.toggle() } else { sheet = .chats }
+                else if width >= 1024 { hideList.toggle() } else { sheet = .chats }
                 #else
                 sheet = .chats
                 #endif
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: session.page?.title ?? session.title).font(.headline)
-                Text(verbatim: session.host.name).font(.caption).foregroundStyle(Theme.secondaryText)
+            if !separateTitle {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: session.page?.title ?? session.title).font(.headline)
+                    Text(verbatim: session.host.name).font(.caption).foregroundStyle(Theme.secondaryText)
+                }
+                .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge).allowsHitTesting(false)
             }
-            .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge).allowsHitTesting(false)
             Spacer(minLength: 0)
             if session.loading || session.saving { ProgressView().controlSize(.small) }
             #if os(iOS)
@@ -176,7 +191,7 @@ private struct WorkspaceScreen: View {
             .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
             WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {
                 #if os(macOS)
-                if panelFits && session.page == nil { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
+                if width >= 1080 && session.page == nil { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
                 else { sheet = .agent }
                 #else
                 sheet = .agent

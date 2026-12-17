@@ -57,7 +57,7 @@ struct WorkspaceConnectorView: View {
                 if !Task.isCancelled { connector = current; problem = nil }
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
-        .confirmationDialog(item.title, isPresented: $confirming, titleVisibility: .visible, presenting: connector) { value in
+        .alert(item.title, isPresented: $confirming, presenting: connector) { value in
             Button(actionTitle) { change(value) }.accessibilityIdentifier("workspace.confirm-connector-use")
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: { _ in
@@ -196,9 +196,9 @@ struct WorkspaceVoiceSettings: View {
             do { options = try await client.voiceSettings(); problem = nil }
             catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
-        .confirmationDialog(String(localized: "Change recognition for this workspace?"),
+        .alert(String(localized: "Change recognition for this workspace?"),
                             isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } }),
-                            titleVisibility: .visible, presenting: proposed) { value in
+                            presenting: proposed) { value in
             Button(name(value.id)) { select(value.id) }.accessibilityIdentifier("workspace.voice-confirm")
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: { _ in

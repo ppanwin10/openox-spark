@@ -23,6 +23,8 @@ struct WorkspaceRecordEditor: View {
     }
 
     private enum Confirmation { case clear, discard, delete }
+    private enum Field { case title, summary, text }
+    @FocusState private var focused: Field?
     private let record: Record
     private let original: Fields
     private let client: WorkspaceClient
@@ -91,11 +93,13 @@ struct WorkspaceRecordEditor: View {
                 case .goal(let goal):
                     Section(String(localized: "Title")) {
                         TextField(String(localized: "Title"), text: $draft.title, axis: .vertical)
+                            .modifier(EditingRow(field: .title, focus: $focused))
                             .accessibilityIdentifier("workspace.editor-title")
                     }
                     Section(String(localized: "What counts as success?")) {
                         TextField(String(localized: "Outcome"), text: $draft.summary, axis: .vertical)
-                            .lineLimit(2...6).accessibilityIdentifier("workspace.editor-summary")
+                            .lineLimit(2...6).modifier(EditingRow(field: .summary, focus: $focused))
+                            .accessibilityIdentifier("workspace.editor-summary")
                     }
                     bodyEditor(String(localized: "Notes"), lines: 4)
                     if goal != nil {
@@ -109,11 +113,13 @@ struct WorkspaceRecordEditor: View {
                 case .skill(let skill):
                     Section(String(localized: "Skill name")) {
                         TextField(String(localized: "Skill name"), text: $draft.title)
-                            .autocorrectionDisabled().disabled(skill != nil).accessibilityIdentifier("workspace.editor-title")
+                            .autocorrectionDisabled().modifier(EditingRow(field: .title, focus: $focused))
+                            .disabled(skill != nil).accessibilityIdentifier("workspace.editor-title")
                     }
                     Section(String(localized: "When to use it")) {
                         TextField(String(localized: "When to use it"), text: $draft.summary, axis: .vertical)
-                            .lineLimit(2...5).accessibilityIdentifier("workspace.editor-summary")
+                            .lineLimit(2...5).modifier(EditingRow(field: .summary, focus: $focused))
+                            .accessibilityIdentifier("workspace.editor-summary")
                     }
                     bodyEditor(String(localized: "Instructions"), lines: 8)
                 case .identity(let entry):
@@ -128,8 +134,7 @@ struct WorkspaceRecordEditor: View {
         }
         .disabled(saving)
         .interactiveDismissDisabled(saving || draft != original)
-        .confirmationDialog(confirmationTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
-                            titleVisibility: .visible, presenting: confirm) { action in
+        .alert(confirmationTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { action in
             switch action {
             case .discard: Button(String(localized: "Discard"), role: .destructive) { dismiss() }
             case .delete: Button(String(localized: "Delete"), role: .destructive) { save(removing: true) }
@@ -153,7 +158,26 @@ struct WorkspaceRecordEditor: View {
     private func bodyEditor(_ label: String, lines: Int) -> some View {
         Section(label) {
             TextField(label, text: $draft.text, axis: .vertical)
-                .lineLimit(lines...max(lines, 16)).accessibilityIdentifier("workspace.editor-body")
+                .lineLimit(lines...max(lines, 16)).modifier(EditingRow(field: .text, focus: $focused))
+                .accessibilityIdentifier("workspace.editor-body")
+        }
+    }
+
+    private struct EditingRow: ViewModifier {
+        let field: Field
+        let focus: FocusState<Field?>.Binding
+
+        func body(content: Content) -> some View {
+            #if os(iOS)
+            content.focused(focus, equals: field)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { focus.wrappedValue = field }
+                .listRowInsets(EdgeInsets())
+            #else
+            content
+            #endif
         }
     }
 

@@ -169,8 +169,10 @@ struct WorkspaceAgentPanel: View {
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: selected.symbol).frame(width: 40, height: 40)
                                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: entry.title).font(.body.weight(.medium))
+                                        .accessibilityIdentifier("workspace.panel.\(entry.id)")
                                     if selected == .identity {
                                         DisclosureGroup {
                                             Text(verbatim: entry.detail)
@@ -186,13 +188,14 @@ struct WorkspaceAgentPanel: View {
                                                     .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
                                             }
                                             .buttonStyle(WorkspacePress())
+                                            .accessibilityLabel(String(localized: "Edit \(entry.title)"))
                                             .accessibilityIdentifier("workspace.edit.\(entry.id)")
                                         }
                                     } else {
                                         Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
                                     }
                                 }.textSelection(.enabled)
-                            }.accessibilityIdentifier("workspace.panel.\(entry.id)")
+                            }
                         }
                         if selected == .identity {
                             Button { close(); session.navigate("settings/skills") } label: {

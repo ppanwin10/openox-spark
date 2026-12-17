@@ -17,6 +17,7 @@ struct WorkspaceCollectionView: View {
     @State private var choosingModel = false
     @State private var choosingVoice = false
     @State private var creating = false
+    @FocusState private var filtering: Bool
 
     private var matches: [Row] {
         let rows = records?.rows ?? []
@@ -42,11 +43,13 @@ struct WorkspaceCollectionView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
                         TextField(String(localized: "Search this list"), text: $query)
-                            .textFieldStyle(.plain).accessibilityIdentifier("workspace.filter")
+                            .focused($filtering).textFieldStyle(.plain).accessibilityIdentifier("workspace.filter")
                     }
                     .padding(.horizontal, 14)
                     .frame(minHeight: Theme.buttonHeight)
                     .background(Theme.surface, in: Capsule())
+                    .contentShape(Capsule())
+                    .onTapGesture { filtering = true }
                     if page == .skills || page == .goals {
                         WorkspaceAction(title: page == .skills ? String(localized: "New skill") : String(localized: "New goal"),
                                         icon: "plus", id: "create.\(page.id)", size: 44) { creating = true }
@@ -286,7 +289,7 @@ private struct WorkspaceItemView: View {
         }
         .padding(20).interactiveDismissDisabled(saving)
         .task(id: item.id) { await loadSkill() }
-        .confirmationDialog(String(localized: "Delete \(item.title)?"), isPresented: $removing, titleVisibility: .visible, presenting: skill) { original in
+        .alert(String(localized: "Delete \(item.title)?"), isPresented: $removing, presenting: skill) { original in
             Button(String(localized: "Delete skill"), role: .destructive) {
                 guard session.uses(client), !saving else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
                 saving = true

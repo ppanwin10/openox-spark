@@ -27,16 +27,17 @@ struct ScreenKeyboard: View {
                         cap("Escape", "esc", String(localized: "Escape"))
                         cap("Space", "␣", String(localized: "Space bar"))
                         cap("Backspace", "⌫", String(localized: "Delete"))
-                        cap("Enter", "↩", String(localized: "Return"))
+                        cap("Enter", "return", String(localized: "Return"), symbol: true)
                         cap("Delete", "⌦", String(localized: "Forward Delete"))
-                        cap("Home", "↖", String(localized: "Home key"))
-                        cap("End", "↘", String(localized: "End key"))
+                        cap("Home", "arrow.up.left", String(localized: "Home key"), symbol: true)
+                        cap("End", "arrow.down.right", String(localized: "End key"), symbol: true)
                         cap("PageUp", "⇞", String(localized: "Page Up"))
                         cap("PageDown", "⇟", String(localized: "Page Down"))
                     }
-                }
+                }.scrollTargetLayout()
             }
             .id(functions)
+            .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.never)
             if !functions {
@@ -56,15 +57,18 @@ struct ScreenKeyboard: View {
         }
     }
 
-    private func cap(_ name: String, _ glyph: String, _ label: String, isModifier: Bool = false) -> some View {
+    private func cap(_ name: String, _ glyph: String, _ label: String, isModifier: Bool = false, symbol: Bool = false) -> some View {
         let selected = held.contains(name) || name == "fn" && functions
         return Button {
             if name == "fn" { functions.toggle() }
             else if isModifier { modifier(name) }
             else { key(name) }
         } label: {
-            Text(verbatim: glyph)
-                .font(.system(size: glyph.count == 1 ? 21 : 15, weight: .medium))
+            Group {
+                if symbol { Image(systemName: glyph) }
+                else { Text(verbatim: glyph) }
+            }
+                .font(.system(size: symbol ? 17 : glyph.count == 1 ? 21 : 15, weight: .medium))
                 .foregroundStyle(selected ? Color.black : Color.white)
                 .frame(width: 40, height: 40)
                 .background(selected ? Color.white : Color.white.opacity(0.17), in: RoundedRectangle(cornerRadius: 9))
