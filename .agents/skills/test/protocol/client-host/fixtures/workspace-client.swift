@@ -107,13 +107,17 @@ struct WorkspaceJourney {
             if chat.pendingPrompt != nil || !chat.busy { break }
             try await Task.sleep(for: .milliseconds(60))
         }
-        guard let prompt = chat.pendingPrompt, let details = chat.approval?.procedure else { throw WorkspaceClient.Issue.incompatible }
+        guard let prompt = chat.pendingPrompt, let details = chat.decision?.procedure else { throw WorkspaceClient.Issue.incompatible }
         precondition(details.name == "verify-list" && details.instructions == "1. Read the original list.\n2. Verify each item.")
         let decisions = try await client.events()
         var changes = decisions.makeAsyncIterator()
         let ready = try await changes.next()
         precondition(ready?.name == "ready")
-        try await peer.answer(prompt, in: id, approve: true)
+        do {
+            try await peer.answer(prompt, in: id, option: "Always approve")
+            preconditionFailure("Expanded a one-time decision")
+        } catch WorkspaceClient.Issue.incompatible {}
+        try await peer.answer(prompt, in: id, option: "Approve")
         for _ in 0..<32 {
             guard let update = try await changes.next() else { throw WorkspaceClient.Issue.incompatible }
             guard update.conversationID == id else { continue }

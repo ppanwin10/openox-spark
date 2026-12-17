@@ -15,7 +15,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–10: paired client
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
-    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
       ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });
@@ -78,7 +78,8 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–10: paired client
       expect(await page.getByText("行程 + # (2).txt", { exact: true }).first().isVisible()).toBe(true);
       const reacted = page.getByTestId("message-actions").filter({ hasText: "👍" });
       expect(await reacted.count()).toBe(1);
-      await reacted.getByTestId("message-reply").click();
+      await page.getByText("Answer 5", { exact: true }).first().tap();
+      await reacted.getByTestId("message-reply").tap();
       await page.getByTestId("reply-source").filter({ hasText: "Answer 5" }).waitFor();
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }

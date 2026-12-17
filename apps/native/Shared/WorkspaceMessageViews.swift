@@ -1,0 +1,196 @@
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+struct WorkspaceDraftAccessories: View {
+    let session: WorkspaceSession
+    let cancel: () -> Void
+
+    var body: some View {
+        if let quote = session.quote {
+            HStack(spacing: 10) {
+                Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: quote.excerpt).lineLimit(2)
+                    if quote.truncated { Text(String(localized: "Only the first 4,000 characters will be quoted.")).font(.caption) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                WorkspaceAction(title: String(localized: "Cancel reply"), icon: "xmark", id: "cancel-reply", size: 44, glyph: 13) {
+                    session.cancelReply()
+                }.disabled(session.sending || session.delivery != nil)
+            }
+            .font(.callout).padding(.leading, 14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        }
+        if !session.files.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(Array(session.files.enumerated()), id: \.element.id) { index, file in
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc").accessibilityHidden(true)
+                            Text(verbatim: file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 176)
+                            WorkspaceAction(title: String(localized: "Detach \(file.name)"), icon: "xmark", id: "detach.\(index)", size: 44, glyph: 13) {
+                                session.detach(file)
+                            }.disabled(session.sending || session.delivery != nil)
+                        }
+                        .font(.callout).padding(.leading, 14).background(Theme.surface, in: Capsule())
+                    }
+                }
+            }.scrollIndicators(.hidden)
+        }
+        if let name = session.uploading {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(String(localized: "Uploading \(name)…")).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Button(String(localized: "Cancel"), action: cancel)
+                    .frame(minHeight: 44).accessibilityIdentifier("workspace.cancel-upload")
+            }.font(.callout)
+        }
+    }
+}
+
+struct WorkspaceMessageMenu: View {
+    let session: WorkspaceSession
+    let chat: WorkspaceClient.Chat
+    let block: WorkspaceClient.Block
+    let message: String
+    let target: WorkspaceClient.MessageTarget?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let agent = target?.agentEmoji {
+                Text(verbatim: agent).accessibilityLabel(String(localized: "Agent reaction: \(agent)"))
+            }
+            Menu {
+                if let target {
+                    Button {
+                        Task { await session.reply(to: target) }
+                    } label: { Label(String(localized: "Reply"), systemImage: "arrowshape.turn.up.left") }
+                        .disabled(session.destination == nil)
+                        .accessibilityIdentifier("workspace.reply.\(block.id)")
+                    Menu {
+                        ForEach(Array(WorkspaceClient.reactions.enumerated()), id: \.offset) { index, emoji in
+                            Button {
+                                Task { await session.react(emoji, to: target, in: chat) }
+                            } label: {
+                                if target.emoji == emoji { Label(String(localized: "Remove \(emoji)"), systemImage: "minus.circle") }
+                                else { Text(verbatim: emoji) }
+                            }
+                            .accessibilityIdentifier("workspace.react.\(index)")
+                        }
+                    } label: { Label(String(localized: "React"), systemImage: "face.smiling") }
+                        .accessibilityIdentifier("workspace.reactions")
+                }
+                Button {
+                    #if os(macOS)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message, forType: .string)
+                    #else
+                    UIPasteboard.general.string = message
+                    #endif
+                } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
+                    .accessibilityIdentifier("workspace.copy.\(block.id)")
+            } label: {
+                Group {
+                    if let reaction = target?.emoji { Text(verbatim: reaction) }
+                    else { Image(systemName: "ellipsis").foregroundStyle(Theme.secondaryText) }
+                }.frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .menuIndicator(.hidden)
+            #if os(macOS)
+            .menuStyle(.borderlessButton).fixedSize()
+            #endif
+            .disabled(session.sending)
+            .help(String(localized: "Message actions"))
+            .accessibilityLabel(String(localized: "Message actions"))
+            .accessibilityValue(target?.emoji ?? "")
+            .accessibilityIdentifier("workspace.actions.\(block.id)")
+        }
+    }
+}
+
+struct WorkspaceDecisionReceipt: View {
+    let block: WorkspaceClient.Block
+    let prompt: String
+
+    var body: some View {
+        let kind = block.kind
+        if kind.secure != true && (kind.promptKind == "choice" || kind.promptKind == "approval") {
+            VStack(alignment: .leading, spacing: 6) {
+                if let title = kind.title { Text(verbatim: title).fontWeight(.medium) }
+                Text(verbatim: prompt).foregroundStyle(Theme.secondaryText)
+                if let answer = kind.answer {
+                    let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site") : nil
+                    Label(label ?? answer, systemImage: "person.crop.circle")
+                } else { Text(verbatim: kind.resolution ?? String(localized: "Not answered")) }
+            }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+}
+
+struct WorkspaceDecisionCard: View {
+    let session: WorkspaceSession
+    let chat: WorkspaceClient.Chat
+    let prompt: WorkspaceClient.Chat.Prompt
+    let block: WorkspaceClient.Block
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var custom = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: prompt.prompt).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            if let procedure = block.procedure {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(procedure.name, systemImage: "wrench.and.screwdriver").font(.headline)
+                    Text(verbatim: procedure.description).font(.callout)
+                    Divider()
+                    Text(verbatim: procedure.instructions).lineSpacing(4)
+                }
+                .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
+                .textSelection(.enabled)
+            } else if let detail = block.kind.detail {
+                Text(verbatim: detail).font(.callout).textSelection(.enabled)
+            }
+            let simple = block.kind.promptKind == "approval" && prompt.options == ["Approve", "Deny"]
+            let layout = simple && typeSize < .xxLarge ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
+            layout {
+                ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
+                    let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
+                    let title = approval?.label(site: block.kind.persistentScope == "site") ?? option
+                    Button { Task { await session.respond(to: chat, option: option) } } label: {
+                        Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            .font(.body.weight(.medium)).padding(.vertical, 10).padding(.horizontal, 14)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(approval == .approve || approval == .once ? Color.workspaceBackground : Theme.text)
+                            .background(approval == .approve || approval == .once ? Theme.text : Color.workspaceBackground,
+                                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress())
+                    .accessibilityIdentifier(simple ? "workspace.\(option.lowercased())" : "workspace.option.\(index)")
+                }
+            }
+            if prompt.allowsCustomAnswer {
+                HStack {
+                    TextField(String(localized: "Your answer"), text: $custom, axis: .vertical)
+                        .textFieldStyle(.plain).lineLimit(1...4).frame(minHeight: 44)
+                        .accessibilityIdentifier("workspace.custom-answer")
+                    WorkspaceAction(title: String(localized: "Send answer"), icon: "arrow.up.circle.fill", id: "send-answer", size: 44, glyph: 26) {
+                        let answer = custom
+                        Task { await session.respond(to: chat, option: answer) }
+                    }
+                    .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || custom.utf16.count > 2_000)
+                }
+                .padding(.leading, 14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 20))
+                if custom.utf16.count > 2_000 { Text(String(localized: "Use 2,000 characters or fewer.")).font(.callout) }
+            }
+        }
+        .disabled(session.sending)
+        .padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+}

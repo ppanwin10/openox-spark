@@ -87,7 +87,7 @@ nonisolated struct ComputerAPI: Sendable {
         }
     }
 
-    func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
+    func request(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, file: URL? = nil, contentType: String? = nil, timeout: TimeInterval = 30,
                  contentEpoch: Int? = nil) async throws -> Data {
         let session = session(timeout: timeout, resource: timeout * 4)
         defer { session.finishTasksAndInvalidate() }
@@ -96,7 +96,9 @@ nonisolated struct ComputerAPI: Sendable {
             request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
             if method == "GET" { request.setValue("page", forHTTPHeaderField: "X-OpenOx-View") }
         }
-        if let json {
+        if file != nil {
+            request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "content-type")
+        } else if let json {
             request.httpBody = try JSONSerialization.data(withJSONObject: json)
             request.setValue("application/json", forHTTPHeaderField: "content-type")
         } else if let body {
@@ -104,7 +106,10 @@ nonisolated struct ComputerAPI: Sendable {
             request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "content-type")
         }
         let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(for: request) }
+        do {
+            if let file { (data, response) = try await session.upload(for: request, fromFile: file) }
+            else { (data, response) = try await session.data(for: request) }
+        }
         catch { throw Failure(status: 0, code: nil, message: HostProbe.reachability(error), reach: (error as? URLError)?.code ?? .unknown) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {

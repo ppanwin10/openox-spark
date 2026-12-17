@@ -8,7 +8,15 @@ final class WorkspaceSession {
     private struct Draft {
         var text: String
         let model: WorkspaceClient.Model?
+        var files: [WorkspaceClient.Attachment] = []
+        var quote: WorkspaceClient.Quote?
         var delivery: Delivery?
+        var isEmpty: Bool { text.isEmpty && files.isEmpty && quote == nil && delivery == nil }
+    }
+    struct Destination: Equatable {
+        let selection: Selection
+        let id: Int?
+        let model: WorkspaceClient.Model
     }
 
     let host: HostRecord
@@ -19,6 +27,7 @@ final class WorkspaceSession {
     private(set) var page: WorkspaceClient.Page?
     private(set) var chat: WorkspaceClient.Chat?
     private(set) var sending = false
+    private(set) var uploading: String?
     private(set) var saving = false
     private(set) var loading = false
     private(set) var expired = false
@@ -62,11 +71,11 @@ final class WorkspaceSession {
         get { drafts[selection]?.text ?? "" }
         set {
             guard !sending, delivery == nil else { return }
-            if newValue.isEmpty { drafts[selection] = nil }
-            else if drafts[selection] != nil { drafts[selection]?.text = newValue }
-            else { drafts[selection] = Draft(text: newValue, model: route) }
+            updateDraft { $0.text = newValue }
         }
     }
+    var files: [WorkspaceClient.Attachment] { drafts[selection]?.files ?? [] }
+    var quote: WorkspaceClient.Quote? { drafts[selection]?.quote }
     var delivery: Delivery? { drafts[selection]?.delivery }
     var routeReady: Bool {
         index?.canSend == true && route?.pinned == true && (drafts[selection] == nil || drafts[selection]?.model == route)
@@ -74,7 +83,83 @@ final class WorkspaceSession {
     var canSend: Bool {
         guard !sending, !loading, problem == nil, chatProblem == nil else { return false }
         if case .check = delivery { return true }
-        return routeReady && chat?.busy != true && chat?.needsAttention != true && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return routeReady && chat?.busy != true && chat?.needsAttention != true &&
+            (!files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    var destination: Destination? {
+        guard routeReady, let route, !sending, !loading, delivery == nil, chatProblem == nil,
+              problem == nil, page == nil, !expired else { return nil }
+        return Destination(selection: selection, id: chatID, model: route)
+    }
+
+    private func updateDraft(model: WorkspaceClient.Model? = nil, _ update: (inout Draft) -> Void) {
+        var draft = drafts[selection] ?? Draft(text: "", model: model ?? route)
+        update(&draft)
+        drafts[selection] = draft.isEmpty ? nil : draft
+    }
+
+    func detach(_ file: WorkspaceClient.Attachment) {
+        guard !sending, delivery == nil else { return }
+        updateDraft { $0.files.removeAll { $0 == file } }
+    }
+
+    func cancelReply() {
+        guard !sending, delivery == nil else { return }
+        updateDraft { $0.quote = nil }
+    }
+
+    private func operationFailed(_ error: any Error) {
+        guard current, !expired else { return }
+        if let status = (error as? ComputerAPI.Failure)?.status, [401, 403].contains(status) { fail(error) }
+        else { notice = error.localizedDescription }
+    }
+
+    func attach(_ urls: [URL], to target: Destination) async {
+        guard current, let client, !urls.isEmpty else { return }
+        guard target == destination else { notice = WorkspaceClient.Issue.route.localizedDescription; return }
+        guard files.count + urls.count <= WorkspaceClient.Attachment.limit else {
+            notice = WorkspaceClient.Issue.attachment.localizedDescription
+            return
+        }
+        sending = true
+        notice = nil
+        defer { uploading = nil; sending = false; chatRequest += 1 }
+        do {
+            try Task.checkCancellation()
+            let id = try await reserve(using: target.model, client: client)
+            for url in urls {
+                try Task.checkCancellation()
+                guard current, !expired, chatID == id else { return }
+                uploading = url.lastPathComponent
+                let file = try await client.attach(url, to: id, model: target.model)
+                guard current, !expired, chatID == id else { return }
+                updateDraft(model: target.model) { $0.files.append(file) }
+            }
+        } catch {
+            if Task.isCancelled { notice = String(localized: "Upload stopped. Check the chat’s files before trying again.") }
+            else { operationFailed(error) }
+        }
+    }
+
+    func reply(to target: WorkspaceClient.MessageTarget) async {
+        guard current, let client, destination?.id == target.ref.conversationId else { return }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        do {
+            let result = try await client.source(target.ref)
+            guard current, !expired, chatID == target.ref.conversationId,
+                  chat?.messageActions?.targets[target.ref.source]?.ref == target.ref else { throw WorkspaceClient.Issue.replaced }
+            updateDraft { $0.quote = result }
+            notice = nil
+        } catch { operationFailed(error) }
+    }
+
+    func react(_ emoji: String, to target: WorkspaceClient.MessageTarget, in value: WorkspaceClient.Chat) async {
+        guard current, let client, value.summary.id == chatID, !sending else { return }
+        sending = true
+        defer { sending = false; chatRequest += 1 }
+        do { try await client.react(emoji, to: target, in: value); notice = nil }
+        catch { operationFailed(error) }
     }
 
     func select(_ next: Selection) {
@@ -138,18 +223,18 @@ final class WorkspaceSession {
         }
     }
 
-    func respond(to value: WorkspaceClient.Chat, approve: Bool? = nil) async {
+    func respond(to value: WorkspaceClient.Chat, option: String? = nil) async {
         guard current, let client, let id = chatID, id == value.summary.id, !sending else { return }
         sending = true
         defer { sending = false; chatRequest += 1 }
         do {
-            if let approve, let prompt = value.pendingPrompt, value.approval != nil {
-                try await client.answer(prompt, in: id, approve: approve)
-            } else if approve == nil, let started = value.runStartedAt {
+            if let option, let prompt = value.pendingPrompt, let decision = value.decision, chat?.decision == decision {
+                try await client.answer(prompt, in: id, option: option)
+            } else if option == nil, let started = value.runStartedAt {
                 try await client.stop(id, started: started)
             } else { throw WorkspaceClient.Issue.replaced }
             notice = nil
-        } catch { notice = error.localizedDescription }
+        } catch { operationFailed(error) }
     }
 
     func connect() async {
@@ -300,7 +385,10 @@ final class WorkspaceSession {
                 let request: UUID
                 if case .retry(let previous) = draft.delivery { request = previous } else { request = UUID() }
                 drafts[selection]?.delivery = .check(request)
-                do { try await client.send(draft.text, to: id, model: model, requestID: request) }
+                do {
+                    try await client.send(draft.text, to: id, model: model, requestID: request,
+                                          attachments: draft.files, reply: draft.quote?.ref)
+                }
                 catch let error as ComputerAPI.Failure where (400..<500).contains(error.status) && error.status != 408 {
                     drafts[selection]?.delivery = draft.delivery
                     throw error
@@ -317,7 +405,7 @@ final class WorkspaceSession {
         if let chatID { return chatID }
         let before = selection
         let id = try await client.reserve(main: before == .main, model: model)
-        guard current, selection == before else { throw WorkspaceClient.Issue.replaced }
+        guard current, !expired, selection == before, self.client?.epoch == client.epoch else { throw WorkspaceClient.Issue.replaced }
         if before == .main { index?.main = id }
         else {
             selection = .side(id)

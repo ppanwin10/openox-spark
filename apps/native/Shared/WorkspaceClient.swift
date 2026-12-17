@@ -2,7 +2,7 @@ import Foundation
 
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
-        case notPaired, incompatible, replaced, route, orderChanged, unconfirmed
+        case notPaired, incompatible, replaced, route, orderChanged, unconfirmed, attachment, reaction
 
         var errorDescription: String? {
             switch self {
@@ -12,6 +12,8 @@ nonisolated struct WorkspaceClient: Sendable {
             case .route: String(localized: "Check the model and account in the full workspace before sending.")
             case .orderChanged: String(localized: "The order changed on another device. Refresh before moving items.")
             case .unconfirmed: String(localized: "Delivery is unconfirmed. Check the original message before sending again.")
+            case .attachment: String(localized: "Choose up to 10 files from this chat, each no larger than 1 GiB.")
+            case .reaction: String(localized: "Couldn’t confirm the reaction. Refresh the chat to check it.")
             }
         }
     }
@@ -56,12 +58,14 @@ nonisolated struct WorkspaceClient: Sendable {
             let text: String?
             let source: String?
             let files: [String]?
+            let reply: MessageRef?
             let schedule: String?
             let generationRequest: String?
             let skill: Skill?
             let items: [Item]?
             let failure: Bool?
-            let promptKind, promptId, title, detail, persistentScope: String?
+            let promptKind, promptId, prompt, title, detail, persistentScope, answer, resolution: String?
+            let options: [String]?
             let secure: Bool?
         }
         let id: String
@@ -97,30 +101,23 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     struct Chat: Decodable, Sendable {
-        struct Prompt: Decodable, Sendable {
+        struct Prompt: Decodable, Equatable, Sendable {
             let id: String
             let prompt: String
             let options: [String]
             let secure, handedOff: Bool?
             let requiresApp, allowsCustomAnswer: Bool
-            var simple: Bool {
-                !requiresApp && !allowsCustomAnswer && secure != true && handedOff != true && options == ["Approve", "Deny"]
-            }
         }
         struct Queued: Decodable, Sendable { let id: String }
         var summary: Summary
         let blocks: [Block]
         let busy: Bool
         let pendingPrompt: Prompt?
+        let messageActions: MessageActions?
         let queued: [Queued]?
         let error: String?
         let runStartedAt: Int?
         var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }
-        var approval: Block? {
-            guard let prompt = pendingPrompt, prompt.simple else { return nil }
-            return blocks.last { $0.kind.promptId == prompt.id && $0.kind.promptKind == "approval" &&
-                $0.kind.persistentScope == nil && $0.kind.secure != true }
-        }
     }
 
     struct Order: Codable, Equatable, Sendable {
@@ -305,10 +302,15 @@ nonisolated struct WorkspaceClient: Sendable {
         guard receipt.undone else { throw Issue.replaced }
     }
 
-    func answer(_ prompt: Chat.Prompt, in id: Int, approve: Bool) async throws {
+    func answer(_ prompt: Chat.Prompt, in id: Int, option: String) async throws {
         struct Reply: Decodable { let answered: Bool }
-        guard prompt.simple else { throw Issue.incompatible }
-        let result: Reply = try await write("POST", "conversations/\(id)/respond", ["promptId": prompt.id, "answer": approve ? "Approve" : "Deny"])
+        let answer = option.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty, answer.utf16.count <= 2_000, prompt.options.contains(answer) || prompt.allowsCustomAnswer else {
+            throw Issue.incompatible
+        }
+        let current = try await chat(id)
+        guard current.pendingPrompt == prompt, current.decision != nil else { throw Issue.replaced }
+        let result: Reply = try await write("POST", "conversations/\(id)/respond", ["promptId": prompt.id, "answer": answer])
         guard result.answered else { throw Issue.replaced }
     }
 
@@ -349,10 +351,38 @@ nonisolated struct WorkspaceClient: Sendable {
         let replayed: Bool
     }
 
-    func send(_ text: String, to id: Int, model: Model, requestID: UUID) async throws {
-        struct Submission: Encodable { let text: String; let expectedModel: Model; let requestId: String }
+    func attach(_ url: URL, to id: Int, model: Model) async throws -> Attachment {
+        guard url.isFileURL else { throw Issue.attachment }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true,
+              let size = attributes.fileSize, size <= 1_073_741_824 else { throw Issue.attachment }
+        guard model.pinned, try await chat(id).summary.model == model else { throw Issue.route }
+        try Task.checkCancellation()
+        let path = "/api/conversations/\(id)/attachments?name=" + ComputerAPI.segment(url.lastPathComponent)
+        let data = try await api.request("POST", path, file: url, timeout: 600, contentEpoch: epoch)
+        struct Stored: Decodable { let path, name: String }
+        let stored = try JSONDecoder().decode(Stored.self, from: data)
+        let file = Attachment(path: stored.path, name: stored.name)
+        guard file.belongs(to: id) else { throw Issue.attachment }
+        return file
+    }
+
+    func send(_ text: String, to id: Int, model: Model, requestID: UUID,
+              attachments: [Attachment] = [], reply: MessageRef? = nil) async throws {
+        struct Submission: Encodable {
+            let text: String
+            let expectedModel: Model
+            let requestId: String
+            let attachments: [String]
+            let reply: MessageRef?
+        }
         guard model.pinned else { throw Issue.route }
-        let value = Submission(text: text, expectedModel: model, requestId: requestID.uuidString.lowercased())
+        guard attachments.count <= Attachment.limit, attachments.allSatisfy({ $0.belongs(to: id) }) else { throw Issue.attachment }
+        if let reply { try validate(reply, in: id) }
+        let value = Submission(text: text, expectedModel: model, requestId: requestID.uuidString.lowercased(),
+                               attachments: attachments.map(\.path), reply: reply)
         let proof: Proof = try await write("POST", "conversations/\(id)/messages", value)
         guard proof.accepted == true, proof.requestId == requestID, proof.inputApplied != proof.replayed else { throw Issue.unconfirmed }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import OSLog
 
 struct NativeWorkspaceView: View {
@@ -378,6 +379,9 @@ private struct WorkspaceChat: View {
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
     @State private var choosingVoice = false
+    @State private var choosingFiles = false
+    @State private var fileTarget: WorkspaceSession.Destination?
+    @State private var upload: Task<Void, Never>?
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -405,6 +409,16 @@ private struct WorkspaceChat: View {
         .sheet(item: $voice) { mode in
             WorkspaceVoiceView(mode: mode, session: session)
         }
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            guard let target = fileTarget else { return }
+            fileTarget = nil
+            switch result {
+            case .success(let urls): upload = Task { await session.attach(urls, to: target) }
+            case .failure(let error): session.notice = error.localizedDescription
+            }
+        }
+        .onDisappear { upload?.cancel() }
+        .onChange(of: session.quote) { _, quote in if quote != nil { editing = true } }
         .onChange(of: session.selection) { _, _ in following = true }
     }
 
@@ -413,7 +427,7 @@ private struct WorkspaceChat: View {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     ForEach(chat.blocks) { block in
-                        if let message = block.message, !message.isEmpty { bubble(message, block: block).id(block.id) }
+                        if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
                         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
                             Label(schedule, systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
                         }
@@ -452,30 +466,15 @@ private struct WorkspaceChat: View {
                                     .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
                             }
                             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.chat-settings")
-                        } else if block.needsFullView && block.kind.type != "confirm" { fullButton }
-                    }
-                    if let prompt = chat.pendingPrompt, let approval = chat.approval {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(verbatim: prompt.prompt).font(.body.weight(.medium))
-                            if let procedure = approval.procedure {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Label(procedure.name, systemImage: "wrench.and.screwdriver").font(.headline)
-                                    Text(verbatim: procedure.description).font(.callout)
-                                    Divider()
-                                    Text(verbatim: procedure.instructions).lineSpacing(4)
-                                }
-                                .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
-                                .textSelection(.enabled)
-                            } else if let detail = approval.kind.detail {
-                                Text(verbatim: detail).font(.callout).textSelection(.enabled)
+                        } else if block.kind.type == "confirm" {
+                            if block.kind.promptId == nil, let prompt = block.kind.prompt {
+                                WorkspaceDecisionReceipt(block: block, prompt: prompt)
                             }
-                            HStack(spacing: 12) {
-                                Button(String(localized: "Deny")) { Task { await session.respond(to: chat, approve: false) } }
-                                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.deny")
-                                Button(String(localized: "Approve")) { Task { await session.respond(to: chat, approve: true) } }
-                                    .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.approve")
-                            }.disabled(session.sending)
-                        }.padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        } else if block.needsFullView { fullButton }
+                    }
+                    if let prompt = chat.pendingPrompt, let decision = chat.decision {
+                        WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: decision)
+                            .id(prompt.id)
                     }
                     if chat.busy && !chat.needsAttention {
                         HStack {
@@ -514,9 +513,13 @@ private struct WorkspaceChat: View {
         }
     }
 
-    private func bubble(_ message: String, block: WorkspaceClient.Block) -> some View {
-        HStack {
-            if block.fromPerson { Spacer(minLength: 36) }
+    private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> some View {
+        let target = chat.target(for: block)
+        return HStack(alignment: .bottom, spacing: 4) {
+            if block.fromPerson {
+                Spacer(minLength: 0)
+                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
+            }
             Text(verbatim: message)
                 #if os(macOS)
                 .font(.system(size: 16)).lineSpacing(3)
@@ -531,7 +534,10 @@ private struct WorkspaceChat: View {
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
                 .frame(maxWidth: 612, alignment: block.fromPerson ? .trailing : .leading)
                 .accessibilityIdentifier("workspace.message.\(block.id)")
-            if !block.fromPerson { Spacer(minLength: 36) }
+            if !block.fromPerson {
+                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
+                Spacer(minLength: 0)
+            }
         }
     }
 
@@ -544,14 +550,15 @@ private struct WorkspaceChat: View {
     private var composer: some View {
         VStack(spacing: 8) {
             if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
-            if session.chat?.needsAttention == true && session.chat?.approval == nil {
+            if session.chat?.needsAttention == true && session.chat?.decision == nil {
                 Text(String(localized: "This chat needs your attention.")).font(.callout)
                 fullButton
             } else if !session.routeReady && (session.chatID == nil || session.chat != nil) {
                 Text(String(localized: "Check the model and account in the full workspace before sending.")).font(.callout)
                 fullButton
             }
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
+            WorkspaceDraftAccessories(session: session) { upload?.cancel() }
+            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
                 AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
             layout {
                 TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
@@ -565,6 +572,13 @@ private struct WorkspaceChat: View {
                     .accessibilityIdentifier("workspace.message")
                     .onSubmit { Task { await session.submit() } }
                 HStack(spacing: 8) {
+                    if session.delivery == nil {
+                        WorkspaceAction(title: String(localized: "Attach files"), icon: "paperclip", id: "attach", size: 44) {
+                            fileTarget = session.destination
+                            choosingFiles = fileTarget != nil
+                        }
+                        .disabled(session.destination == nil || session.files.count >= WorkspaceClient.Attachment.limit)
+                    }
                     if session.index?.voiceInput == true && session.delivery == nil { voiceMenu }
                     Button { Task { await session.submit() } } label: {
                         if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }

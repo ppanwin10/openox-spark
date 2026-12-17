@@ -585,6 +585,16 @@
         }
       }
     },
+    "Agent reaction: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手的回应：%@"
+          }
+        }
+      }
+    },
     "Allow camera access for OpenOx in Settings to scan the code.": {
       "localizations": {
         "zh-Hans": {
@@ -665,6 +675,26 @@
         }
       }
     },
+    "Always allow for this site": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终允许此网站"
+          }
+        }
+      }
+    },
+    "Always approve": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终批准"
+          }
+        }
+      }
+    },
     "Always approved": {
       "localizations": {
         "zh-Hans": {
@@ -735,12 +765,52 @@
         }
       }
     },
+    "Approve for this chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在本次对话中允许"
+          }
+        }
+      }
+    },
+    "Approve for this task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在本次任务中允许"
+          }
+        }
+      }
+    },
+    "Approve once": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅允许一次"
+          }
+        }
+      }
+    },
     "Approved": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已批准"
+          }
+        }
+      }
+    },
+    "Attach files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加文件"
           }
         }
       }
@@ -831,6 +901,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消"
+          }
+        }
+      }
+    },
+    "Cancel reply": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消回复"
           }
         }
       }
@@ -1041,6 +1121,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择一张包含主机配对二维码的截图或照片。"
+          }
+        }
+      }
+    },
+    "Choose up to 10 files from this chat, each no larger than 1 GiB.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每条消息最多可附加 10 个本对话中的文件，每个文件不得超过 1 GiB。"
           }
         }
       }
@@ -1385,6 +1475,16 @@
         }
       }
     },
+    "Copy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
     "Copy your %@ key to move your default model, %@, too.": {
       "localizations": {
         "zh-Hans": {
@@ -1421,6 +1521,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "未能启动"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the reaction. Refresh the chat to check it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认表情是否已保存，请刷新对话查看。"
           }
         }
       }
@@ -1531,6 +1641,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "拒绝"
+          }
+        }
+      }
+    },
+    "Detach %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除附件“%@”"
           }
         }
       }
@@ -2001,6 +2121,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "模型密钥：这台 iPhone 继续用自己的。"
+          }
+        }
+      }
+    },
+    "I’ll do it myself": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我自己来"
           }
         }
       }
@@ -2575,6 +2705,16 @@
         }
       }
     },
+    "Not answered": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回答"
+          }
+        }
+      }
+    },
     "Not available on this iPhone.": {
       "localizations": {
         "zh-Hans": {
@@ -2721,6 +2861,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在电脑上打开 OpenOx，选择「配对新设备」，然后在这里扫描它显示的二维码。在家时 iPhone 通过同一个 Wi-Fi 连接；在其他地方则通过 Tailscale。"
+          }
+        }
+      }
+    },
+    "Only the first 4,000 characters will be quoted.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅引用前 4,000 个字符。"
           }
         }
       }
@@ -3195,6 +3345,16 @@
         }
       }
     },
+    "Message actions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息操作"
+          }
+        }
+      }
+    },
     "Minimal": {
       "localizations": {
         "zh-Hans": {
@@ -3301,6 +3461,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请从当前选中的主机重新打开预览。"
+          }
+        }
+      }
+    },
+    "Reply": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复"
           }
         }
       }
@@ -3675,6 +3845,16 @@
         }
       }
     },
+    "React": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用表情回应"
+          }
+        }
+      }
+    },
     "Read-only, with its reminders off": {
       "localizations": {
         "zh-Hans": {
@@ -3761,6 +3941,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除"
+          }
+        }
+      }
+    },
+    "Remove %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 %@"
           }
         }
       }
@@ -3891,6 +4081,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看具体会怎样"
+          }
+        }
+      }
+    },
+    "Send answer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交回答"
           }
         }
       }
@@ -5080,12 +5280,42 @@
         }
       }
     },
+    "Upload stopped. Check the chat’s files before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传已停止。请先查看对话中的文件，再决定是否重试。"
+          }
+        }
+      }
+    },
+    "Uploading %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在上传“%@”…"
+          }
+        }
+      }
+    },
     "Use %@'s": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "用%@上的"
+          }
+        }
+      }
+    },
+    "Use 2,000 characters or fewer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回答不能超过 2,000 个字符。"
           }
         }
       }
@@ -5406,6 +5636,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的助理 %1$@ 在 iPhone 和%2$@上的设置不一样（SOUL 或 Identity.md）。要保留哪一边的？"
+          }
+        }
+      }
+    },
+    "Your answer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的回答"
           }
         }
       }

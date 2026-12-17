@@ -1,0 +1,137 @@
+import Foundation
+
+extension WorkspaceClient {
+    nonisolated struct Attachment: Codable, Identifiable, Equatable, Sendable {
+        static let limit = 10
+        let path, name: String
+        var id: String { path }
+
+        func belongs(to chat: Int) -> Bool {
+            !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") &&
+                name.rangeOfCharacter(from: .controlCharacters) == nil && path == "conversations/\(chat)/\(name)"
+        }
+    }
+
+    nonisolated struct MessageRef: Codable, Equatable, Sendable {
+        let profileId, source, revision: String
+        let conversationId, epoch: Int
+    }
+
+    nonisolated struct MessageTarget: Decodable, Equatable, Sendable {
+        let ref: MessageRef
+        let role: String
+        let emoji, agentEmoji: String?
+    }
+
+    nonisolated struct MessageActions: Decodable, Sendable {
+        let revision: Int
+        let targets: [String: MessageTarget]
+    }
+
+    nonisolated struct Quote: Codable, Equatable, Sendable {
+        let ref: MessageRef
+        let excerpt: String
+        let truncated: Bool
+    }
+
+    nonisolated static let reactions = ["👍", "❤️", "😂", "🎉", "😮", "🙏"]
+
+    nonisolated func validate(_ ref: MessageRef, in chat: Int) throws {
+        guard ref.profileId == connection, ref.epoch == epoch, ref.conversationId == chat else { throw Issue.replaced }
+    }
+
+    nonisolated func source(_ ref: MessageRef) async throws -> Quote {
+        try validate(ref, in: ref.conversationId)
+        let query = "source=\(ComputerAPI.segment(ref.source))&revision=\(ComputerAPI.segment(ref.revision))" +
+            "&profileId=\(ComputerAPI.segment(connection))&epoch=\(epoch)"
+        let result: Quote = try await get("conversations/\(ref.conversationId)/message-source?" + query)
+        guard result.ref == ref else { throw Issue.replaced }
+        return result
+    }
+
+    nonisolated func react(_ emoji: String, to target: MessageTarget, in chat: Chat) async throws {
+        struct Change: Encodable {
+            let ref: MessageRef
+            let expectedRevision: Int
+            let requestId: String
+            let emoji: String?
+            enum CodingKeys: CodingKey { case ref, expectedRevision, requestId, emoji }
+            func encode(to encoder: Encoder) throws {
+                var data = encoder.container(keyedBy: CodingKeys.self)
+                try data.encode(ref, forKey: .ref)
+                try data.encode(expectedRevision, forKey: .expectedRevision)
+                try data.encode(requestId, forKey: .requestId)
+                try data.encode(emoji, forKey: .emoji)
+            }
+        }
+        struct Receipt: Decodable {
+            let requestId: String
+            let inputApplied, replayed, current: Bool
+            let emoji: String?
+        }
+        try validate(target.ref, in: chat.summary.id)
+        guard Self.reactions.contains(emoji), let actions = chat.messageActions,
+              actions.targets[target.ref.source] == target else { throw Issue.incompatible }
+        let change = Change(ref: target.ref, expectedRevision: actions.revision, requestId: UUID().uuidString.lowercased(),
+                            emoji: target.emoji == emoji ? nil : emoji)
+        let path = "conversations/\(chat.summary.id)/reactions"
+        let receipt: Receipt
+        do { receipt = try await write("POST", path, change) }
+        catch let error as ComputerAPI.Failure where error.unreachable || error.status == 408 {
+            try Task.checkCancellation()
+            do { receipt = try await get(path + "/" + change.requestId) }
+            catch let lookup as ComputerAPI.Failure where lookup.unreachable || lookup.status == 404 { throw Issue.reaction }
+            guard receipt.replayed else { throw Issue.reaction }
+        }
+        guard receipt.requestId == change.requestId, receipt.replayed != receipt.inputApplied,
+              receipt.current, receipt.emoji == change.emoji else { throw Issue.reaction }
+    }
+}
+
+extension WorkspaceClient.Chat {
+    nonisolated func target(for block: WorkspaceClient.Block) -> WorkspaceClient.MessageTarget? {
+        let source = block.fromPerson ? block.kind.source : block.kind.items?.count == 1 ? block.kind.items?.first?.source : nil
+        guard let source, let target = messageActions?.targets[source],
+              target.ref.source == source, target.ref.conversationId == summary.id,
+              target.role == (block.fromPerson ? "user" : "assistant") else { return nil }
+        return target
+    }
+
+    nonisolated var decision: WorkspaceClient.Block? {
+        guard let pending = pendingPrompt, !pending.id.isEmpty, !pending.requiresApp,
+              pending.secure != true, pending.handedOff != true,
+              let block = blocks.last(where: { $0.kind.promptId == pending.id }) else { return nil }
+        let kind = block.kind
+        guard kind.type == "confirm", kind.secure != true, kind.answer == nil, kind.resolution == nil,
+              let body = kind.prompt, (kind.title.map { $0 + "\n\n" } ?? "") + body == pending.prompt,
+              kind.options == pending.options, Set(pending.options).count == pending.options.count else { return nil }
+        switch kind.promptKind {
+        case "choice" where pending.allowsCustomAnswer && kind.persistentScope == nil:
+            return block
+        case "approval" where !pending.allowsCustomAnswer && !pending.options.isEmpty:
+            guard kind.persistentScope == nil || kind.persistentScope == "site",
+                  pending.options.allSatisfy({ Approval(rawValue: $0) != nil }) else { return nil }
+            return block
+        default: return nil
+        }
+    }
+
+    nonisolated enum Approval: String {
+        case approve = "Approve", deny = "Deny", once = "Approve once", task = "Approve for this task"
+        case chat = "Approve for this chat", always = "Always approve", myself = "I'll do it myself"
+        case takeOver = "I'll do it", cancel = "Cancel"
+
+        func label(site: Bool) -> String {
+            switch self {
+            case .approve: String(localized: "Approve")
+            case .deny: String(localized: "Deny")
+            case .once: String(localized: "Approve once")
+            case .task: String(localized: "Approve for this task")
+            case .chat: String(localized: "Approve for this chat")
+            case .always: site ? String(localized: "Always allow for this site") : String(localized: "Always approve")
+            case .myself, .takeOver: String(localized: "I’ll do it myself")
+            case .cancel: String(localized: "Cancel")
+            }
+        }
+    }
+}
