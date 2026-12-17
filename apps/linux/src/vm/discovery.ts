@@ -20,7 +20,8 @@ export function discoveryLinks(text: string) {
   }
   return links;
 }
-export const requestsChatOnly = (text: string) => /\b(?:chat[- ]only|only (?:in|for) this (?:chat|conversation)|keep (?:this|it) (?:in this chat|between us)|(?:don['’]t|do not|never) (?:save|remember|share|publish|retain) (?:this|it))\b|仅限(?:本次|当前|这次)(?:对话|聊天)|只在(?:这个|本次|当前)(?:对话|聊天)|(?:不要|别)(?:保存|记住|分享|加入动态|加入灵感)/iu.test(text);
+export const requestsChatOnly = (text: string) => /\b(?:chat[- ]only|only (?:in|for) this (?:chat|conversation)|keep (?:this|it) (?:in this chat|between us)|(?:don['’]t|do not|never) (?:save|remember|share|publish|retain) (?:this|it))\b|仅限(?:本次|当前|这次)(?:对话|聊天)|只在(?:这个|本次|当前)(?:对话|聊天)|(?:不要|别)(?:保存|记住|分享|加入动态|加入灵感)/iu.test(text)
+  || personalInitiativeEnabled() && /\b(?:keep (?:this|it|this chat|this conversation) (?:private|confidential)|just between us|private chat)\b|仅在此对话|(?:请|要)保密|私密(?:对话|聊天)|(?:别|不要)外传/iu.test(text);
 export function automaticHelpChoice(text: string) {
   const command = text.trim().toLowerCase().replace(/[.!。！]+$/u, "").replace(/\s+/gu, " ").replace(/^(?:please |请(?:帮我)?)/u, "");
   const zh = /\p{Script=Han}/u.test(command);

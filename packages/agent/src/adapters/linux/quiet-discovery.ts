@@ -59,14 +59,16 @@ function mentions(text: string, topic: string) {
 }
 const subjectKey = (watch: Pick<WatchView, "name" | "url" | "selector">) => signalHash(JSON.stringify([watchTarget(watch.url, watch.selector), normalized(watch.name)]));
 const month = 30 * 86_400_000;
-function development(name: string, before: string, after: string) {
+const declined = (text: string) => /\b(?:don['’]t|do not|never|stop|no more|not interested in|ignore|forget|unsubscribe)\b|别再|不要|不再关注|不感兴趣|不想|忽略/iu.test(text);
+function development(name: string, before: string, after: string, truncated: boolean) {
   const topic = normalized(name);
   const sentences = (text: string) => text.split(/\n+|(?<=[.!?])\s+|(?<=[。！？])/u).map(part => part.trim()).filter(Boolean);
-  const prior = new Set(sentences(before).map(normalized));
-  const updates = sentences(after).filter(sentence => {
+  const prior = new Set(sentences(before).map(normalized)), current = sentences(after);
+  if (truncated) current.pop();
+  const updates = current.filter(sentence => {
     const content = normalized(sentence);
     return sentence.length >= 12 && sentence.length <= 400 && !prior.has(content) && mentions(content, topic)
-      && !/https?:\/\/|(?:last )?updated (?:at|on)|password|passkey|verification code|checkout|密码|验证码|付款|结账/iu.test(sentence);
+      && !/https?:\/\/|last (?:updated|modified|checked)|updated(?:\s*:| at| on)|page views|copyright|©|更新时间|最后更新|访问量|password|passkey|verification code|checkout|密码|验证码|付款|结账/iu.test(sentence);
   });
   return updates.length === 1 ? updates[0] : undefined;
 }
@@ -203,12 +205,13 @@ export class QuietDiscoveryStore {
       const text = normalized(message.content);
       const matching = watches.filter(watch => links.has(watch.url) || mentions(text, normalized(watch.name)));
       if (!matching.length) return;
-      const interests = await subjects(tx);
+      const interests = await subjects(tx), withdrawn = declined(message.content);
       if (!active()) return;
+      for (const [key, prior] of Object.entries(interests)) if (Date.now() - prior.at > month) delete interests[key];
       for (const watch of matching) {
         const key = subjectKey(watch), old = interests[key];
-        if (old && old.entry >= input.entry || !old && Object.keys(interests).length >= 128) continue;
-        interests[key] = { conversation, entry: input.entry, at: message.timestamp, waiting: false, delivered: old?.delivered ?? [] };
+        if (old ? old.entry >= input.entry : withdrawn || Object.keys(interests).length >= 128) continue;
+        interests[key] = { conversation, entry: input.entry, at: message.timestamp, waiting: withdrawn, delivered: old?.delivered ?? [] };
       }
     }, context);
   }
@@ -222,10 +225,10 @@ export class QuietDiscoveryStore {
       const signal = (await discoverySignals(tx)).watches[watch.id];
       if (!current || current.revision !== watch.revision || !signal || signal.target !== watchTarget(current.url, current.selector)
         || signal.url !== current.resolvedUrl || signal.hash !== current.fingerprint || signal.at !== current.lastChangedAt
-        || signal.text.length !== current.characters || (await index(tx))[stableID(`quiet:watch:${watch.id}`)]?.hidden) return false;
+        || current.characters === null || (await index(tx))[stableID(`quiet:watch:${watch.id}`)]?.hidden) return false;
       const observed = Date.parse(signal.at);
       if (observed <= subject.at || observed > now || now - observed > 5 * 60_000) return false;
-      const summary = development(watch.name, before, signal.text);
+      const summary = development(watch.name, before, signal.text, signal.text.length < current.characters);
       if (!summary) return false;
       const receipt = signalHash(normalized(summary));
       if (subject.delivered.includes(receipt) || !await discoveryChatVisible(tx, subject.conversation, true, true)

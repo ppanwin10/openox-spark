@@ -208,7 +208,7 @@ const sendWhileWorking = () => clearStatus() && state.settings?.features?.sendWh
 /** Decision 0120: a message sent while the chat works can go to the run, to be read at its next step. */
 const steerRun = () => sendWhileWorking() && state.settings?.features?.steerRun === true;
 const promptClarity = () => clearStatus() && state.settings?.features?.promptClarity === true;
-const startsRequest = (block: Block) => block.kind.type === "userText" && !(block.kind.steer === true && promptClarity());
+const startsRequest = (block: Block) => block.kind.run === "scheduled" || block.kind.type === "userText" && !(block.kind.steer === true && promptClarity());
 /** Decision 0099: the status line names a command and says for how long the request has worked. */
 const runSignals = () => clearStatus() && state.settings?.features?.runSignals === true;
 /** Decision 0103: a bar below the header for the commands the agent runs, and a sheet with what each printed. */
@@ -4262,7 +4262,11 @@ function conversationText(view: View) {
   const flush = () => { if (reply.length) parts.push(`${t("transcriptOx")}\n${reply.join("\n\n")}`); reply = []; };
   for (const block of view.blocks) {
     const kind = block.kind;
-    if (kind.type === "userText") {
+    if (kind.run === "scheduled") {
+      flush();
+      const note = itemsOf(block)[0]?.followThrough;
+      if (note) parts.push(triggerLabel(note));
+    } else if (kind.type === "userText") {
       flush();
       const label = generationLabel(kind);
       if (label) { parts.push(label); continue; }
@@ -5207,7 +5211,7 @@ function renderConversation(initial = false) {
   };
   // Decision 0097: a finished task's line is not a step in this chat, so it does not take "Keep waiting" away from the note before it.
   const finishedOnly = (block: Block) => block.kind.type === "agentContent" && !!(block.kind.items as Item[] | undefined)?.length
-    && (block.kind.items as Item[]).every(item => item.followThrough?.kind === "finished");
+    && (block.kind.items as Item[]).every(item => item.followThrough?.kind === "finished" || item.followThrough?.kind === "initiative");
   const lastBlock = view.blocks.findLast(block => !finishedOnly(block));
   latestNote = lastBlock?.kind.type === "agentContent" ? ((lastBlock.kind.items as Item[] | undefined) ?? []).at(-1)?.followThrough : undefined;
   const endTurn = (block: Block, index: number) => {
@@ -5595,11 +5599,13 @@ function followNoteText(note: FollowNote) {
     : note.kind === "stopped" ? t("followStopped", { host }) : note.kind === "unlocked" ? t("followUnlocked", { host })
     : note.kind === "unlockFailed" ? t("followUnlockFailed", { host }) : t("followInterrupted");
 }
+function triggerLabel(note: FollowNote) {
+  return note.kind === "scheduled" ? t("transcriptSchedule", { name: note.name || t("schedule") })
+    : t(note.name === "feed" ? "feedUpdateRequested" : "ideasRequested");
+}
 function followNote(note: FollowNote) {
   if (note.kind === "scheduled" || note.kind === "generation") {
-    const label = note.kind === "scheduled" ? t("transcriptSchedule", { name: note.name || t("schedule") })
-      : t(note.name === "feed" ? "feedUpdateRequested" : "ideasRequested");
-    return h("div", { className: "follow-note-name", role: "note", "data-testid": "schedule-message" }, icon("clock", 14), label);
+    return h("div", { className: "follow-note-name", role: "note", "data-testid": "schedule-message" }, icon("clock", 14), triggerLabel(note));
   }
   if (note.kind === "initiative") {
     const source = note.url && /^https?:\/\//u.test(note.url) ? URL.parse(note.url) : null;
@@ -5808,7 +5814,7 @@ function arrange(view: View): Block[] {
     // The last thing the request did: a Host line after it came between requests.
     const done = part.findLastIndex(block => ["thinking", "confirm", "toolStopped"].includes(block.kind.type)
       || block.kind.type === "agentContent" && itemsOf(block).some(item => !item.followThrough && !item.skillNote && !item.phoneCard && !item.combineCard && !item.reviewCard));
-    const head = part[0]!.kind.type === "userText" ? part[0] : undefined;
+    const head = part[0]!.kind.type === "userText" || part[0]!.kind.run === "scheduled" ? part[0] : undefined;
     const traces: Block[] = [], entries: Trace["entries"] = [], body: Block[] = [];
     part.forEach((block, index) => {
       if (block === head || block.kind.type === "run") return;

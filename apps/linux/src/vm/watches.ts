@@ -55,11 +55,11 @@ export const watchesModule: VMFactory = context => {
         const quiet = () => quietDiscoveryEnabled(context.settings());
         const revision = initiative && quiet() ? await policy.quietScope(async (allows, revision) =>
           allows("feed", [claim.watch.url]) ? revision : undefined).catch(() => undefined) : undefined;
-        const active = () => revision !== undefined && !closed && !context.contentBlocked?.() && quiet()
+        const current = () => revision !== undefined && !closed && !context.contentBlocked?.() && quiet()
           && epoch === context.discoveryEpoch?.() && revision === policy.revision;
         const read = await context.browser.readPublic(claim.watch.url, claim.watch.selector, abort.signal);
         const result = await store().finish(id, claim.token, { fingerprint: contentRevision(read.text), characters: read.text.length,
-          sourceTitle: read.sourceTitle, resolvedUrl: read.resolvedUrl }, notice, (initiative ? active() : quiet()) ? read.text : undefined);
+          sourceTitle: read.sourceTitle, resolvedUrl: read.resolvedUrl }, notice, (initiative ? current() : quiet()) ? read.text : undefined);
         if (result.discarded) throw new OxError("conflict", "The watch changed while checking; its old result was discarded.");
         context.logs.info("watches", `check id=${id} outcome=${result.watch.lastOutcome}`);
         if (result.notice) {
@@ -68,11 +68,11 @@ export const watchesModule: VMFactory = context => {
           context.notify({ id: item.id, tag: item.tag, url: item.targetUrl, urgency: item.urgency,
             title: language => item.title[language], body: language => item.body[language] });
         }
-        if (result.previous && active()) {
+        if (result.previous && current()) {
           const profile = context.profile(), previous = result.previous;
           try {
             const main = (await profile.mainConversation()).id;
-            if (main !== null) await policy.quietScope(allows => profile.quietDiscovery.deliver(main, result.watch, previous, allows, () => active() && !profile.busy(main)));
+            if (main !== null) await policy.quietScope(allows => profile.quietDiscovery.deliver(main, result.watch, previous, allows, () => current() && !profile.busy(main)));
           } catch (error) { context.logs.warning("quiet-discovery", `update not delivered: ${describe(error)}`); }
         }
         return { watch: result.watch, noticeId: result.notice?.id ?? null };
