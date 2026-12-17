@@ -20,7 +20,7 @@ export type PermissionChange = { operation: "default"; target: keyof RiskDefault
   | { operation: "protocol"; id: DirectProtocol; enabled: boolean; confirm: true }
   | { operation: "reset"; object: string; confirm: true };
 type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL?: string; detail?: string;
-  browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; originalAction?: string; standing?: string; explicit?: boolean;
+  browser?: { site: string | null; capability: string; familiar: boolean }; anonymousSearch?: boolean; connection?: boolean; once?: boolean; originalAction?: string; standing?: string; explicit?: boolean;
   /** Decision 0118: with the gate on, the card is also answered "Approve for this chat", for commands in this shared folder (the command's card only). */
   chat?: ChatScope;
   /** Decision 0105 (step 3, 3c): approving leads the caller to write a permission (a one-time run's consent); with `standing`, the card is that permission.
@@ -490,6 +490,10 @@ export class Approvals {
   requestOf(call: FunctionCall) { return this.tasks.get(call.conversationId)?.id; }
   /** Decision 0073: the turn is one the person sent (not a check, a follow-through's step, a continuation, a scheduled or Feed run, or a chat the agent started). */
   byPerson(call: FunctionCall) { return this.tasks.get(call.conversationId)?.person === true; }
+  personalRequest(id: number) {
+    const task = this.tasks.get(id);
+    return task?.person === true && !task.schedule && !task.goal && task.expires > Date.now();
+  }
   scheduledFollowUp(call: FunctionCall) { return this.tasks.get(call.conversationId)?.followUp === true; }
   discoveryTurn(call: FunctionCall) {
     return !call.page && !call.signal.aborted ? this.discoverySubmission(call.conversationId) : undefined;
@@ -623,6 +627,7 @@ export class Approvals {
 
   private async requireMuse(call: FunctionCall, requestedAction: string, fallback: Policy, options: RequireOptions) {
     let action = requestedAction;
+    const once = options.connection || options.once;
     const parameters = Object.fromEntries(Object.entries(call.args).filter(([key]) => key !== "purpose"));
     const browser = options.browser ? { site: options.browser.site, capability: options.browser.capability } : null;
     const snapshot = await this.serial.run(async () => {
@@ -647,7 +652,7 @@ export class Approvals {
       const strictVisit = publicRead && this.singleBrowserResolution(site ?? null, "visit");
       const implicitLookup = lookup && this.defaults.web === "some" && resolved.scope === "fallback"
         && (options.anonymousSearch && this.defaults.connectors === "some" || publicRead && !(strictVisit && strictVisit.scope !== "fallback" && strictVisit.policy !== "allow"));
-      const regularTurn = !!task && !task.schedule && !task.goal && !call.page && !options.connection;
+      const regularTurn = !!task && !task.schedule && !task.goal && !call.page && !once;
       const implicitPlan = implicitPlanningEnabled() && regularTurn && !options.standing && resolved.scope === "fallback" && resolved.policy === "ask"
         && implicitPlanActions.has(selected) && !Object.hasOwn(call.args, "completed") && !options.explicit;
       const implicitStanding = implicitPlanningEnabled() && regularTurn && !!options.standing && this.defaults.web === "some"
@@ -674,7 +679,7 @@ export class Approvals {
         && this.defaults.web !== "ask" && resolved.policy === "ask" && (resolved.scope === "fallback" || resolved.scope === "default");
       return { action: selected, revision: this.revision, task, ...resolved,
         implicitLookup: !!implicitLookup || implicitPublic || implicitPlan || implicitSearch || implicitDiscovery || implicitSignIn || implicitBrowser, implicitStanding,
-        policy: resolved.policy === "allow" && (options.connection || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
+        policy: resolved.policy === "allow" && (once || options.standing && this.file.actions[selected] !== "allow") ? "ask" as const : resolved.policy };
     });
     action = snapshot.action;
     const denialKey = sha256(options.standing ? `goal-follow:${options.standing}` : action === "ox.plan.capture" ? action
@@ -682,7 +687,7 @@ export class Approvals {
     const researchRead = snapshot.task?.goal && (call.name === "ox.web.fetch" && ["read", "background"].includes(options.browser?.capability ?? "")
       || call.name === "ox.web.search" && (action === "ox.web.search" || action.startsWith("ox.connector.background:")
         || /^web:[a-z0-9.-]+:search$/.test(action) || ["read", "background"].includes(options.browser?.capability ?? "")));
-    const taskGrant = !options.connection && !options.standing && snapshot.policy === "ask" && (snapshot.task?.grants.has(action) || researchRead || snapshot.implicitLookup);
+    const taskGrant = !once && !options.standing && snapshot.policy === "ask" && (snapshot.task?.grants.has(action) || researchRead || snapshot.implicitLookup);
     const scope = taskGrant ? "task" : snapshot.scope;
     // Decision 0118: in a request the person made, the command's card also offers "Approve for this chat", and an approval given that way covers the commands in that shared folder (which the sandbox keeps to).
     const chat = chatApprovalEnabled() && options.chat && !call.page && call.conversationId >= 0 && snapshot.task?.person === true ? options.chat : undefined;
@@ -719,11 +724,11 @@ export class Approvals {
     const detail = options.detail ?? (options.args === undefined ? undefined : JSON.stringify(options.args, null, 2).slice(0, 4000));
     const body = options.body ?? call.step.purpose ?? "";
     const offered = chat ? ["Approve", "Approve for this task", chatApprovalAnswer, alwaysApproveAnswer, "Deny"] : ["Approve", "Approve for this task", alwaysApproveAnswer, "Deny"];
-    const accepted = options.connection || options.standing ? ["Approve"] : offered.filter(option => option !== "Deny");
+    const accepted = once || options.standing ? ["Approve"] : offered.filter(option => option !== "Deny");
     const answer = await approvalAnswer(call, action, snapshot.scope,
       { kind: "approval", title: options.title ?? actionLabel(action) ?? action, body, ...(detail ? { detail } : {}), action,
         ...(options.browser?.site ? { persistentScope: "site" } : {}), ...(options.standing || options.grants ? { grants: true as const } : {}),
-        ...(options.connection || options.standing ? { options: ["Approve", "Deny"] } : !call.page && snapshot.task ? { options: offered } : {}) }, options.sourceURL);
+        ...(once || options.standing ? { options: ["Approve", "Deny"] } : !call.page && snapshot.task ? { options: offered } : {}) }, options.sourceURL);
     try {
       await check();
       if (answer.kind !== "answer") { await record("cancelled"); throw fail("cancelled", "The permission request was cancelled."); }

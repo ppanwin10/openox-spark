@@ -4,7 +4,7 @@ import { contracts } from "../../functions/contracts";
 import { guidanceText } from "../../core/guidance-texts";
 import linux from "./linux-contracts.json";
 import { todoContracts } from "./todo-contracts";
-import { reviewContracts } from "./review-contracts";
+import { personalSkillContracts, reviewContracts } from "./review-contracts";
 import { watchContracts } from "./watch-contracts";
 import { goalContracts, goalReportContract, goalReportSchema, goalTaskSchema } from "./goal-contracts";
 import { libraryContracts } from "./library-contracts";
@@ -27,6 +27,7 @@ export const directFunctions = [
   "ox.web.search", "ox.shop.search", "ox.web.fetch", "ox.web.downloadText", "ox.web.browser.navigate", "ox.web.browser.getPageState", "ox.web.browser.executeScript",
   "ox.service.attach", "ox.service.inspect", "ox.service.invoke", "ox.feed.list", "ox.feed.publish", "ox.idea.list", "ox.idea.publish", "ox.memory.remember", "ox.memory.propose",
 ] as const;
+export const learningDirectFunctions = ["ox.memory.forget", "ox.skill.create", "ox.skill.get", "ox.skill.update", "ox.skill.delete"] as const;
 export const planningDirectFunctions = [
   "ox.discovery.propose",
   "ox.todo.list", "ox.todo.create", "ox.todo.update", "ox.todo.preferences",
@@ -43,7 +44,7 @@ export const phoneTodoFunctions = ["ox.todo.list", "ox.todo.create", "ox.todo.up
 export const goalTaskFunctions = ["ox.web.fetch", "ox.web.search", "ox.goal.update", "ox.schedule.report"] as const;
 export const directToolName = (name: string) => name.replaceAll(".", "_");
 export function directToolSource(tool: string, args: unknown, readSources = false, options: { engine?: boolean } = {}) {
-  const name = [...directFunctions, ...planningDirectFunctions, ...browserJobFunctions, ...computerUseFunctions, ...phoneFunctions].find(name => directToolName(name) === tool);
+  const name = [...directFunctions, ...learningDirectFunctions, ...planningDirectFunctions, ...browserJobFunctions, ...computerUseFunctions, ...phoneFunctions].find(name => directToolName(name) === tool);
   if (!name) return undefined;
   const json = JSON.stringify(args), input = readSources ? `JSON.parse(${JSON.stringify(json)})` : json;
   if (name === "ox.shop.search" && readSources) return `const input = ${input};
@@ -218,6 +219,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
+  if (supported.has("ox.skill.update") && Object.hasOwn(personalSkillContracts, name)) return personalSkillContracts[name as keyof typeof personalSkillContracts];
   // Decision 0106: where children are offered, start hands a task to a child of this chat.
   if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
   if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);

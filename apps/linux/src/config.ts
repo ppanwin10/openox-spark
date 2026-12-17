@@ -176,6 +176,7 @@ export const assistantVoiceEnabled = () => museParityEnabled() && process.env.OP
 export const learnedSkillsEnabled = () => evidenceOnlyEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1";
 /** Decision 0072: procedures learned from the person's requests become their skills, attached to later requests that fit, with a note and Undo in the chat. */
 export const skillsFromHistoryEnabled = () => museParityEnabled() && process.env.OPENOX_LEARNED_SKILLS === "1" && process.env.OPENOX_SKILLS_FROM_HISTORY === "1";
+export const personalLearningEnabled = () => skillsFromHistoryEnabled() && !phoneHostEnabled() && process.env.OPENOX_PERSONAL_LEARNING === "1";
 export const renderedReadsEnabled = () => process.env.OPENOX_RENDERED_READS === "1";
 export const blockedPagesEnabled = () => process.env.OPENOX_BLOCKED_PAGES === "1";
 export const goalSoftBudgetEnabled = () => proactiveAgentEnabled() && process.env.OPENOX_GOAL_SOFT_BUDGET === "1";

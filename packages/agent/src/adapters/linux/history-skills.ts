@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Api, Message, Model, Models } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { RESERVED_SKILL_NAMES, SKILL_NAME_RE, parseSkill } from "@openox/protocol/skills";
-import { displayed, skillNoteKind, skillNoteOf, userInput, type SkillNote } from "./transcript";
+import { displayed, skillNoteKind, skillNoteOf, stepsOf, userInput, type SkillNote } from "./transcript";
 import { isSteerMessage } from "./steer";
 
 /** Decision 0072 (OPENOX_SKILLS_FROM_HISTORY): procedures learned from the person's own requests, saved as their skills and attached to later requests. */
@@ -14,12 +14,17 @@ const bookkeeping = /^ox_(?:todo|goal|memory|schedule|user|conversation|feed|ide
 const typedKeys = new Set(["text", "value", "content", "body", "message", "note", "input", "password", "reply"]);
 const scriptKeys = new Set(["code", "script", "source"]);
 export const learnToolName = "ox_learn_skill";
-export const historyLimits = { minimumSteps: 4, chatGap: 10 * 60_000, daily: 20, attached: 2, attachedChars: 6_000, steps: 4_000, record: 12_000, reviewRequests: 12 };
+export const historyLimits = { minimumSteps: 4, chatGap: 10 * 60_000, daily: 20, attached: 2, attachedChars: 6_000, steps: 4_000, record: 12_000, reviewRequests: 12,
+  reviewChats: 24, lookback: 7 * 86_400_000, receipts: 64 };
+const receiptSchema = Type.Object({ chat: Type.Integer(), entry: Type.Integer(), answer: Type.Integer(), connection: Type.String({ minLength: 1 }), at: Type.Integer() });
+export type LearningReceipt = Static<typeof receiptSchema>;
+export const learningReceipts = (value: unknown): LearningReceipt[] => Array.isArray(value)
+  ? value.slice(-historyLimits.receipts).filter(item => Value.Check(receiptSchema, item)) : [];
 
 /** In references/learned.json. A skill counts as learned here only with its own name and this Profile's ID (a copy or an import doesn't); `hash` is its
  * SKILL.md as the pass saved it, so a pass never overwrites, and Undo never removes, the person's own edits. */
 export type LearnedMeta = { version: 1; from: "chats"; name: string; profile: string; hash: string; title: string; chat: number; revision: number; savedAt: string; uses: number;
-  lastUsedAt?: string; previous?: { revision: number; title: string; savedAt: string; hash: string } };
+  connection?: string; directed?: boolean; lastUsedAt?: string; previous?: { revision: number; title: string; savedAt: string; hash: string; directed?: boolean } };
 export const contentHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 24);
 export type AttachedSkill = { name: string; title: string; body: string };
 type Step = { tool: string; args: string; outcome: string; failed: boolean };
@@ -136,6 +141,23 @@ export function recordText(record: RequestRecord) {
     `Reply: ${JSON.stringify(record.reply)}`].join("\n"), historyLimits.record);
 }
 
+function completedRecord(entries: readonly EntryRecord[], receipt: LearningReceipt) {
+  const range = entries.filter(entry => entry.id >= receipt.entry && entry.id <= receipt.answer);
+  if (range[0]?.id !== receipt.entry || range.at(-1)?.id !== receipt.answer) return;
+  const record = requestRecord(range);
+  if (!record?.ask || !record.reply || record.steps.some(step => step.outcome === "no result")) return;
+  let real = 0, failed = 0;
+  const work = (tool: string) => tool !== "ox_react" && !bookkeeping.test(tool);
+  for (const entry of range) for (const message of entry.model ?? []) {
+    if (message.role !== "toolResult" || !work(message.toolName)) continue;
+    const steps = stepsOf(message.details).filter(step => work(step.name.replaceAll(".", "_")));
+    if (message.toolName === "execute" && !steps.length) continue;
+    real++;
+    if (message.isError || steps.length && !steps.some(step => step.status === "ok")) failed++;
+  }
+  return { ...record, real, failed };
+}
+
 export const learnTool = {
   name: learnToolName,
   description: "Save one procedure as the person's skill, update one of their learned skills, or save nothing. Call it exactly once.",
@@ -158,9 +180,11 @@ const rules = [
 export const learnPrompt = ["You keep this person's procedures (skills) for their assistant. Below is one request the assistant just finished: what was asked, each step with its outcome, and the reply.",
   "Decide whether to save a procedure so a similar request next time takes fewer steps. Usually save nothing (action none).", ...rules,
   "If one of their learned skills (listed) fits this request, update it instead (action update, its name), keeping what still holds and fixing what this request showed. Call ox_learn_skill once."].join("\n\n");
-export const reviewPrompt = ["You keep this person's procedures (skills) for their assistant. Below are their requests from the last day, each with its steps and outcomes.",
+const reviewGuide = (period: string) => [`You keep this person's procedures (skills) for their assistant. Below are their requests from the ${period}, each with its steps and outcomes.`,
   "Find one kind of request that came twice or more and that no learned skill (listed) covers, and save one skill for it, with chat set to the newer request's chat. If there's none, action none.", ...rules,
   "Call ox_learn_skill once."].join("\n\n");
+export const reviewPrompt = reviewGuide("last day");
+const recentReviewPrompt = reviewGuide("last several days, newest first, including separate requests in the same chat");
 
 /** Secrets and personal details a learned skill must not hold, and the person's typed text. */
 export function skillProblems(skill: { title: string; description: string; steps: string }, typed: readonly string[]) {
@@ -226,13 +250,15 @@ export function attachedPrompt(skills: readonly AttachedSkill[]) {
 export interface HistoryHost {
   profileID: string;
   entries(id: number): Promise<readonly EntryRecord[]>;
-  model(id: number): Promise<Model<Api> | undefined>;
+  model(id: number, connection?: string): Promise<Model<Api> | undefined>;
   stream: Models["streamSimple"];
   /** A chat the person started (not temporary, not a Feed, Ideas or goal run). */
-  personal(id: number): Promise<boolean>;
+  personal(id: number, connection?: string): Promise<boolean>;
+  receipts?(id: number): Promise<LearningReceipt[]>;
+  enabled?(name: string): boolean;
   busy(id: number): boolean;
   read(path: string): Promise<string | undefined>;
-  write(path: string, text: string): Promise<void>;
+  write(path: string, text: string, expected?: string): Promise<void>;
   remove(path: string): Promise<void>;
   /** Decision 0105 (step 4, 4c): the skills' lock, which Combine's update of a skill takes too. */
   locked?<T>(work: () => Promise<T>): Promise<T>;
@@ -257,10 +283,11 @@ export class HistorySkills {
   constructor(host: HistoryHost) { this.host = host; }
 
   /** The person's learned skills (from their chats), with their metadata. */
-  async learned(): Promise<Learned[]> {
+  async learned(connection?: string): Promise<Learned[]> {
     const found: Learned[] = [];
     for (const name of await this.host.skillNames()) {
       const meta = await this.meta(name);
+      if (meta?.connection !== connection || this.host.receipts && !this.host.enabled?.(name)) continue;
       const text = meta && await this.host.read(`skills/${name}/SKILL.md`);
       if (!meta || !text) continue;
       try {
@@ -272,42 +299,66 @@ export class HistorySkills {
   }
 
   /** At the start of a request: the learned skills that fit it, kept for the use count. */
-  async attach(id: number, request: string, enabled: (name: string) => boolean) {
-    const fits = matching(request, (await this.learned()).filter(skill => enabled(skill.name)));
+  async attach(id: number, request: string, enabled: (name: string) => boolean, connection?: string) {
+    const fits = matching(request, (await this.learned(connection)).filter(skill => enabled(skill.name)));
     let room = historyLimits.attachedChars;
-    const chosen = fits.flatMap(skill => { const body = clip(skill.body, room); room -= body.length; return body.length > 40 ? [{ name: skill.name, title: skill.title, body }] : []; });
+    const chosen = fits.flatMap(skill => {
+      if (room <= 0) return [];
+      const body = clip(skill.body, room);
+      room -= body.length;
+      return body.length > (this.host.receipts ? 0 : 40) ? [{ name: skill.name, title: skill.title, body }] : [];
+    });
     if (chosen.length) this.attached.set(id, chosen); else this.attached.delete(id);
     return chosen;
   }
 
+  async active(skills: readonly AttachedSkill[], connection?: string) {
+    if (!this.host.receipts) return skills;
+    if (!connection) return [];
+    const active: AttachedSkill[] = [];
+    for (const skill of skills) {
+      if (!this.host.enabled?.(skill.name) || (await this.meta(skill.name))?.connection !== connection) continue;
+      const text = await this.host.read(`skills/${skill.name}/SKILL.md`);
+      if (text && clip(bodyOf(text), skill.body.length) === skill.body) active.push(skill);
+    }
+    return active;
+  }
+
   /** After a request ends: the use count, then a learning pass when it took several real steps, or when a learned skill it used had a step fail. */
-  async after(id: number, outcome: "completed" | "failed" | "cancelled") {
-    const used = this.attached.get(id) ?? [];
+  async after(id: number, outcome: "completed" | "failed" | "cancelled", receipt?: LearningReceipt) {
+    const attached = this.attached.get(id) ?? [];
     this.attached.delete(id);
-    if (outcome !== "completed" || this.running.has(id) || !await this.host.personal(id)) return;
-    if (used.length) await this.counted(used.map(skill => skill.name));
-    const record = requestRecord(await this.host.entries(id));
+    if (outcome !== "completed" || this.running.has(id) || this.host.receipts && !receipt || !await this.host.personal(id, receipt?.connection)) return;
+    const used = await this.active(attached, receipt?.connection);
+    if (used.length) await this.counted(used.map(skill => skill.name), receipt?.connection);
+    const entries = await this.host.entries(id);
+    const record = receipt ? completedRecord(entries, receipt) : requestRecord(entries);
     if (!record || this.host.busy(id)) return;
     const repair = used.length > 0 && record.failed > 0;
-    if (record.real < historyLimits.minimumSteps && !repair) return;
-    const now = Date.now(), date = new Date(now).toISOString().slice(0, 10);
-    if (now - (this.last.get(id) ?? 0) < historyLimits.chatGap) { this.host.log(`skipped chat=${id} reason=recent`); return; }
-    if (this.day.date !== date) this.day = { date, count: 0 };
-    if (this.day.count >= historyLimits.daily) { this.host.log(`skipped chat=${id} reason=daily`); return; }
-    this.last.set(id, now);
-    this.day.count++;
-    this.running.add(id);
+    if (!repair && (record.real < historyLimits.minimumSteps || receipt && record.real === record.failed)) return;
+    if (!this.begin(id)) return;
     try {
-      const learned = await this.learned();
+      const learned = await this.learned(receipt?.connection);
       const listed = learned.map(skill => `- ${skill.name}: ${skill.description}`).join("\n") || "(none)";
       const usedText = used.length ? `\n\nThis request used these learned skills${repair ? ", and a step failed" : ""}:\n${used.map(skill => `<learned_skill name="${skill.name}">\n${skill.body}\n</learned_skill>`).join("\n")}` : "";
-      const decision = await this.ask(id, learnPrompt, `${recordText(record)}\n\nTheir learned skills:\n${listed}${usedText}`);
-      if (decision) await this.locked(() => this.apply(id, decision, record.typed, learned));
+      const decision = await this.ask(id, learnPrompt, `${recordText(record)}\n\nTheir learned skills:\n${listed}${usedText}`, receipt?.connection);
+      if (decision) await this.locked(() => this.apply(id, decision, record.typed, learned, receipt?.connection));
     } finally { this.running.delete(id); }
   }
 
-  /** The proactive run's look at the last day's requests: a kind that came twice or more with no skill gets one. */
-  async review(chats: readonly number[]) {
+  private begin(id: number) {
+    const now = Date.now(), date = new Date(now).toISOString().slice(0, 10);
+    if (this.running.has(id) || now - (this.last.get(id) ?? 0) < historyLimits.chatGap) { this.host.log(`skipped chat=${id} reason=recent`); return false; }
+    if (this.day.date !== date) this.day = { date, count: 0 };
+    if (this.day.count >= historyLimits.daily) { this.host.log(`skipped chat=${id} reason=daily`); return false; }
+    this.last.set(id, now);
+    this.day.count++;
+    this.running.add(id);
+    return true;
+  }
+
+  async review(chats: readonly number[], since = Date.now() - historyLimits.lookback) {
+    if (this.host.receipts) return this.reviewRequests(chats, since, this.host.receipts);
     const records: { chat: number; text: string; typed: string[] }[] = [];
     for (const id of chats) {
       if (records.length >= historyLimits.reviewRequests || this.host.busy(id) || !await this.host.personal(id)) continue;
@@ -323,6 +374,44 @@ export class HistorySkills {
     await this.locked(() => this.apply(chat, decision, records.flatMap(item => item.typed), learned));
   }
 
+  private async reviewRequests(chats: readonly number[], since: number, receipts: NonNullable<HistoryHost["receipts"]>) {
+    const newest: (LearningReceipt & { record: RequestRecord })[] = [];
+    const newestFirst = (a: LearningReceipt, b: LearningReceipt) => b.at - a.at || b.answer - a.answer;
+    for (const id of chats.slice(0, historyLimits.reviewChats)) {
+      if (this.host.busy(id)) continue;
+      const candidates = (await receipts(id)).filter(item => item.chat === id && item.at >= since).sort(newestFirst);
+      if (!candidates.length) continue;
+      const entries = await this.host.entries(id);
+      for (const item of candidates) {
+        if (newest.length === historyLimits.reviewRequests && newestFirst(item, newest.at(-1)!) >= 0) break;
+        const record = completedRecord(entries, item);
+        if (!record || record.real - record.failed < 2) continue;
+        newest.push({ ...item, record });
+        newest.sort(newestFirst);
+        if (newest.length > historyLimits.reviewRequests) newest.pop();
+      }
+    }
+    const first = newest.find(item => newest.some(other => other !== item && other.connection === item.connection));
+    if (!first || !this.begin(first.chat)) return;
+    try {
+      const records = newest.filter(item => item.connection === first.connection);
+      const sources = new Set(records.map(item => item.chat));
+      const valid = async () => {
+        for (const id of sources) if (this.host.busy(id) || !await this.host.personal(id, first.connection)) return false;
+        return true;
+      };
+      const learned = await this.learned(first.connection);
+      const listed = learned.map(skill => `- ${skill.name}: ${skill.description}`).join("\n") || "(none)";
+      const text = records.map(item => `Chat ${item.chat}:\n${clip(recordText(item.record), 1_500)}`).join("\n\n");
+      if (!await valid()) return;
+      const decision = await this.ask(first.chat, recentReviewPrompt, `${text}\n\nTheir learned skills:\n${listed}`, first.connection);
+      if (decision?.action !== "save" || decision.chat !== undefined && !sources.has(decision.chat)) return;
+      await this.locked(async () => {
+        if (await valid()) await this.apply(decision.chat ?? first.chat, decision, records.flatMap(item => item.record.typed), learned, first.connection);
+      });
+    } finally { this.running.delete(first.chat); }
+  }
+
   /** Undo from the chat's note: a learned skill goes; an updated one gets its earlier version back. Only while the skill is exactly the version the note
    * made (not edited by the person, updated again or learned anew since). */
   async undo(id: number, note: SkillNote, entry: number) { return await this.locked(() => this.undoLocked(id, note, entry)); }
@@ -335,7 +424,7 @@ export class HistorySkills {
       if (!previous || !meta.previous || contentHash(previous) !== meta.previous.hash) return false;
       const { previous: earlier, ...rest } = meta;
       await this.host.write(`skills/${note.name}/SKILL.md`, previous);
-      await this.host.write(`skills/${note.name}/references/learned.json`, JSON.stringify({ ...rest, title: earlier.title, revision: meta.revision + 1,
+      await this.host.write(`skills/${note.name}/references/learned.json`, JSON.stringify({ ...rest, title: earlier.title, directed: earlier.directed, revision: meta.revision + 1,
         savedAt: earlier.savedAt, hash: contentHash(previous) }, null, 2));
     }
     await this.host.note(id, { change: "undone", name: note.name, title: note.title, revision: note.revision, of: entry, at: Date.now() });
@@ -343,57 +432,77 @@ export class HistorySkills {
     return true;
   }
 
-  private async ask(id: number, systemPrompt: string, text: string): Promise<Decision | undefined> {
-    const model = await this.host.model(id);
+  private async ask(id: number, systemPrompt: string, text: string, connection?: string): Promise<Decision | undefined> {
+    const model = await this.host.model(id, connection);
     if (!model) return undefined;
     const message = await this.host.stream(model, { systemPrompt, messages: [{ role: "user", content: text, timestamp: Date.now() }], tools: [learnTool] },
       { signal: AbortSignal.timeout(120_000) }).result();
     const call = message.content.find(part => part.type === "toolCall" && part.name === learnToolName);
-    if (!call || call.type !== "toolCall" || !Value.Check(learnTool.parameters, call.arguments)) {
+    if (!call || call.type !== "toolCall" || !Value.Check(learnTool.parameters, call.arguments)
+      || connection && (message.stopReason !== "toolUse" || message.content.filter(part => part.type === "toolCall").length !== 1)) {
       this.host.log(`no decision chat=${id}${message.stopReason === "error" ? ` error=${JSON.stringify(clip(message.errorMessage ?? "", 160))}` : ""}`);
       return undefined;
     }
     return call.arguments as Decision;
   }
 
-  private async apply(id: number, decision: Decision, typed: readonly string[], learned: readonly Learned[]) {
+  private async apply(id: number, decision: Decision, typed: readonly string[], learned: readonly Learned[], connection?: string) {
     if (decision.action === "none") { this.host.log(`nothing chat=${id}`); return; }
     const name = (decision.name ?? "").trim(), title = clip((decision.title ?? "").replace(/\s+/g, " ").trim(), 80);
     const description = (decision.description ?? "").replace(/\s+/g, " ").trim(), steps = (decision.steps ?? "").trim();
     const existing = learned.find(skill => skill.name === name);
-    const refuse = (why: string) => { this.host.log(`refused chat=${id} name=${JSON.stringify(clip(name, 60))} why=${why}`); };
+    const refuse = (why: string) => { this.host.log(`refused chat=${id}${connection ? "" : ` name=${JSON.stringify(clip(name, 60))}`} why=${why}`); };
     if (!SKILL_NAME_RE.test(name) || name.length > 60 || name.split("-").length > 8) return refuse("name");
     if (decision.action === "update" ? !existing : existing) return refuse(decision.action === "update" ? "not_learned" : "exists");
     if (!title || !/^use when\b/i.test(description) || description.length > 300 || steps.length < 20 || steps.length > historyLimits.steps) return refuse("shape");
-    const problems = skillProblems({ title, description, steps }, typed);
+    const problems = skillProblems({ title: connection ? `${name}\n${title}` : title, description, steps }, typed);
     if (problems.length) return refuse(`personal:${problems.join(",").replace(/ /g, "_")}`);
     const text = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n# ${title}\n\n${steps}\n`;
     try { parseSkill(text, name); } catch { return refuse("format"); }
     // Just before writing (the model call took a while): still the person's chat, the name still free, the learned skill not changed by the person since.
-    if (!await this.host.personal(id)) return refuse("gone");
+    if (!await this.host.personal(id, connection)) return refuse("gone");
     if (!existing && ((RESERVED_SKILL_NAMES as readonly string[]).includes(name) || this.host.bundled(name) || (await this.host.catalog()).includes(name)
       || (await this.host.skillNames()).includes(name))) return refuse("taken");
     let current: LearnedMeta | undefined, currentText: string | undefined;
     if (existing) {
       current = await this.meta(name);
       currentText = await this.host.read(`skills/${name}/SKILL.md`);
-      if (!current || !currentText || contentHash(currentText) !== current.hash || current.revision !== existing.meta.revision) return refuse("edited");
+      if (!current || !currentText || contentHash(currentText) !== current.hash || current.revision !== existing.meta.revision || current.directed
+        || connection && (!this.host.enabled?.(name) || current.connection !== connection || current.savedAt !== existing.meta.savedAt)) return refuse("edited");
     }
+    await this.publish(id, { name, title, text, connection }, current, currentText);
+  }
+
+  async directed(id: number, connection: string, name: string, text: string, before?: string) {
+    const current = before === undefined ? undefined : await this.meta(name);
+    if (before !== undefined && !current) return this.host.write(`skills/${name}/SKILL.md`, text, before);
+    const heading = /^# ([^\n]+)/m.exec(text)?.[1]?.trim();
+    const title = clip(heading || current?.title || name.replaceAll("-", " "), 80);
+    return this.publish(id, { name, title, text, connection, directed: true }, current, before);
+  }
+
+  private async publish(id: number, skill: { name: string; title: string; text: string; connection?: string; directed?: true }, current?: LearnedMeta, currentText?: string) {
+    const { name, title, text, connection, directed } = skill;
     const now = new Date().toISOString(), revision = (current?.revision ?? 0) + 1, hash = contentHash(text);
     const meta: LearnedMeta = { version: 1, from: "chats", name, profile: this.host.profileID, hash, title, chat: current?.chat ?? id, revision, savedAt: now, uses: current?.uses ?? 0,
+      connection, directed,
       ...current?.lastUsedAt ? { lastUsedAt: current.lastUsedAt } : {},
-      ...current ? { previous: { revision: current.revision, title: current.title, savedAt: current.savedAt, hash: current.hash } } : {} };
+      ...current ? { previous: { revision: current.revision, title: current.title, savedAt: current.savedAt, hash: contentHash(currentText!), directed: current.directed } } : {} };
     const earlier = current ? await this.host.read(`skills/${name}/references/previous.md`) : undefined;
+    const metadata = `skills/${name}/references/learned.json`;
+    let written = false;
     try {
       if (current && currentText) await this.host.write(`skills/${name}/references/previous.md`, currentText);
-      await this.host.write(`skills/${name}/SKILL.md`, text);
-      await this.host.write(`skills/${name}/references/learned.json`, JSON.stringify(meta, null, 2));
+      if (connection && !current) await this.host.write(metadata, JSON.stringify(meta, null, 2));
+      await this.host.write(`skills/${name}/SKILL.md`, text, currentText);
+      written = true;
+      if (!connection || current) await this.host.write(metadata, JSON.stringify(meta, null, 2));
       await this.host.note(id, { change: current ? "updated" : "learned", name, title, revision, savedAt: now, hash, at: Date.now() });
     } catch (error) {
       // No note, no Undo: the skill (and its earlier version) go back to how they were.
       if (current && currentText) {
-        await this.host.write(`skills/${name}/SKILL.md`, currentText);
-        await this.host.write(`skills/${name}/references/learned.json`, JSON.stringify(current, null, 2));
+        if (written) await this.host.write(`skills/${name}/SKILL.md`, currentText, text);
+        await this.host.write(metadata, JSON.stringify(current, null, 2));
         if (earlier !== undefined) await this.host.write(`skills/${name}/references/previous.md`, earlier);
         else await this.host.remove(`skills/${name}/references/previous.md`).catch(() => {});
       } else await this.host.remove(`skills/${name}`).catch(() => {});
@@ -403,10 +512,10 @@ export class HistorySkills {
     this.host.log(`${current ? "updated" : "learned"} name=${name} chat=${id} revision=${revision}`);
   }
 
-  private async counted(names: readonly string[]) {
+  private async counted(names: readonly string[], connection?: string) {
     for (const name of names) await this.locked(async () => {
       const meta = await this.meta(name);
-      if (!meta) return;
+      if (!meta || meta.connection !== connection) return;
       await this.host.write(`skills/${name}/references/learned.json`, JSON.stringify({ ...meta, uses: meta.uses + 1, lastUsedAt: new Date().toISOString() }, null, 2));
     });
   }
@@ -423,7 +532,8 @@ export class HistorySkills {
 
 const learnedSchema = Type.Object({ version: Type.Literal(1), from: Type.Literal("chats"), name: Type.String(), profile: Type.String(), hash: Type.String(), title: Type.String(),
   chat: Type.Integer(), revision: Type.Integer({ minimum: 1 }), savedAt: Type.String(), uses: Type.Integer({ minimum: 0 }), lastUsedAt: Type.Optional(Type.String()),
-  previous: Type.Optional(Type.Object({ revision: Type.Integer(), title: Type.String(), savedAt: Type.String(), hash: Type.String() })) });
+  connection: Type.Optional(Type.String()), directed: Type.Optional(Type.Boolean()),
+  previous: Type.Optional(Type.Object({ revision: Type.Integer(), title: Type.String(), savedAt: Type.String(), hash: Type.String(), directed: Type.Optional(Type.Boolean()) })) });
 export function metaOf(text: string | undefined): LearnedMeta | undefined {
   if (!text) return undefined;
   try { const value = JSON.parse(text) as unknown; return Value.Check(learnedSchema, value) ? value as LearnedMeta : undefined; } catch { return undefined; }

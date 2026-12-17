@@ -6,7 +6,7 @@ import { Providers, customProviderID, failureState, httpState, isLocalProvider, 
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, providerSignInEnabled, talkGuideEnabled } from "./config";
+import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
@@ -389,6 +389,8 @@ export class Host {
       agentInterpretation: agentInterpretationEnabled(), continuation: continuationEnabled(), browserJobs: browserJobsEnabled(), assistantVoice: assistantVoiceEnabled(), richAnswers: richAnswersEnabled(), quickAnswers: quickAnswersEnabled(), checkedSpaces: checkedSpacesEnabled(),
       phone: phoneHostEnabled(), ...(phoneHostEnabled() ? { away: () => host.away } : {}), plainModel: provider => host.providers.plain(provider), followThrough: followThroughEnabled(), followThroughUntilDone: followThroughUntilDoneEnabled(), computerTrust: computerTrustEnabled(), clearStatus: clearStatusEnabled(), nonblockingHandoffs: nonblockingHandoffsEnabled(), fastComputerUse: fastComputerUseEnabled(), skillsFromHistory: skillsFromHistoryEnabled(), onLog: (category, line) => logs.info(category, line),
       ...(learnedSkillsEnabled() ? { learnedSkills: true, renderPage: (url: string, code: string | undefined, signal: AbortSignal) => host.renderPage(url, code, signal) } : {}),
+      ...(personalLearningEnabled() ? { onSkillsChange: () => host.emit({ type: "skills" }), personalLearning: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id)
+        && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       personalInitiative: personalInitiativeEnabled(),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => !evidenceOnlyEnabled() && quietDiscoveryEnabled(host.settings) } } : {}),

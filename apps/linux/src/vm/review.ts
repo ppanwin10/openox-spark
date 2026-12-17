@@ -1,6 +1,6 @@
 import { FileError, OxError, contentRevision, reviewAcceptSchema, reviewConflict, reviewDraftSchema, reviewInput, reviewMemorySchema,
-  reviewRevisionSchema, reviewSettingsSchema, type FunctionCall, type ReviewCandidate, type ReviewSource } from "@openox/agent/linux";
-import { combineEnabled, memoryRememberEnabled, personalAgentEnabled } from "../config";
+  reviewRevisionSchema, reviewSettingsSchema, skillProblems, type FunctionCall, type ReviewCandidate, type ReviewSource } from "@openox/agent/linux";
+import { combineEnabled, memoryRememberEnabled, personalAgentEnabled, personalLearningEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { canonicalSkillName, draftSkill, parseSkill, serializeSkill } from "./skills-files";
@@ -11,6 +11,7 @@ const statuses: Record<string, number> = { not_found: 404, permission_denied: 40
 
 export const reviewModule: VMFactory = (context: VMContext) => {
   const enabled = personalAgentEnabled(), store = () => context.profile().review;
+  const learning = personalLearningEnabled();
   const approvals = FunctionApprovals.for(context.paths.state);
   let chain: Promise<unknown> = Promise.resolve();
   let failure: string | null = null;
@@ -129,33 +130,62 @@ export const reviewModule: VMFactory = (context: VMContext) => {
   };
   const propose = async (call: FunctionCall, type: "memory" | "skill") => {
     await store().requireEnabled();
+    if (learning && call.page) throw new OxError("permission_denied", "Personal suggestions require a regular chat.");
+    if (learning) await call.profile.requirePersonalLearning(call.conversationId);
     if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot retain long-term suggestions.");
     const { purpose: _purpose, reason, ...fields } = call.args;
     const draft = normalize({ data: { type, ...fields }, reason });
     await approvals.require(call, { action: call.name, title: type === "memory" ? "Save a memory suggestion" : "Save a Skill suggestion",
       disclosure: "This stays inactive until the owner reviews and publishes it." });
+    if (learning) await call.profile.requirePersonalLearning(call.conversationId);
     call.signal.throwIfAborted();
     if (!call.requestID) throw new OxError("invalid_state", "This suggestion has no Host request identity.");
     return create(draft, call.requestID, { kind: "agent", conversationId: call.conversationId });
   };
   const remember = async (call: FunctionCall) => {
+    if (learning && call.page) throw new OxError("permission_denied", "Memory changes require a regular chat.");
     if ((await call.profile.summary(call.conversationId)).temporary) throw new OxError("permission_denied", "Temporary conversations cannot save memory.");
-    const text = String(call.args.text ?? "").trim(), replaces = typeof call.args.replaces === "string" ? call.args.replaces.trim() : undefined;
+    if (learning) await call.profile.requirePersonalLearning(call.conversationId);
+    const forget = call.name === "ox.memory.forget", text = String(call.args.text ?? "").trim();
+    const replaces = forget ? text : typeof call.args.replaces === "string" ? call.args.replaces.trim() : undefined;
     if (!text || /[\r\n]/.test(text) || replaces !== undefined && (!replaces || /[\r\n]/.test(replaces))) throw new OxError("invalid_argument", "Use one single-line fact.");
+    if (learning && !forget && skillProblems({ title: text, description: "", steps: "" }, []).length) {
+      throw new OxError("invalid_argument", "Do not store secrets, codes or sensitive personal details in memory.");
+    }
     const entry = (line: string) => line.trim().replace(/^[-*]\s+/, "");
+    const change = (source: string) => {
+      const lines = source.split(/(?<=\n)/);
+      if (!replaces) {
+        if (lines.some(line => entry(line) === text)) return source;
+        const eol = learning && source.includes("\r\n") ? "\r\n" : "\n";
+        return source + (source && !source.endsWith("\n") ? eol : "") + `- ${text}${eol}`;
+      }
+      const matches = lines.flatMap((line, index) => entry(line) === replaces ? [index] : []);
+      if (matches.length !== 1) throw new OxError("invalid_argument", `${forget ? "text" : "replaces"} must match exactly one existing memory entry.`, "Read MEMORY.md and pass one existing entry's exact text.");
+      const index = matches[0]!, end = learning ? lines[index]!.match(/\r?\n$/)?.[0] ?? "" : "\n";
+      lines[index] = forget ? "" : `- ${text}${end}`;
+      const changed = lines.join("");
+      return !learning && !changed.endsWith("\n") ? `${changed}\n` : changed;
+    };
+    const before = learning ? await call.profile.memorySnapshot() : undefined;
+    const saved = (unchanged: boolean) => ({ saved: true, entry: text, replaced: !!replaces, unchanged });
+    if (before) {
+      if (change(before.text) === before.text) return saved(true);
+      await approvals.require(call, { action: call.name, title: forget ? "Forget this memory" : replaces ? "Correct this memory" : "Remember this fact", once: true });
+    }
     return serial(async () => {
-      const current = await context.profile().memorySnapshot(), lines = current.text.split("\n");
-      if (lines.at(-1) === "") lines.pop();
-      if (!replaces && lines.some(line => entry(line) === text)) return { saved: true as const, entry: text, replaced: false, unchanged: true };
-      let next: string[];
-      if (replaces) {
-        const matches = lines.flatMap((line, index) => entry(line) === replaces ? [index] : []);
-        if (matches.length !== 1) throw new OxError("invalid_argument", "replaces must match exactly one existing memory entry.", "Read MEMORY.md and pass one existing entry's exact text, or omit replaces to add a new entry.");
-        next = lines.map((line, index) => index === matches[0] ? `- ${text}` : line);
-      } else next = [...lines, `- ${text}`];
-      await context.profile().writeFile("MEMORY.md", next.join("\n") + "\n", current.text);
+      if (learning) await call.profile.requirePersonalLearning(call.conversationId);
+      const current = await call.profile.memorySnapshot();
+      if (before && before.revision !== current.revision) throw reviewConflict();
+      const next = change(current.text);
+      if (next === current.text && (learning || !replaces)) return saved(true);
+      if (learning && Buffer.byteLength(next) > 512 * 1024) throw new OxError("limit_exceeded", "Memory exceeds its size limit.");
+      if (learning) await approvals.guard(call);
+      call.signal.throwIfAborted();
+      await call.profile.writeFile("MEMORY.md", next, current.text);
+      if (learning && (await call.profile.memorySnapshot()).text !== next) throw reviewConflict();
       context.emit({ type: "settings" });
-      return { saved: true as const, entry: text, replaced: !!replaces, unchanged: false };
+      return forget ? { forgotten: true } : saved(false);
     });
   };
   const route: VMRoute = async (request, url, parts) => {
@@ -211,7 +241,12 @@ export const reviewModule: VMFactory = (context: VMContext) => {
           addedServices: data.type === "skill" ? data.services.filter(service => !before.includes(service)) : [],
           removedServices: data.type === "skill" ? before.filter(service => !data.services.includes(service)) : [] } });
       }
-      if (parts.length === 2 && parts[1] === "accept" && request.method === "POST") return await serial(async () => json(await accept(id, await payload(request))));
+      if (parts.length === 2 && parts[1] === "accept" && request.method === "POST") return await serial(async () => {
+        const input = await payload(request);
+        const publish = () => accept(id, input);
+        const lock = learning && (await store().get(id)).candidate.data.type === "skill";
+        return json(await (lock ? context.profile().skillsLock(publish) : publish()));
+      });
       if (parts.length === 2 && parts[1] === "reject" && request.method === "POST") {
         const input = reviewInput(reviewRevisionSchema, await payload(request));
         const candidate = await store().reject(id, input.expectedRevision); changed(); return json({ candidate });
@@ -229,7 +264,7 @@ export const reviewModule: VMFactory = (context: VMContext) => {
   };
   return {
     handlers: enabled ? { "ox.memory.propose": call => propose(call, "memory"), "ox.skill.propose": call => propose(call, "skill"),
-      ...(memoryRememberEnabled() ? { "ox.memory.remember": remember } : {}) } : undefined,
+      ...(memoryRememberEnabled() ? { "ox.memory.remember": remember, ...learning ? { "ox.memory.forget": remember } : {} } : {}) } : undefined,
     routes: { review: route },
     start: enabled ? async () => {
       try { for (const candidate of (await store().list()).candidates.filter(candidate => candidate.status === "applying")) await serial(() => reconcile(candidate.id)); }

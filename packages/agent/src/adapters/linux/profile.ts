@@ -32,10 +32,10 @@ import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
 import type { ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
-import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
+import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
 import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
-import { attachedPrompt, HistorySkills, type AttachedSkill } from "./history-skills";
+import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
@@ -167,6 +167,8 @@ export interface LinuxProfileOptions {
   fastComputerUse?: boolean;
   /** Decision 0072: procedures learned from the person's requests become their skills, attached to later requests that fit, with a note and Undo in the chat. */
   skillsFromHistory?: boolean;
+  personalLearning?(id: number, text: string): boolean;
+  onSkillsChange?(): void;
   /** Decision 0082: the core inside the iPhone app. No `execute` (scripts need WebAssembly, which JavaScriptCore in an app lacks), and the agent is told where it runs. */
   phone?: boolean;
   /** Decision 0085: on an away space's core, the computer it stands in for (read at each turn). */
@@ -225,10 +227,11 @@ export interface RunOutcome { outcome: "completed" | "failed" | "cancelled"; tex
 export interface StoredFile { path: string; name: string; kind: "file" | "directory"; size: number; modified: number }
 type PlanningTurnState = TurnState & { planning?: { timeZone: string | null; sentAt: number }; memoryReview?: "paused" | "enabled" | "temporary" | "unavailable";
   /** Decision 0072: the person's learned skills that fit this request. */
-  learnedSkills?: AttachedSkill[] };
+  learnedSkills?: AttachedSkill[]; learning?: true };
 type PresentedConversation = NonNullable<Awaited<ReturnType<ApplicationPresentation["find"]>>["item"]>;
 interface Live {
   running: boolean;
+  learning?: { connection: string; request: string; receipt?: LearningReceipt };
   evidenceMode?: EvidenceRoute["kind"] | "routing";
   searchJob?: boolean;
   partial?: AssistantMessage;
@@ -417,6 +420,7 @@ export class LinuxProfile {
     this.supported = new Set(this.names);
     this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
+      ...options.personalLearning ? learningDirectFunctions : [],
       // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
       ...(options.phone ? [...phoneFunctions, ...options.planning ? [] : phoneTodoFunctions] : [])]
       .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
@@ -1030,8 +1034,13 @@ export class LinuxProfile {
     return true;
   }
 
+  private hiddenFunctions(id: number) {
+    const hidden = this.options.functions?.hiddenFunctions?.(id) ?? [];
+    return this.options.personalLearning && !this.lives.get(id)?.learning ? [...hidden, ...learningDirectFunctions, "ox.memory.remember", "ox.memory.propose"] : hidden;
+  }
+
   private offeredDirectNames(id: number) {
-    const hidden = new Set(this.options.functions?.hiddenFunctions?.(id) ?? []);
+    const hidden = new Set(this.hiddenFunctions(id));
     return (this.options.functions?.goalTask?.(id) ? this.directNames.filter(name => goalTaskFunctions.some(permitted => permitted === name)) : this.directNames)
       .filter(name => !hidden.has(name));
   }
@@ -1062,8 +1071,10 @@ export class LinuxProfile {
         return this.options.functions?.goalTask?.(conversationId) ? this.goalPlanningPrompt() : this.planningPrompt(state as unknown as PlanningTurnState | undefined);
       })] : []),
       ...(this.options.followThrough ? [section("follow_through", ({ conversationId }) => this.options.functions?.goalTask?.(conversationId) ? "" : this.followThroughPrompt())] : []),
-      ...(this.options.skillsFromHistory ? [section("learned_skills", async ({ conversationId, read }, sectionContext) =>
-        attachedPrompt(((await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState as unknown as PlanningTurnState | undefined)?.learnedSkills ?? []))] : []),
+      ...(this.options.skillsFromHistory ? [section("learned_skills", async ({ conversationId, read }, sectionContext) => {
+        const state = (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState as unknown as PlanningTurnState | undefined;
+        return attachedPrompt(await this.history()!.active(state?.learnedSkills ?? [], this.lives.get(conversationId)?.learning?.connection));
+      })] : []),
       ...turnKeys.map(key => section(key, async ({ conversationId, read }, sectionContext) => {
         const state = (await read.snapshot(ConversationApplicationMetadata, conversationId, sectionContext))?.fields.turnState;
         return this.turnSections(state as unknown as PlanningTurnState | undefined)[key];
@@ -1263,9 +1274,9 @@ export class LinuxProfile {
         await this.messageActionsOwner().agentReact(api.conversationId, latest.source, args.emoji as ReactionEmoji);
         return { output: [{ type: "text", text: `Reacted ${args.emoji} to the user's message.` }] };
       } })] : [];
-    const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions;
+    const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions || this.options.personalLearning;
     const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [],
-      ...hidden ? [hook(GenerationTask, { beforeRequest: (request, api) => withoutTools(request.messages, hidden(api.conversationId)) })] : [],
+      ...hidden ? [hook(GenerationTask, { beforeRequest: (request, api) => withoutTools(request.messages, this.hiddenFunctions(api.conversationId)) })] : [],
       // Decision 0120: once every tool of a round has finished, and before the core places what waits, the Host hands the run its steers, so that the next request reads them. A round whose every tool is an answer
       // that ends the run has no next step: the core would place a steer at the run's last boundary and start a run of its own for it, which the Host does not follow, so what waits goes next as a message.
       ...this.options.afterTools ? [hook(GenerationTask, { afterTools: async (_assistant, results, api, hookContext) => {
@@ -1624,6 +1635,10 @@ export class LinuxProfile {
     try {
       validateFileRequest(operation, args);
       const request = validateFileRequest(operation, resolveFileRequest(args, `conversations/${id}`));
+      if (this.options.personalLearning && mutations.has(operation)
+        && [request.path, request.to, operation === "move" ? request.from : undefined].some(path => path && (skillTree.test(canonical(path)) || canonical(path) === "MEMORY.md"))) {
+        throw new OxError("permission_denied", "Use the personal skill or memory tools for this change. Do not replace or remove the underlying files.");
+      }
       if (this.options.directTools && operation === "write" && request.path === "MEMORY.md" && typeof request.content === "string") {
         const content = request.content, stored = await this.runtime.files.read("MEMORY.md").catch(() => "");
         const current = typeof stored === "string" ? stored : new TextDecoder().decode(stored);
@@ -1747,11 +1762,13 @@ export class LinuxProfile {
     const goal = this.options.functions?.goalTask?.(id);
     const memoryReview = !goal && this.options.directTools && this.supported.has("ox.memory.propose") ? await this.memoryReviewMode(id) : undefined;
     const history = this.history();
-    const learnedSkills = !history || goal || !learned ? [] : "request" in learned
-      ? await history.attach(id, learned.request, name => !this.disabledSkills().has(name)).catch(error => { this.options.onReport?.(error); return []; }) : learned.kept ?? [];
+    const scope = this.lives.get(id)?.learning;
+    const learnedSkills = !history || goal || !learned || this.options.personalLearning && !scope ? [] : "request" in learned
+      ? await history.attach(id, learned.request, name => !this.disabledSkills().has(name), scope?.connection).catch(error => { this.options.onReport?.(error); return []; })
+      : [...await history.active(learned.kept ?? [], scope?.connection)];
     for (const skill of learnedSkills) this.useSkill(skill.name, id);
-    return { ...this.defaultTurnState(goal ? [] : filePaths, goal ? [] : await this.skills(), goal ? [] : await this.options.functions?.attachedServices?.(id) ?? []),
-      ...(this.options.planning && planning ? { planning } : {}), ...(memoryReview ? { memoryReview } : {}), ...(learnedSkills.length ? { learnedSkills } : {}) };
+    return { ...this.defaultTurnState(goal ? [] : filePaths, goal ? [] : await this.skills(scope?.connection), goal ? [] : await this.options.functions?.attachedServices?.(id) ?? []),
+      ...(this.options.planning && planning ? { planning } : {}), ...(memoryReview ? { memoryReview } : {}), ...(scope ? { learning: true } : {}), ...(learnedSkills.length ? { learnedSkills } : {}) };
   }
   private async memoryReviewMode(id: number): Promise<PlanningTurnState["memoryReview"]> {
     const metadata = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
@@ -1761,16 +1778,23 @@ export class LinuxProfile {
     catch (error) { this.options.onReport?.(error); return "unavailable"; }
   }
   private turnSections(state?: PlanningTurnState) {
-    const sections = composeOxTurnSections(state ?? this.defaultTurnState(), { memory: this.memory, hostContext: this.hostContext });
+    const current = state ?? this.defaultTurnState();
+    const disabled = this.options.personalLearning && this.disabledSkills();
+    const sections = composeOxTurnSections(disabled?.size ? { ...current, skills: current.skills.filter(skill => !disabled.has(skill.name)) } : current, { memory: this.memory, hostContext: this.hostContext });
     const mode = this.options.directTools && state?.memoryReview;
     if (!mode) return sections;
     if (mode === "temporary") return { ...sections, storage: "This is a temporary conversation. You cannot retain memory facts or submit suggestions from this chat." };
+    if (this.options.personalLearning && !state?.learning) return { ...sections, storage: "Personal learning is unavailable for this request. Do not save or change memories or skills." };
     const review = mode === "enabled" ? "A request for review is an inactive proposal, not a save. Use the proposal contract and wait for owner review."
       : "Do not submit a proposal. If asked for review only, explain that no suggestion was submitted.";
     return { ...sections, storage: `${sections.storage}\nMemory suggestions: ${mode} at the start of this turn. ${review} Keep ordinary discussion and chat-only details out of durable memory. `
       + (this.supported.has("ox.memory.remember")
         ? "An explicit request to remember is distinct from review: call ox_memory_remember with one concise fact (pass replaces to update an existing entry) and confirm only after its receipt. "
+        : this.options.personalLearning ? "Direct memory changes are unavailable on this Host. "
         : "An explicit request to remember is distinct from review: read the live MEMORY.md before an authorized, targeted edit, preserve unrelated facts and confirm only after the save succeeds. ")
+      + (this.options.personalLearning ? "Only on an explicit request, save a personal procedure with ox_skill_create. Before changing or deleting one, read ox_skill_get and use its exact revision with ox_skill_update or ox_skill_delete. System skills are read-only. "
+        + (this.supported.has("ox.memory.forget") ? "Forget one exact memory with ox_memory_forget. " : "")
+        + "Never edit the underlying files instead. Confirm only the returned effect after approval, never on a denial, conflict or failed write. " : "")
       + "Never substitute another write, such as an Idea, for a paused or denied suggestion." };
   }
   async refreshTurnState(id: number) {
@@ -1788,12 +1812,16 @@ export class LinuxProfile {
   }
   private disabledSkills() { return this.options.functions?.disabledSkills?.() ?? new Set<string>(); }
 
-  private async skills() {
+  private async skills(connection?: string) {
     const disabled = this.disabledSkills();
     const skills = this.bundled();
     const names = new Set([...skills.map(skill => skill.name), ...disabled]);
     const entries = await this.runtime.files.list("skills").catch(() => []);
     for (const entry of entries.filter(entry => entry.kind === "directory" && !names.has(entry.name))) {
+      if (this.options.personalLearning) {
+        const meta = await this.skillOrigin(entry.name);
+        if (meta && (!connection || meta.connection !== connection || meta.profile !== this.id || meta.name !== entry.name)) continue;
+      }
       const text = await this.runtime.files.read(`skills/${entry.name}/SKILL.md`).catch(() => undefined);
       const description = typeof text === "string" ? skillDescription(text, entry.name) : undefined;
       if (description) { names.add(entry.name); skills.push({ name: entry.name, description }); }
@@ -1802,6 +1830,10 @@ export class LinuxProfile {
       if (!names.has(skill.name)) { names.add(skill.name); skills.push(skill); }
     }
     return skills;
+  }
+  private async skillOrigin(name: string) {
+    const raw = await this.runtime.files.read(`skills/${name}/references/learned.json`).catch(() => undefined);
+    return metaOf(typeof raw === "string" ? raw : undefined);
   }
   private async loadMemory() {
     const content = await this.runtime.files.read("MEMORY.md").catch(() => "");
@@ -1957,7 +1989,7 @@ export class LinuxProfile {
       const ago = Math.round((Date.parse(day(now)) - Date.parse(day(at))) / 86_400_000);
       return `${new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(at)} (${ago <= 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`})`;
     };
-    const scoped = !!this.options.routePinned, connection = scoped ? (await this.choiceOf(current))?.connectionId : undefined;
+    const scoped = !!this.options.routePinned || !!this.options.personalLearning, connection = scoped ? (await this.choiceOf(current))?.connectionId : undefined;
     if (scoped && !connection) return "";
     const items = (await this.presentation.list(40)).items
       .filter(item => !this.options.personalInitiative || item.metadata.quietDiscoveryExcluded !== true && item.metadata.parent === undefined && item.metadata.archived !== true)
@@ -2339,6 +2371,7 @@ export class LinuxProfile {
         delete metadata.fields.mainChat;
         delete metadata.fields.backgroundGoal;
         delete metadata.fields.messageActions;
+        delete metadata.fields.learningReceipts;
         // Decision 0113: the mark is of this chat's own cards, not the one it came from.
         delete metadata.fields.reviewPending;
         if (!options.keepFamily) delete metadata.fields.parent;
@@ -2514,26 +2547,84 @@ export class LinuxProfile {
     this.changed(id);
   }
 
+  private async personalChat(id: number, connection?: string) {
+    const fields = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields;
+    if (!fields || fields.temporary === true || fields.discoveryRun === true || fields.backgroundGoal || this.options.functions?.goalTask?.(id)) return false;
+    if (this.options.personalLearning) {
+      if (!connection || fields.recallOff === true || fields.quietDiscoveryExcluded === true) return false;
+      const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
+      if (!agent?.model || this.selection(agent.model).connectionId !== connection || !this.options.models.getModel(agent.model.provider, agent.model.modelId)) return false;
+    }
+    return !(await this.discovery.generationConversations()).has(id) && await this.runtime.conversations.visible(this.reference(id));
+  }
+
+  private async learningScope(id: number, text: string, origin: MessageOrigin | undefined, model: { provider: string; modelId: string }) {
+    if (origin && !("reply" in origin) || !this.options.personalLearning?.(id, text)) return;
+    const connection = this.selection(model).connectionId;
+    if (connection && await this.personalChat(id, connection)) return { connection, request: text };
+  }
+
+  private async completedLearning(id: number, scope: NonNullable<Live["learning"]>, conversation: Conversation, result: Awaited<ReturnType<ProfileRuntime["run"]>>) {
+    if (result.receipt.type !== "input" || result.receipt.status !== "done") return;
+    const receipt: LearningReceipt = { chat: id, connection: scope.connection, entry: result.receipt.entry, answer: result.receipt.answer, at: this.sendingSince.get(id) ?? Date.now() };
+    for (let index = result.messages.length - 2; index >= 0; index--) {
+      const message = result.messages[index]!;
+      if (message.role === "user" && !isSteerMessage(message)) break;
+      if (message.role !== "toolResult") continue;
+      await conversation.commit(async tx => {
+        const fields = (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields;
+        if (fields.recallOff !== true && fields.quietDiscoveryExcluded !== true) {
+          fields.learningReceipts = [...learningReceipts(fields.learningReceipts), receipt].slice(-historyLimits.receipts);
+        }
+      }, context);
+      break;
+    }
+    scope.receipt = receipt;
+  }
+
+  async requirePersonalLearning(id: number, name?: string) {
+    const scope = this.lives.get(id)?.learning;
+    if (!scope || !this.options.personalLearning?.(id, scope.request) || !await this.personalChat(id, scope.connection)) {
+      throw new OxError("permission_denied", "Personal learning needs a regular request from the person on a verified connection, with recall on.");
+    }
+    const meta = name && await this.skillOrigin(name);
+    if (meta && (meta.connection !== scope.connection || meta.profile !== this.id || meta.name !== name)) {
+      throw new OxError("permission_denied", "This procedure is not available on the current connection.");
+    }
+    return scope.connection;
+  }
+
+  async writePersonalProcedure(id: number, name: string, text: string, before?: string) {
+    const connection = await this.requirePersonalLearning(id, name);
+    await this.history()!.directed(id, connection, name, text, before);
+  }
+
   /** Decision 0072: the learning of skills from the person's requests, when its gate is on. */
   private history() {
     if (!this.options.skillsFromHistory) return undefined;
     return this.historySkills ??= new HistorySkills({
       profileID: this.options.profileID,
       entries: id => this.entries(this.reference(id), 400),
-      model: async id => {
+      model: async (id, connection) => {
+        if (connection && !await this.personalChat(id, connection)) return undefined;
         const agent = await this.runtime.harness.snapshot(AgentDoc, id as ConversationId, context);
+        if (connection && (!agent?.model || this.selection(agent.model).connectionId !== connection)) return undefined;
         return agent?.model ? this.options.models.getModel(agent.model.provider, agent.model.modelId) : undefined;
       },
       stream: (model, input, options) => this.options.models.streamSimple(model, input, options),
-      personal: async id => {
-        const fields = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields;
-        // Not a temporary chat, a Feed or Ideas run (with or without rich answers), or a goal's check.
-        return !!fields && fields.temporary !== true && fields.discoveryRun !== true && !fields.backgroundGoal && !this.options.functions?.goalTask?.(id)
-          && !(await this.discovery.generationConversations()).has(id) && await this.runtime.conversations.visible(this.reference(id));
-      },
+      personal: (id, connection) => this.personalChat(id, connection),
+      ...this.options.personalLearning ? {
+        enabled: (name: string) => !this.disabledSkills().has(name),
+        receipts: async (id: number) => {
+          const connection = (await this.choiceOf(id))?.connectionId;
+          if (!connection || !await this.personalChat(id, connection)) return [];
+          const fields = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields;
+          return learningReceipts(fields?.learningReceipts).filter(item => item.connection === connection);
+        },
+      } : {},
       busy: id => this.busy(id),
       read: async path => { const text = await this.runtime.files.read(path).catch(() => undefined); return typeof text === "string" ? text : undefined; },
-      write: async (path, text) => { await this.writeFile(path, text); },
+      write: async (path, text, expected) => { await this.writeFile(path, text, expected); },
       remove: path => this.removeFile(path),
       locked: work => this.skillsLock(work),
       skillNames: async () => (await this.runtime.files.list("skills").catch(() => [])).filter(entry => entry.kind === "directory").map(entry => entry.name),
@@ -2546,6 +2637,7 @@ export class LinuxProfile {
         const conversation = await this.handle(id);
         await conversation.commit(async tx => { await tx.appendEntry(id as ConversationId, { kind: skillNoteKind, data: { skill: note } }); }, context);
         this.changed(id);
+        this.options.onSkillsChange?.();
       },
       log: line => this.options.onLog?.("skills", line),
       report: error => this.options.onReport?.(error),
@@ -2681,13 +2773,14 @@ export class LinuxProfile {
     return parts.slice(-limit);
   }
 
-  /** Decision 0072: the proactive run's look at the person's requests of the last day. */
-  async reviewLearnedSkills(since = Date.now() - 24 * 3_600_000) {
+  async reviewLearnedSkills(since = Date.now() - (this.options.personalLearning ? historyLimits.lookback : 24 * 3_600_000)) {
     const history = this.history();
     if (!history) return;
     // Chats the person left out of their other chats (recall off) aren't read either.
-    const chats = (await this.list(100)).items.filter(chat => !chat.temporary && !chat.background && !chat.recallOff && (chat.lastActivity ?? 0) >= since).map(chat => chat.id);
-    await history.review(chats);
+    if (this.options.personalLearning) since = Math.max(since, Date.now() - historyLimits.lookback);
+    const chats = (await this.list(100)).items.filter(chat => !chat.temporary && !chat.background && !chat.recallOff && (chat.lastActivity ?? 0) >= since);
+    if (this.options.personalLearning) chats.sort((a, b) => b.lastActivity! - a.lastActivity!);
+    await history.review(chats.map(chat => chat.id), since);
   }
 
   /** Rich answers: include or leave out this chat from recent-chats context in the user's other chats. */
@@ -2849,6 +2942,7 @@ export class LinuxProfile {
     if (!this.busy(id)) return false;
     const conversation = await this.handle(id);
     if (current && !current()) return false;
+    if (this.options.personalLearning && !this.options.personalLearning(id, text)) this.live(id).learning = undefined;
     const files = attachments.map(path => canonical(path));
     const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
     try {
@@ -2887,6 +2981,7 @@ export class LinuxProfile {
       for (const runs of this.skillRuns.values()) runs.delete(id);
       const live = this.live(id);
       if (live.guard === guard) live.guard = undefined;
+      live.learning = undefined;
       if (guard?.paused) live.error = undefined;
       live.running = false;
       live.handingOff = undefined;
@@ -2898,11 +2993,12 @@ export class LinuxProfile {
     run.then(async outcome => {
       // Decision 0075: a stop that cut the request short is kept with the chat, before the chat is free again (so it comes before anything sent next).
       if (this.options.clearStatus === true && outcome.stopped && (this.stoppedAt.get(id) ?? 0) >= started) await this.markStopped(id).catch(error => this.options.onReport?.(error));
+      const receipt = this.lives.get(id)?.learning?.receipt;
       settle();
       try { this.options.onSettled?.(id, outcome, requestID, text); } catch (error) { this.options.onReport?.(error); }
       // Decision 0072: after the person's own request (not a scheduled run or a continuation), in the background.
       const history = this.history();
-      if (history && !changeHelp && !(origin && ("schedule" in origin || "continuation" in origin))) void history.after(id, outcome.outcome).catch(error => this.options.onReport?.(error));
+      if (history && !changeHelp && !(origin && ("schedule" in origin || "continuation" in origin))) void history.after(id, outcome.outcome, receipt).catch(error => this.options.onReport?.(error));
     }, () => settle(!submission?.verifyModel));
     if (!submission?.verifyModel) this.changed(id);
     return run;
@@ -2960,7 +3056,11 @@ export class LinuxProfile {
         }, context);
       }
       const lookup = this.options.publicLookup?.(id);
-      if (!lookup && !changeHelp) await this.loadMemory();
+      if (!lookup && !changeHelp) {
+        if (this.options.personalLearning) live.learning = await this.learningScope(id, text, origin, agent.model)
+          .catch(error => { this.options.onReport?.(error); return undefined; });
+        await this.loadMemory();
+      }
       const files = attachments.map(path => canonical(path));
       const turnState = lookup || changeHelp ? this.defaultTurnState([], []) : await this.turnState(id, files, { timeZone: planning?.timeZone ?? null, sentAt: Date.now() },
         origin && ("schedule" in origin || "continuation" in origin) ? undefined : { request: text });
@@ -3036,6 +3136,8 @@ export class LinuxProfile {
         live.error = error;
         return { outcome: "failed", error };
       }
+      if (live.learning && reply.trim() && last.stopReason === "stop") await this.completedLearning(id, live.learning, conversation, result)
+        .catch(error => this.options.onReport?.(error));
       return { outcome: "completed", text: reply };
     } catch (error) {
       if (submission && !admitted) {
@@ -3193,7 +3295,12 @@ export class LinuxProfile {
   }
 
   async systemPrompt(id: number) {
-    const state = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields.turnState as unknown as PlanningTurnState | undefined;
+    let state = (await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context))?.fields.turnState as unknown as PlanningTurnState | undefined;
+    if (this.options.personalLearning && state?.learning) {
+      const connection = (await this.choiceOf(id))?.connectionId;
+      const current = await this.personalChat(id, connection) ? connection : undefined;
+      state = { ...state, skills: await this.skills(current), learnedSkills: [...await this.history()!.active(state.learnedSkills ?? [], current)] };
+    }
     const input = { memory: this.memory, hostContext: this.hostContext };
     const { preamble, rules, ...rest } = composeOxPrompt(input).sections;
     return renderSections({ preamble, rules, ...(this.limitations ? { host_limits: this.limitations } : {}), ...rest,

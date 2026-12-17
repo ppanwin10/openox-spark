@@ -1,6 +1,7 @@
 import { lstat, rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
-import { OxError, type FunctionCall, type LinuxProfile } from "@openox/agent/linux";
+import { OxError, skillProblems, type FunctionCall, type LinuxProfile } from "@openox/agent/linux";
+import { personalLearningEnabled } from "../config";
 import { bodyBytes, HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -70,6 +71,7 @@ async function availablePath(profile: LinuxProfile, directory: string, name: str
 export const skillsModule: VMFactory = async (context: VMContext) => {
   const approvals = FunctionApprovals.for(context.paths.state);
   const preferences = await SkillPreferences.open(context.paths.state);
+  const learning = personalLearningEnabled();
   const used = (name: string) => {
     void preferences.markUsed(name).then(() => context.emit({ type: "skills" }), error => context.logs.warning("skills", `usage not saved name=${name}: ${error instanceof Error ? error.message : String(error)}`));
   };
@@ -77,7 +79,8 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
     let skill: SkillContent;
     try {
       skill = build();
-      await writeProfileSkill(context.profile(), skill);
+      const save = () => writeProfileSkill(context.profile(), skill);
+      await (learning ? context.profile().skillsLock(save) : save());
     } catch (error) {
       if (error instanceof OxError) throw new HTTPError(error.code === "conflict" ? 409 : 400, error.message);
       throw error;
@@ -91,9 +94,61 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
     context.emit({ type: "skills" });
     if (call) await call.profile.refreshTurnState(call.conversationId).catch(error => context.logs.warning("skills", `turn state refresh failed: ${error instanceof Error ? error.message : String(error)}`));
   };
+  const personal = async (call: FunctionCall) => {
+    const { profile, conversationId: id } = call;
+    const name = canonicalSkillName(String(call.args.name));
+    if (call.page) throw new OxError("permission_denied", "Personal procedures must be managed in chat.");
+    await profile.requirePersonalLearning(id, name);
+    const creating = call.name === "ox.skill.create", deleting = call.name === "ox.skill.delete";
+    const read = async () => {
+      const skill = await resolveSkill(context, name).catch(error => {
+        if (creating && error instanceof OxError && error.code === "not_found") return undefined;
+        throw error;
+      });
+      if (skill && skill.owner.kind !== "profile") throw new OxError("permission_denied", "Only personal procedures can be changed here.");
+      if (creating && skill) throw skillErrors.exists(name);
+      if (skill && call.name !== "ox.skill.get" && revisionOf(skill) !== call.args.expectedRevision) {
+        throw new OxError("conflict", "This procedure changed. Read the current version and ask before trying again.");
+      }
+      return skill;
+    };
+    const receipt = (skill: SkillContent) => ({ name, source: "profile", revision: revisionOf(skill), enabled: preferences.enabled(name) });
+    const original = await read();
+    if (call.name === "ox.skill.get" && original) return { ...receipt(original), description: original.description, instructions: original.instructions };
+    const draft = deleting ? undefined : draftSkill(name, String(call.args.description), String(call.args.instructions), original?.services ?? [], original?.resources);
+    if (draft && skillProblems({ title: name, description: draft.description, steps: draft.instructions }, []).length) {
+      throw new OxError("invalid_argument", "Leave personal details and secrets out of skill instructions. Use placeholders.");
+    }
+    await approvals.require(call, { action: call.name, title: `${creating ? "Create" : deleting ? "Delete" : "Update"} personal skill /${name}`, once: true, detailLimit: 32_768 });
+    const result = await profile.skillsLock(async () => {
+      await profile.requirePersonalLearning(id, name);
+      const path = `skills/${name}/SKILL.md`;
+      const before = creating ? undefined : await profile.textSnapshot(path);
+      const current = await read();
+      if (deleting && JSON.stringify(current?.resources) !== JSON.stringify(original?.resources)) {
+        throw new OxError("conflict", "This procedure's files changed before deletion. Review them before trying again.");
+      }
+      await approvals.guard(call);
+      call.signal.throwIfAborted();
+      if (!draft) {
+        await profile.removeFile(`skills/${name}`);
+        await preferences.forget(name);
+        return { name, deleted: true };
+      }
+      const text = serializeSkill(draft);
+      await profile.writePersonalProcedure(id, name, text, before?.text);
+      if ((await profile.textSnapshot(path)).text !== text) throw new OxError("conflict", "The saved procedure could not be verified.");
+      if (creating) await preferences.forget(name);
+      return receipt(draft);
+    });
+    await changed(call);
+    return result;
+  };
   return {
     handlers: {
+      ...learning ? { "ox.skill.get": personal, "ox.skill.update": personal } : {},
       "ox.skill.create": async call => {
+        if (learning) return personal(call);
         const { name, description, instructions, services } = call.args as { name: string; description: string; instructions: string; services?: string[] };
         const skill = draftSkill(canonicalSkillName(name), description, instructions, services ?? []);
         await writeProfileSkill(call.profile, skill);
@@ -104,13 +159,16 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
       "ox.skill.copy": async call => {
         const { source, name } = call.args as { source: string; name: string };
         const original = await resolveSkill(context, source);
+        if (learning) await call.profile.requirePersonalLearning(call.conversationId, original.name);
         const skill = draftSkill(canonicalSkillName(name), original.description, original.instructions, original.services, original.resources);
-        await writeProfileSkill(call.profile, skill);
+        const save = () => writeProfileSkill(call.profile, skill);
+        await (learning ? call.profile.skillsLock(save) : save());
         context.logs.info("skills", `copy source=${original.name} name=${skill.name}`);
         await changed(call);
         return result(skill, source);
       },
       "ox.skill.delete": async call => {
+        if (learning) return personal(call);
         const skill = await resolveSkill(context, String(call.args.name));
         if (skill.owner.kind === "system") throw skillErrors.reserved(skill.name);
         if (skill.owner.kind === "repository" && skill.owner.id !== "local") {

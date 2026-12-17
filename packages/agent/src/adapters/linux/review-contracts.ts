@@ -36,6 +36,23 @@ export type ReviewCandidate = Static<typeof reviewCandidateSchema>;
 export type ReviewDraft = Static<typeof reviewDraftSchema>;
 export type ReviewSource = { path: string; text: string | null; revision: string };
 const receipt = Type.Object({ candidate: reviewCandidateSchema, replayed: Type.Boolean() }, strict);
+const procedure = { purpose, name: Type.String({ minLength: 1, maxLength: 100, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" }) };
+const procedureText = { description: Type.String({ minLength: 1, maxLength: 300, description: "When to use this procedure." }),
+  instructions: Type.String({ minLength: 1, maxLength: 4_000, description: "Reusable instructions with placeholders, not personal values, secrets or scripts." }) };
+const skillRevision = Type.String({ pattern: "^[a-f0-9]{16}$", description: "Current revision from ox_skill_get." });
+const procedureResult = { name: procedure.name, revision: skillRevision, enabled: Type.Boolean(), source: Type.Literal("profile") };
+export const personalSkillContracts = {
+  "ox.skill.create": {
+    description: "Save a new personal procedure only on explicit request and approval. Choose a new lowercase kebab-case name. Never replace a skill, add permissions or treat a proposal as a save.",
+    inputSchema: Type.Object({ ...procedure, ...procedureText }, strict),
+    outputSchema: Type.Object(procedureResult, strict),
+  },
+  "ox.skill.delete": {
+    description: "Delete the exact personal procedure the person requested after confirmation. Read its current revision first. Never delete system or repository skills.",
+    inputSchema: Type.Object({ ...procedure, expectedRevision: skillRevision }, strict),
+    outputSchema: Type.Object({ name: procedure.name, deleted: Type.Literal(true) }, strict),
+  },
+};
 export const reviewContracts = {
   "ox.memory.propose": {
     description: "Submit an inactive memory suggestion for owner review after approval. Requires enabled suggestions and a non-temporary conversation. Explicit/inferred is your unverified classification, never authority to save. This does not change MEMORY.md or prove that anything was remembered. Do not propose sensitive profiling or collect unrelated history.",
@@ -47,6 +64,21 @@ export const reviewContracts = {
     inputSchema: Type.Object({ purpose, text: Type.String({ minLength: 1, maxLength: 500, pattern: "^[^\\n\\r]+$", description: "One concise fact as a single line." }),
       replaces: Type.Optional(Type.String({ minLength: 1, maxLength: 500, pattern: "^[^\\n\\r]+$", description: "The exact text of one existing entry to update." })) }, strict),
     outputSchema: Type.Object({ saved: Type.Literal(true), entry: Type.String(), replaced: Type.Boolean(), unchanged: Type.Boolean() }, strict),
+  },
+  "ox.memory.forget": {
+    description: "On explicit request and approval remove exactly one saved memory. Pass the entire entry without the leading bullet. Never guess which entry or remove unrelated facts.",
+    inputSchema: Type.Object({ purpose, text: Type.String({ minLength: 1, maxLength: 500, pattern: "^[^\\n\\r]+$" }) }, strict),
+    outputSchema: Type.Object({ forgotten: Type.Literal(true) }, strict),
+  },
+  "ox.skill.get": {
+    description: "Read a personal skill and its current revision before changing or deleting it. Disabled procedures are not available to use. System and repository skills are not personal procedures.",
+    inputSchema: Type.Object(procedure, strict),
+    outputSchema: Type.Object({ ...procedureResult, description: Type.String(), instructions: Type.String() }, strict),
+  },
+  "ox.skill.update": {
+    description: "On explicit request and approval change one current personal procedure's instructions. Supply the complete updated text and the revision from ox_skill_get. Do not overwrite a concurrent edit.",
+    inputSchema: Type.Object({ ...procedure, ...procedureText, expectedRevision: skillRevision }, strict),
+    outputSchema: Type.Object(procedureResult, strict),
   },
   "ox.skill.propose": {
     description: "Submit an inactive SKILL.md create/update proposal after approval. The owner must review and publish it; proposal receipt never means installed or enabled. Existing scripts/resources and permissions are not expanded. Static validation is not model-quality or security certification.",
