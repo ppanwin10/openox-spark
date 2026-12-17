@@ -244,12 +244,16 @@ test("NIE-03/04 compare complete facts on a long page, not its timestamp, a clip
 
 test("NIE-05 a refusal or private instruction is not renewed interest; a hidden source stays quiet", async () => {
   await fixture(async f => {
-    await scripted(f);
+    const model = await scripted(f);
     const chat = await main(f), source = reader(f), path = await watch(f);
-    await say(f, await newChat(f), `Keep this private. ${question}`);
+    await say(f, await newChat(f), "What time is train Atlas-42?");
+    await say(f, await newChat(f), `Keep this private. Party Orchid-28. ${question}`);
     await check(f, path, source, bulletin("11:00"));
     expect(await updates(f, chat)).toEqual([]);
     await say(f, chat, question);
+    const sent = JSON.stringify(model.requests.at(-1));
+    expect(sent.includes("Atlas-42")).toBe(true);
+    expect(sent.includes("Orchid-28")).toBe(false);
     await check(f, path, source, bulletin("12:00"));
     const first = await updates(f, chat);
     expect(first).toHaveLength(1);
