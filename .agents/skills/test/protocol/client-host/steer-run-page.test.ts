@@ -278,6 +278,39 @@ test("VT-28/29 enforce local browser speech; an unsupported browser or failed pr
   }, automatic);
 }, 90_000);
 
+test("VT-31b a working chat keeps its multiline draft clear of Voice in landscape with reduced motion", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    const chat = await working(f, model, "Use the same colours");
+    const page = await open(f, f.phone, 844, chat, { language: "zh", dark: true, touch: true });
+    try {
+      await simulatedSpeech(page);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize({ width: 844, height: 390 });
+      const draft = "这是另一条消息。\n留着等会儿再发。";
+      await box(page).fill(draft);
+      await page.getByTestId("send-after").waitFor();
+      await page.getByTestId("dictate").tap();
+      expect(await page.getByTestId("voice-talk").innerText()).toContain("当前任务");
+      await shot(page, "vt31b-landscape");
+      const geometry = await page.getByRole("menu").evaluate(node => {
+        const popup = node.getBoundingClientRect(), composer = document.querySelector('[data-testid="composer"]')!.getBoundingClientRect();
+        return { gap: composer.top - popup.bottom, visible: popup.top >= 8 && node.scrollHeight <= node.clientHeight &&
+          [...node.querySelectorAll("button")].every(item => item.getBoundingClientRect().height >= 44) };
+      });
+      expect(geometry.gap).toBeGreaterThanOrEqual(7);
+      expect(geometry.visible).toBe(true);
+      await page.getByTestId("voice-talk").tap();
+      await page.getByTestId("talk-service").waitFor();
+      expect(await page.getByTestId("talk-stop-task").isVisible()).toBe(true);
+      await page.getByTestId("talk-close").click();
+      expect(await box(page).inputValue()).toBe(draft);
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+      expect(f.host.profile.busy(chat)).toBe(true);
+    } finally { model.release(); await page.context().close(); }
+  }, automatic);
+}, 90_000);
+
 test("VT-32 Voice offers Talk before the first Main or side message, reserves only on Start and keeps the typed draft", async () => {
   await fixture(async f => {
     const model = await useModel(f);
