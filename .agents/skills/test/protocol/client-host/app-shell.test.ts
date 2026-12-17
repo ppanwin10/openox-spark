@@ -9287,11 +9287,17 @@ test("App shell CF-18 (decision 0105, 2b-1) nothing the copy keeps is stored in 
     await say(side, text);
     const page = await open(1280, { hash: `#/c/${side}` });
     await page.getByText(text).first().waitFor();
-    await page.evaluate(() => { location.hash = "#/feed"; });
+    await page.evaluate(() => {
+      const newID = crypto.randomUUID.bind(crypto);
+      Object.defineProperty(crypto, "randomUUID", { value: () => "feed" + newID().slice(4) });
+      location.hash = "#/feed";
+    });
     await Bun.sleep(800);
     await background(page);
     // Kept, as the page reads it with its key.
     await until(async () => (await storedCopy(page, text))?.inPlain === true && (await storedCopy(page, title))?.inPlain === true && keeps(await storedCopy(page), "/api/feed"), "the chat kept");
+    const indexed = Object.values((await storedCopy(page))!.records).map(entry => entry.id);
+    expect(indexed.some(id => id.startsWith("feed"))).toBeTrue();
     // Everything the page stored, every store, key and value as bytes and text.
     const dump = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
