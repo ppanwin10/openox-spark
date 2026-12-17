@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
 import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 import { callTool, newChat, useModel, view } from "./fixtures/held-model";
@@ -217,4 +217,70 @@ test("NIE-06 a pause fences a pending observation, even after resume; rich answe
     expect(await updates(f, chat)).toEqual([]);
     expect(model.requests).toHaveLength(requests);
   }, { ...on, OPENOX_DISCOVERY_AUTO_MS: "50" }, alone);
+}, 60_000);
+
+test("NIE-03/04 compare complete facts on a long page, not its timestamp, a clipped sentence or an expired interest", async () => {
+  await fixture(async f => {
+    await scripted(f);
+    const chat = await main(f), source = reader(f);
+    source.text = bulletin("10:00");
+    const path = await watch(f);
+    await say(f, chat, question);
+    await check(f, path, source, `${bulletin("10:00")} East Gallery last updated: 08:00.`);
+    expect(await updates(f, chat)).toEqual([]);
+    await check(f, path, source, `${bulletin("10:00")} ${"More details. ".repeat(50)} East Gallery ${"further details ".repeat(50)}`);
+    expect(await updates(f, chat)).toEqual([]);
+    await check(f, path, source, `${bulletin("11:00")} ${"More details. ".repeat(100)}`);
+    expect(await updates(f, chat)).toMatchObject([{ summary: "The East Gallery will open at 11:00 on Saturday." }]);
+    await say(f, chat, question);
+    setSystemTime(new Date(Date.now() + 31 * 86_400_000));
+    try {
+      await check(f, path, source, bulletin("15:00"));
+      await check(f, path, source, bulletin("16:00"));
+      expect(await updates(f, chat)).toHaveLength(1);
+    } finally { setSystemTime(); }
+  }, on, alone);
+}, 60_000);
+
+test("NIE-05 a refusal or private instruction is not renewed interest; a hidden source stays quiet", async () => {
+  await fixture(async f => {
+    await scripted(f);
+    const chat = await main(f), source = reader(f), path = await watch(f);
+    await say(f, await newChat(f), `Keep this private. ${question}`);
+    await check(f, path, source, bulletin("11:00"));
+    expect(await updates(f, chat)).toEqual([]);
+    await say(f, chat, question);
+    await check(f, path, source, bulletin("12:00"));
+    const first = await updates(f, chat);
+    expect(first).toHaveLength(1);
+    await say(f, chat, "Stop sending me updates about the East Gallery.");
+    await check(f, path, source, bulletin("13:00"));
+    expect(await updates(f, chat)).toEqual(first);
+    await say(f, chat, question);
+    const feed = await f.until(() => f.json("/api/feed"), page => page.items[0]?.body.includes("13:00"));
+    const [item] = feed.items;
+    await f.json(`/api/feed/items/${item.id}`, "PATCH", { expectedRevision: item.revision, hidden: true });
+    await check(f, path, source, bulletin("14:00"));
+    expect(await updates(f, chat)).toEqual(first);
+  }, { ...on, OPENOX_EVIDENCE_ONLY: "0" }, alone);
+}, 60_000);
+
+test("NIE-01/06 a pause hides a linked Idea, not its real Goal or explicit reminder", async () => {
+  await fixture(async f => {
+    const model = await scripted(f), chat = await main(f);
+    const { todo } = await f.json("/api/todos", "POST", { title: "Check the entrance", timeZone: "UTC",
+      dueAt: new Date(Date.now() + 86_400_000).toISOString() }, { "idempotency-key": crypto.randomUUID() });
+    const { goal } = await f.json("/api/goals", "POST", { title: "Gallery trip", outcome: "Plan a visit", todoIds: [todo.id] },
+      { "idempotency-key": crypto.randomUUID() });
+    const ideas = async () => (await f.json("/api/ideas")).items;
+    const saved = await f.until(ideas, items => items.length === 1);
+    expect(saved).toMatchObject([{ originId: goal.id, action: todo.title }]);
+    await say(f, chat, "暂停自动帮助");
+    expect(await ideas()).toEqual([]);
+    expect((await f.json("/api/goals")).goals).toEqual([goal]);
+    expect((await f.json("/api/todos")).todos).toMatchObject([{ id: todo.id, reminder: "pending", dueAt: todo.dueAt }]);
+    await say(f, chat, "Turn automatic help back on");
+    expect(await ideas()).toEqual(saved);
+    expect(model.requests).toHaveLength(0);
+  }, on, alone);
 }, 60_000);
