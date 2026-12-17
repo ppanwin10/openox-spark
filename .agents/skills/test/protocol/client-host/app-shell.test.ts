@@ -1188,6 +1188,11 @@ test("MG-14 the Activity disclosure responds immediately and its indicator respe
   }));
 }, 60_000);
 
+const settleSettings = (page: Page) => page.getByTestId("settings").evaluate(async dialog => {
+  const layers = [dialog, ...dialog.querySelectorAll(":scope > .settings-main, :scope > .settings-nav")];
+  await Promise.all(layers.flatMap(layer => layer.getAnimations().map(animation => animation.finished)));
+});
+
 test("MG-15/16 compact actions remain separate and tappable in General, Library and chat", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
     const page = await open(375, { touch: true, language: "zh", hash: "#/settings/general" });
@@ -1201,10 +1206,12 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     };
     const palette = page.locator(".muse-accent-picker button");
     await palette.first().waitFor();
+    await settleSettings(page);
     await size("settings-back");
     await size("setting-quiet-discovery");
     for (const width of [375, 320]) {
       await page.setViewportSize({ width, height: 812 });
+      await page.waitForFunction(expected => innerWidth === expected && innerHeight === 812, width);
       await shot(page, `mg15-palette-${width}`);
       expect(await palette.evaluateAll(items => items.length > 0 && items.every(button => {
         const r = button.getBoundingClientRect();
@@ -1239,6 +1246,7 @@ test("MG-15/16 compact actions remain separate and tappable in General, Library 
     const tablet = await open(1024, { touch: true, hash: "#/settings/general" });
     const label = tablet.locator(".setting-row:has(.muse-accent-picker) .setting-title");
     await label.waitFor();
+    await settleSettings(tablet);
     await shot(tablet, "mg15-tablet");
     expect(await label.evaluate(node => node.clientHeight <= parseFloat(getComputedStyle(node).lineHeight) + 1)).toBe(true);
     await tablet.context().close();
@@ -1293,6 +1301,7 @@ test("MW-13 desktop comparison: chat, Activity, Search, Feed, Settings, Ideas, G
         await page.evaluate(() => { location.hash = "#/settings/general"; });
         const dialog = page.getByTestId("settings");
         await dialog.getByTestId("settings-tab-general").waitFor();
+        await settleSettings(page);
         await capture("settings");
         metrics.push({ name, tabs: tabs?.height, width: (await dialog.boundingBox())?.width, radius: await dialog.evaluate(node => getComputedStyle(node).borderRadius) });
         await page.keyboard.press("Escape");

@@ -2232,7 +2232,8 @@ test("Follow-through FU-05/06/07 (decision 0073) the step the person asked for r
     expect(requests.some(body => body.messages.some((message: { role: string; content: unknown }) => message.role === "user"
       && plain(message.content).includes('The user asked for this step: in Terminal, type "Next task", then press Enter.')))).toBe(true);
     // Also after the workspace's content was paused and resumed (Data controls).
-    const vm = (host as unknown as { vm: { pauseContent(): Promise<void>; start(): Promise<void> } }).vm;
+    const vm = host["vm"]!;
+    await until(() => !vm.contentBusy(), "the final step's worker to finish");
     await vm.pauseContent();
     await vm.start();
     expect((await step([typed("Next "), typed("task"), press()])).cards).toEqual([]);
