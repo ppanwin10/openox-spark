@@ -3232,7 +3232,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .muse-message-actions .icon-button.action:is([aria-pressed=true], [aria-expanded=true]) { opacity: 1; }
 /* On phones the hidden actions take no room (a tap on the message shows them), so messages aren't spaced far apart; a reaction the user set stays. */
 @media (pointer: coarse) {
+  :root[data-ui-polish][data-input="touch"] :is(.message-part, .turn.user):not(.show-actions) .muse-message-actions:not(:focus-within) .icon-button.action:not([aria-pressed=true], [aria-expanded=true]),
   :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:focus-within) .muse-message-actions .icon-button.action:not([aria-pressed=true]):not([aria-expanded=true]) { display: none; }
+  :root[data-ui-polish][data-input="touch"] :is(.message-part, .turn.user):not(.show-actions) .muse-message-actions:not(:focus-within, :has(.action[aria-pressed=true], .action[aria-expanded=true])),
   :root[data-rich-pages] :is(.message-part, .turn.user):not(.show-actions):not(:focus-within) .muse-message-actions:not(:has(.action[aria-pressed=true], .action[aria-expanded=true])) { margin: 0; }
 }
 /* Map link on card rows: a link blue that reads at 4.5:1 on the row surface in light and dark. */
@@ -4242,6 +4244,7 @@ button.away-banner-text { cursor: pointer; }
   --bubble: light-dark(#2559B8, #0474EA); --bubble-text: #FFF;
 }
 :root[data-desktop-shell]:has(.desktop-library) { --desktop-list: 239px; }
+:root[data-mac-chrome] :is(.file-bar, .diagram-bar) { inset-inline: var(--desktop-rail); }
 :root[data-ui-polish] {
   --focus: light-dark(#2962CD, #4591F7); --text-secondary: light-dark(#626365, #B0B1B5);
   --danger: light-dark(#AD3226, #FF978A);

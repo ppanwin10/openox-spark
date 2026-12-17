@@ -3362,7 +3362,9 @@ function refreshAppShell(force = false) {
   const previousRail = shell.querySelector<HTMLElement>(":scope > .desktop-rail");
   if (!desktop) previousRail?.remove();
   if (desktop !== wasDesktop) {
-    nativeShell()?.desktopLayout?.(desktop);
+    const native = nativeShell();
+    root.toggleAttribute("data-mac-chrome", desktop && native?.platform === "macos" && !!native.desktopLayout);
+    native?.desktopLayout?.(desktop);
     updateComposer();
   }
   const where = shellWhere();
