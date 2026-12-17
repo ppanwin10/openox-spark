@@ -1959,7 +1959,10 @@ export class LinuxProfile {
     };
     const scoped = !!this.options.routePinned, connection = scoped ? (await this.choiceOf(current))?.connectionId : undefined;
     if (scoped && !connection) return "";
-    const items = (await this.list(40)).items.filter(item => item.id !== current && !item.background && !item.recallOff && (!scoped || item.model?.connectionId === connection))
+    const items = (await this.presentation.list(40)).items
+      .filter(item => !this.options.personalInitiative || item.metadata.quietDiscoveryExcluded !== true && item.metadata.parent === undefined && item.metadata.archived !== true)
+      .map(item => this.summaryOf(item))
+      .filter(item => item.id !== current && !item.temporary && !item.background && !item.recallOff && (!scoped || item.model?.connectionId === connection))
       .sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)).slice(0, 15);
     const lines: string[] = [];
     for (const item of items) {
