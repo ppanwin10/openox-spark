@@ -865,6 +865,16 @@
         }
       }
     },
+    "Automatic recognizes %@ on this device. Audio stays here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动模式会在本机识别%@，音频不会离开这台设备。"
+          }
+        }
+      }
+    },
     "Automatic uses installed speech recognition when available. No audio is sent by this native chat.": {
       "localizations": {
         "zh-Hans": {
@@ -3525,6 +3535,16 @@
         }
       }
     },
+    "On-device speech recognition isn’t available for %@ here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备暂不支持在本机识别%@。"
+          }
+        }
+      }
+    },
     "Only the first 4,000 characters will be quoted.": {
       "localizations": {
         "zh-Hans": {
@@ -4545,6 +4565,16 @@
         }
       }
     },
+    "Speech recognition for %@ isn’t installed on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备尚未安装%@的语音识别资源。"
+          }
+        }
+      }
+    },
     "Speech to text": {
       "localizations": {
         "zh-Hans": {
@@ -4951,6 +4981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "从这个 App 中移除"
+          }
+        }
+      }
+    },
+    "Review your words before sending a correction to this running task. Your draft stays separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认转写内容后，再发送给正在执行的任务。不会改动你的消息草稿。"
           }
         }
       }
@@ -5605,12 +5645,42 @@
         }
       }
     },
+    "Voice message sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音转写内容已发送。"
+          }
+        }
+      }
+    },
     "Voice settings": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "语音设置"
+          }
+        }
+      }
+    },
+    "Withdraw": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤回"
+          }
+        }
+      }
+    },
+    "Withdrawn.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤回。"
           }
         }
       }
@@ -5960,6 +6030,26 @@
         }
       }
     },
+    "The original task or speech setting changed. Your words weren’t sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原任务或语音设置已变更，转写内容未发送。"
+          }
+        }
+      }
+    },
+    "The task read your correction.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务已收到你的补充说明。"
+          }
+        }
+      }
+    },
     "The theme, haptics and language.": {
       "localizations": {
         "zh-Hans": {
@@ -6296,6 +6386,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这会打开："
+          }
+        }
+      }
+    },
+    "This workspace uses a different speech service. Choose Automatic for on-device recognition.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此工作区选择了其他语音服务。要在本机识别语音，请选择“自动”。"
           }
         }
       }

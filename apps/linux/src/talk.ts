@@ -1,20 +1,22 @@
 import { join } from "node:path";
+import { Value } from "typebox/value";
 import type { AgentTask } from "./computer";
-import { localSpeechEnabled, readJSON, voiceSteerEnabled } from "./config";
+import { checkedTalkEnabled, localSpeechEnabled, readJSON, voiceSteerEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
-import { messageSubmission } from "./message-actions";
-import { queueID, type QueuedMessage } from "./message-queue";
+import { expectedModelSchema, messageSubmission } from "./message-actions";
+import { queueID, queueRouteKey, type QueuedMessage } from "./message-queue";
 
 type State = "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown";
 type Turn = {
   id: string; host: string; chat: number; title: string; owner: string; profile: string; epoch: number; at: number; state: State;
   engine: "auto" | "browser"; route: string; run?: string; lastActivity: number | null; viewer?: AgentTask; person?: number; digest?: string;
+  checkedFor?: string | null;
 };
 const stale = () => new HTTPError(409, "The original task or speech setting changed. Review your words.", "talk_changed");
 const missing = () => new HTTPError(404, "This speech receipt is not available.", "talk_unknown");
 const reply = (turn: Turn, status = 200) => json({ id: turn.id, host: turn.host, chat: turn.chat, title: turn.title, state: turn.state,
-  target: turn.run ? "task" : "chat", engine: turn.engine }, { status });
+  target: turn.run ? "task" : "chat", engine: turn.engine, ...turn.checkedFor ? { checkedFor: turn.checkedFor } : {} }, { status });
 
 export class TalkTurns {
   private readonly turns = new Map<string, Turn>();
@@ -50,7 +52,8 @@ export class TalkTurns {
     const host = this.host, computer = host.computer, task = computer?.agentTask;
     return voiceSteerEnabled() && this.turns.get(turn.id) === turn && host.settings.profile.id === turn.profile && host.contentEpoch === turn.epoch
       && !host.relayChats.has(turn.chat) && !host.profile.pendingPrompt(turn.chat) && !host.profile.waitingOnPerson(turn.chat)
-      && (!turn.run || host.talkRun(turn.chat) === turn.run)
+      && (turn.checkedFor === undefined || checkedTalkEnabled())
+      && (!turn.run || (turn.checkedFor ? host.queueTarget(turn.chat) === turn.checkedFor && host.ownRun(turn.chat) === turn.run : host.talkRun(turn.chat) === turn.run))
       && (!turn.viewer || computer?.watchedTask(turn.owner) === turn.viewer && computer.personEpoch === turn.person)
       && (!task || task.conversation !== turn.chat || task.state.kind === "working" && !task.asking && !computer?.desktop.locked);
   }
@@ -64,22 +67,36 @@ export class TalkTurns {
   }
 
   private async start(body: Record<string, unknown>, owner: string) {
-    const automatic = body.version === 2 && localSpeechEnabled();
-    const first = automatic && body.first === true && body.watch === undefined;
-    if (body.version !== 1 && !automatic || Object.keys(body).length !== (first ? 3 : 2) || !(body.watch === true ||
-      typeof body.chat === "number" && Number.isSafeInteger(body.chat) && body.chat > 0)) throw new HTTPError(400, "Choose one speech destination.");
+    const checked = body.version === 3 && checkedTalkEnabled();
+    const automatic = checked || body.version === 2 && localSpeechEnabled();
+    const first = !checked && automatic && body.first === true && body.watch === undefined;
+    const invalid = () => new HTTPError(400, "Choose one speech destination.");
+    let expected: string | undefined, checkedFor: string | null | undefined;
+    if (checked) {
+      if (Object.keys(body).length !== 4 || !Value.Check(expectedModelSchema, body.expectedModel)) throw invalid();
+      if (queueID(body.task)) checkedFor = body.task;
+      else if (body.activity === null || Number.isSafeInteger(body.activity)) checkedFor = null;
+      else throw invalid();
+      expected = queueRouteKey(body.expectedModel);
+    } else if (body.version !== 1 && !automatic || Object.keys(body).length !== (first ? 3 : 2)) throw invalid();
+    if (!(!checked && body.watch === true || typeof body.chat === "number" && Number.isSafeInteger(body.chat) && body.chat > 0)) throw invalid();
     const host = this.host, viewer = body.watch === true ? host.computer?.watchedTask(owner) : undefined;
     const chat = viewer?.conversation ?? body.chat;
     if (typeof chat !== "number") throw stale();
     const engine = await this.speechEngine();
+    if (checked && engine !== "auto") throw stale();
     if (engine !== "browser" && !(automatic && engine === "auto"))
       throw new HTTPError(409, automatic ? "Choose Automatic or device speech recognition for Talk." : "Select this device’s speech recognition in Voice input.", "talk_engine");
-    const run = host.talkRun(chat);
+    const run = checkedFor ? host.ownRun(chat) : host.talkRun(chat);
+    if (checkedFor && (!run || host.queueTarget(chat) !== checkedFor)) throw stale();
     if (host.profile.busy(chat) && !run || viewer && !run) throw stale();
     const summary = await host.profile.summary(chat);
     if (first && (run || summary.lastActivity !== null)) throw stale();
+    if (checked && (summary.temporary || summary.archived || summary.background || !checkedFor && (run || body.activity !== summary.lastActivity))) throw stale();
+    const route = await host.queueRoute(chat);
+    if (checked && expected !== route) throw stale();
     const turn: Turn = { id: crypto.randomUUID(), host: host.hostID, owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
-      title: summary.title, lastActivity: summary.lastActivity, state: "ready", engine, run, at: Date.now(), route: await host.queueRoute(chat),
+      title: summary.title, lastActivity: summary.lastActivity, state: "ready", engine, run, at: Date.now(), route, checkedFor,
       ...viewer ? { viewer, person: host.computer?.personEpoch } : {} };
     for (const prior of this.turns.values()) {
       if (prior.chat === chat && prior.state === "ready") throw new HTTPError(409, "Talk is open for this chat.", "talk_busy");

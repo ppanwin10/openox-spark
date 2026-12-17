@@ -30,6 +30,7 @@ nonisolated struct WorkspaceClient: Sendable {
     struct Summary: Decodable, Identifiable, Sendable {
         let id: Int
         let title: String
+        let lastActivity: Int?
         let model: Model?
         let favorite: Bool
         var unread: Bool
@@ -160,7 +161,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let canSend: Bool
         let agentName: String
         var automaticHelp: Bool?
-        let voiceInput, localSpeech, talk, chatSettings: Bool
+        let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
         let finishedLine, runLimits: Bool
     }
 
@@ -177,7 +178,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let remoteControl: Bool?
             let connectors: Bool?
             let library: Bool?
-            let personalInitiative, voiceInput, localSpeech, voiceSteer, chatSettings, runLimits: Bool?
+            let personalInitiative, voiceInput, localSpeech, voiceSteer, checkedTalk, chatSettings, runLimits: Bool?
             var pages: [String] {
                 var keys: [String] = []
                 if feed == true { keys.append("feed") }
@@ -292,7 +293,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
-                     talk: settings.features?.voiceSteer == true, chatSettings: settings.features?.chatSettings == true,
+                     talk: settings.features?.voiceSteer == true, checkedTalk: settings.features?.checkedTalk == true,
+                     chatSettings: settings.features?.chatSettings == true,
                      finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true)
     }
 

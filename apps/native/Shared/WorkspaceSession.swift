@@ -590,12 +590,19 @@ final class WorkspaceSession {
         return id
     }
 
-    func prepareTalk() async throws -> Int {
+    func prepareTalk(for destination: Destination, task: String?) async throws -> Int {
         guard current, !offline, outbox == nil, !sending, let client, let route, routeReady, delivery == nil,
-              chat?.busy != true, chat?.needsAttention != true else { throw WorkspaceClient.Issue.route }
+              self.destination == destination, chat?.needsAttention != true, (chat?.busy == true) == (task != nil),
+              task == nil || index?.checkedTalk == true && chat?.queueTarget == task else { throw WorkspaceClient.Issue.route }
         sending = true
         defer { sending = false; chatRequest += 1 }
         return try await reserve(using: route, client: client)
+    }
+
+    func finishTalk(_ turn: WorkspaceClient.TalkTurn) {
+        guard current, turn.chat == chatID, turn.state == .sent || turn.state == .read else { return }
+        notice = turn.state == .read ? String(localized: "The task read your correction.") : String(localized: "Voice message sent.")
+        chatRequest += 1
     }
 
     func sendTalk(_ words: String, id: Int, model: WorkspaceClient.Model, request: UUID) async throws {

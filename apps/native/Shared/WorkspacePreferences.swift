@@ -153,6 +153,7 @@ struct WorkspaceVoiceSettings: View {
     @State private var saving = false
     @State private var retry = 0
     @State private var proposed: WorkspaceClient.VoiceSettings.Engine?
+    @State private var localStatus: String?
 
     var body: some View {
         VStack(spacing: 8) {
@@ -171,9 +172,7 @@ struct WorkspaceVoiceSettings: View {
                     Section {
                         engine(.init(id: "auto", ready: true), current: options.engine)
                     } footer: {
-                        Text(session.index?.localSpeech == true ?
-                            String(localized: "Automatic uses installed speech recognition when available. No audio is sent by this native chat.") :
-                            String(localized: "Use the full workspace for recognition on this Host."))
+                        Text(localStatus ?? String(localized: "Automatic uses installed speech recognition when available. No audio is sent by this native chat."))
                     }
                     Section {
                         ForEach(options.engines) { option in engine(option, current: options.engine) }
@@ -193,7 +192,13 @@ struct WorkspaceVoiceSettings: View {
         }
         .interactiveDismissDisabled(saving)
         .task(id: retry) {
-            do { options = try await client.voiceSettings(); problem = nil }
+            do {
+                options = try await client.voiceSettings()
+                problem = nil
+                if session.index?.localSpeech == true {
+                    localStatus = await WorkspaceRecognition.problem() ?? String(localized: "Automatic recognizes \(WorkspaceRecognition.name) on this device. Audio stays here.")
+                } else { localStatus = String(localized: "Use the full workspace for recognition on this Host.") }
+            }
             catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
         .alert(String(localized: "Change recognition for this workspace?"),

@@ -47,11 +47,12 @@ export async function messageActionRoute(host: Host, request: Request, url: URL,
 
 const routeChanged = () => new OxError("model_route_changed", "The original model connection could not be confirmed. Choose a model before sending.");
 export const checkedQueueEnabled = () => deviceContinuityEnabled() && runSignalsEnabled() && steerRunEnabled();
+export const expectedModelSchema = Type.Object({ provider: Type.String(), connectionId: Type.String({ minLength: 1 }), modelId: Type.String(),
+  thinkingLevel: Type.Optional(Type.String()) }, { additionalProperties: false });
 const queueInput = Type.Object({
   id: Type.String(), target: Type.String(), text: Type.String({ maxLength: 100_000 }), steer: Type.Boolean(),
   attachments: Type.Array(Type.String({ maxLength: 1_000 }), { maxItems: 10 }),
-  expectedModel: Type.Object({ provider: Type.String(), connectionId: Type.String({ minLength: 1 }), modelId: Type.String(),
-    thinkingLevel: Type.Optional(Type.String()) }, { additionalProperties: false }),
+  expectedModel: expectedModelSchema,
 }, { additionalProperties: false });
 
 export async function enqueueForTask(host: Host, request: Request, id: number, timeZone?: string) {

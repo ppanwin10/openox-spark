@@ -66,6 +66,63 @@ extension WorkspaceClient {
 
     nonisolated static let reactions = ["👍", "❤️", "😂", "🎉", "😮", "🙏"]
 
+    nonisolated struct TalkTurn: Decodable, Sendable {
+        enum State: String, Decodable, Sendable { case ready, waiting, sending, read, sent, review, cancelled, unknown }
+        enum Target: String, Decodable, Sendable { case chat, task }
+        let id: UUID
+        let chat: Int
+        let state: State
+        let target: Target
+        let checkedFor: String?
+        let engine: String
+        var path: String { "talk/" + id.uuidString.lowercased() }
+
+        func verify(_ result: TalkTurn) throws -> TalkTurn {
+            guard result.id == id, result.chat == chat, result.target == target, result.engine == engine,
+                  result.checkedFor == checkedFor else { throw Issue.unconfirmed }
+            return result
+        }
+    }
+
+    nonisolated func startTalk(in chat: Int, model: Model, task: String?, activity: Int?) async throws -> TalkTurn {
+        struct Start: Encodable {
+            let chat: Int
+            let expectedModel: Model
+            let task: String?
+            let activity: Int?
+            enum Field: CodingKey { case version, chat, expectedModel, task, activity }
+
+            func encode(to encoder: Encoder) throws {
+                var body = encoder.container(keyedBy: Field.self)
+                try body.encode(3, forKey: .version)
+                try body.encode(chat, forKey: .chat)
+                try body.encode(expectedModel, forKey: .expectedModel)
+                if let task { try body.encode(task, forKey: .task) }
+                else { try body.encode(activity, forKey: .activity) }
+            }
+        }
+        guard model.pinned, task.map({ UUID(uuidString: $0) != nil }) ?? true else { throw Issue.route }
+        let turn: TalkTurn = try await write("POST", "talk", Start(chat: chat, expectedModel: model, task: task, activity: activity))
+        guard turn.state == .ready, turn.engine == "auto", turn.chat == chat, turn.checkedFor == task,
+              turn.target == (task == nil ? .chat : .task) else { throw Issue.replaced }
+        return turn
+    }
+
+    nonisolated func checkTalk(_ turn: TalkTurn) async throws -> TalkTurn {
+        try turn.verify(await get(turn.path))
+    }
+
+    nonisolated func withdrawTalk(_ turn: TalkTurn) async throws -> TalkTurn {
+        try turn.verify(await write("DELETE", turn.path, [String: String]()))
+    }
+
+    nonisolated func sendTalk(_ text: String, turn: TalkTurn) async throws -> TalkTurn {
+        struct Phrase: Encodable { let version = 1; let text: String }
+        guard turn.state == .ready, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf16.count <= 4_000 else { throw Issue.incompatible }
+        return try turn.verify(await write("POST", turn.path, Phrase(text: text)))
+    }
+
     nonisolated func enqueue(_ text: String, files: [Attachment], target: String, in id: Int,
                              model: Model, request: UUID, steer: Bool) async throws {
         struct Input: Encodable {
