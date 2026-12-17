@@ -5,6 +5,7 @@ struct WorkspaceJourney {
     struct Input: Decodable {
         let origin: URL
         let cookie: String
+        let peer: String
         let connection: String
         let side: Int
     }
@@ -12,9 +13,13 @@ struct WorkspaceJourney {
     static func main() async throws {
         let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
         guard HostAddress.isLoopback(input.origin) else { throw HostProbeError.wrongHost }
-        let pair = input.cookie.split(separator: "=", maxSplits: 1)
-        let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(pair[0]), .value: String(pair[1])])!
-        let api = ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil)
+        func paired(_ value: String) -> ComputerAPI {
+            let pair = value.split(separator: "=", maxSplits: 1)
+            let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(pair[0]), .value: String(pair[1])])!
+            return ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil)
+        }
+        let api = paired(input.cookie)
+        let peer = try await WorkspaceClient.connect(paired(input.peer), expectedConnection: input.connection)
         do {
             _ = try await WorkspaceClient.connect(api, expectedConnection: UUID().uuidString)
             preconditionFailure("Accepted another computer")
@@ -86,11 +91,11 @@ struct WorkspaceJourney {
         let event = try await client.events()
         var updates = event.makeAsyncIterator()
         let opening = try await updates.next()
-        precondition(opening == "ready")
+        precondition(opening?.name == "ready")
         try await reopened.setAutomaticHelp(false)
         var changed = false
         for _ in 0..<8 {
-            if try await updates.next() == "settings" { changed = true; break }
+            if try await updates.next()?.name == "settings" { changed = true; break }
         }
         precondition(changed)
         let paused = try await client.automaticHelp()
@@ -103,14 +108,30 @@ struct WorkspaceJourney {
         }
         guard let prompt = chat.pendingPrompt, let details = chat.approval?.procedure else { throw WorkspaceClient.Issue.incompatible }
         precondition(details.name == "verify-list" && details.instructions == "1. Read the original list.\n2. Verify each item.")
-        try await client.answer(prompt, in: id, approve: true)
-        for _ in 0..<80 {
+        let decisions = try await client.events()
+        var changes = decisions.makeAsyncIterator()
+        let ready = try await changes.next()
+        precondition(ready?.name == "ready")
+        try await peer.answer(prompt, in: id, approve: true)
+        for _ in 0..<32 {
+            guard let update = try await changes.next() else { throw WorkspaceClient.Issue.incompatible }
+            guard update.conversationID == id else { continue }
             chat = try await client.chat(id)
             if !chat.busy { break }
-            try await Task.sleep(for: .milliseconds(60))
         }
+        precondition(!chat.busy && chat.pendingPrompt == nil)
         guard let savedNote = chat.blocks.compactMap(\.learned).last, savedNote.name == details.name else { throw WorkspaceClient.Issue.incompatible }
         try await client.undoSkill(savedNote.entry, in: id)
+        _ = try await peer.write("PATCH", "conversations/\(input.side)", ["title": "Sunday by the lake"]) as WorkspaceClient.Summary
+        var renamed = false
+        for _ in 0..<32 {
+            guard let update = try await changes.next() else { throw WorkspaceClient.Issue.incompatible }
+            guard update.conversationID == input.side else { continue }
+            let rows = try await client.chatList()
+            renamed = rows.contains { $0.id == input.side && $0.title == "Sunday by the lake" }
+            if renamed { break }
+        }
+        precondition(renamed)
         try await client.markRead(id)
         for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
         print(id)

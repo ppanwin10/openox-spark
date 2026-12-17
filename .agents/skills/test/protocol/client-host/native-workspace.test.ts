@@ -11,7 +11,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05: a paired Swift client and a browser share chats, receipts, sections and the same account", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07: paired clients share chats, receipts, sections and decisions on the same account", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
@@ -34,13 +34,15 @@ test.if(process.platform === "darwin")("NWP-01–05: a paired Swift client and a
         return callTool("ox_skill_create", { name: "verify-list", purpose: "Save my procedure", description: "Use when checking a list.",
           instructions: "1. Read the original list.\n2. Verify each item." });
       };
-      const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, side,
+      const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side,
         connection: f.host.settings.profile.id })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
       const result = await new Response(client.stdout).text();
       expect(await client.exited).toBe(0);
       const main = Number(result.trim());
       expect((await f.json("/api/conversations/main")).id).toBe(main);
-      expect((await view(f, side)).blocks).toEqual(original.blocks);
+      const renamed = await view(f, side);
+      expect(renamed.summary.title).toBe("Sunday by the lake");
+      expect(renamed.blocks).toEqual(original.blocks);
       const chat = await f.until(() => view(f, main), item => !item.busy);
       expect(chat.busy).toBe(false);
       expect(model.requests).toHaveLength(4);
