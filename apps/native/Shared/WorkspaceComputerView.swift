@@ -108,6 +108,7 @@ private extension View {
 @Observable
 private final class ScreenWatch {
     typealias Input = WorkspaceScreenClient.Input
+    enum State { case watching, dismissed, ended }
     let client: WorkspaceClient
     let session: WorkspaceSession
     private(set) var status: WorkspaceScreenClient.Status?
@@ -115,7 +116,8 @@ private final class ScreenWatch {
         didSet { if (frame != nil) != hasPicture { hasPicture = frame != nil } }
     }
     private(set) var hasPicture = false
-    private(set) var watching = true
+    private(set) var state = State.watching
+    var watching: Bool { state == .watching }
     private(set) var changing = false
     private(set) var problem: String?
     private(set) var display: Int?
@@ -337,8 +339,9 @@ private final class ScreenWatch {
         lastTap.removeAll()
     }
 
-    func close() {
-        watching = false
+    func close(dismissing: Bool = false) {
+        guard watching || dismissing else { return }
+        state = dismissing ? .dismissed : .ended
         clearInput()
         frame = nil
         status = nil
@@ -356,11 +359,11 @@ private struct WatchedPicture: View {
                 .id(frame.display)
         } else if watch.watching {
             ProgressView(String(localized: "Waiting for the screen…")).frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+        } else if watch.state == .ended {
             ContentUnavailableView {
                 Label(String(localized: "Screen session ended"), systemImage: "display")
             } description: { if let problem = watch.problem { Text(verbatim: problem) } }
-        }
+        } else { Color.clear }
     }
 }
 
@@ -458,7 +461,7 @@ private struct WorkspaceScreenViewer: View {
     }
 
     private func finish() {
-        watch.close()
+        watch.close(dismissing: true)
         dismiss()
     }
 
