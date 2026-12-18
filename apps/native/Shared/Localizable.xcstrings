@@ -7280,6 +7280,16 @@
         }
       }
     },
+    "That connection is no longer available.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个连接已不可用。"
+          }
+        }
+      }
+    },
     "That picture couldn't be opened.": {
       "localizations": {
         "zh-Hans": {

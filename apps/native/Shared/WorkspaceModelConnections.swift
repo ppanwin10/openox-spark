@@ -37,13 +37,19 @@ struct WorkspaceModelConnections: View {
         .disabled(refreshing)
         .interactiveDismissDisabled()
         .sheet(item: $editing) { row in
-            ConnectionEditor(row: row, client: client, session: session, updated: updated)
+            ConnectionEditor(row: row, client: client, session: session) { latest in
+                problem = latest.connection(matching: row) == nil ? String(localized: "That connection is no longer available.") : nil
+                updated(latest)
+            }
         }
     }
 
     private var list: some View {
         Form {
-            if let problem { Text(verbatim: problem).fixedSize(horizontal: false, vertical: true) }
+            if let problem {
+                Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("workspace.models-notice")
+            }
             Section(String(localized: "Connected")) {
                 if connections.isEmpty { Text(String(localized: "No model connections yet.")) }
                 ForEach(connections) { row in
@@ -254,7 +260,13 @@ private struct ConnectionEditor: View {
                 case .status: try await client.checkConnection(row)
                 case .reload: try await client.models()
                 }
-                guard session.uses(client), let current = latest.connection(matching: row) else { throw WorkspaceClient.Issue.replaced }
+                guard session.uses(client), latest.connections != nil else { throw WorkspaceClient.Issue.replaced }
+                guard let current = latest.connection(matching: row) else {
+                    guard action == .reload else { throw WorkspaceClient.Issue.unconfirmed }
+                    updated(latest)
+                    dismiss()
+                    return
+                }
                 updated(latest)
                 row = current
                 name = current.alias
@@ -262,7 +274,7 @@ private struct ConnectionEditor: View {
                 if action == .save || action == .readBack { dismiss() }
             } catch {
                 let status = (error as? ComputerAPI.Failure)?.status
-                if status == 409 || error as? WorkspaceClient.Issue == .replaced {
+                if status == 409 {
                     recovery = .conflict
                     problem = String(localized: "This connection changed. Reload to review it before editing.")
                 } else if action == .readBack, error as? WorkspaceClient.Issue == .unconfirmed {
