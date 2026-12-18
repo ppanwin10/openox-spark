@@ -5,6 +5,7 @@ struct ChatUpdateJourney {
     struct Input: Decodable {
         let origin: URL
         let cookie, peer, connection, result, reminder, goal: String
+        let brokenProjection: Data
         let chat, other: Int
     }
 
@@ -21,6 +22,18 @@ struct ChatUpdateJourney {
         let counts = try await client.chatUpdateCounts()
         precondition(counts?[input.chat] == 3 && counts?[input.other] == 1)
         let pending = try await client.chatUpdateSnapshot(input.chat)
+        let readable: WorkspaceClient.Chat
+        do {
+            readable = try JSONDecoder().decode(WorkspaceClient.Chat.self, from: input.brokenProjection)
+        } catch is DecodingError {
+            print("An invalid update blocked the original reply")
+            return
+        }
+        precondition(readable.blocks.contains { $0.message == "The station changed." })
+        do {
+            _ = try pending.presented(in: readable)
+            preconditionFailure("Accepted a malformed projection")
+        } catch WorkspaceClient.Issue.incompatible {}
         let other = try await client.chat(input.other)
         do {
             _ = try pending.presented(in: other)

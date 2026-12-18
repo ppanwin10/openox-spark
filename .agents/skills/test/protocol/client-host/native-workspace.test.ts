@@ -339,7 +339,10 @@ test.if(process.platform === "darwin")("NXW-69–71: a paired Swift transcript a
       };
       const result = original!.id, reminder = await create(chat, `todo-${crypto.randomUUID()}`);
       const goal = await create(chat, `goal-${crypto.randomUUID()}`), wrong = await create(other, "train");
-      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, chat, other, result, reminder, goal };
+      const originalView = await view(f, chat);
+      const brokenProjection = Buffer.from(JSON.stringify({ ...originalView, proactive: { status: "ready", notices: [{}] } })).toString("base64");
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id,
+        chat, other, result, reminder, goal, brokenProjection };
       const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
       const answer = await new Response(caller.stdout).text();
       expect(await caller.exited).toBe(0);
