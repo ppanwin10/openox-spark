@@ -513,9 +513,7 @@ private struct WorkspaceChat: View {
         if let client = session.client {
             WorkspaceUpdateView(original: item, client: client, session: session, latest: {
                 session.chatUpdates?.cards.first { $0.id == item.id }
-            }) { source in
-                if case .chat(let id) = source, id == session.chatID { session.openFull("c/\(id)") }
-            }
+            }, fromChat: true) { _ in session.openFull(session.fullPath) }
         }
     }
 

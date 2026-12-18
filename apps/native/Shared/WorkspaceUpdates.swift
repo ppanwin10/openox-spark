@@ -30,7 +30,8 @@ extension WorkspaceClient {
 
     private nonisolated struct Notice: Decodable, Sendable {
         struct Handoff: Decodable { let status: String }
-        let id, tag: String
+        let id: String
+        let tag: String?
         let title, body: [String: String]
         let createdAt, occurredAt, readAt, cancelledAt, targetUrl: String?
         let delivery: Handoff?
@@ -46,7 +47,7 @@ extension WorkspaceClient {
             func date(_ text: String) throws -> Date {
                 try Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains(".")).parse(text)
             }
-            guard UUID(uuidString: id) != nil, let createdAt, let occurredAt, let targetUrl, targetUrl.hasPrefix("/#/"),
+            guard UUID(uuidString: id) != nil, let tag, let createdAt, let occurredAt, let targetUrl, targetUrl.hasPrefix("/#/"),
                   let delivery, let status = AgentUpdate.Delivery(rawValue: delivery.status) else { throw Issue.incompatible }
             return try AgentUpdate(id: id, title: text(title), body: text(body), target: targetUrl, tag: tag, scope: scope,
                                    createdAt: createdAt, saved: date(createdAt), occurred: date(occurredAt),
@@ -55,11 +56,23 @@ extension WorkspaceClient {
     }
 
     nonisolated struct ChatEvents: Decodable, Sendable {
-        private let status: String
+        private struct Projection: Decodable {
+            let status: String
+            let notices: [Notice]?
+        }
         private let notices: [Notice]?
 
+        init(from decoder: Decoder) throws {
+            do {
+                let projection = try Projection(from: decoder)
+                notices = projection.status == "ready" ? projection.notices : nil
+            } catch is DecodingError {
+                notices = nil
+            }
+        }
+
         func cards(chat: Int, scope: NativeScope) throws -> [AgentUpdate] {
-            guard status == "ready", let notices, notices.count <= 1000 else { throw Issue.incompatible }
+            guard let notices, notices.count <= 1000 else { throw Issue.incompatible }
             let cards = try notices.map { try $0.update(scope) }
             guard cards.allSatisfy({ $0.chat == chat }), Set(cards.map(\.id)).count == cards.count else { throw Issue.incompatible }
             return cards.sorted { $0.occurred == $1.occurred ? $0.id < $1.id : $0.occurred < $1.occurred }

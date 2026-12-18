@@ -55,6 +55,7 @@ struct WorkspaceUpdateView: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let latest: () -> WorkspaceClient.AgentUpdate?
+    var fromChat = false
     let open: (WorkspaceClient.UpdateSource) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -111,7 +112,8 @@ struct WorkspaceUpdateView: View {
                             Divider()
                             evidence(item)
                             if !item.cancelled {
-                                action(String(localized: "Open related item"), icon: "arrow.right", id: "source") { reveal(item) }
+                                action(fromChat ? String(localized: "Open full workspace") : String(localized: "Open related item"),
+                                       icon: fromChat ? "arrow.up.forward" : "arrow.right", id: "source") { reveal(item) }
                                     .disabled(session.sending)
                                 if let sourceProblem { Text(verbatim: sourceProblem).font(.callout) }
                             }
@@ -254,6 +256,9 @@ struct WorkspaceUpdateView: View {
             do {
                 let source = try await client.updateSource(value)
                 guard active, !Task.isCancelled, !session.sending else { return }
+                if fromChat {
+                    guard case .chat(let id) = source, id == session.chatID else { throw WorkspaceClient.Issue.replaced }
+                }
                 open(source)
                 closing = true
                 dismiss()
