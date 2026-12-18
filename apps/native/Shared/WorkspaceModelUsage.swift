@@ -36,10 +36,11 @@ struct ModelUsageView: View {
                         Text(title(request.period)).multilineTextAlignment(.trailing)
                         Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
                     }
-                    .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50).contentShape(Rectangle())
+                    .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50)
+                    .padding(.horizontal, 16).padding(.vertical, 4).contentShape(Rectangle())
                 }
                 .workspaceValueMenu()
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowInsets(EdgeInsets())
                 .accessibilityIdentifier("workspace.usage-period")
             } footer: {
                 if case .report(let report) = content {
