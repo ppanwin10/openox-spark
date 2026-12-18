@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { fixture, noSideScroll, shot, unnamed, type Fixture } from "./fixtures/model-browser";
 import { completions, openrouter } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 
 const enabled = { OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_USAGE: "1", OPENOX_COPILOT_SIGNIN: "0", OPENOX_CONNECTION_CHECK_MS: "0" };
 const work = "fixture-work-1543", personal = "fixture-home-1543";
@@ -38,6 +42,57 @@ async function pair(f: Fixture) {
 const report = (f: Fixture) => f.on("https://openrouter.ai/api/v1/key", hit => Response.json({
   data: { usage_monthly: hit.headers.get("authorization") === `Bearer ${work}` ? 2 : 7 },
 }));
+
+test.if(process.platform === "darwin")("NXW-52–56: two paired Swift callers and the browser see the same names, status, levels and use", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "native-models-"));
+  try {
+    const executable = await workspaceCaller(directory, "workspace-models");
+    await fixture(async f => {
+      const { a, b } = await pair(f);
+      const chat = await f.json("/api/conversations", "POST", { model: selection(b, "low") });
+      for (const id of [a, b]) await f.json(`/api/settings/connections/${id}`, "PATCH", { alias: "" });
+      const third = await f.json(keyPath, "PUT", { key: "fixture-removed-1543", action: "add" });
+      const removed: string = connections(third).find((r: { connectionId: string }) => ![a, b].includes(r.connectionId)).connectionId;
+      const count = (id: string | null, input: number, thinkingLevel: "high" | "low", days = 0) => {
+        const output = input ? 12 : 0, cacheRead = input ? 4 : 0, cacheWrite = input ? 2 : 0;
+        f.host.usage!.record({ provider: id ? `@${id}:openrouter` : "openrouter", model: modelId, thinkingLevel, stopReason: "stop",
+          usage: { input, output, cacheRead, cacheWrite, reasoning: input ? 7 : 0, totalTokens: input + output + cacheRead + cacheWrite,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }, Date.now() - days * 86_400_000);
+      };
+      count(a, 50, "high"); count(a, 0, "low"); count(a, 25, "low", 2);
+      count(b, 60, "low"); count(removed, 75, "high", 40); count(null, 15, "low", 40);
+      await f.json(keyPath, "DELETE", { connectionId: removed });
+      f.on("https://openrouter.ai/api/v1/key", () => Response.json({ data: { is_free_tier: false } }));
+      const journey = async (disabled: boolean) => {
+        const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, a, b, removed, disabled };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+        const result = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(result.trim()).toBe(disabled ? "full workspace" : "verified");
+      };
+      process.env.OPENOX_NATIVE_MODEL_SETTINGS = "0";
+      await journey(true);
+      process.env.OPENOX_NATIVE_MODEL_SETTINGS = "1";
+      await journey(false);
+      expect(f.hits.map(hit => hit.url)).toEqual(["https://openrouter.ai/api/v1/key"]);
+      expect(f.hits[0]!.headers.get("authorization")).toBe(`Bearer ${work}`);
+      expect(await chosen(f, chat.id)).toEqual(selection(b, "low"));
+      expect((await settings(f)).defaultModel).toEqual(selection(a));
+      const page = await f.open(f.mac, 1200, { hash: "#/settings/models" });
+      await connected(page, a).filter({ hasText: "Studio" }).waitFor();
+      expect(await connected(page, a).getByTestId("connection-plan").innerText()).toBe("Paid");
+      expect(await connected(page, b).innerText()).not.toContain("Studio");
+      await shot(page, "peer-models");
+      await page.getByTestId("usage-row").click();
+      const card = page.locator(`.settings-group[data-connection-id="${a}"]`);
+      await card.getByTestId("usage-level-high").waitFor();
+      expect(await card.innerText()).toContain("111 tokens");
+      expect(await card.getByTestId("usage-level-low").innerText()).toContain("43 tokens");
+      expect(await noSideScroll(page)).toBe(true);
+      await shot(page, "peer-usage");
+    }, { ...enabled, OPENOX_NATIVE_MODEL_SETTINGS: "1", OPENOX_NATIVE_APPS: "1", OPENOX_MODEL_ROUTE_PIN: "1" });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}, 120_000);
 
 test("MCA-02/04/05 upgrade, cancel add, add and rename two independent keys; confirm removal of the exact one", async () => {
   await fixture(async f => {

@@ -87,6 +87,27 @@ async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<st
   }, { ...on, ...extra }, alone);
 }
 
+test("NXW-52: the ordinary relay settings stay available without direct native model actions", async () => {
+  await withRelay(async r => {
+    const path = "/api/settings";
+    const { defaultModel } = await r.f.json(`${path}/providers/openrouter/key`, "PUT", { key: "fixture-model-7890" });
+    const { nativeModels } = await r.f.json(`${path}?native=1`);
+    expect(nativeModels?.device).toBeString();
+    for (const route of [`${path}?native=1`, `${path}/usage?native=1&period=all`]) {
+      const remote = await r.get(route, { token: true });
+      expect(remote.status).toBe(200);
+      expect(remote.json().nativeModels).toBeUndefined();
+    }
+    const target = `${path}/connections/${defaultModel.connectionId}`;
+    const review = { nativeEdit: nativeModels, expectedAlias: "", provider: "openrouter" };
+    expect((await r.send({ method: "PATCH", path: `${target}/name`, token: true, body: JSON.stringify({ ...review, alias: "Other" }) })).status).toBe(403);
+    expect((await r.send({ method: "POST", path: `${target}/status`, token: true, body: JSON.stringify(review) })).status).toBe(403);
+    expect(r.f.host.providers.connections?.get(defaultModel.connectionId)?.alias).toBeUndefined();
+    expect(r.f.hits).toHaveLength(0);
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_MODEL_USAGE: "1", OPENOX_NATIVE_MODEL_SETTINGS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
+    OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1" });
+}, 30_000);
+
 test("NXW-47: a direct agent portrait offer is not transferable to the relay", async () => {
   await withRelay(async r => {
     const path = "/api/identity";

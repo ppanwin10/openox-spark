@@ -39,6 +39,77 @@ const execute = (f: Fixture, source: string) => {
   });
 };
 
+const native = { ...on, OPENOX_NATIVE_APPS: "1", OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_NATIVE_MODEL_SETTINGS: "1", OPENOX_CONNECTION_CHECK_MS: "0" };
+
+test("NXW-52/53: only one reviewed label wins, without changing an existing route or an unavailable default", async () => {
+  await fixture(async f => {
+    const first = await key(f, "openrouter", work), a: string = first.defaultModel.connectionId;
+    const both = await key(f, "openrouter", personal, { action: "add" });
+    const b: string = rows(both, "openrouter").find((entry: { connectionId: string }) => entry.connectionId !== a).connectionId;
+    const current = { ...routed, connectionId: b, thinkingLevel: "high" }, id = await chat(f, current);
+    const path = `/api/settings/connections/${b}/name`;
+    const read = () => f.json("/api/settings?native=1");
+    expect(both.nativeModels).toBeUndefined();
+    const { nativeModels } = await read();
+    expect(nativeModels).toMatchObject({ connection: f.host.settings.profile.id, epoch: f.host.contentEpoch });
+    const write = (changes: object) => f.api(path, "PATCH", { nativeEdit: nativeModels, provider: "openrouter", expectedAlias: "", alias: "Office", ...changes });
+    for (const gate of ["OPENOX_NATIVE_MODEL_SETTINGS", "OPENOX_NATIVE_APPS", "OPENOX_MODEL_ROUTE_PIN"]) {
+      process.env[gate] = "0";
+      expect((await read()).nativeModels).toBeUndefined();
+      expect((await write({})).status).toBe(403);
+      process.env[gate] = "1";
+    }
+    for (const wrong of [{ device: "another" }, { connection: crypto.randomUUID() }, { epoch: nativeModels.epoch + 1 }]) {
+      expect((await write({ nativeEdit: { ...nativeModels, ...wrong } })).status).toBe(409);
+    }
+    for (const invalid of [{ alias: ["Office"] }, { alias: "A\nB" }, { alias: "📝".repeat(31) }, { expectedAlias: null }, { confirm: true }]) {
+      expect((await write(invalid)).status).toBe(400);
+    }
+    expect((await write({ provider: "openai" })).status).toBe(409);
+    const attempts = await Promise.all([write({}), write({ alias: "Desk" })]);
+    expect(attempts.map(reply => reply.status).sort()).toEqual([200, 409]);
+    const result = await settings(f), saved = row(result, b).alias;
+    expect(saved).toBe(attempts[0]!.ok ? "Office" : "Desk");
+    expect(row(result, a).alias).toBeUndefined();
+    expect(result.defaultModel).toEqual(first.defaultModel);
+    expect((await view(f, id)).summary.model).toEqual(current);
+    await f.json(keyPath("openrouter"), "DELETE", { connectionId: a });
+    expect((await settings(f)).defaultModel).toBeNull();
+    await f.restart();
+    expect((await write({})).status).toBe(409);
+    expect((await write({ expectedAlias: saved, alias: "  " })).status).toBe(200);
+    const after = await settings(f);
+    expect(row(after, b).alias).toBeUndefined();
+    expect(after.defaultModel).toBeNull();
+    expect((await view(f, id)).summary.model).toEqual(current);
+    expect(f.hits).toHaveLength(0);
+    expect(JSON.stringify(await read())).not.toContain(personal);
+  }, native, alone);
+}, 60_000);
+
+test("NXW-54/55: a stale check cannot target a renamed or replaced key and counting is optional", async () => {
+  await fixture(async f => {
+    const { defaultModel } = await key(f, "openrouter", work);
+    const id = defaultModel.connectionId, path = `/api/settings/connections/${id}`;
+    const { nativeModels, modelUsage } = await f.json("/api/settings?native=1");
+    expect(nativeModels?.device).toBeString();
+    expect(modelUsage).toBeUndefined();
+    expect((await f.api("/api/settings/usage?native=1&period=today")).status).toBe(404);
+    f.on("https://openrouter.ai/api/v1/key", () => new Response(null, { status: 401 }));
+    const checkNow = (expectedAlias: string) => f.api(`${path}/status`, "POST", { nativeEdit: nativeModels, provider: "openrouter", expectedAlias });
+    await f.json(path, "PATCH", { alias: "Desk" });
+    expect((await checkNow("")).status).toBe(409);
+    expect(f.hits).toHaveLength(0);
+    expect((await checkNow("Desk")).status).toBe(200);
+    expect(row(await settings(f), id).status.state).toBe("keyRefused");
+    await f.json(keyPath("openrouter"), "DELETE", { connectionId: id });
+    await key(f, "openrouter", personal);
+    expect((await checkNow("Desk")).status).toBe(409);
+    expect(f.hits.map(hit => hit.url)).toEqual(["https://openrouter.ai/api/v1/key"]);
+    expect(f.hits[0]!.headers.get("authorization")).toBe(`Bearer ${work}`);
+  }, { ...native, OPENOX_MODEL_USAGE: "0" }, alone);
+}, 30_000);
+
 test("MCA-05 connections require both existing gates; older Hosts never discard an explicit connection selector", async () => {
   for (const gate of ["OPENOX_PROVIDER_SIGNIN", "OPENOX_MODEL_CHOICE", "OPENOX_MODEL_CONNECTIONS"]) {
     await fixture(async f => {
