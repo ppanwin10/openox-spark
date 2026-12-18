@@ -1,0 +1,49 @@
+import Foundation
+
+@main
+struct WatchTalkJourney {
+    struct Input: Decodable {
+        let origin: URL
+        let cookie, connection, words, queued: String
+        let chat: Int
+    }
+
+    static func main() async throws {
+        let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let file = URL(fileURLWithPath: input.queued)
+        guard HostAddress.isLoopback(input.origin), file.lastPathComponent == "queued",
+              file.deletingLastPathComponent().lastPathComponent.hasPrefix("native-watch-talk-") else { throw HostProbeError.wrongHost }
+        let parts = input.cookie.split(separator: "=", maxSplits: 1)
+        let session = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(parts[0]), .value: String(parts[1])])!
+        let api = ComputerAPI(origin: input.origin, cookies: [session], caFingerprint: nil)
+        let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+        var target: WorkspaceScreenClient.WatchTalk?
+        var read = false
+        try await client.screen.watch(phone: true) { event in
+            if case .status(let status) = event {
+                guard !status.locked, status.control == false else { throw WorkspaceClient.Issue.replaced }
+                target = status.talkTarget
+            }
+            guard case .frame = event, let target else { return true }
+            let chat = try await client.watchedChat(target)
+            guard chat.summary.id == input.chat, let model = chat.summary.model else { throw WorkspaceClient.Issue.route }
+            let first = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer)
+            let withdrawn = try await client.withdrawTalk(first)
+            precondition(withdrawn.state == .cancelled)
+            let turn = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer)
+            let waiting = try await client.sendTalk(input.words, turn: turn)
+            precondition(waiting.state == .waiting && waiting.chat == input.chat && waiting.checkedFor == target.task)
+            try Data().write(to: file, options: .withoutOverwriting)
+            let deadline = ContinuousClock.now + .seconds(16)
+            while ContinuousClock.now < deadline {
+                let result = try await client.checkTalk(turn)
+                if result.state == .read { read = true; break }
+                guard result.state == .waiting || result.state == .sending else { throw WorkspaceClient.Issue.unconfirmed }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            return false
+        }
+        guard read else { throw WorkspaceClient.Issue.unconfirmed }
+        print("read")
+    }
+}

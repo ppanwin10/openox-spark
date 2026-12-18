@@ -6,6 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { simulatedSpeech } from "./fixtures/model-browser";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 import type { Browser, Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0054, the Computer page (CP-01–CP-06, CP-09/10): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
@@ -1255,6 +1256,139 @@ const takeOverGates = { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1", OPENOX_N
 const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1",
   OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+const watchGates = { ...talkGates, OPENOX_LOCAL_SPEECH: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_NATIVE_WATCH_TALK: "1" };
+
+test("VT-37/38: a native correction cannot move to another viewer of the same task", async () => {
+  await fixture(true, async ({ host, phone, pair, open, api, as, hold, chat, inputs }) => {
+    const other = await titled(api, "Chart"), actual = await titled(api, "Chart");
+    const page = await open(phone.cookie, 390, { touch: true, native: "ios", hash: `#/c/${other}` });
+    const second = await pair("Another watcher");
+    const peer = await open(second.cookie, 1200, { hash: `#/c/${actual}` });
+    const release = hold("observe");
+    const run = chat(actual, [look, look], async () => { throw Error("Unexpected approval"); });
+    const start = (client: Page, viewer: string, body: object) => client.evaluate(async ({ viewer, body }) => {
+      const reply = await fetch("/api/talk", { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-openox-viewer": viewer, "x-openox-locked": "false" } });
+      return { status: reply.status, result: await reply.json() as { id: string; chat: number; checkedFor: string } };
+    }, { viewer, body });
+    const watch = (bound: boolean, client = page) => client.evaluate(bound => new Promise<{ viewer: string; watchTalk?: { chat: number; task: string } }>((resolve, reject) => {
+      const stream = new EventSource("/api/computer/screen/stream" + (bound ? "?viewer=bound" : ""));
+      Reflect.set(window, "testWatch", stream);
+      const timer = setTimeout(() => reject(Error("No initial watch status")), 5000);
+      stream.addEventListener("status", (event: MessageEvent) => { clearTimeout(timer); resolve(JSON.parse(event.data)); }, { once: true });
+    }), bound);
+    const close = async (client = page) => {
+      await client.evaluate(() => Reflect.get(window, "testWatch").close());
+      const caller = client === page ? phone : second;
+      await until(async () => !(await (await as(caller.cookie, "/api/computer")).json() as { sessions: { you: boolean }[] }).sessions.some(s => s.you), "viewer disconnected");
+    };
+    try {
+      await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(actual), "targeted task working");
+      const task = host.queueTarget(actual), expectedModel = (await host.profile.summary(actual)).model;
+      const body = { version: 4, chat: actual, task, expectedModel };
+      expect((await (await as(phone.cookie, "/api/computer")).json() as { watchTalk?: unknown }).watchTalk).toBeUndefined();
+      expect((await watch(false)).watchTalk).toBeUndefined();
+      await close();
+      process.env.OPENOX_NATIVE_WATCH_TALK = "0";
+      const prior = await watch(true);
+      expect(prior.watchTalk).toBeUndefined();
+      expect((await start(page, prior.viewer, body)).status).toBe(400);
+      await close();
+      process.env.OPENOX_NATIVE_WATCH_TALK = "1";
+      const original = await watch(true);
+      expect(original.watchTalk).toEqual({ chat: actual, task });
+      expect((await as(phone.cookie, "/api/talk", "POST", body)).status).toBe(409);
+      expect((await start(page, original.viewer, { ...body, task: undefined, activity: null })).status).toBe(400);
+      expect((await start(page, prior.viewer, body)).status).toBe(409);
+      expect((await start(peer, original.viewer, body)).status).toBe(409);
+      expect((await start(page, original.viewer, { ...body, chat: other })).status).toBe(409);
+      expect((await start(page, original.viewer, { ...body, task: crypto.randomUUID() })).status).toBe(409);
+      expect((await start(page, original.viewer, { ...body, expectedModel: { ...expectedModel, connectionId: crypto.randomUUID() } })).status).toBe(409);
+      const { status, result } = await start(page, original.viewer, body);
+      expect(status).toBe(201);
+      expect(result).toMatchObject({ chat: actual, checkedFor: task, state: "ready", target: "task" });
+      await close();
+      const replacement = await watch(true);
+      expect(replacement.viewer).not.toBe(original.viewer);
+      expect(replacement.watchTalk).toEqual(original.watchTalk);
+      expect((await as(phone.cookie, `/api/talk/${result.id}`, "POST", { version: 1, text: "Must stay unsent." })).status).toBe(409);
+      expect(await (await as(phone.cookie, `/api/talk/${result.id}`)).json()).toMatchObject({ state: "review" });
+      const interrupted = await start(page, replacement.viewer, body);
+      expect(interrupted.status).toBe(201);
+      await watch(false, peer);
+      expect((await as(second.cookie, "/api/computer/screen/control", "PUT", { on: true })).status).toBe(200);
+      expect((await agentOf(api))?.state).toBe("paused");
+      expect((await as(second.cookie, "/api/computer/hand-back", "POST")).status).toBe(200);
+      await close(peer);
+      expect((await agentOf(api))?.state).toBe("working");
+      expect((await as(phone.cookie, `/api/talk/${interrupted.result.id}`, "POST", { version: 1, text: "Interrupted speech" })).status).toBe(409);
+      await close();
+      const fresh = await watch(true);
+      const pending = await start(page, fresh.viewer, body);
+      expect(pending.status).toBe(201);
+      expect((await as(phone.cookie, `/api/talk/${pending.result.id}`, "POST", { version: 1, text: "Late correction" })).status).toBe(202);
+      await close();
+      const last = await watch(true);
+      expect(last.viewer).not.toBe(fresh.viewer);
+      release();
+      await run;
+      expect(await (await as(phone.cookie, `/api/talk/${pending.result.id}`)).json()).toMatchObject({ state: "review" });
+      const messages = await (await api(`/api/conversations/${actual}`)).json() as View;
+      expect(JSON.stringify(messages.messages)).not.toMatch(/Must stay unsent|Interrupted speech|Late correction/);
+      expect(host.queue.list(actual)).toEqual([]);
+      expect(inputs()).toEqual([]);
+    } finally {
+      if ((await agentOf(api))?.state === "paused") await api("/api/computer/hand-back", "POST");
+      release();
+      await Promise.all([run, page.context().close(), peer.context().close()]);
+    }
+  }, true, watchGates);
+}, 95_000);
+
+test.if(process.platform === "darwin")("VT-39: the Swift watch corrects only its own chart task, without viewer input", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-watch-talk-"));
+  const chart: ChartJourney = { request: "Put the legend on the left.", correction: "Keep the bars. Put the legend on the right.", writes: [], nextCorrections: [] };
+  try {
+    const executable = await workspaceCaller(work, "workspace-watch-talk");
+    await fixture(true, async ({ host, phone, mac, api, open, hold, inputs, commands, origin }) => {
+      const chat = await titled(api, "Quarterly"), editor = chart.editor!;
+      const page = await open(mac, 1200, { hash: `#/c/${chat}`, native: "macos" });
+      const release = hold("observe");
+      const bars = () => editor.locator("main > div > div").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+      try {
+        expect(await bars()).toEqual([95, 180, 120]);
+        await page.getByTestId("composer-input").fill(chart.request);
+        await page.getByTestId("send").click();
+        await until(() => commands().length === 1 && !!host.queueTarget(chat), "agent observing the chart");
+        const queued = join(work, "queued");
+        const input = { origin, chat, cookie: phone.cookie, connection: host.settings.profile.id, words: chart.correction, queued };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 40_000 });
+        try {
+          await until(() => child.exitCode !== null || Bun.file(queued).exists(), "native correction waiting");
+          expect(await Bun.file(queued).exists()).toBeTrue();
+          expect(chart.writes).toEqual([]);
+          expect(inputs()).toEqual([]);
+          await shot(editor, "watch-before");
+          release();
+          const result = await new Response(child.stdout).text();
+          expect(await child.exited).toBe(0);
+          expect(result.trim()).toBe("read");
+        } finally {
+          if (child.exitCode === null) child.kill();
+          await child.exited;
+        }
+        await until(() => !host.profile.busy(chat), "watched chart completed", 25_000);
+        expect(chart.nextCorrections).toEqual([1]);
+        expect(chart.writes).toEqual(["Right"]);
+        expect((await editor.locator("#series").boundingBox())!.x).toBeGreaterThan(480);
+        expect(await bars()).toEqual([95, 180, 120]);
+        expect(host.queue.list(chat)).toEqual([]);
+        expect(inputs()).toEqual([]);
+        await shot(editor, "watch-after");
+      } finally { release(); await page.context().close(); }
+    }, true, { ...watchGates, OPENOX_DESKTOP_SHELL: "1" }, chart);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
 
 for (const receipt of [false, true]) test(`${receipt ? "LAP-34" : "LAP-25a"} a paired instruction moves the actual legend once, with the same result on desktop`, async () => {
   const answer = receipt ? "I entered and verified the text." : "I checked the chart.";
