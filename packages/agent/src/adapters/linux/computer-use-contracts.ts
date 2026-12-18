@@ -14,19 +14,30 @@ const element = Type.Object({
   id: Type.String(), role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), secure: Type.Optional(Type.Literal(true)), enabled: Type.Optional(Type.Literal(false)),
   x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number(),
 }, strict);
+const planResult = Type.Object({ state: Type.Union([Type.Literal("verified"), Type.Literal("review"), Type.Literal("uncertain"), Type.Literal("interrupted")]),
+  completed: Type.Integer({ minimum: 0, maximum: 3 }), reason: Type.Optional(Type.String()) }, strict);
+const line = Type.String({ minLength: 1, maxLength: 256, pattern: "^[^\\u0000-\\u001f\\u007f\\u2028\\u2029]+$" });
 
 export const computerUseContracts = {
+  "ox.computer.fill": {
+    description: "Instead of opening or observing first, use one checked fill when the front Mac app's exact bundle ID, window title and field label are already known. "
+      + "Enter one line in a unique empty field, optionally select an exact row without opening it. Never guess, submit, or enter secrets. "
+      + "Otherwise observe first. Report only verified inputs; stop on interruption or uncertainty, never retry a write.",
+    inputSchema: Type.Object({ purpose, bundleID: Type.String({ maxLength: 160, pattern: "^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$" }),
+      windowTitle: Type.String({ minLength: 1, maxLength: 240 }), field: Type.String({ minLength: 1, maxLength: 160 }),
+      text: line, select: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })) }, strict),
+    outputSchema: planResult,
+  },
   "ox.computer.plan": {
     description: "After an outline, focus one empty text field by element ID, enter one short line, then optionally select a unique row by exact label without opening it. "
       + "Use the observation ID from that look. No keys, secure fields, confirmations or final actions. Only verified steps are complete. If interrupted or uncertain, stop and report the prefix; never repeat the input.",
     inputSchema: Type.Object({ purpose, version: Type.Literal(1), observation: Type.String({ minLength: 1, maxLength: 96 }),
       steps: Type.Array(Type.Union([
         Type.Object({ focus: Type.String({ minLength: 1, maxLength: 128 }) }, strict),
-        Type.Object({ type: Type.String({ minLength: 1, maxLength: 256, pattern: "^[^\\u0000-\\u001f\\u007f\\u2028\\u2029]+$" }) }, strict),
+        Type.Object({ type: line }, strict),
         Type.Object({ select: Type.String({ minLength: 1, maxLength: 160 }) }, strict),
       ]), { minItems: 2, maxItems: 3 }) }, strict),
-    outputSchema: Type.Object({ state: Type.Union([Type.Literal("verified"), Type.Literal("review"), Type.Literal("uncertain"), Type.Literal("interrupted")]),
-      completed: Type.Integer({ minimum: 0, maximum: 3 }), reason: Type.Optional(Type.String()) }, strict),
+    outputSchema: planResult,
   },
   "ox.computer.observe": {
     description: "See this computer's screen: the app in front, its focused window and an outline of its controls, each with an element ID, role, label, value "

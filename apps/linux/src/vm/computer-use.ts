@@ -1,7 +1,7 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerEventsEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled } from "../config";
+import { computerEventsEnabled, computerFastFieldsEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -52,6 +52,10 @@ const character = (key: string) => /^(?:Shift\+)?(?:[^+]|Space)$/.test(key);
 const typesInto = (action: string, key: string) => action === "type" || action === "press" && (character(key) || key === "ControlOrMeta+v");
 const sameApp = (one: App | null, other: App | null) => !!one && !!other && one.pid === other.pid && one.bundleID === other.bundleID;
 const unknownFront = (): Front => ({ app: null, window: null });
+const namedEditor = (controls: PlanControl[], label: string) => {
+  const fields = controls.filter(item => item.label === label && (item.role === "AXTextField" || item.role === "AXTextArea"));
+  return fields.length === 1 ? fields[0] : undefined;
+};
 const screenPage = () => computerPageEnabled() ? "the Computer page" : "the Desktop page";
 
 const terminals = new Set(["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
@@ -556,7 +560,7 @@ export const computerUseModule: VMFactory = context => {
       return macUnlockEnabled() && state.bridge && state.locked && (need === "screen" ? state.screen : state.accessibility);
     };
     await computer.settled();
-    if (lockOnly() && !computer.controllers.length) await unlockFor(call, computer);
+    if (lockOnly() && !computer.controllers.length && call.name !== "ox.computer.fill") await unlockFor(call, computer);
     // Claimed before looking at the lock again, so OpenOx doesn't lock the Mac again between this look and the task starting.
     const release = computer.claim();
     let task: AgentTask | null, controlled = false;
@@ -737,9 +741,10 @@ export const computerUseModule: VMFactory = context => {
     const outlineOnly = computerOutlineOnly();
     const images = wanted && !outlineOnly && (!after || computer.desktop.screen) && await acceptsImages(call, context);
     const run = eligible(call.conversationId, true), bridge = computer.planEpoch, person = computer.personEpoch;
-    const frame = run && computer.guideFrame();
+    const named = call.name === "ox.computer.fill";
+    const frame = !named && run && computer.guideFrame();
     const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements,
-      ...run && outlineOnly ? { checkedPlan: 1, ...frame ? { checkVisibility: true } : {} } : {} });
+      ...run && outlineOnly ? { checkedPlan: 1, ...frame || named ? { checkVisibility: true } : {} } : {} });
     if (result === "stopped") return "stopped" as const;
     if (!result.ok) {
       log(call, "observe", front.app, ` error=${result.error}`);
@@ -995,10 +1000,42 @@ export const computerUseModule: VMFactory = context => {
     },
   };
 
-  // Decision 0059: the user asks the assistant to unlock the Mac, or offers the password: a saved password unlocks it; otherwise the unlock card waits.
-  // An unlock the user asked for is theirs: OpenOx doesn't lock the Mac again (a quiet check's isn't, and shows no card).
+  if (computerFastFieldsEnabled()) handlers["ox.computer.fill"] = async call => {
+    const id = call.conversationId, run = eligible(id), computer = context.computer?.();
+    const review = (reason: string) => ({ state: "review", completed: 0, reason });
+    if (!run || !computer || !computerFastFieldsEnabled() || attempted.has(run) || call.page ||
+      !approvals.byPerson(call) || approvals.requestOf(call) !== run.request) return review("No current direct request. No input sent.");
+    const { bundleID, windowTitle, field, text, select } = call.args;
+    if (typeof windowTitle !== "string" || !windowTitle.trim() || typeof field !== "string" || !field.trim() ||
+      controlCharacter.test(windowTitle) || controlCharacter.test(field) || typeof select === "string" && controlCharacter.test(select))
+      return review("Use the exact window and field names. No input sent.");
+    const bounded = { ...call, signal: AbortSignal.any([call.signal, AbortSignal.timeout(5_000)]) };
+    const bridge = computer.planEpoch, person = computer.personEpoch;
+    const current = () => !bounded.signal.aborted && computerFastFieldsEnabled() && eligible(id) === run &&
+      computer.planEpoch === bridge && computer.personEpoch === person && approvals.requestOf(call) === run.request;
+    const changed = () => review("The request or computer changed. No input sent.");
+    try {
+      const route = await run.route();
+      if (!await context.ownerActive?.(run.owner) || !current()) return changed();
+      const begun = await begin(bounded, "screen", "observe");
+      if (begun.result || begun.computer !== computer || !current()) return changed();
+      const seen = await look(bounded, computer, begun.task, false);
+      if (seen === "stopped" || !current() || !latest?.evidence || latest.id !== seen.observation || latest.evidence.route !== route) return changed();
+      if (latest.app?.bundleID !== bundleID || latest.window?.title !== windowTitle || verdict(computer, latest.app) !== "allow")
+        return review("The expected window is not available for a checked edit. No input sent.");
+      const editor = namedEditor(latest.evidence.controls, field);
+      if (!editor) return review("No unique matching field. No input sent.");
+      const steps = [{ focus: editor.id }, { type: text }, ...select !== undefined ? [{ select }] : []];
+      return await handlers["ox.computer.plan"]!({ ...bounded, args: { version: 1, observation: seen.observation, steps } });
+    } finally {
+      attempted.add(run);
+      forget(id);
+    }
+  };
+
   if (computerPlansEnabled()) handlers["ox.computer.plan"] = async call => {
     const id = call.conversationId, run = eligible(id), computer = context.computer?.(), task = computer?.agentTask;
+    const named = call.name === "ox.computer.fill";
     const first = latest, basis = first?.evidence;
     let completed = 0, pending = false;
     const review = (reason: string) => ({ state: "review", completed, reason });
@@ -1010,7 +1047,7 @@ export const computerUseModule: VMFactory = context => {
         steps.length === 3 && (!isObject(steps[2]) || typeof steps[2].select !== "string")) return review("Expected focus, type, then optionally select.");
     const text = steps[1].type, row = steps.length === 3 ? steps[2].select : undefined;
     const field = basis.controls.find(item => item.id === steps[0].focus);
-    const safe = (item: PlanControl) => !!item.controlID && item.enabled !== false && !secret(item) && !commitLabel.test(item.label)
+    const safe = (item: PlanControl) => !!item.controlID && (!named || item.visible) && item.enabled !== false && !secret(item) && !commitLabel.test(item.label)
       && !deleteLabel.test(item.label) && item.width > 0 && item.height > 0;
     if (!field || !safe(field) || !field.label || !["AXTextField", "AXTextArea"].includes(field.role) || field.value !== "" ||
       !text.trim() || controlCharacter.test(text) || row !== undefined && (!row.trim() || commitLabel.test(row) || deleteLabel.test(row)))
@@ -1019,7 +1056,7 @@ export const computerUseModule: VMFactory = context => {
     const planID = crypto.randomUUID(), end = performance.now() + 5_000;
     const signal = AbortSignal.any([call.signal, AbortSignal.timeout(5_000)]);
     const bound = { ...call, signal };
-    const current = () => !signal.aborted && !task.stopped.aborted && task.state.kind === "working" && !task.handedBack &&
+    const current = () => (!named || computerFastFieldsEnabled()) && !signal.aborted && !task.stopped.aborted && task.state.kind === "working" && !task.handedBack &&
       !task.asking && performance.now() < end && eligible(id) === run && computer.agentTask === task &&
       computer.planEpoch === basis.bridge && computer.personEpoch === basis.person && sameApp(first.app, front.app) &&
       verdict(computer, first.app) === "allow" && approvals.requestOf(call) === run.request;
@@ -1031,13 +1068,15 @@ export const computerUseModule: VMFactory = context => {
       reason: pending ? "Input not confirmed. Do not repeat it." : "Control or request changed. Discard the rest of the plan." });
     const unique = (controls: PlanControl[], role: string, label: string) => {
       const matches = controls.filter(item => item.label === label && item.role === role);
-      return matches.length === 1 && safe(matches[0]!) ? matches[0] : undefined;
+      const match = named && role !== "AXRow" ? namedEditor(controls, label) : matches.length === 1 ? matches[0] : undefined;
+      return match && match.role === role && safe(match) ? match : undefined;
     };
     let target = field;
+    const start = named && field.focused ? 1 : 0;
     try {
-      for (let index = 0; index < steps.length; index++) {
+      for (let index = start; index < steps.length; index++) {
         if (!await authorized() || !stillHere(latest)) return interrupted();
-        if (!call.profile.chargeComputerInput(id, index === 0)) return review("The request reached its step or time limit.");
+        if (!call.profile.chargeComputerInput(id, index === start)) return review("The request reached its step or time limit.");
         const stepID = `${planID}:${index + 1}`;
         const prepare = async () => {
           if (!current()) throw new OxError("cancelled", "The request changed before dispatch.");
@@ -1071,7 +1110,7 @@ export const computerUseModule: VMFactory = context => {
             pending = false;
             unresolved.delete(run);
             completed++;
-            await call.update({ message: `Verified ${completed}/${steps.length}` });
+            await call.update({ message: `Verified ${completed}/${steps.length - start}` });
           }
           if (checked && (index !== 1 || row === undefined)) { target = editor; break; }
           if (checked && match && match.selected === false) { target = match; break; }
@@ -1094,6 +1133,8 @@ export const computerUseModule: VMFactory = context => {
     }
   };
 
+  // Decision 0059: the user asks the assistant to unlock the Mac, or offers the password: a saved password unlocks it; otherwise the unlock card waits.
+  // An unlock the user asked for is theirs: OpenOx doesn't lock the Mac again (a quiet check's isn't, and shows no card).
   if (macUnlockEnabled()) handlers["ox.computer.unlock"] = async call => {
     await allowed(call, "observe");
     // A quiet check's look already unlocks with a saved password when it needs the Mac (and OpenOx locks it again after); it doesn't unlock it on request.
@@ -1128,7 +1169,8 @@ export const computerUseModule: VMFactory = context => {
       if (!context.computer?.()?.agentEnabled) return Object.keys(handlers);
       if (!handlers["ox.computer.plan"]) return [];
       const run = id !== undefined && eligible(id);
-      return run && !attempted.has(run) ? [] : ["ox.computer.plan"];
+      if (!run || attempted.has(run)) return ["ox.computer.plan", "ox.computer.fill"];
+      return handlers["ox.computer.fill"] && !computerFastFieldsEnabled() ? ["ox.computer.fill"] : [];
     },
     transientImages: id => !computerOutlineOnly() && latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
     conversationRemoved: async id => { forget(id); },
