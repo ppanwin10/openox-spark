@@ -46,6 +46,7 @@ final class WorkspaceSession {
     private(set) var savedChat: WorkspaceOutbox.Snapshot?
     private(set) var checkedAt: Date?
     private(set) var outbox: WorkspaceOutbox.State?
+    @ObservationIgnored private var outboxRead = 0
     private var drafts: [Selection: Draft] = [:]
     private var chosenModels: [Selection: WorkspaceClient.Model] = [:]
     private(set) var chatRequest = 0
@@ -205,6 +206,7 @@ final class WorkspaceSession {
     func keepMessage() async {
         guard current, canKeepMessage, let scope = client?.chatScope ?? savedChat?.scope, let id = chatID, let draft = drafts[selection],
               let model = draft.model else { return }
+        outboxRead += 1
         let request = UUID()
         sending = true
         notice = nil
@@ -230,16 +232,18 @@ final class WorkspaceSession {
     func checkOutbox() async {
         guard current, let scope = client?.chatScope ?? savedChat?.scope, let id = chatID, host.kind == .remote,
               index?.canSend == true || savedChat?.current == true, !sending else { return }
+        outboxRead += 1
+        let read = outboxRead
         do {
             let status = try await WorkspaceOutbox.call(host: host, scope: scope, chat: id)
-            guard current, !expired, id == chatID, !Task.isCancelled, !sending else { return }
+            guard read == outboxRead, current, !expired, id == chatID, !Task.isCancelled, !sending else { return }
             switch status {
             case .waiting, .review: outbox = status
             case .empty: outbox = nil
             default: break
             }
         } catch {
-            if current, id == chatID, outbox != nil, !Task.isCancelled { notice = error.localizedDescription }
+            if read == outboxRead, current, id == chatID, outbox != nil, !Task.isCancelled { notice = error.localizedDescription }
         }
     }
 

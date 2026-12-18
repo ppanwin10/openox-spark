@@ -789,6 +789,7 @@ export type NativeSpeech = (request: { action: "status"; language: string } | { 
   | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;
+  outboxChanged?(): void;
   nativeMain?: boolean;
   savedChat?: boolean;
   speech?: NativeSpeech;

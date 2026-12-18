@@ -1674,14 +1674,19 @@ function parseQueue(key: string): Queued[] {
 async function changeWaiting(change?: (items: Queued[]) => Queued[]) {
   const store = waitingStore();
   if (!store || !navigator.locks) throw new Error(t("deviceQueueFailed"));
-  await navigator.locks.request(store, async () => {
+  const changed = await navigator.locks.request(store, async () => {
     const stored = await readWaiting(store), current = queueItems(stored);
     if (!Array.isArray(stored) || current.length !== stored.length || current.some(item => !item.expectedModel?.connectionId)) throw new Error(t("deviceReadFailed"));
     if (store !== waitingStore() || !state.paired) throw new Error(t("settingsCallerChanged"));
     const items = change ? change(current) : current;
     if (change) await writeWaiting(store, items);
     protectedQueue = { store, items };
+    return items !== current;
   });
+  if (changed && store === waitingStore()) {
+    try { nativeShell()?.outboxChanged?.(); }
+    catch { console.warn("Could not notify the native workspace of a saved message change"); }
+  }
 }
 async function loadWaiting() {
   try { await changeWaiting(); }

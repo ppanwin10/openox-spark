@@ -558,6 +558,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
            model.previewHost?.id == host.id, model.webView?.microphoneCaptureState == WKMediaCaptureState.none {
             model.showPreview()
         }
+        if action == "outbox-changed", AppModel.nativeWorkspace, !isPopup, host.kind == .remote,
+           let page = message.webView, page === model.webView, let preview = model.preview, preview.matches(host) {
+            Task { await preview.checkOutbox() }
+        }
         if action == "full-control", !isPopup { model.fullControl = body["on"] as? Bool == true }
         // Decision 0081: Try again on the saved page; the live page keeps its own connection.
         if action == "retry", offline {
@@ -694,6 +698,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           if (!handler) return;
           const shell = Object.freeze({ platform: "\(platform)", version: "\(Self.version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
             \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
+            \(AppModel.nativeWorkspace && host.kind == .remote && !isPopup ? "outboxChanged() { handler.postMessage({ action: 'outbox-changed' }); }," : "")
             \(AppModel.nativeSavedChat && host.kind == .remote && !isPopup && (offline || opening) ? "savedChat: true," : "")
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
