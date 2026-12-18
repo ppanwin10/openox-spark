@@ -1506,12 +1506,111 @@ for (const plan of [false, true]) for (const viewer of [false, true]) test(`VT-0
     OPENOX_FAST_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_RUN_LIMITS: "1", OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1", OPENOX_PROMPT_CLARITY: "1" }, chart);
 }, 120_000);
 
-for (const change of ["picture", "policy", "displays"]) test(`VT-21a/22/23/24 only point at the unique current control in an unchanged watched frame (${change})`, async () => {
+const nativeGuideGates = { ...watchGates, OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_TALK_GUIDE: "1", OPENOX_NATIVE_WATCH_GUIDE: "1" };
+
+test("VT-41/43: a control lookup belongs to its original direct viewer, task and picture", async () => {
+  const label = "Legend position";
+  stepWindow = chartWindow();
+  try {
+    await fixture(true, async ({ origin, phone, pair, api, as, open, chat, holdThinking, inputs, commands, frames, changePicture }) => {
+      const id = await titled(api, "Quarterly");
+      const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, touch: true });
+      const client = await pair("Another phone");
+      const observe = async () => page.evaluate(() => new Promise<void>((resolve, reject) => {
+        const stream = new EventSource("/api/computer/screen/stream?viewer=bound");
+        const timer = setTimeout(() => reject(Error("Missing first picture")), 4000);
+        stream.addEventListener("status", (event: MessageEvent) => Reflect.set(window, "watched", JSON.parse(event.data)));
+        stream.addEventListener("frame", () => { clearTimeout(timer); resolve(); }, { once: true });
+        Reflect.set(window, "watchStream", stream);
+      }));
+      type State = { viewer: string; guide?: string; watchTalk?: { task: string }; watchGuide?: { display: number; reference: string; stamp: string } };
+      const status = () => page.evaluate<State>(() => Reflect.get(window, "watched"));
+      const end = async () => {
+        await page.evaluate(() => Reflect.get(window, "watchStream").close());
+        await until(async () => !(await (await api("/api/computer")).json() as { sessions: unknown[] }).sessions.length, "watch release");
+      };
+      const release = holdThinking();
+      await observe();
+      process.env.OPENOX_NATIVE_WATCH_GUIDE = "0";
+      const run = chat(id, [look, look], async () => { throw Error("Unexpected approval"); });
+      try {
+        await until(async () => !!(await status()).guide, "first read-only outline", 3000);
+        const off = await status();
+        expect(off.watchGuide).toBeUndefined();
+        expect((await as(phone.cookie, "/api/computer/screen/guide", "POST", {})).status).toBe(404);
+        process.env.OPENOX_NATIVE_WATCH_GUIDE = "1";
+        await end();
+        await observe();
+        const current = await status();
+        expect(current.watchGuide).toMatchObject({ display: 1, reference: current.guide });
+        if (!current.watchGuide || !current.watchTalk) throw Error("Missing scoped control offer");
+        const body = { ...current.watchGuide, task: current.watchTalk.task, label };
+        const request = (viewer: string, extra: object = {}, cookie = phone.cookie) => fetch(`${origin}/api/computer/screen/guide`, {
+          method: "POST", headers: { origin, cookie, "x-openox-viewer": viewer, "x-openox-locked": "false",
+            "content-type": "application/json" }, body: JSON.stringify({ ...body, ...extra }),
+        });
+        expect((await request(off.viewer)).status).toBe(409);
+        expect((await request(current.viewer, {}, client.cookie)).status).toBe(409);
+        for (const extra of [{ task: crypto.randomUUID() }, { stamp: crypto.randomUUID() }, { display: monitor },
+          { reference: crypto.randomUUID() }, { label: "Series" }, { label: "Password" }, { label: "Covered field" }]) {
+          expect((await request(current.viewer, extra)).status).toBe(409);
+        }
+        expect((await request(current.viewer, { extra: 1 })).status).toBe(400);
+        expect((await request(current.viewer, { label: ["Legend position"] })).status).toBe(400);
+        const result = await request(current.viewer);
+        expect(result.status).toBe(200);
+        expect(await result.json()).toMatchObject({ ...current.watchGuide, x: .3, y: .45, width: .3, height: .1 });
+        frames(false);
+        changePicture();
+        await until(async () => !(await status()).watchGuide, "invalidation on picture change", 2000);
+        expect((await request(current.viewer)).status).toBe(409);
+        expect(inputs()).toEqual([]);
+        expect(commands()).toEqual(["observe", "observe"]);
+      } finally { release(); await run; await page.context().close(); }
+    }, true, nativeGuideGates);
+  } finally { stepWindow = vaultWindow; }
+}, 100_000);
+
+test.if(process.platform === "darwin")("VT-42: a paired Swift viewer maps the verified control into its visible picture", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-guide-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-guide");
+    stepWindow = chartWindow();
+    await fixture(true, async ({ phone, api, origin, chat, holdThinking, inputs, commands }) => {
+      const id = await titled(api, "Quarterly");
+      const ready = join(work, "watching");
+      const input = { origin, cookie: phone.cookie, ready, chat: id };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      try {
+        await until(() => child.exitCode !== null || Bun.file(ready).exists(), "Swift viewer attached");
+        expect(await Bun.file(ready).exists()).toBeTrue();
+        const release = holdThinking();
+        const run = chat(id, [look, look], async () => { throw Error("Unexpected approval"); });
+        try {
+          const result = await new Response(child.stdout).text();
+          expect(await child.exited).toBe(0);
+          expect(result.trim()).toBe("matched");
+          expect(inputs()).toEqual([]);
+          expect(commands()).toEqual(["observe", "observe"]);
+        } finally { release(); await run; }
+      } finally {
+        if (child.exitCode === null) child.kill();
+        await child.exited;
+      }
+    }, true, nativeGuideGates);
+  } finally { stepWindow = vaultWindow; await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+function chartWindow() {
   const target = { id: "legend", controlID: "a", role: "AXTextField", label: "Legend position", enabled: true, visible: true, x: .3, y: .45, width: .3, height: .1 };
-  stepWindow = { app: { name: "Chart editor", bundleID: "com.example.chart", pid: 131 }, title: "Quarterly",
+  return { app: { name: "Chart editor", bundleID: "com.example.chart", pid: 131 }, title: "Quarterly",
     elements: [target, { ...target, id: "secret", label: "Password", secure: true },
       { ...target, id: "first", label: "Series", controlID: "b" }, { ...target, id: "second", label: "Series", controlID: "c" },
       { ...target, id: "covered", label: "Covered field", controlID: "d", visible: false }] };
+}
+
+for (const change of ["picture", "policy", "displays"]) test(`VT-21a/22/23/24 only point at the unique current control in an unchanged watched frame (${change})`, async () => {
+  stepWindow = chartWindow();
   try {
     await fixture(true, async ({ api, as, mac, phone, hold, chat, holdThinking, open, inputs, changePicture, commands, frames, send }) => {
       const id = await titled(api, "Quarterly");
