@@ -123,8 +123,16 @@ export async function keptRead<T>(path: string): Promise<T | undefined> {
 
 type APIInit = RequestInit & { json?: unknown; probe?: boolean; /** Decision 0105 (2b-3a): the Host's answer or its failure, never one kept here instead (the copy
   reading itself again). */ live?: boolean; /** Decision 0105 (step 3, 3a): without the Host, this change may wait as an operation (to-dos and goals). */ waits?: boolean };
+let pendingWrites = 0;
+export const writingToHost = () => pendingWrites > 0;
 export async function api<T>(path: string, init: APIInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
+  if (method === "GET" || nativeShell()?.nativeMain !== true) return request<T>(path, init, method);
+  pendingWrites++;
+  try { return await request<T>(path, init, method); }
+  finally { pendingWrites--; }
+}
+async function request<T>(path: string, init: APIInit, method: string): Promise<T> {
   const queued = method !== "GET" && edits ? await edits.queued(path, method, init.json) : undefined;
   if (queued !== undefined) return queued as T;
   let body: T;
@@ -781,6 +789,7 @@ export type NativeSpeech = (request: { action: "status"; language: string } | { 
   | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;
+  nativeMain?: boolean;
   speech?: NativeSpeech;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */

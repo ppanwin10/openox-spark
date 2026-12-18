@@ -211,14 +211,20 @@ final class LocalHost {
         state = await detect()
     }
 
-    func prepareWorkspace(for host: HostRecord, progress: (String) -> Void) async throws -> URL {
+    func ensureRunning(progress: (String) -> Void) async throws {
         await refresh()
+        try Task.checkCancellation()
         if !isRunning {
             guard autoStart || startTask != nil else { throw LocalHostProblem.stopped }
             progress(String(localized: "Starting the Host…"))
             try await start()
         }
-        guard case .running(_, let owned) = state else { throw LocalHostProblem.stopped }
+        guard isRunning else { throw LocalHostProblem.stopped }
+    }
+
+    func prepareWorkspace(for host: HostRecord, progress: (String) -> Void) async throws -> URL {
+        try await ensureRunning(progress: progress)
+        let owned = isOwned
         let session = try await HostProbe.session(origin: origin, cookies: await WebsiteData.cookies(for: host))
         if session.paired { return host.home }
         guard owned, session.localEntry == true else { throw LocalHostProblem.startedOutside }

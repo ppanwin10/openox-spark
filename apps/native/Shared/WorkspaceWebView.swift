@@ -192,7 +192,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
-        configuration.userContentController.addUserScript(WKUserScript(source: Self.bridgeScript(leave: Self.offersLeave(host), opening: opening),
+        configuration.userContentController.addUserScript(WKUserScript(source: bridgeScript(leave: Self.offersLeave(host), opening: opening),
                                                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #if os(iOS)
         // Decision 0085: an away chat's page is on the app's scheme too.
@@ -336,6 +336,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             model.webView = nil
             #if os(macOS)
             if model.desktopWorkspace == host.id { model.desktopWorkspace = nil }
+            if model.usesNativeMain && model.nativeMainHost?.id == host.id { view.loadHTMLString("", baseURL: nil) }
             #endif
         }
         destinations.removeAll()
@@ -667,7 +668,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
     }
 
-    private static func bridgeScript(leave: Bool, opening: Bool = false) -> String {
+    private func bridgeScript(leave: Bool, opening: Bool = false) -> String {
         #if os(iOS)
         let platform = "ios"
         // Decision 0105 (2b-3b, build 23): whether the page fills its copy now.
@@ -675,6 +676,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #else
         let platform = "macos"
         let platformScript = "\n            appZoom(on) { handler.postMessage({ action: \"app-zoom\", on: on === true }); },"
+            + (model.nativeMainHost?.id == host.id && !isPopup && !offline && !opening ? " nativeMain: true," : "")
             + (AppModel.workspaceChrome ? """
 
                         workspaceTheme(theme) { handler.postMessage({ action: "workspace-theme", theme }); },
@@ -683,9 +685,9 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #endif
         return """
         (() => {
-          const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(bridgeName);
+          const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(Self.bridgeName);
           if (!handler) return;
-          const shell = Object.freeze({ platform: "\(platform)", version: "\(version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
+          const shell = Object.freeze({ platform: "\(platform)", version: "\(Self.version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
             \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
@@ -701,7 +703,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             openLive() { handler.postMessage({ action: "open-live" }); },
             ...(\(leave) ? { leave() { handler.postMessage({ action: "leave" }); } } : {}),
             ...(window.webkit.messageHandlers.openoxNativeProbe ? { probe() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage({}); } } : {}),
-            ...(window.webkit.messageHandlers.\(speechName) ? { speech(input) { return window.webkit.messageHandlers.\(speechName).postMessage(input); } } : {}),
+            ...(window.webkit.messageHandlers.\(Self.speechName) ? { speech(input) { return window.webkit.messageHandlers.\(Self.speechName).postMessage(input); } } : {}),
             ...(window.webkit.messageHandlers.\(NativeKept.handlerName) ? { keptViewer: Object.freeze((() => {
               const ask = (action, extra) => window.webkit.messageHandlers.\(NativeKept.handlerName).postMessage(Object.assign({ action }, extra || {}));
               return { part(id, index, count, text) { return ask("part", { id: String(id), index: Number(index), count: Number(count), text: String(text) }); },
@@ -727,7 +729,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
                 wait() { return ask("wait"); }, resume() { return ask("resume"); }, dismissOffer() { return ask("dismissOffer"); },
                 chooseModel() { return ask("chooseModel"); }, back() { return ask("back"); } };
             })()) } : {}) });
-          Object.defineProperty(window, "\(bridgeName)", { value: shell, writable: false, configurable: false });
+          Object.defineProperty(window, "\(Self.bridgeName)", { value: shell, writable: false, configurable: false });
         })();
         """
     }

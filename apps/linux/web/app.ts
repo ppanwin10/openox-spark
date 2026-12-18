@@ -11,7 +11,7 @@ import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOf
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
 import { fileSize, hostText, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, type ReadOnly } from "./client";
+import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
@@ -5508,7 +5508,7 @@ const textFields = "textarea:not([readonly]):not([disabled]), [contenteditable]:
 const onScreen = (element: Element) => element.getClientRects().length > 0 && !element.closest("[inert]");
 /** The shown chat's draft key; null away from a chat. */
 const shownKey = () => state.route.name === "chat" ? draftKey() : null;
-function refreshBusy() {
+function refreshBusy(general?: HTMLDialogElement) {
   const key = shownKey(), box = composerRefs?.textarea.isConnected ? composerRefs.textarea : null;
   const typed = (text: string | undefined) => !!text?.trim() && !(key === "space-new" && text === t("spaceCreateDraft"));
   // The shown chat's own work: its message box, files and quote.
@@ -5516,14 +5516,48 @@ function refreshBusy() {
   // A temporary chat ends when the page goes, so a reload would delete it.
   const temporary = temporaryID !== null || state.temporaryDraft;
   // Text typed in any other field on screen, such as the lock panel's password or a card's answer.
-  const written = [...document.querySelectorAll(textFields)].some(field => field !== box && onScreen(field)
+  const written = [...document.querySelectorAll(textFields)].some(field => field !== box && !general?.contains(field) && onScreen(field)
     && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? !!field.value.trim() : !!field.textContent?.trim()));
-  const modal = !!document.querySelector("dialog[open]") || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
+  const modal = [...document.querySelectorAll("dialog[open]")].some(dialog => dialog !== general)
+    || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
   const root = document.documentElement;
   return composing || temporary || written || modal || state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0
     || dictating() || state.sending || !!state.editBackup || root.hasAttribute("data-control-view")
     // A phone's keyboard is up: the person is typing.
     || root.hasAttribute("data-keyboard");
+}
+
+function releaseForNative() {
+  const root = document.documentElement, edited = new WeakSet<Element>();
+  document.addEventListener("input", event => { if (event.target instanceof Element) edited.add(event.target); }, true);
+  let held: { general?: HTMLDialogElement; focus: Element | null } | undefined;
+  return (on: boolean) => {
+    if (!on && held) {
+      root.inert = false;
+      if (held.general) held.general.inert = false;
+      if (held.focus instanceof HTMLElement && held.focus.isConnected) held.focus.focus({ preventScroll: true });
+      held = undefined;
+      return false;
+    }
+    if (on !== true || held || root.inert || !appShell() || !state.deviceID || !attentionReady() || readOnly() || monitor.troubled
+      || hostAway() || offlineStart() || leavingForLive || state.conversationsStatus !== "ready" || writingToHost()) return false;
+    if (state.route.name !== "chat" || contextRoute() || !composerRefs?.textarea.isConnected || state.drawer || state.editing
+      || state.route.id !== null && state.view?.summary.id !== state.route.id || state.view?.summary.temporary || state.optimistic
+      || state.view?.pendingPrompt || state.view?.queued?.length || state.conversations.some(chat => chat.busy) || isBusy()
+      || state.pendingServices.length || state.unconfirmedSends.size || replySends.size || state.replyDrafts.size || changingModels.size
+      || state.draftModels.size || flushing || sendingQueued || readQueue().length || document.querySelector(".talk-strip")) return false;
+    if (composerRefs.textarea.value || [...state.drafts].some(([key, value]) => value && !(key === "space-new" && value === t("spaceCreateDraft")))
+      || [...state.attachmentDrafts].some(([key, files]) => key !== shownKey() && files.length)) return false;
+    const general = settingsOpen() && settingsTab() === "general" ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
+    if (settingsOpen() && (!general || general.inert || !general.querySelector(".muse-mode-picker")
+      || general.querySelector('textarea, [contenteditable], [aria-busy="true"], input:disabled, input:focus')
+      || [...general.querySelectorAll("input,select")].some(field => edited.has(field)))) return false;
+    if (refreshBusy(general)) return false;
+    held = { general, focus: document.activeElement };
+    root.inert = true;
+    if (general) general.inert = true;
+    return true;
+  };
 }
 // Other chats' drafts, files and quotes, kept in this tab's session storage over the reload, for the same profile and content.
 const carryKey = "ox.refresh-carry", liveCarryKey = "ox.live-carry";
@@ -6415,6 +6449,9 @@ function route() {
 Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
 if (window.top === window && nativeShell()?.previewWorkspace) {
   Object.defineProperty(window, "openoxKeepMessage", { value: keepNativeMessage, writable: false, configurable: false });
+  if (nativeShell()?.platform === "macos" && nativeShell()?.nativeMain === true) {
+    Object.defineProperty(window, "openoxReleaseWorkspace", { value: releaseForNative(), writable: false, configurable: false });
+  }
 }
 
 onUnauthorized(() => { if (state.paired) {

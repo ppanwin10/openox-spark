@@ -84,6 +84,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-26 | Stop the local Host, remove or change pairing, select an external Host, then disable native entry. | Visible recovery and explicit full workspace, no automatic fallback, stale data, repeated send or grant. Preserve external preview, iPhone presentation and the existing outbox. |
 | NXW-27 | Check narrow and wide windows, light and dark, English and Chinese, reduced motion, focus, keyboard commands, title dragging and traffic lights. | Keep window position and Host controls. No hidden editor, clipped controls or competing shortcuts. Distinguish offscreen evidence from real Mac and physical-device acceptance. |
 
+The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
+
 ## Conversational Settings (NAC)
 
 | Case | Journey | Required outcome |

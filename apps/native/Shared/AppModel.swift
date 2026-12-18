@@ -1,6 +1,9 @@
 import Observation
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#endif
 
 struct NavigationRequest: Equatable, Sendable {
     let id = UUID()
@@ -88,6 +91,15 @@ final class AppModel {
 
     func showPreview() {
         guard previewHost != nil, sheet == nil, popup == nil, keptViewer == nil, filesInFlight == 0 else { return }
+        #if os(macOS)
+        if let host = nativeMainHost {
+            Task {
+                guard nativeMainHost?.id == host.id else { return }
+                await chooseNativeMain(true, remember: false)
+            }
+            return
+        }
+        #endif
         preparePreview()
         #if os(iOS)
         previewPresented = true
@@ -120,10 +132,26 @@ final class AppModel {
     /// Decision 0063: the workspace's app shell asks that the app itself not zoom (a trackpad pinch, smart zoom, View › Zoom); each new page lets it zoom again.
     var appZoom = true
     static let workspaceChrome = (Bundle.main.object(forInfoDictionaryKey: "OXMacWorkspaceChrome") as? String)?.uppercased() == "YES"
+    static let macNativeMain = nativeWorkspace && workspaceChrome &&
+        (Bundle.main.object(forInfoDictionaryKey: "OXMacNativeMain") as? String)?.uppercased() == "YES"
+    private enum Presentation { case full, preview, native }
+    private var presentation: (host: UUID, mode: Presentation)?
+    private(set) var mainWorkspace: WorkspaceSession?
+    private(set) var switchingWorkspace = false
+    private(set) var nativeReload = 0
+    var nativeMainHost: HostRecord? {
+        guard Self.macNativeMain, let host = store.selected, host.kind == .thisMac, host.origin == localHost.origin else { return nil }
+        return host
+    }
+    var usesNativeMain: Bool {
+        guard let host = nativeMainHost else { return false }
+        if let presentation, presentation.host == host.id { return presentation.mode != .full }
+        return host.nativeMainConnection != nil
+    }
     var workspaceTheme: (host: UUID, scheme: ColorScheme?)?
     var desktopWorkspace: UUID?
     var compactTitle: Bool {
-        Self.workspaceChrome && store.visible.count == 1 && store.selected?.kind == .thisMac && store.selectedID == desktopWorkspace
+        Self.workspaceChrome && store.visible.count == 1 && store.selected?.kind == .thisMac && (usesNativeMain || store.selectedID == desktopWorkspace)
     }
     let localHost = LocalHost()
     var consoleURL: URL?
@@ -148,6 +176,13 @@ final class AppModel {
     }
 
     func open(_ url: URL, in host: HostRecord) {
+        #if os(macOS)
+        if Self.macNativeMain && host.kind == .thisMac {
+            guard host.origin == localHost.origin, host.owns(url) else { show(HostProbeError.wrongHost.localizedDescription); return }
+            if usesNativeMain && !canLeaveMain { show(switchBlocked); return }
+            presentation = (host.id, .full)
+        }
+        #endif
         store.select(host.id)
         navigation = NavigationRequest(hostID: host.id, url: url)
     }
@@ -178,6 +213,10 @@ final class AppModel {
         // Decision 0085: its away space goes with it.
         await AwayCenter.shared.forget(host)
         #endif
+        #if os(macOS)
+        if mainWorkspace?.host.id == host.id { mainWorkspace = nil }
+        if presentation?.host == host.id { presentation = nil }
+        #endif
         let data = WebsiteData.store(for: host.id)
         await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         store.remove(host.id)
@@ -199,6 +238,13 @@ final class AppModel {
     }
 
     func reload() {
+        #if os(macOS)
+        if usesNativeMain {
+            guard canLeaveMain else { show(switchBlocked); return }
+            nativeReload += 1
+            return
+        }
+        #endif
         webView?.reload()
     }
 
@@ -211,6 +257,78 @@ final class AppModel {
     }
 
     #if os(macOS)
+    private var switchBlocked: String {
+        String(localized: "Finish any edits or tasks and close open dialogs before switching workspaces.")
+    }
+
+    private var canSwitchWorkspace: Bool {
+        sheet == nil && popup == nil && keptViewer == nil && filesInFlight == 0 && !fullControl && navigation == nil
+    }
+
+    private var canLeaveMain: Bool {
+        canSwitchWorkspace && mainWorkspace?.sending != true && mainWorkspace?.saving != true &&
+            !NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.attachedSheet != nil }
+    }
+
+    private func canRelease(_ view: WKWebView, at url: URL, for host: HostRecord) -> Bool {
+        canSwitchWorkspace && nativeMainHost?.id == host.id && !usesNativeMain && webView === view &&
+            view.configuration.websiteDataStore === WebsiteData.store(for: host.id) && view.url == url && host.owns(url) &&
+            ["/", "/index.html"].contains(url.path) && url.query == nil && !view.isLoading && view.window?.attachedSheet == nil &&
+            view.microphoneCaptureState == .none && view.cameraCaptureState == .none
+    }
+
+    func chooseNativeMain(_ on: Bool, remember: Bool = true) async {
+        guard let host = nativeMainHost, on != usesNativeMain, !switchingWorkspace else { return }
+        if !on {
+            guard canLeaveMain else { show(switchBlocked); return }
+            if let session = mainWorkspace, session.matches(host), session.index != nil {
+                session.openFull(session.page?.path ?? session.fullPath)
+            } else {
+                presentation = (host.id, .full)
+            }
+            if remember && !usesNativeMain { store.update(host.id) { $0.nativeMainConnection = nil } }
+            return
+        }
+        guard let page = webView, let url = page.url, canRelease(page, at: url, for: host) else { show(switchBlocked); return }
+        switchingWorkspace = true
+        defer { switchingWorkspace = false }
+        do {
+            let released = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(true) === true")
+            guard released as? Bool == true else { show(switchBlocked); return }
+            guard !Task.isCancelled, canRelease(page, at: url, for: host) else {
+                _ = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(false)")
+                show(switchBlocked)
+                return
+            }
+            presentation = (host.id, remember ? .native : .preview)
+        } catch {
+            show(String(localized: "Couldn’t check this page. Keep using the full workspace."))
+        }
+    }
+
+    func prepareMainWorkspace(for host: HostRecord) {
+        guard usesNativeMain, nativeMainHost?.id == host.id else { return }
+        if let session = mainWorkspace, session.matches(host), !session.expired { session.parkMainWorkspace() }
+        else { mainWorkspace = WorkspaceSession(host: host) }
+    }
+
+    func rememberMainWorkspace(_ session: WorkspaceSession) {
+        guard session === mainWorkspace, usesNativeMain, let host = nativeMainHost, session.matches(host),
+              presentation?.host == host.id, presentation?.mode == .native, let client = session.client,
+              host.nativeMainConnection != client.connection else { return }
+        store.update(host.id) { $0.nativeMainConnection = client.connection }
+    }
+
+    func showFullWorkspace(at url: URL? = nil) {
+        guard usesNativeMain, let host = nativeMainHost, canSwitchWorkspace, mainWorkspace?.sending != true,
+              mainWorkspace?.saving != true else { show(switchBlocked); return }
+        if let url {
+            guard host.owns(url) else { show(HostProbeError.wrongHost.localizedDescription); return }
+            navigation = NavigationRequest(hostID: host.id, url: url)
+        }
+        presentation = (host.id, .full)
+    }
+
     func handleIncoming(_ url: URL) {
         #if DEBUG
         if handleDebug(url) { return }

@@ -154,6 +154,7 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
     await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Museum hours" });
     expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
     const page = await f.open(f.mac, 1200, { hash: `#/c/${side}` });
+    page.setDefaultTimeout(5_000);
     const release = (on = true) => page.evaluate(on =>
       (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on), on);
     const ready = async () => {
@@ -176,7 +177,7 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
     await box.fill("Keep this in its original chat");
     expect(await release()).toBeFalse();
     await page.goto(`${f.origin}/#/side`);
-    await page.getByTestId("temporary-toggle").waitFor();
+    await page.getByTestId("conversation-new-side").waitFor({ state: "attached" });
     expect(await box.inputValue()).toBe("");
     expect(await release()).toBeFalse();
     await page.goto(`${f.origin}/#/c/${side}`);
@@ -199,10 +200,15 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
     await page.keyboard.press("Escape");
     await page.getByTestId("remove-attachment").click();
     await ready();
-    await page.goto(`${f.origin}/#/side`);
-    await page.getByTestId("temporary-toggle").click();
+    const temporary = (await f.json<{ id: number }>("/api/conversations", "POST", { temporary: true })).id;
+    await f.json(`/api/conversations/${temporary}/messages`, "POST", { text: "Temporary directions" });
+    expect((await f.until(() => view(f, temporary), item => !item.busy)).busy).toBeFalse();
+    await page.goto(`${f.origin}/#/c/${temporary}`);
+    await page.getByText("Answer 2", { exact: true }).first().waitFor();
     expect(await release()).toBeFalse();
-    await page.getByTestId("temporary-toggle").click();
+    expect((await view(f, temporary)).summary.temporary).toBeTrue();
+    await page.goto(`${f.origin}/#/c/${side}`);
+    await page.getByText("Answer 1", { exact: true }).first().waitFor();
     await ready();
     await page.goto(`${f.origin}/#/settings/general`);
     await page.getByTestId("open-native-workspace").waitFor();
@@ -223,9 +229,15 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
       expect(await f.until(async () => model.active, count => count === 1)).toBe(1);
       expect(await release()).toBeFalse();
     } finally { model.release(); }
-    await page.getByText("Answer 2", { exact: true }).first().waitFor();
+    await page.getByText("Answer 3", { exact: true }).first().waitFor();
     await ready();
-    expect(model.requests).toHaveLength(2);
+    await page.route(`**/api/conversations/${side}/messages`, route => route.fulfill({ status: 500, json: { error: "Delivery uncertain" } }));
+    await box.fill("Check before sending again");
+    await page.getByTestId("send").click();
+    await page.getByText("Delivery uncertain", { exact: false }).first().waitFor();
+    await box.fill("");
+    expect(await release()).toBeFalse();
+    expect(model.requests).toHaveLength(3);
     const phone = await f.open(f.phone, 390, { touch: true });
     await phone.addInitScript(() => {
       Reflect.set(window, "openoxNative", { platform: "ios", nativeMain: true, showHosts() {}, previewWorkspace() {} });
@@ -236,7 +248,7 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
   }, settings, { name: "workspace-release" });
 }, 90_000);
 
-test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "1")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
+test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "attended")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-main-"));
   try {
     const build = async (...args: string[]) => {

@@ -2275,6 +2275,26 @@
         }
       }
     },
+    "Couldn’t check this page. Keep using the full workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认当前页面是否可以关闭，请继续使用完整工作区。"
+          }
+        }
+      }
+    },
+    "Finish any edits or tasks and close open dialogs before switching workspaces.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先完成编辑或任务，并关闭对话框，再切换工作区。"
+          }
+        }
+      }
+    },
     "Finish": {
       "localizations": {
         "zh-Hans": {
@@ -4861,6 +4881,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接这台主机时，请在完整工作区使用语音识别。"
+          }
+        }
+      }
+    },
+    "Use Native Workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用原生工作区"
           }
         }
       }

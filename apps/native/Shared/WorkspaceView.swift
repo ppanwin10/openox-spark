@@ -13,7 +13,11 @@ struct RootView: View {
         ZStack(alignment: .top) {
             (model.fullControl ? Color.black : Color.workspaceBackground).ignoresSafeArea()
             if let host = model.store.selected {
+                #if os(macOS)
+                WorkspaceView(host: host, nativeMain: model.usesNativeMain).id(model.usesNativeMain).id(host.id)
+                #else
                 WorkspaceView(host: host).id(host.id)
+                #endif
             } else {
                 WelcomeView()
             }
@@ -74,10 +78,14 @@ struct WorkspaceView: View {
         case unreachable(ReachProblem)
         #if os(macOS)
         case local(LocalHostProblem)
+        case native
         #endif
     }
 
     let host: HostRecord
+    #if os(macOS)
+    var nativeMain = false
+    #endif
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var paint = WorkspacePaint.make()
@@ -159,6 +167,11 @@ struct WorkspaceView: View {
             #if os(macOS)
             case .local(let problem):
                 LocalHostProblemView(problem: problem, retry: { attempt += 1 })
+            case .native:
+                if let session = model.mainWorkspace, session.matches(host) {
+                    NativeWorkspaceView(main: (session, { model.showFullWorkspace() }))
+                        .onDisappear { session.parkMainWorkspace() }
+                }
             #endif
             }
         }
@@ -182,12 +195,19 @@ struct WorkspaceView: View {
             if case .offline = phase { checkNow = true; recheck += 1 } else { attempt += 1 }
         }
         #if os(macOS)
+        .onChange(of: model.nativeReload) { _, _ in
+            guard nativeMain else { return }
+            if case .native = phase { model.mainWorkspace?.reload += 1 }
+            else { attempt += 1 }
+        }
         .onChange(of: model.localHost.state) { _, state in
             guard host.kind == .thisMac else { return }
-            if case .ready = phase {
+            switch phase {
+            case .native, .ready:
                 if state == .stopped { phase = .local(.stopped) }
-            } else if case .local = phase, state == .starting || model.localHost.isRunning {
+            case .local where state == .starting || model.localHost.isRunning:
                 attempt += 1
+            default: break
             }
         }
         .navigationTitle(model.compactTitle ? "" : host.name)
@@ -253,6 +273,21 @@ struct WorkspaceView: View {
     }
 
     private func prepare() async {
+        #if os(macOS)
+        if nativeMain {
+            phase = .checking(nil)
+            do {
+                try await model.localHost.ensureRunning { phase = .checking($0) }
+                guard !Task.isCancelled, model.usesNativeMain, model.nativeMainHost?.id == host.id else { return }
+                model.prepareMainWorkspace(for: host)
+                phase = .native
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .local(error as? LocalHostProblem ?? .failed(error.localizedDescription))
+            }
+            return
+        }
+        #endif
         paint?.begin()
         let usual = usualNext, place = usualPlace
         usualNext = false

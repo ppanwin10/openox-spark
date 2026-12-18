@@ -86,6 +86,9 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     var origin: URL
     var kind: Kind
     var connectionID: String?
+    #if os(macOS)
+    var nativeMainConnection: String?
+    #endif
     var caFingerprint: String?
     var addedAt: Date
     var putAway: PutAway?

@@ -136,17 +136,35 @@ struct HostCommands: Commands {
             HostMenuContent().environment(model)
         }
         CommandGroup(before: .toolbar) {
-            if AppModel.nativeWorkspace {
-                Button(String(localized: "Native workspace preview")) {
-                    model.preparePreview()
-                    openWindow(id: "native-workspace")
-                }
-                .disabled(model.previewHost == nil)
-                .accessibilityIdentifier("workspace.preview")
-            }
+            WorkspaceCommand().environment(model)
             Button(String(localized: "Reload")) { model.reload() }.keyboardShortcut("r")
             ZoomCommands().environment(model)
             Divider()
+        }
+    }
+}
+
+private struct WorkspaceCommand: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let host = model.nativeMainHost {
+            Toggle(String(localized: "Use Native Workspace"), isOn: Binding(get: { model.usesNativeMain }, set: { on in
+                Task {
+                    guard model.nativeMainHost?.id == host.id else { return }
+                    await model.chooseNativeMain(on)
+                }
+            }))
+            .disabled(model.switchingWorkspace || model.fullControl)
+            .accessibilityIdentifier("workspace.native-main")
+        } else if AppModel.nativeWorkspace {
+            Button(String(localized: "Native workspace preview")) {
+                model.preparePreview()
+                openWindow(id: "native-workspace")
+            }
+            .disabled(model.previewHost == nil)
+            .accessibilityIdentifier("workspace.preview")
         }
     }
 }
@@ -156,7 +174,7 @@ struct ZoomCommands: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.appZoom {
+        if model.appZoom && !model.usesNativeMain {
             Button(String(localized: "Actual Size")) { zoom { _ in 1 } }.keyboardShortcut("0")
             Button(String(localized: "Zoom In")) { zoom { min($0 + 0.1, 3) } }.keyboardShortcut("+")
             Button(String(localized: "Zoom Out")) { zoom { max($0 - 0.1, 0.5) } }.keyboardShortcut("-")
@@ -165,7 +183,7 @@ struct ZoomCommands: View {
 
     /// A menu drawn before the page asked (macOS can show it, or take its shortcut, before SwiftUI redraws it) still doesn't zoom.
     private func zoom(_ next: (CGFloat) -> CGFloat) {
-        guard model.appZoom, let webView = model.webView else { return }
+        guard model.appZoom, !model.usesNativeMain, let webView = model.webView else { return }
         webView.pageZoom = next(webView.pageZoom)
     }
 }
@@ -302,7 +320,12 @@ struct LocalHostProblemView: View {
         }
     }
 
-    private var switchButton: some View {
+    @ViewBuilder private var switchButton: some View {
+        if model.usesNativeMain {
+            Button(String(localized: "Open full workspace")) { model.showFullWorkspace() }
+                .buttonStyle(PillButtonStyle(kind: .secondary))
+                .accessibilityIdentifier("workspace.full")
+        }
         Button(String(localized: "Switch Host")) { model.sheet = .hosts }
             .buttonStyle(PillButtonStyle(kind: .secondary))
             .accessibilityIdentifier("workspace.switch")

@@ -52,8 +52,25 @@ final class WorkspaceSession {
     }
     private var current: Bool {
         let app = AppModel.shared
+        #if os(macOS)
+        if app.mainWorkspace === self { return app.usesNativeMain && app.nativeMainHost.map(matches) == true }
+        #endif
         return app.preview === self && app.previewHost.map(matches) == true
     }
+
+    #if os(macOS)
+    private var parked: (connection: String, device: String?, epoch: Int, main: Int?)?
+
+    func parkMainWorkspace() {
+        guard let client else { return }
+        parked = (client.connection, client.device, client.epoch, index?.main)
+        self.client = nil
+        index = nil
+        chat = nil
+        chatProblem = nil
+        checkedAt = nil
+    }
+    #endif
 
     func uses(_ source: WorkspaceClient) -> Bool {
         current && !expired && !offline && client?.connection == source.connection &&
@@ -377,13 +394,28 @@ final class WorkspaceSession {
         defer { loading = false }
         do {
             let api = await ComputerAPI.of(host)
-            let next = try await WorkspaceClient.connect(api, expectedConnection: client?.connection ?? host.connectionID)
+            var expected = client?.connection ?? host.connectionID
+            #if os(macOS)
+            if AppModel.shared.mainWorkspace === self { expected = expected ?? parked?.connection ?? host.nativeMainConnection }
+            #endif
+            let next = try await WorkspaceClient.connect(api, expectedConnection: expected)
             if let client, next.epoch != client.epoch || next.device != client.device { throw WorkspaceClient.Issue.replaced }
+            #if os(macOS)
+            if AppModel.shared.mainWorkspace === self, next.device?.isEmpty != false { throw WorkspaceClient.Issue.notPaired }
+            if let parked, next.epoch != parked.epoch || next.device != parked.device { throw WorkspaceClient.Issue.replaced }
+            #endif
             let snapshot = try await next.index()
             guard !Task.isCancelled, current else { return }
             if let main = index?.main, main != snapshot.main { throw WorkspaceClient.Issue.replaced }
+            #if os(macOS)
+            if let parked, parked.main != snapshot.main, parked.main != nil || drafts[.main] != nil { throw WorkspaceClient.Issue.replaced }
+            parked = nil
+            #endif
             client = next
             index = snapshot
+            #if os(macOS)
+            AppModel.shared.rememberMainWorkspace(self)
+            #endif
             if offline {
                 offline = false
                 chat = nil
@@ -478,6 +510,9 @@ final class WorkspaceSession {
         if expired {
             drafts.removeAll()
             chosenModels.removeAll()
+            #if os(macOS)
+            parked = nil
+            #endif
             outbox = nil
             client = nil
         }
@@ -636,6 +671,12 @@ final class WorkspaceSession {
             return
         }
         let app = AppModel.shared
+        #if os(macOS)
+        if app.mainWorkspace === self {
+            app.showFullWorkspace(at: url)
+            return
+        }
+        #endif
         app.navigation = NavigationRequest(hostID: host.id, url: url)
         #if os(macOS)
         app.showMainWindow?()

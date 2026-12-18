@@ -3,12 +3,15 @@ import UniformTypeIdentifiers
 import OSLog
 
 struct NativeWorkspaceView: View {
+    var main: (session: WorkspaceSession, returnToFull: () -> Void)?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
-            if let session = model.preview, let host = model.previewHost, session.matches(host) {
+            if let main {
+                WorkspaceScreen(session: main.session, returnToFull: main.returnToFull).id(main.session.host.id)
+            } else if let session = model.preview, let host = model.previewHost, session.matches(host) {
                 WorkspaceScreen(session: session).id(host.id)
             } else {
                 ContentUnavailableView {
@@ -23,7 +26,7 @@ struct NativeWorkspaceView: View {
         .foregroundStyle(Theme.text)
         .background(Color.workspaceBackground.ignoresSafeArea())
         #if os(macOS)
-        .ignoresSafeArea(.container, edges: .top)
+        .ignoresSafeArea(.container, edges: main == nil || model.compactTitle ? .top : [])
         #endif
     }
 }
@@ -35,6 +38,7 @@ private struct WorkspaceScreen: View {
     }
 
     let session: WorkspaceSession
+    var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
     @State private var panel = false
     @State private var hideList = false
@@ -117,12 +121,20 @@ private struct WorkspaceScreen: View {
                         Button(String(localized: "Try Again")) { session.reload += 1 }
                             .disabled(session.loading).accessibilityIdentifier("workspace.retry")
                     }
-                    Button(String(localized: "Done")) { dismiss() }.accessibilityIdentifier("workspace.done")
+                    if let returnToFull {
+                        Button(String(localized: "Open full workspace"), action: returnToFull).accessibilityIdentifier("workspace.full")
+                    } else {
+                        Button(String(localized: "Done")) { dismiss() }.accessibilityIdentifier("workspace.done")
+                    }
                 }
             } else {
                 ProgressView(String(localized: "Opening workspace…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .topTrailing) {
-                        WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "done") { dismiss() }.padding(12)
+                        if let returnToFull {
+                            WorkspaceAction(title: String(localized: "Open full workspace"), icon: "arrow.up.forward", id: "full", action: returnToFull).padding(12)
+                        } else {
+                            WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "done") { dismiss() }.padding(12)
+                        }
                     }
             }
         }
