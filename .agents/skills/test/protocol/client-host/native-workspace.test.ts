@@ -13,15 +13,20 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
+async function workspaceCaller(work: string, name: "workspace-client" | "workspace-rules") {
+  const executable = join(work, "client");
+  const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceAccess", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+  const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
+    "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
+    ...sources, join(import.meta.dir, `fixtures/${name}.swift`), "-o", executable], { stderr: "inherit" });
+  expect(await compile.exited).toBe(0);
+  return executable;
+}
+
 test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30: paired chat, files, decisions, models, editors, local choice and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
-    const executable = join(work, "client");
-    const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceAccess", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
-    const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
-      "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
-      ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });
-    expect(await compile.exited).toBe(0);
+    const executable = await workspaceCaller(work, "workspace-client");
     await fixture(async f => {
       const model = await useModel(f), side = await newChat(f);
       await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Existing side chat" });
@@ -183,6 +188,106 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
+
+const ruleOptions = { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_PERMISSION_EDITS: "1" };
+const permissions = "/api/permissions/@muse";
+
+test("NXW-32/34: native rule offers belong to one direct paired caller and a reviewed inventory", async () => {
+  await fixture(async f => {
+    const read = () => f.json<{ revision: number; nativeEdit?: { device: string; connection: string; epoch: number; actions: string[] } }>(permissions + "?native=1");
+    const { nativeEdit: offer, revision } = await read();
+    expect(offer?.connection).toBe(f.host.settings.profile.id);
+    if (!offer) throw Error("Missing direct permission offer");
+    expect(offer.actions).toContain("ox.web.browser.upload");
+    expect(offer.actions).not.toContain("ox.web.browser.credentials");
+    expect((await f.json(permissions)).nativeEdit).toBeUndefined();
+    const scope = { device: offer.device, connection: offer.connection, epoch: offer.epoch };
+    const change = { operation: "default", target: "web", value: "ask", confirm: true };
+    const post = (body: object = change, nativeEdit = scope) => f.api(permissions, "POST",
+      { ...body, nativeEdit, requestId: crypto.randomUUID(), expectedRevision: revision });
+    for (const wrong of [{ device: "different" }, { connection: crypto.randomUUID() }, { epoch: scope.epoch + 1 }]) {
+      expect((await post(change, { ...scope, ...wrong })).status).toBe(409);
+    }
+    expect((await post({ ...change, confirm: false })).status).toBe(400);
+    expect((await post({ operation: "reset", object: "all", confirm: true })).status).toBe(400);
+    expect((await post({ operation: "protocol", id: "dns", enabled: false, confirm: true })).status).toBe(400);
+    expect((await post({ operation: "action", id: "ox.web.browser.credentials", policy: "ask", confirm: true })).status).toBe(400);
+    expect((await post({ operation: "action", id: "ox.web.browser.upload", policy: null, confirm: true })).status).toBe(400);
+    expect((await post({ operation: "action", id: "ox.connector.background:github.com", policy: "ask", confirm: true })).status).toBe(400);
+    process.env.OPENOX_NATIVE_PERMISSION_EDITS = "0";
+    expect((await read()).nativeEdit).toBeUndefined();
+    expect((await post()).status).toBe(403);
+    expect((await read()).revision).toBe(revision);
+  }, ruleOptions, { browser: false, name: "native-permission-scope" });
+}, 40_000);
+
+test.if(process.platform === "darwin")("NXW-33–35: native permission changes survive a lost reply without replay", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-rules-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-rules");
+    const state = join(work, "rule-state");
+    await fixture(async f => {
+      const routes = f.host.vm!.routes, original = routes.permissions!;
+      let fault: "before" | "after" | undefined, writes = 0, checks = 0;
+      routes.permissions = async (request, url, parts, owner) => {
+        if (parts[1] === "requests") checks++;
+        if (request.method !== "POST") return original(request, url, parts, owner);
+        writes++;
+        const lost = () => Response.json({ error: "Confirmation unavailable" }, { status: 503 });
+        if (fault === "before") return lost();
+        const result = await original(request, url, parts, owner);
+        return fault === "after" ? lost() : result;
+      };
+      const run = async (step: string, cookie = f.phone) => {
+        const input = { step, origin: f.origin, cookie, connection: f.host.settings.profile.id };
+        const child = Bun.spawn([executable, "-StateDirectory", state], {
+          stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000,
+        });
+        const output = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(output.trim()).toBe(step);
+      };
+      const revision = async () => (await f.json<{ revision: number }>(permissions)).revision;
+      const initial = await revision();
+      await run("storage");
+      expect([writes, checks, await revision()]).toEqual([0, 0, initial]);
+      await run("default-and-conflict");
+      expect([writes, checks, await revision()]).toEqual([2, 0, initial + 1]);
+      const page = await f.open(f.mac, 1200, { hash: "#/settings/permissions" });
+      page.setDefaultTimeout(7_000);
+      expect(await page.getByTestId("permission-default-web-ask").getAttribute("aria-checked")).toBe("true");
+      expect(await page.getByTestId("permission-default-connectors-some").getAttribute("aria-checked")).toBe("true");
+      fault = "after";
+      await run("lost-action");
+      expect([writes, checks, await revision()]).toEqual([3, 0, initial + 2]);
+      const stored = await Bun.file(join(state, "hosts.json")).text();
+      expect(stored).not.toContain("ox.web.browser.upload");
+      expect(stored).not.toContain(f.phone);
+      await run("wrong-caller", f.mac);
+      expect([writes, checks]).toEqual([3, 0]);
+      await run("verified");
+      expect([writes, checks]).toEqual([3, 1]);
+      await page.reload();
+      await page.getByTestId("permission-group-connectors").click();
+      await page.getByTestId("permission-object-@browser").click();
+      await page.getByTestId("permission-policy-ox.web.browser.upload").filter({ hasText: "Deny" }).waitFor();
+      await shot(page, "native-deny-peer");
+      fault = "before";
+      await run("lost-default");
+      await run("unconfirmed");
+      expect([writes, checks, await revision()]).toEqual([4, 2, initial + 2]);
+      fault = "after";
+      await run("lost-default");
+      fault = undefined;
+      const later = await f.api(permissions, "POST", { operation: "action", id: "ox.web.browser.read", policy: "block",
+        requestId: crypto.randomUUID(), expectedRevision: initial + 3 });
+      expect(later.ok).toBeTrue();
+      await run("superseded");
+      expect([writes, checks, await revision()]).toEqual([6, 3, initial + 4]);
+      expect(f.opened).toEqual([]);
+    }, ruleOptions, { name: "native-permission-edits" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 130_000);
 
 const mainShell = () => {
   Reflect.set(window, "openoxNative", { platform: "macos", nativeMain: true, showHosts() {}, previewWorkspace() {} });

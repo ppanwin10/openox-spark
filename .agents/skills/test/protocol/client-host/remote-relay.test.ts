@@ -87,6 +87,19 @@ async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<st
   }, { ...on, ...extra }, alone);
 }
 
+test("RA-45 / NXW-32: native rule editing is not offered through the read-only relay", async () => {
+  await withRelay(async r => {
+    const path = "/api/permissions/@muse";
+    const local = await r.f.json(path + "?native=1");
+    expect(local.nativeEdit?.actions).toContain("ox.web.browser.upload");
+    const remote = await r.get(path + "?native=1", { token: true });
+    expect(remote.status).toBe(200);
+    expect(remote.json().nativeEdit).toBeUndefined();
+    expect((await r.send({ method: "POST", path, token: true, body: "{}" })).status).toBe(403);
+    expect((await r.f.json(path)).revision).toBe(local.revision);
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_PERMISSION_EDITS: "1" });
+}, 30_000);
+
 test("RA-45 through the relay only what is on its list is served; the bridge, the local-only routes and the refused groups are not, and from loopback nothing has changed", async () => {
   await withRelay(async r => {
     expect((await r.get("/api/health")).status).toBe(200);
