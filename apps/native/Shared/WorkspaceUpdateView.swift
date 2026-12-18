@@ -63,7 +63,7 @@ struct WorkspaceUpdateView: View {
     @State private var item: WorkspaceClient.AgentUpdate?
     @State private var state = ReadState.ready
     @State private var retry = 0
-    @State private var visible = false
+    @State private var visible: Bool?
     @State private var closing = false
     @State private var opening = false
     @State private var problem: String?
@@ -77,7 +77,8 @@ struct WorkspaceUpdateView: View {
         return !closing && phase == .active && session.uses(client)
     }
     private var busy: Bool { opening || state == .sending || state == .checking }
-    private var automatic: Bool { active && visible && !busy && state == .ready && item?.unread == true }
+    private var automatic: Bool { active && visible == true && !busy && state == .ready && item?.unread == true }
+    private var unconfirmed: Bool { state == .uncertain || state == .checking }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -108,20 +109,19 @@ struct WorkspaceUpdateView: View {
                             } action: { visible = $0 }
                             Divider()
                             evidence(item)
+                            if !item.cancelled {
+                                action(String(localized: "Open related item"), icon: "arrow.right", id: "source") { reveal(item) }
+                                    .disabled(session.sending)
+                                if let sourceProblem { Text(verbatim: sourceProblem).font(.callout) }
+                            }
                             if let problem {
                                 Text(verbatim: problem).font(.callout).accessibilityIdentifier("workspace.update-feedback")
                             }
-                            if item.unread {
-                                let checking = state == .uncertain || state == .checking
-                                action(checking ? String(localized: "Check read state") : String(localized: "Mark as read"),
-                                       icon: checking ? "arrow.clockwise" : "checkmark", id: checking ? "verify" : "mark") {
-                                    acknowledge(item, checking: checking)
+                            if item.unread && (state != .ready || visible == false) && state != .sending {
+                                action(unconfirmed ? String(localized: "Check read state") : String(localized: "Mark as read"),
+                                       icon: unconfirmed ? "arrow.clockwise" : "checkmark", id: unconfirmed ? "verify" : "mark") {
+                                    acknowledge(item, checking: unconfirmed)
                                 }
-                            }
-                            if !item.cancelled {
-                                if let sourceProblem { Text(verbatim: sourceProblem).font(.callout) }
-                                action(String(localized: "Open related item"), icon: "arrow.right", id: "source") { reveal(item) }
-                                    .disabled(session.sending)
                             }
                             Text(String(localized: "Read status is shared. Reading an update doesn’t approve an action or complete a task."))
                                 .font(.footnote).foregroundStyle(Theme.secondaryText)
@@ -138,8 +138,10 @@ struct WorkspaceUpdateView: View {
                     Text(verbatim: problem)
                 } actions: {
                     Button { retry += 1 } label: {
-                        Text(String(localized: "Try Again")).frame(minHeight: 50).contentShape(Rectangle())
-                    }.accessibilityIdentifier("workspace.update-retry")
+                        Text(String(localized: "Try Again")).fontWeight(.medium)
+                            .padding(.horizontal, 20).frame(minHeight: 50)
+                            .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
+                    }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.update-retry")
                 }
             } else {
                 ProgressView(String(localized: "Loading update…")).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -160,7 +162,8 @@ struct WorkspaceUpdateView: View {
 
     private func evidence(_ item: WorkspaceClient.AgentUpdate) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: item.status).fontWeight(.medium).accessibilityIdentifier("workspace.update-state")
+            Text(verbatim: unconfirmed ? String(localized: "Read status unknown") : item.status)
+                .fontWeight(.medium).accessibilityIdentifier("workspace.update-state")
             Text(String(localized: "Saved: \(item.saved.formatted(date: .abbreviated, time: .shortened))"))
             if item.target.hasPrefix("/#/todos/") {
                 Text(String(localized: "Original reminder: \(item.occurred.formatted(date: .abbreviated, time: .shortened))"))

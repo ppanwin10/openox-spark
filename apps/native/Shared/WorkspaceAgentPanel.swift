@@ -183,7 +183,12 @@ struct WorkspaceAgentPanel: View {
         case .loading: ProgressView().padding(24)
         case .error(let message):
             Text(verbatim: message).font(.callout)
-            Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-panel")
+            Button { retry += 1 } label: {
+                Text(String(localized: "Try Again")).fontWeight(.medium)
+                    .padding(.horizontal, 20).frame(minHeight: 50)
+                    .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-panel")
         case .content(let entries):
             let updates = selected == .inbox && entries.first?.update != nil
             VStack(alignment: .leading, spacing: 12) {
