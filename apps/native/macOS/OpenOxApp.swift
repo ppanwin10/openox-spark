@@ -128,7 +128,6 @@ struct HostSwitchItems: View {
 
 struct HostCommands: Commands {
     let model: AppModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}

@@ -17,7 +17,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a: p
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
-    const sources = ["HostRecord", "HostStore", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
       ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });
@@ -148,6 +148,12 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a: p
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+const mainShell = () => {
+  Reflect.set(window, "openoxNative", { platform: "macos", nativeMain: true, showHosts() {}, previewWorkspace() {} });
+};
+const releaseWorkspace = (on: boolean) =>
+  (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on);
+
 test("NXW-25: a local Mac can only release a clean chat or clean General settings", async () => {
   await fixture(async f => {
     const model = await useModel(f), side = await newChat(f);
@@ -155,8 +161,7 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
     expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
     const page = await f.open(f.mac, 1200, { hash: `#/c/${side}` });
     page.setDefaultTimeout(5_000);
-    const release = (on = true) => page.evaluate(on =>
-      (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on), on);
+    const release = (on = true) => page.evaluate(releaseWorkspace, on);
     const ready = async () => {
       expect(await f.until(() => release(), value => value === true)).toBeTrue();
       expect(await page.evaluate(() => document.documentElement.inert)).toBeTrue();
@@ -166,9 +171,7 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
     const box = page.getByTestId("composer-input");
     await box.waitFor();
     expect(await release()).toBeUndefined();
-    await page.addInitScript(() => {
-      Reflect.set(window, "openoxNative", { platform: "macos", nativeMain: true, showHosts() {}, previewWorkspace() {} });
-    });
+    await page.addInitScript(mainShell);
     await page.reload();
     await page.getByText("Answer 1", { exact: true }).first().waitFor();
     expect(await release()).toBeDefined();
@@ -253,14 +256,11 @@ test("NXW-25a: closing Settings does not abandon verification of an uncertain ch
     await useModel(f);
     const page = await f.open(f.mac, 1200);
     page.setDefaultTimeout(6_000);
-    await page.addInitScript(() => {
-      Reflect.set(window, "openoxNative", { platform: "macos", nativeMain: true, showHosts() {}, previewWorkspace() {} });
-    });
+    await page.addInitScript(mainShell);
     await page.reload();
-    const release = (on = true) => page.evaluate(on =>
-      (window as Window & { openoxReleaseWorkspace(on: boolean): boolean }).openoxReleaseWorkspace(on), on);
+    const release = (on = true) => page.evaluate(releaseWorkspace, on);
     await page.getByTestId("composer-input").waitFor();
-    expect(await f.until(() => release(), ready => ready)).toBeTrue();
+    expect(await f.until(() => release(), ready => ready === true)).toBeTrue();
     await release(false);
     let writes = 0;
     await page.route(`${f.origin}/api/permissions/@muse`, async route => {
@@ -285,7 +285,7 @@ test("NXW-25a: closing Settings does not abandon verification of an uncertain ch
     expect(await page.getByTestId("permission-default-web-ask").getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("Escape");
     await settingsPage.waitFor({ state: "detached" });
-    expect(await f.until(() => release(), ready => ready)).toBeTrue();
+    expect(await f.until(() => release(), ready => ready === true)).toBeTrue();
     expect(writes).toBe(1);
   }, settings, { name: "workspace-confirmation" });
 }, 40_000);

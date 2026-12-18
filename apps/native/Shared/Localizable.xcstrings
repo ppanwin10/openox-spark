@@ -1795,6 +1795,16 @@
         }
       }
     },
+    "Couldn’t save your workspace choice. It will only apply until you quit the app.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存工作区偏好。本次选择仅在退出应用前有效。"
+          }
+        }
+      }
+    },
     "Couldn’t save this message on this device. Your draft is still here.": {
       "localizations": {
         "zh-Hans": {
@@ -5151,6 +5161,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在这台 Mac 上运行你的助理，关闭窗口后也不会停止。"
+          }
+        }
+      }
+    },
+    "Return to a chat and finish any drafts, tasks or pending confirmations before switching.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先处理草稿、进行中的任务和待确认的操作，再回到聊天页面切换。"
           }
         }
       }

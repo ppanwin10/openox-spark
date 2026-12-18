@@ -16,7 +16,7 @@ import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUp
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
-  settingsHeading, showConnector, type SettingsHost, type SettingsTab, type Provider } from "./settings";
+  pendingSettingsVerification, settingsHeading, showConnector, type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
@@ -5540,7 +5540,8 @@ function releaseForNative() {
       return false;
     }
     if (on !== true || held || root.inert || !appShell() || !state.deviceID || !attentionReady() || readOnly() || monitor.troubled
-      || hostAway() || offlineStart() || leavingForLive || state.conversationsStatus !== "ready" || writingToHost()) return false;
+      || hostAway() || offlineStart() || leavingForLive || state.conversationsStatus !== "ready" || writingToHost()
+      || !state.settings || pendingSettingsVerification(state.settings)) return false;
     if (state.route.name !== "chat" || contextRoute() || !composerRefs?.textarea.isConnected || state.drawer || state.editing
       || state.route.id !== null && state.view?.summary.id !== state.route.id || state.view?.summary.temporary || state.optimistic
       || state.view?.pendingPrompt || state.view?.queued?.length || state.conversations.some(chat => chat.busy) || isBusy()

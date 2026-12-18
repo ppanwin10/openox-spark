@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 @Observable
 final class HostStore {
@@ -88,10 +89,31 @@ final class HostStore {
         save()
     }
 
+    #if os(macOS)
+    func rememberNativeMain(_ connection: String?, for id: UUID) throws {
+        guard selectedID == id, let index = hosts.firstIndex(where: { $0.id == id && $0.kind == .thisMac }),
+              HostAddress.isLoopback(hosts[index].origin) else { throw HostProbeError.wrongHost }
+        if let connection {
+            guard !connection.isEmpty, hosts[index].connectionID.map({ $0 == connection }) ?? true,
+                  hosts[index].nativeMainConnection.map({ $0 == connection }) ?? true else { throw HostProbeError.wrongHost }
+        }
+        guard hosts[index].nativeMainConnection != connection else { return }
+        var next = hosts
+        next[index].nativeMainConnection = connection
+        try write(next)
+        hosts = next
+    }
+    #endif
+
     private func save() {
-        guard let data = try? Self.encoder.encode(hosts) else { return }
-        try? data.write(to: file, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        do { try write(hosts) }
+        catch { Log.host.error("Could not save the Host list: \(error.localizedDescription, privacy: .private)") }
+    }
+
+    private func write(_ records: [HostRecord]) throws {
+        try Self.encoder.encode(records).write(to: file, options: [.atomic])
+        do { try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        catch { Log.host.error("Could not set Host list permissions: \(error.localizedDescription, privacy: .private)") }
     }
 
     private static let encoder: JSONEncoder = {

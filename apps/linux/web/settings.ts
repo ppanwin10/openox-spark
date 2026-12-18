@@ -267,6 +267,13 @@ function themeColors(theme: string | undefined, workspace: boolean) {
 
 export const settingsOpen = () => !!dialog?.open;
 export const settingsTab = () => current;
+export function pendingSettingsVerification(settings: Settings) {
+  const suffix = `${settings.host.id}.${settings.profile.id}`;
+  const password = `ox.password-request.${suffix}`, secret = `ox.secrets.request.${suffix}`;
+  if (passwordRecoveryKey === password && passwordRecovery || secretRecovery?.scope === secret && secretRecovery.intent) return true;
+  const requests = new Set([password, secret, `ox.permissions.request.${suffix}`, `ox.connectors.request.${suffix}`, `ox.data-controls.request.${suffix}`]);
+  return Object.keys(sessionStorage).some(key => requests.has(key) || key.startsWith("ox.space.data.request."));
+}
 let requestedConnection: string | undefined, requestedProvider: string | undefined;
 export function focusModelConnection(id?: string, provider?: string) { requestedConnection = id; requestedProvider = provider; }
 

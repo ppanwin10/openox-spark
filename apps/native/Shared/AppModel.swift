@@ -261,6 +261,14 @@ final class AppModel {
         String(localized: "Finish any edits or tasks and close open dialogs before switching workspaces.")
     }
 
+    private func saveMainChoice(_ connection: String?, for host: HostRecord) {
+        do { try store.rememberNativeMain(connection, for: host.id) }
+        catch {
+            presentation = (host.id, connection == nil ? .full : .preview)
+            show(String(localized: "Couldn’t save your workspace choice. It will only apply until you quit the app."))
+        }
+    }
+
     private var canSwitchWorkspace: Bool {
         sheet == nil && popup == nil && keptViewer == nil && filesInFlight == 0 && !fullControl && navigation == nil
     }
@@ -286,15 +294,19 @@ final class AppModel {
             } else {
                 presentation = (host.id, .full)
             }
-            if remember && !usesNativeMain { store.update(host.id) { $0.nativeMainConnection = nil } }
+            if remember && !usesNativeMain { saveMainChoice(nil, for: host) }
             return
         }
         guard let page = webView, let url = page.url, canRelease(page, at: url, for: host) else { show(switchBlocked); return }
         switchingWorkspace = true
         defer { switchingWorkspace = false }
         do {
-            let released = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(true) === true")
-            guard released as? Bool == true else { show(switchBlocked); return }
+            let released = try await page.evaluateJavaScript("typeof window.openoxReleaseWorkspace === 'function' ? window.openoxReleaseWorkspace(true) === true : null")
+            guard let released = released as? Bool else { throw WorkspaceClient.Issue.incompatible }
+            guard released else {
+                show(String(localized: "Return to a chat and finish any drafts, tasks or pending confirmations before switching."))
+                return
+            }
             guard !Task.isCancelled, canRelease(page, at: url, for: host) else {
                 _ = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(false)")
                 show(switchBlocked)
@@ -316,7 +328,7 @@ final class AppModel {
         guard session === mainWorkspace, usesNativeMain, let host = nativeMainHost, session.matches(host),
               presentation?.host == host.id, presentation?.mode == .native, let client = session.client,
               host.nativeMainConnection != client.connection else { return }
-        store.update(host.id) { $0.nativeMainConnection = client.connection }
+        saveMainChoice(client.connection, for: host)
     }
 
     func showFullWorkspace(at url: URL? = nil) {
