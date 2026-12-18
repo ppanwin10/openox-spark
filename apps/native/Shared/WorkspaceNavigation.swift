@@ -70,6 +70,16 @@ struct WorkspaceWindowHandle: NSViewRepresentable {
 #endif
 
 extension View {
+    func workspaceValueMenu() -> some View {
+        self
+            #if os(macOS)
+            .menuStyle(.button).buttonStyle(.plain)
+            #else
+            .menuStyle(.borderlessButton)
+            #endif
+            .menuIndicator(.hidden).menuOrder(.fixed)
+    }
+
     @ViewBuilder func workspaceHint(_ label: String, visible: Bool) -> some View {
         #if os(macOS)
         anchorPreference(key: WorkspaceHint.self, value: .bounds) { visible ? .init(title: label, bounds: $0) : nil }

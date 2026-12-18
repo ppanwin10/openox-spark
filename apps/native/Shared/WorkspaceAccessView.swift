@@ -421,7 +421,7 @@ struct WorkspaceAccessView: View {
                 .frame(maxWidth: .infinity, minHeight: 44).padding(insets)
                 .contentShape(Rectangle()).foregroundStyle(Theme.text)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).menuOrder(.fixed)
+            .workspaceValueMenu()
             .accessibilityIdentifier(id).listRowInsets(EdgeInsets())
         } else { label().accessibilityIdentifier(id) }
     }

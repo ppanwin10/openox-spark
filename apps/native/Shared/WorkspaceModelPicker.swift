@@ -125,7 +125,7 @@ struct WorkspaceModelPicker: View {
                             Image(systemName: "chevron.up.chevron.down").font(.caption)
                         }.frame(minHeight: 44).contentShape(Rectangle())
                     }
-                    .menuIndicator(.hidden).menuStyle(.borderlessButton).menuOrder(.fixed)
+                    .workspaceValueMenu()
                     .disabled(!canChange || selected.unavailable)
                     .accessibilityIdentifier("workspace.model-level")
                 }

@@ -38,7 +38,7 @@ struct ModelUsageView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50).contentShape(Rectangle())
                 }
-                .menuIndicator(.hidden).menuStyle(.borderlessButton).menuOrder(.fixed)
+                .workspaceValueMenu()
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 .accessibilityIdentifier("workspace.usage-period")
             } footer: {
