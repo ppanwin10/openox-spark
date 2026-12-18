@@ -26,7 +26,7 @@ type Fixture = { host: Host; data: string; origin: string; requests: any[]; loca
   api(path: string, method?: string, body?: unknown): Promise<Response>; local(path: string, method?: string, body?: unknown): Promise<Response>;
   bridge(hello?: Record<string, unknown>, answer?: (command: Command) => Reply): Promise<Bridge>;
   chat(calls: Call[], options?: ChatOptions): Promise<Chat> };
-type ChatOptions = { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer>; waits?: Record<number, number>; say?: string;
+type ChatOptions = { conversation?: number; answer?: (prompt: Prompt) => Answer | Promise<Answer>; waits?: Record<number, number>; say?: string; task?: string;
   /** Sent as a plain message (no request ID), as a temporary chat's are. */
   plain?: boolean };
 
@@ -179,7 +179,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 }
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
-  splitPlan?: () => Promise<void>;
+  splitPlan?: () => Promise<void>; fastFields?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
@@ -189,6 +189,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
+    OPENOX_COMPUTER_FAST_FIELDS: options.fastFields ? "1" : "0",
     ...options.splitPlan ? { OPENOX_COMPUTER_SESSION_REUSE: "1", OPENOX_COMPUTER_PLAN_STREAM: "1" } : {},
     ...options.plans ? { OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
       OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_LIMITS: "1", OPENOX_RUN_LIMIT_STEPS: String(options.steps ?? 300), OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" } : {},
@@ -311,9 +312,11 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     const chat = async (calls: Call[], chatOptions: ChatOptions = {}): Promise<Chat> => {
       const model = options.plans ? opened.defaultModel() : { provider: "custom", modelId: "fixture" };
       const id = chatOptions.conversation ?? ((await (await api("/api/conversations", "POST", { model })).json()) as { id: number }).id;
-      const nonce = crypto.randomUUID().slice(0, 8), script = Buffer.from(JSON.stringify({ nonce, calls, ...chatOptions.waits ? { waits: chatOptions.waits } : {} })).toString("base64");
+      const nonce = crypto.randomUUID().slice(0, 8), scenario = { nonce, calls, ...chatOptions.waits ? { waits: chatOptions.waits } : {} };
+      const script = Buffer.from(JSON.stringify(scenario)).toString("base64");
+      if (chatOptions.task) scripted.set(chatOptions.task, scenario);
       const send = options.plans && chatOptions.plain ? local : api;
-      expect((await send(`/api/conversations/${id}/messages`, "POST", { text: `${chatOptions.say ? `${chatOptions.say}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
+      expect((await send(`/api/conversations/${id}/messages`, "POST", { text: chatOptions.task ?? `${chatOptions.say ? `${chatOptions.say}\n` : ""}SCRIPT:${script}`, ...chatOptions.plain ? {} : { requestId: crypto.randomUUID() } })).status).toBe(202);
       const prompts: Prompt[] = [];
       for (const deadline = Date.now() + 30_000; Date.now() < deadline; await Bun.sleep(40)) {
         const view = await (await api(`/api/conversations/${id}`)).json() as { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
@@ -424,7 +427,7 @@ function workDesk(job: DeskJob, alternative = false) {
   const label = job === "search" ? "Search" : job === "chart" ? "Legend position" : "Note";
   const text = job === "search" ? alternative ? "May estimates" : "April budget" : job === "chart" ? alternative ? "Left" : "Right" : alternative ? "Buy apples" : "Buy milk";
   const state = { field: "", focused: false, selected: "", opened: false, bars: [4, 9, 3], legend: "Bottom", duplicate: false, stuck: false,
-    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false };
+    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false, duplicateField: false, truncated: false };
   const inputs: string[] = [], times: { op: string; at: number }[] = [];
   let revision = 0, readyAt = 0;
   const front = () => ({ app: notes, window: { title: "Workspace" } });
@@ -438,7 +441,9 @@ function workDesk(job: DeskJob, alternative = false) {
     if (command.op === "observe") {
       revision++;
       const rows = !filtered() ? [] : state.duplicate ? [row(), { ...row(), id: `d${revision}`, y: .5 }] : [row()];
-      return { ok: true, data: { ...front(), windowID: state.window, display: ready.display, elements: [field(), ...rows], truncated: false } };
+      const elements = [field(), ...state.duplicateField ? [{ ...field(), role: "AXTextArea", id: "other", controlID: "second" }] : [], ...rows];
+      return { ok: true, data: { ...front(), windowID: state.window, display: ready.display, truncated: state.truncated,
+        elements: command.checkVisibility ? elements.map(item => ({ ...item, visible: !state.covered })) : elements } };
     }
     if (command.op !== "act") return { ok: false, error: "unsupported" };
     if (state.covered || state.stale || command.pid !== notes.pid || command.windowID && command.windowID !== state.window) {
@@ -471,7 +476,7 @@ function workDesk(job: DeskJob, alternative = false) {
     expect(state.opened || state.refused).toBe(false);
     expect({ legend: state.legend, bars: state.bars }).toEqual({ legend: job === "chart" ? text : "Bottom", bars: [4, 9, 3] });
   };
-  return { state, inputs, times, text, handle, verify };
+  return { state, inputs, times, text, label, handle, verify };
 }
 
 const deskLook = call("observe", { screenshot: false });
@@ -524,6 +529,118 @@ const planBridge = { ...ready, checkedPlan: 1 };
 const planFor = (text: string, select = false, observation = "latest") => call("plan", { version: 1, observation,
   steps: [{ focus: "f1" }, { type: text }, ...select ? [{ select: text }] : []] });
 const offeredPlan = (request: { tools?: { function: { name: string } }[] }) => request.tools?.some(tool => tool.function.name === "ox_computer_plan") === true;
+
+const fillGates = { ...planGates, fastFields: true };
+const fillField = (desk: ReturnType<typeof workDesk>, overrides: Record<string, unknown> = {}) => call("fill", {
+  bundleID: notes.bundleID, windowTitle: "Workspace", field: desk.label, text: desk.text, ...desk.label === "Search" ? { select: desk.text } : {}, ...overrides,
+});
+
+test("LAP-25/29 a known field needs no model look; compare the same verified results with a plan and one script", async () => {
+  await fixture(fillGates, async ({ chat, requests, bridge }) => {
+    let desk = workDesk("note");
+    const mac = await bridge(planBridge, cmd => desk.handle(cmd));
+    const timing = process.env.OPENOX_TEST_TIMINGS === "1";
+    for (const job of ["note", "chart", "search"] as const) for (let n = 0; n < (timing ? 21 : 2); n++) {
+      const modes = ["inline", "checked", "named"] as const;
+      for (const mode of n % 2 ? [...modes].reverse() : modes) {
+        desk = workDesk(job, n % 2 === 1);
+        const choose = job === "search";
+        const task = `In QA Notes, Workspace, enter ${desk.text} in ${desk.label}${choose ? " and select the matching result without opening it" : ""}.`;
+        const inline = { name: "execute", arguments: { purpose: "Fill and verify", source: [
+          'const view = await ox.computer.observe({purpose:"Check field",screenshot:false});',
+          `if(view.truncated || view.app?.bundleID!==${JSON.stringify(notes.bundleID)} || view.window?.title!=="Workspace") return;`,
+          `const matches = view.elements.filter(e=>e.label===${JSON.stringify(desk.label)});`,
+          'if(matches.length!==1) return;',
+          `return await ox.computer.plan({purpose:"Fill field",version:1,observation:view.observation,steps:[{focus:matches[0].id},{type:${JSON.stringify(desk.text)}}${choose ? `,{select:${JSON.stringify(desk.text)}}` : ""}]});`,
+        ].join("\n") } };
+        const calls = mode === "named" ? [fillField(desk)] : mode === "checked" ? [deskLook, planFor(desk.text, choose)] : [inline];
+        const before = requests.length, from = mac.commands.length, start = performance.now();
+        const result = await chat(calls, { plain: true, task });
+        const inputs = requests.slice(before), commands = mac.commands.slice(from);
+        expect(parsed(result.results.at(-1)!)).toMatchObject({ state: "verified", completed: choose ? 3 : 2 });
+        desk.verify();
+        expect(inputs.length).toBe(mode === "checked" ? 3 : 2);
+        expect(commands.some(item => item.screenshot || item.activate)).toBe(false);
+        if (mode === "named") {
+          expect(computerTools(inputs[0])).toContain("ox_computer_fill");
+          expect(computerTools(inputs[1])).not.toContain("ox_computer_fill");
+          expect(result.results[0]).not.toContain("observation-");
+          expect(commands[0]).toMatchObject({ op: "observe", checkedPlan: 1, checkVisibility: true });
+        }
+        if (timing) console.log("LAP field", JSON.stringify({ job, n, mode, requests: inputs.length, inputs: desk.inputs.length,
+          verifiedMs: Math.round(desk.times.at(-1)!.at - start), requestBytes: inputs.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value)), 0),
+          argumentBytes: calls.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value.arguments)), 0) }));
+      }
+    }
+  });
+}, 180_000);
+
+test("LAP-26 only an eligible direct request can fill; a verified focus needs no click", async () => {
+  for (const fastFields of [false, true]) await fixture({ ...planGates, fastFields }, async ({ chat, requests, bridge }) => {
+    const desk = workDesk("note");
+    desk.state.focused = true;
+    const old = await bridge(ready, cmd => desk.handle(cmd));
+    await chat([], { plain: true });
+    expect(computerTools(requests.at(-1))).not.toContain("ox_computer_fill");
+    await old.close();
+    const mac = await bridge(planBridge, cmd => desk.handle(cmd));
+    await chat([fillField(desk)]);
+    expect(requests.some(body => computerTools(body).includes("ox_computer_fill"))).toBe(false);
+    expect(mac.commands).toHaveLength(0);
+    const result = await chat([fillField(desk)], { plain: true });
+    expect(desk.inputs).toEqual(fastFields ? ["type"] : []);
+    if (fastFields) {
+      expect(parsed(result.results[0]!)).toMatchObject({ state: "verified", completed: 1 });
+      expect(desk.state.field).toBe(desk.text);
+    } else expect(requests.some(body => computerTools(body).includes("ox_computer_fill"))).toBe(false);
+  });
+}, 60_000);
+
+test("LAP-27 a name is not proof of a unique, visible, empty and permitted current target", async () => {
+  await fixture(fillGates, async ({ chat, bridge, local }) => {
+    let desk = workDesk("search");
+    const mac = await bridge(planBridge, cmd => desk.handle(cmd));
+    for (const kind of ["app", "window", "label", "duplicate", "covered", "secure", "nonempty", "truncated", "commit", "malformed", "ask", "block"]) {
+      desk = workDesk("search");
+      desk.state.duplicateField = kind === "duplicate";
+      desk.state.covered = kind === "covered";
+      desk.state.secure = kind === "secure";
+      desk.state.truncated = kind === "truncated";
+      if (kind === "nonempty") desk.state.field = "Existing draft";
+      const rules = kind === "ask" || kind === "block" ? { [notes.bundleID]: kind } : {};
+      expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules })).status).toBe(200);
+      const args = kind === "app" ? { bundleID: mail.bundleID } : kind === "window" ? { windowTitle: "Other" } : kind === "label" ? { field: "Sear" }
+        : kind === "commit" ? { select: "Send" } : kind === "malformed" ? { text: "one\ntwo" } : {};
+      const result = await chat([fillField(desk, args)], { plain: true });
+      if (kind === "malformed" || kind === "block") expect(parsed(result.results[0]!).state).not.toBe("verified");
+      else expect(parsed(result.results[0]!)).toMatchObject({ state: "review", completed: 0 });
+      expect(desk.inputs).toEqual([]);
+      if (kind === "nonempty") expect(desk.state.field).toBe("Existing draft");
+    }
+    expect(mac.commands.some(cmd => cmd.op !== "observe" || cmd.screenshot)).toBe(false);
+  });
+}, 60_000);
+
+test("LAP-28 the shortcut drops the tail on a changed window, option, takeover or ineffective write", async () => {
+  for (const kind of ["window", "off", "takeover", "stuck"]) await fixture(fillGates, async ({ chat, bridge, data }) => {
+    const desk = workDesk("search");
+    desk.state.stuck = kind === "stuck";
+    const mac = await bridge(planBridge, cmd => {
+      const reply = desk.handle(cmd);
+      if (cmd.op === "act" && cmd.action === "click") {
+        if (kind === "window") desk.state.window = "replacement";
+        if (kind === "off") process.env.OPENOX_COMPUTER_FAST_FIELDS = "0";
+        if (kind === "takeover") mac.send({ type: "local-input" });
+      }
+      return reply;
+    });
+    const result = await chat([fillField(desk), fillField(desk)], { plain: true });
+    expect(desk.inputs).toEqual(kind === "stuck" ? ["focus", "type"] : ["focus"]);
+    expect(parsed(result.results[0]!)).toMatchObject({ state: "uncertain", completed: kind === "stuck" ? 1 : 0 });
+    expect(desk.state.selected).toBe("");
+    expect(await readFile(join(data, "computer-plan.json"), "utf8")).not.toContain(desk.text);
+  });
+}, 60_000);
 
 test("LAP-02a one plan checks the field and unique dynamic row, with no intermediate model call or screenshot", async () => {
   await fixture(planGates, async ({ chat, requests, bridge }) => {
