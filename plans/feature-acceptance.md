@@ -157,6 +157,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-64 | Play a silent, numbered test clip, pause and seek, finish and restart. Repeat with audio. | Original aspect, elapsed time and actual changing then stationary video frames. Never request a microphone or submit a job. |
 | NXW-65 | Close during a held read, background the player, dismiss during playback and reopen. | Stop on interruption and dismissal; no late result, hidden playback, automatic resume or draft loss. |
 | NXW-66 | Review each entry, unavailable file, return, international names, both themes and maximum text in the paired Simulator. | Accessible control names, usable targets, no clipped actions, explicit same-Host fallback. Physical audio, Mac interaction and codec coverage remain separate. |
+| NXW-66a | Compare three alternating audio and video opens from the same chat, and count Search resolutions. Try a chunked reply with and without excess bytes, a redirect and interruption. | Faster time to an actual enabled Play action, without unbounded reads, extra Search resolution, redirects, persistence or automatic playback. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

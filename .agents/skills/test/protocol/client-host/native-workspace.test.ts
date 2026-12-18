@@ -211,14 +211,34 @@ test.if(process.platform === "darwin")("NXW-62/63: the paired viewer plays only 
       const original = (await entries()).find(row => row.path === path);
       if (!original) throw Error("Missing original audio");
       expect((await f.json("/api/library?category=podcasts")).items).toHaveLength(0);
+      const targets: string[] = [];
+      const search = f.host.globalSearch.route.bind(f.host.globalSearch);
+      f.host.globalSearch.route = async (request, url, parts, owner) => {
+        if (parts[0] === "targets") targets.push(parts[2] ?? "resolve");
+        return search(request, url, parts, owner);
+      };
+      const reads: string[] = [];
+      const stream = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+        const name = new URL(request.url).searchParams.get("path") ?? "";
+        reads.push(name);
+        if (name === "moved.wav") return new Response(null, { status: 302, headers: { location: "/api/files/content?path=wrong.wav" } });
+        return new Response(new ReadableStream<Uint8Array>({ async start(controller) {
+          controller.enqueue(wav.subarray(0, 1000));
+          await Bun.sleep(30);
+          controller.enqueue(wav.subarray(1000));
+          controller.close();
+        } }));
+      } });
       const run = async (replaced: boolean) => {
-        const input = { origin: f.origin, cookie: f.phone, connection: f.host.settings.profile.id, original, replaced };
+        const input = { origin: f.origin, cookie: f.phone, connection: f.host.settings.profile.id, original, replaced, stream: stream.url.href };
         const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
         const result = await new Response(child.stdout).text();
         expect(await child.exited).toBe(0);
         expect(result.trim()).toBe(replaced ? "rejected" : "verified");
       };
-      await run(false);
+      try { await run(false); } finally { stream.stop(true); }
+      expect(reads).toEqual(["exact.wav", "extra.wav", "moved.wav"]);
+      expect(targets).toEqual(["resolve", "content", "content"]);
       const page = await f.open(f.mac, 390, { hash: "#/library/documents", touch: true });
       page.setDefaultTimeout(7_000);
       await page.getByTestId(`library-item-open-${original.id}`).first().tap();
