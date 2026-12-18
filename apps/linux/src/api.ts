@@ -1172,7 +1172,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       || group === "settings" && rest[0] === "quiet-discovery" || group === "changes" && offlineEditsEnabled()), async () => {
     if (group === "talk" && voiceSteerEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");
-      try { return await host.talk.route(request, rest, device.id, clientTimeZone(request)); }
+      try { return await host.talk.route(request, rest, device, clientTimeZone(request)); }
       catch (error) { if (error instanceof OxError) throw messageActionError(error); throw error; }
     }
     if (group === "conversations") {

@@ -6750,6 +6750,16 @@
         }
       }
     },
+    "Talk to this task without taking control. You’ll review your words before sending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不用接管电脑，也能给这项任务补充说明。发送前，你可以核对和编辑识别出的文字。"
+          }
+        }
+      }
+    },
     "Tap Try Again.": {
       "localizations": {
         "zh-Hans": {
@@ -7826,6 +7836,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先重新使用这台 iPhone 自己的 OpenOx（“主机 › 在这台 iPhone 上”）。"
+          }
+        }
+      }
+    },
+    "Use this task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择这项任务"
           }
         }
       }

@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { nativeAppsEnabled, quickUnlockEnabled, talkGuideEnabled } from "./config";
+import { nativeAppsEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -443,10 +443,25 @@ export class Computer {
     this.guide = undefined;
     if (announce) this.broadcast();
   }
-  watchedTask(owner: string) {
+  watchedTask(owner: string, binding?: string) {
     return computerTakeOverEnabled() && this.bridge && this.agentEnabled && this.enabled && !this.state.locked && this.state.screen &&
       this.task?.state.kind === "working" && !this.controllers.length &&
-      [...this.viewers.values()].some(viewer => viewer.device.id === owner && !viewer.preview && !viewer.control) ? this.task : undefined;
+      (binding === undefined || nativeWatchTalkEnabled() && this.confirmedUnlocked && !this.task.asking && !this.host.profile.waitingOnPerson(this.task.conversation)) &&
+      [...this.viewers.values()].some(viewer => viewer.device.id === owner && !viewer.preview && !viewer.control &&
+        (binding === undefined || viewer.binding === binding)) ? this.task : undefined;
+  }
+
+  talkBinding(request: Request, device: DeviceInfo) {
+    const viewer = this.inputViewer(request, device);
+    if (viewer?.binding && !viewer.control) return viewer.binding;
+  }
+
+  private watchTalk(viewer?: Viewer) {
+    if (!viewer?.binding || !nativeWatchTalkEnabled()) return;
+    const chat = this.watchedTask(viewer.device.id, viewer.binding)?.conversation;
+    if (chat === undefined) return;
+    const task = this.host.queueTarget(chat);
+    if (task) return { chat, task };
   }
   private checkedVersion = 0;
   private checkedEpoch = 0;
@@ -763,6 +778,7 @@ export class Computer {
 
   status(device: DeviceInfo, viewer?: Viewer) {
     const guide = this.currentGuide(device.id);
+    const watchTalk = this.watchTalk(viewer);
     if (viewer) {
       if (this.canUnlock(viewer)) viewer.unlockReference ??= crypto.randomUUID();
       else viewer.unlockReference = undefined;
@@ -772,6 +788,7 @@ export class Computer {
     }
     return { name: this.host.hostID, enabled: this.enabled, bridge: !!this.bridge, screen: this.state.screen, accessibility: this.state.accessibility, locked: this.state.locked,
       ...viewer?.binding ? { viewer: viewer.binding, control: viewer.control } : {},
+      ...watchTalk ? { watchTalk } : {},
       ...viewer?.handoff ? { handBack: viewer.handoff.reference } : {},
       ...guide ? { guide: guide.reference } : {},
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,

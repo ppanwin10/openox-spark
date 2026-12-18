@@ -93,7 +93,8 @@ nonisolated struct ComputerAPI: Sendable {
         defer { session.finishTasksAndInvalidate() }
         var request = try authorized(method, path)
         if let screen {
-            guard path.hasPrefix("/api/computer/screen/"), let address = HostAddress.origin(of: origin),
+            guard path.hasPrefix("/api/computer/screen/") || (method == "POST" && path == "/api/talk" && !screen.locked),
+                  let address = HostAddress.origin(of: origin),
                   address.scheme == "https" || HostAddress.isLoopback(address) else { throw HostProbeError.wrongHost }
             request.setValue(address.absoluteString, forHTTPHeaderField: "Origin")
             request.setValue(screen.viewer, forHTTPHeaderField: "X-OpenOx-Viewer")

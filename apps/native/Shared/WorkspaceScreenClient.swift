@@ -3,6 +3,12 @@ import CoreGraphics
 import ImageIO
 
 nonisolated struct WorkspaceScreenClient: Sendable {
+    struct WatchTalk: Identifiable, Equatable, Sendable {
+        let viewer, task, title: String
+        let chat: Int
+        var id: String { viewer + ":" + task }
+    }
+
     struct Display: Decodable, Identifiable, Equatable, Sendable {
         let id, width, height: Int
         let name: String
@@ -14,7 +20,9 @@ nonisolated struct WorkspaceScreenClient: Sendable {
         struct Agent: Decodable, Sendable {
             let chat, state: String
             let by: String?
+            let mainChat: Bool?
         }
+        struct Offer: Decodable, Sendable { let chat: Int; let task: String }
         let name: String
         let enabled, bridge, screen, accessibility, locked, local: Bool
         let displays: [Display]
@@ -22,6 +30,15 @@ nonisolated struct WorkspaceScreenClient: Sendable {
         let boundViewer, control, unlock: Bool?
         let viewer, quickUnlock, handBack: String?
         let agent: Agent?
+        let watchTalk: Offer?
+
+        var talkTarget: WatchTalk? {
+            guard !local, enabled, bridge, screen, !locked, control == false, let viewer, UUID(uuidString: viewer) != nil,
+                  let agent, agent.state == "working", let watchTalk, watchTalk.chat > 0, UUID(uuidString: watchTalk.task) != nil else { return nil }
+            let title = agent.mainChat == true ? String(localized: "Main chat") : agent.chat
+            guard !title.isEmpty else { return nil }
+            return WatchTalk(viewer: viewer, task: watchTalk.task, title: title, chat: watchTalk.chat)
+        }
 
         var canWatch: Bool { boundViewer == true && !local && enabled && bridge && screen && (!locked || unlock == true) && !sessions.contains(where: \.you) }
         var canControl: Bool { viewer != nil && !local && enabled && bridge && screen && accessibility && (!locked || unlock == true) }

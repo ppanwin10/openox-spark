@@ -126,6 +126,7 @@ export const voiceInputEnabled = () => process.env.OPENOX_VOICE_INPUT === "1";
 export const localSpeechEnabled = () => voiceInputEnabled() && !phoneHostEnabled() && process.env.OPENOX_LOCAL_SPEECH === "1";
 export const voiceSteerEnabled = () => voiceInputEnabled() && steerRunEnabled() && deviceContinuityEnabled() && process.env.OPENOX_VOICE_STEER === "1";
 export const checkedTalkEnabled = () => nativeAppsEnabled() && appShellEnabled() && localSpeechEnabled() && voiceSteerEnabled() && runSignalsEnabled() && modelRoutePinEnabled();
+export const nativeWatchTalkEnabled = () => process.env.OPENOX_NATIVE_WATCH_TALK === "1" && checkedTalkEnabled() && computerTakeOverEnabled() && computerUseEnabled();
 export const talkGuideEnabled = () => voiceSteerEnabled() && computerTakeOverEnabled() && computerOutlineOnly() && process.env.OPENOX_TALK_GUIDE === "1";
 /** ox.shop.search: current offers from the search engine and the owner's own retailer keys, each price checked on its product page. */
 export const shoppingEnabled = () => searchEnginesEnabled() && process.env.OPENOX_SHOPPING === "1";

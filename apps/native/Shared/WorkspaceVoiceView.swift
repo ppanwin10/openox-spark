@@ -13,10 +13,13 @@ enum WorkspaceVoiceMode: String, Identifiable {
 enum WorkspaceRecognition {
     static var language: String { Locale.current.identifier(.bcp47) }
     static var name: String { Locale.current.localizedString(forIdentifier: language) ?? language }
+    static var enabled: Bool {
+        guard #available(macOS 26, iOS 26, *) else { return false }
+        return (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES"
+    }
 
     static func problem() async -> String? {
-        guard #available(macOS 26, iOS 26, *),
-              (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" else {
+        guard #available(macOS 26, iOS 26, *), enabled else {
             return String(localized: "Use the full workspace for recognition on this Host.")
         }
         switch await AppleSpeech.status(language) {
@@ -28,11 +31,18 @@ enum WorkspaceRecognition {
 }
 
 struct WorkspaceVoiceView: View {
+    struct Watch {
+        let target: WorkspaceScreenClient.WatchTalk
+        let current: () -> Bool
+    }
+
     let mode: WorkspaceVoiceMode
     let session: WorkspaceSession
+    var watch: Watch? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var submitting = false
+    @State private var confirmed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -58,12 +68,28 @@ struct WorkspaceVoiceView: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: session.title).font(.headline)
+                Text(verbatim: watch?.target.title ?? session.title).font(.headline)
+                    .accessibilityIdentifier("workspace.voice-chat")
                 Text(verbatim: session.host.name).font(.callout).foregroundStyle(Theme.secondaryText)
             }
-            if #available(macOS 26, iOS 26, *), session.index?.localSpeech == true,
-               (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES" {
-                LocalVoiceReview(mode: mode, session: session, submitting: $submitting)
+            if let watch, !confirmed, session.page != nil || session.chatID != watch.target.chat {
+                if watch.current() {
+                    Text(String(localized: "Talk to this task without taking control. You’ll review your words before sending."))
+                    Button(String(localized: "Use this task")) {
+                        if watch.current() { confirmed = true }
+                    }
+                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-use-task")
+                    Button(role: .cancel) { dismiss() } label: {
+                        Text(String(localized: "Cancel")).frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.voice-decline-task")
+                } else {
+                    Text(String(localized: "The destination changed. Close Talk and open it again to review the current task."))
+                }
+            } else if #available(macOS 26, iOS 26, *), session.index?.localSpeech == true, WorkspaceRecognition.enabled {
+                LocalVoiceReview(mode: mode, session: session, watch: watch, submitting: $submitting)
+            } else if watch != nil {
+                Text(String(localized: "Use the full workspace for recognition on this Host."))
             } else {
                 Text(String(localized: "Use Voice in the full workspace for this chat."))
                 Button(String(localized: "Open full workspace")) { dismiss(); session.openFull(session.fullPath) }
@@ -75,9 +101,10 @@ struct WorkspaceVoiceView: View {
 
 @available(macOS 26, iOS 26, *)
 private struct LocalVoiceReview: View {
-    enum Stage { case checking, ready, starting, listening, finishing, review, sending, waiting, unknown, unsent, unavailable }
+    enum Stage { case checking, ready, starting, listening, finishing, review, sending, waiting, read, unknown, unsent, unavailable }
     let mode: WorkspaceVoiceMode
     let session: WorkspaceSession
+    let watch: WorkspaceVoiceView.Watch?
     @Binding var submitting: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -101,6 +128,15 @@ private struct LocalVoiceReview: View {
     @State private var selection: WorkspaceSession.Selection?
     @State private var correcting = false
     private let language = WorkspaceRecognition.language
+
+    private var currentChat: Bool {
+        if let watch { return watch.current() && target == watch.target.chat && task == watch.target.task }
+        return session.chatID == target
+    }
+
+    private var currentDestination: Bool {
+        currentChat && selection == session.selection && (watch != nil || session.route == model)
+    }
 
     private var instruction: String {
         if mode == .dictation { return String(localized: "Recognize on this device and add the words to your draft. Nothing is sent.") }
@@ -144,6 +180,9 @@ private struct LocalVoiceReview: View {
                     Button(String(localized: "Withdraw")) { Task { await withdraw() } }
                         .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-withdraw")
                 }
+            case .read:
+                Label(String(localized: "The task read your correction."), systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("workspace.voice-read")
             case .unsent:
                 Text(verbatim: words).textSelection(.enabled)
             case .unknown:
@@ -153,9 +192,11 @@ private struct LocalVoiceReview: View {
             case .unavailable:
                 Button { settings = true } label: { Label(String(localized: "Voice settings"), systemImage: "gearshape") }
                     .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-setup")
-                Button { dismiss(); session.openFull(session.fullPath) } label: {
-                    Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
-                }.buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-full")
+                if watch == nil {
+                    Button { dismiss(); session.openFull(session.fullPath) } label: {
+                        Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+                    }.buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-full")
+                }
             }
         }
         .sheet(isPresented: $settings) {
@@ -167,24 +208,14 @@ private struct LocalVoiceReview: View {
             stage = .checking
             do {
                 guard let client = session.client, session.uses(client) else { throw WorkspaceClient.Issue.replaced }
-                if selection == nil {
-                    selection = session.selection
-                    target = session.chatID
-                    model = session.route
-                    destination = session.destination
-                    checked = mode == .talk && session.index?.checkedTalk == true
-                    correcting = mode == .talk && session.chat?.busy == true
-                    task = correcting ? session.chat?.queueTarget : nil
-                    activity = session.chat?.summary.lastActivity
-                }
-                guard selection == session.selection, target == session.chatID, model == session.route,
-                      mode == .dictation || (correcting == (session.chat?.busy == true) &&
+                try await prepareDestination(client)
+                guard currentDestination,
+                      watch != nil || mode == .dictation || (correcting == (session.chat?.busy == true) &&
                         (correcting ? task == session.chat?.queueTarget : activity == session.chat?.summary.lastActivity)) else {
-                    problem = String(localized: "The destination changed. Close Talk and open it again to review the current task.")
-                    stage = .unsent
+                    destinationChanged()
                     return
                 }
-                if mode == .talk {
+                if mode == .talk && watch == nil {
                     guard destination != nil, session.outbox == nil, session.chat?.needsAttention != true,
                           target == nil || session.chat?.summary.id == target,
                           session.chat?.busy != true || checked && task != nil else {
@@ -193,23 +224,32 @@ private struct LocalVoiceReview: View {
                         return
                     }
                 }
-                guard try await client.voiceEngine(in: target) == "auto" else {
+                let engine = try await client.voiceEngine(in: target)
+                guard !Task.isCancelled, stage == .checking else { return }
+                guard engine == "auto" else {
                     problem = String(localized: "This workspace uses a different speech service. Choose Automatic for on-device recognition.")
                     stage = .unavailable
                     return
                 }
                 let issue = await WorkspaceRecognition.problem()
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, stage == .checking else { return }
                 if let issue {
                     problem = issue
                     stage = .unavailable
                     return
                 }
                 stage = .ready
-            } catch { if !Task.isCancelled { unavailable(error) } }
+            } catch {
+                guard !Task.isCancelled, stage == .checking else { return }
+                if watch != nil, error as? WorkspaceClient.Issue == .replaced { destinationChanged() }
+                else { unavailable(error) }
+            }
         }
         .task(id: phase == .active ? stage : nil) { if phase == .active { await checkWhileOpen() } }
         .onDisappear { cancel() }
+        .onChange(of: watch?.current()) { _, valid in
+            if valid == false, !submitted { destinationChanged() }
+        }
         .onChange(of: phase) { _, value in
             if value != .active && [.starting, .listening, .finishing].contains(stage) {
                 cancel()
@@ -218,8 +258,39 @@ private struct LocalVoiceReview: View {
         }
     }
 
+    private func prepareDestination(_ client: WorkspaceClient) async throws {
+        if let watch {
+            guard mode == .talk, session.index?.checkedTalk == true, watch.current() else { throw WorkspaceClient.Issue.replaced }
+            let chat = try await client.watchedChat(watch.target)
+            guard !Task.isCancelled, session.uses(client), watch.current(), model == nil || model == chat.summary.model else {
+                throw WorkspaceClient.Issue.replaced
+            }
+            selection = session.selection
+            model = chat.summary.model
+            target = watch.target.chat
+            task = watch.target.task
+            checked = true
+            correcting = true
+        } else if selection == nil {
+            selection = session.selection
+            target = session.chatID
+            model = session.route
+            destination = session.destination
+            checked = mode == .talk && session.index?.checkedTalk == true
+            correcting = mode == .talk && session.chat?.busy == true
+            task = correcting ? session.chat?.queueTarget : nil
+            activity = session.chat?.summary.lastActivity
+        }
+    }
+
+    private func destinationChanged() {
+        cancel()
+        problem = String(localized: "The destination changed. Close Talk and open it again to review the current task.")
+        stage = .unsent
+    }
+
     private func eligible() async throws -> Bool {
-        guard let client = session.client, session.uses(client), session.chatID == target,
+        guard let client = session.client, session.uses(client), currentChat,
               try await client.voiceEngine(in: target) == "auto" else { return false }
         return await AppleSpeech.status(language) == "ready"
     }
@@ -253,25 +324,28 @@ private struct LocalVoiceReview: View {
 
     private func listen() async {
         do {
-            guard try await eligible(), phase == .active, AppModel.shared.webView?.microphoneCaptureState != .active else { throw AppleSpeech.Failure.unavailable }
+            guard try await eligible(), !Task.isCancelled, currentDestination, phase == .active,
+                  AppModel.shared.webView?.microphoneCaptureState != .active else { throw AppleSpeech.Failure.unavailable }
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw WorkspaceMicrophone.Failure.permission }
             try Task.checkCancellation()
-            guard phase == .active, session.selection == selection, session.chatID == target, session.route == model, let client = session.client,
+            guard phase == .active, currentDestination, let client = session.client,
                   session.uses(client) else { throw WorkspaceClient.Issue.replaced }
             if mode == .talk {
-                guard let destination else { throw WorkspaceClient.Issue.route }
-                let id = try await session.prepareTalk(for: destination, task: task)
-                target = id
-                selection = session.selection
+                if watch == nil {
+                    guard let destination else { throw WorkspaceClient.Issue.route }
+                    target = try await session.prepareTalk(for: destination, task: task)
+                    selection = session.selection
+                }
                 if checked {
-                    turn = try await client.startTalk(in: id, model: destination.model, task: task, activity: activity)
-                    guard !Task.isCancelled, phase == .active, session.uses(client) else { cancel(); return }
+                    guard let target, let model else { throw WorkspaceClient.Issue.route }
+                    turn = try await client.startTalk(in: target, model: model, task: task, activity: activity, viewer: watch?.target.viewer)
+                    guard !Task.isCancelled, phase == .active, session.uses(client), currentChat else { cancel(); return }
                 }
             }
             let capture = UUID()
             _ = try await speech.handle(["action": "start", "id": capture.uuidString, "language": language])
             try Task.checkCancellation()
-            guard phase == .active, session.uses(client), session.chatID == target,
+            guard phase == .active, session.uses(client), currentChat,
                   AppModel.shared.webView?.microphoneCaptureState != .active else { throw AppleSpeech.Failure.interrupted }
             let mic = WorkspaceMicrophone()
             microphone = mic
@@ -302,8 +376,7 @@ private struct LocalVoiceReview: View {
         defer { submitting = false }
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            guard !text.isEmpty, text.utf16.count <= 4000, try await eligible(), phase == .active, session.selection == selection,
-                  session.chatID == target, session.route == model,
+            guard !text.isEmpty, text.utf16.count <= 4000, try await eligible(), phase == .active, currentDestination,
                   let client = session.client, session.uses(client) else { throw WorkspaceClient.Issue.route }
             if mode == .dictation {
                 guard session.delivery == nil, !session.sending else { throw WorkspaceClient.Issue.replaced }
@@ -319,6 +392,7 @@ private struct LocalVoiceReview: View {
             }
             dismiss()
         } catch {
+            if let watch, !watch.current(), !submitted { destinationChanged(); return }
             problem = error.localizedDescription
             let status = (error as? ComputerAPI.Failure)?.status
             if checked && submitted {
@@ -339,7 +413,10 @@ private struct LocalVoiceReview: View {
         switch value.state {
         case .sent, .read:
             session.finishTalk(value)
-            dismiss()
+            if watch != nil, value.state == .read {
+                problem = nil
+                stage = .read
+            } else { dismiss() }
         case .waiting, .sending:
             problem = nil
             stage = .waiting
@@ -360,7 +437,7 @@ private struct LocalVoiceReview: View {
         while !Task.isCancelled && stage == checking {
             do {
                 try await Task.sleep(for: .milliseconds(checking == .waiting ? 600 : 1500))
-                guard session.uses(client), target == session.chatID else { throw WorkspaceClient.Issue.replaced }
+                guard session.uses(client), currentChat || (watch != nil && submitted) else { throw WorkspaceClient.Issue.replaced }
                 let latest = try await client.checkTalk(original)
                 guard !Task.isCancelled, stage == checking else { return }
                 if latest.state != .ready { accept(latest) }
@@ -384,7 +461,7 @@ private struct LocalVoiceReview: View {
     }
 
     private func checkDelivery() async {
-        guard let client = session.client, let target, session.chatID == target, session.uses(client), !submitting else { return }
+        guard let client = session.client, let target, watch != nil || session.chatID == target, session.uses(client), !submitting else { return }
         submitting = true
         defer { submitting = false }
         do {

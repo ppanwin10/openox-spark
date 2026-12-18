@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { Value } from "typebox/value";
+import type { DeviceInfo } from "./auth";
 import type { AgentTask } from "./computer";
-import { checkedTalkEnabled, localSpeechEnabled, readJSON, voiceSteerEnabled } from "./config";
+import { checkedTalkEnabled, localSpeechEnabled, nativeWatchTalkEnabled, readJSON, voiceSteerEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 import { expectedModelSchema, messageSubmission } from "./message-actions";
@@ -11,12 +12,13 @@ type State = "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "can
 type Turn = {
   id: string; host: string; chat: number; title: string; owner: string; profile: string; epoch: number; at: number; state: State;
   engine: "auto" | "browser"; route: string; run?: string; lastActivity: number | null; viewer?: AgentTask; person?: number; digest?: string;
-  checkedFor?: string | null;
+  checkedFor?: string | null; binding?: string;
 };
 const stale = () => new HTTPError(409, "The original task or speech setting changed. Review your words.", "talk_changed");
 const missing = () => new HTTPError(404, "This speech receipt is not available.", "talk_unknown");
 const reply = (turn: Turn, status = 200) => json({ id: turn.id, host: turn.host, chat: turn.chat, title: turn.title, state: turn.state,
-  target: turn.run ? "task" : "chat", engine: turn.engine, ...turn.checkedFor ? { checkedFor: turn.checkedFor } : {} }, { status });
+  target: turn.run ? "task" : "chat", engine: turn.engine, ...turn.checkedFor ? { checkedFor: turn.checkedFor } : {},
+  ...turn.binding ? { watched: true } : {} }, { status });
 
 export class TalkTurns {
   private readonly turns = new Map<string, Turn>();
@@ -54,7 +56,7 @@ export class TalkTurns {
       && !host.relayChats.has(turn.chat) && !host.profile.pendingPrompt(turn.chat) && !host.profile.waitingOnPerson(turn.chat)
       && (turn.checkedFor === undefined || checkedTalkEnabled())
       && (!turn.run || (turn.checkedFor ? host.queueTarget(turn.chat) === turn.checkedFor && host.ownRun(turn.chat) === turn.run : host.talkRun(turn.chat) === turn.run))
-      && (!turn.viewer || computer?.watchedTask(turn.owner) === turn.viewer && computer.personEpoch === turn.person)
+      && (!turn.viewer || computer?.watchedTask(turn.owner, turn.binding) === turn.viewer && computer.personEpoch === turn.person)
       && (!task || task.conversation !== turn.chat || task.state.kind === "working" && !task.asking && !computer?.desktop.locked);
   }
 
@@ -66,8 +68,9 @@ export class TalkTurns {
       && await this.host.queueRoute(turn.chat) === turn.route && this.unchanged(turn);
   }
 
-  private async start(body: Record<string, unknown>, owner: string) {
-    const checked = body.version === 3 && checkedTalkEnabled();
+  private async start(body: Record<string, unknown>, request: Request, device: DeviceInfo) {
+    const bound = body.version === 4 && nativeWatchTalkEnabled();
+    const checked = bound || body.version === 3 && checkedTalkEnabled();
     const automatic = checked || body.version === 2 && localSpeechEnabled();
     const first = !checked && automatic && body.first === true && body.watch === undefined;
     const invalid = () => new HTTPError(400, "Choose one speech destination.");
@@ -75,12 +78,16 @@ export class TalkTurns {
     if (checked) {
       if (Object.keys(body).length !== 4 || !Value.Check(expectedModelSchema, body.expectedModel)) throw invalid();
       if (queueID(body.task)) checkedFor = body.task;
-      else if (body.activity === null || Number.isSafeInteger(body.activity)) checkedFor = null;
+      else if (!bound && (body.activity === null || Number.isSafeInteger(body.activity))) checkedFor = null;
       else throw invalid();
       expected = queueRouteKey(body.expectedModel);
     } else if (body.version !== 1 && !automatic || Object.keys(body).length !== (first ? 3 : 2)) throw invalid();
     if (!(!checked && body.watch === true || typeof body.chat === "number" && Number.isSafeInteger(body.chat) && body.chat > 0)) throw invalid();
-    const host = this.host, viewer = body.watch === true ? host.computer?.watchedTask(owner) : undefined;
+    const host = this.host, owner = device.id, computer = host.computer;
+    const binding = bound ? computer?.talkBinding(request, device) : undefined;
+    const viewer = bound || body.watch === true ? computer?.watchedTask(owner, binding) : undefined;
+    if (bound && (!binding || !viewer || viewer.conversation !== body.chat)) throw stale();
+    const person = viewer ? computer?.personEpoch : undefined;
     const chat = viewer?.conversation ?? body.chat;
     if (typeof chat !== "number") throw stale();
     const engine = await this.speechEngine();
@@ -97,13 +104,15 @@ export class TalkTurns {
     if (checked && expected !== route) throw stale();
     const turn: Turn = { id: crypto.randomUUID(), host: host.hostID, owner, chat, profile: host.settings.profile.id, epoch: host.contentEpoch,
       title: summary.title, lastActivity: summary.lastActivity, state: "ready", engine, run, at: Date.now(), route, checkedFor,
-      ...viewer ? { viewer, person: host.computer?.personEpoch } : {} };
+      ...viewer ? { viewer, person, binding } : {} };
     for (const prior of this.turns.values()) {
-      if (prior.chat === chat && prior.state === "ready") throw new HTTPError(409, "Talk is open for this chat.", "talk_busy");
+      if (prior.chat !== chat || prior.state !== "ready") continue;
+      if (prior.binding && !this.unchanged(prior)) this.finish(prior, "review");
+      else throw new HTTPError(409, "Talk is open for this chat.", "talk_busy");
     }
     if (this.turns.size >= 256) throw new HTTPError(429, "Too many recent speech requests. Try again shortly.");
     this.turns.set(turn.id, turn);
-    if (!this.unchanged(turn) || !run && host.profile.busy(chat)) { this.turns.delete(turn.id); throw stale(); }
+    if (bound && request.signal.aborted || !this.unchanged(turn) || !run && host.profile.busy(chat)) { this.turns.delete(turn.id); throw stale(); }
     return reply(turn, 201);
   }
 
@@ -126,7 +135,8 @@ export class TalkTurns {
     }
   }
 
-  async route(request: Request, parts: string[], owner: string, timeZone?: string) {
+  async route(request: Request, parts: string[], device: DeviceInfo, timeZone?: string) {
+    const owner = device.id;
     const now = Date.now();
     for (const turn of this.turns.values()) {
       if (turn.state === "ready" && now - turn.at > 90_000) this.finish(turn, "review");
@@ -135,7 +145,7 @@ export class TalkTurns {
     if (!parts.length && request.method === "POST") {
       const body = await payload<Record<string, unknown>>(request, 1024);
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new HTTPError(400, "Choose a speech destination.");
-      return this.start(body, owner);
+      return this.start(body, request, device);
     }
     const stopping = parts.length === 2 && parts[1] === "stop" && request.method === "POST";
     const turn = (parts.length === 1 || stopping) && queueID(parts[0]) ? this.turns.get(parts[0]) : undefined;
@@ -143,7 +153,7 @@ export class TalkTurns {
     if (stopping) {
       const body = await payload<{ version?: unknown }>(request, 1024);
       if (body?.version !== 1 || Object.keys(body).length !== 1) throw new HTTPError(400, "Stop takes no message.");
-      if (!turn.run || this.host.talkRun(turn.chat) !== turn.run || this.turns.get(turn.id) !== turn || !voiceSteerEnabled()) throw stale();
+      if (turn.binding || !turn.run || this.host.talkRun(turn.chat) !== turn.run || this.turns.get(turn.id) !== turn || !voiceSteerEnabled()) throw stale();
       const running = await this.host.stopConversation(turn.chat);
       return json({ stopped: running && this.host.ownRun(turn.chat) !== turn.run });
     }
@@ -152,7 +162,8 @@ export class TalkTurns {
       return reply(turn);
     }
     if (request.method === "GET") {
-      if (turn.state === "ready" && !await this.valid(turn) && turn.state === "ready") this.finish(turn, "review");
+      const state = turn.state;
+      if ((state === "ready" || turn.binding && state === "waiting") && !await this.valid(turn) && turn.state === state) this.finish(turn, "review");
       return reply(turn);
     }
     if (request.method !== "POST") throw missing();

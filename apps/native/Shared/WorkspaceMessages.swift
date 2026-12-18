@@ -74,19 +74,28 @@ extension WorkspaceClient {
         let state: State
         let target: Target
         let checkedFor: String?
+        let watched: Bool?
         let engine: String
         var path: String { "talk/" + id.uuidString.lowercased() }
 
         func verify(_ result: TalkTurn) throws -> TalkTurn {
             guard result.id == id, result.chat == chat, result.target == target, result.engine == engine,
-                  result.checkedFor == checkedFor else { throw Issue.unconfirmed }
+                  result.checkedFor == checkedFor, result.watched == watched else { throw Issue.unconfirmed }
             return result
         }
     }
 
-    nonisolated func startTalk(in chat: Int, model: Model, task: String?, activity: Int?) async throws -> TalkTurn {
+    nonisolated func watchedChat(_ target: WorkspaceScreenClient.WatchTalk) async throws -> Chat {
+        let value = try await chat(target.chat)
+        let title = value.summary.mainChat == true ? String(localized: "Main chat") : value.summary.title
+        guard value.busy, !value.needsAttention, value.queueTarget == target.task, title == target.title,
+              value.summary.model?.pinned == true else { throw Issue.replaced }
+        return value
+    }
+
+    nonisolated func startTalk(in chat: Int, model: Model, task: String?, activity: Int?, viewer: String? = nil) async throws -> TalkTurn {
         struct Start: Encodable {
-            let chat: Int
+            let version, chat: Int
             let expectedModel: Model
             let task: String?
             let activity: Int?
@@ -94,7 +103,7 @@ extension WorkspaceClient {
 
             func encode(to encoder: Encoder) throws {
                 var body = encoder.container(keyedBy: Field.self)
-                try body.encode(3, forKey: .version)
+                try body.encode(version, forKey: .version)
                 try body.encode(chat, forKey: .chat)
                 try body.encode(expectedModel, forKey: .expectedModel)
                 if let task { try body.encode(task, forKey: .task) }
@@ -102,9 +111,13 @@ extension WorkspaceClient {
             }
         }
         guard model.pinned, task.map({ UUID(uuidString: $0) != nil }) ?? true else { throw Issue.route }
-        let turn: TalkTurn = try await write("POST", "talk", Start(chat: chat, expectedModel: model, task: task, activity: activity))
+        if let viewer {
+            guard UUID(uuidString: viewer) != nil, task != nil, activity == nil else { throw Issue.route }
+        }
+        let start = Start(version: viewer == nil ? 3 : 4, chat: chat, expectedModel: model, task: task, activity: activity)
+        let turn: TalkTurn = try await write("POST", "talk", start, viewer: viewer)
         guard turn.state == .ready, turn.engine == "auto", turn.chat == chat, turn.checkedFor == task,
-              turn.target == (task == nil ? .chat : .task) else { throw Issue.replaced }
+              (turn.watched == true) == (viewer != nil), turn.target == (task == nil ? .chat : .task) else { throw Issue.replaced }
         return turn
     }
 

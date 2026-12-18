@@ -287,10 +287,11 @@ nonisolated struct WorkspaceClient: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable, request: UUID? = nil) async throws -> T {
+    func write<T: Decodable>(_ method: String, _ path: String, _ value: some Encodable, request: UUID? = nil,
+                             viewer: String? = nil) async throws -> T {
         try Task.checkCancellation()
         let data = try await api.request(method, "/api/" + path, body: JSONEncoder().encode(value), contentType: "application/json",
-                                         contentEpoch: epoch, idempotencyKey: request)
+                                         contentEpoch: epoch, idempotencyKey: request, screen: viewer.map { ($0, false) })
         return try JSONDecoder().decode(T.self, from: data)
     }
 

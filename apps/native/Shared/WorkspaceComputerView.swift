@@ -125,6 +125,11 @@ private final class ScreenWatch {
     private var lastTap: [String: ContinuousClock.Instant] = [:]
     var controlling: Bool { status?.control == true && status?.canControl == true && watching && !changing }
     var canHandBack: Bool { controlling && status?.agent?.state == "paused" && status?.handBack != nil }
+    var talkTarget: WorkspaceScreenClient.WatchTalk? {
+        guard watching, hasPicture, !changing, session.uses(client), session.index?.checkedTalk == true,
+              WorkspaceRecognition.enabled else { return nil }
+        return status?.talkTarget
+    }
     private var pending: [Input] = []
     private var sender: Task<Void, Never>?
     private var attempted: String?
@@ -157,7 +162,8 @@ private final class ScreenWatch {
                         clearInput()
                         changing = false
                     }
-                    if status?.locked != update.locked || status?.displays != update.displays { frame = nil }
+                    if status?.locked != update.locked || status?.displays != update.displays ||
+                        (status?.viewer != update.viewer && update.watchTalk != nil) { frame = nil }
                     if !update.displays.contains(where: { $0.id == self.display }) {
                         display = (update.displays.first(where: \.main) ?? update.displays.first)?.id
                     }
@@ -371,6 +377,7 @@ private struct WorkspaceScreenViewer: View {
     @State private var leaving = false
     @State private var gestures = false
     @State private var showActions = false
+    @State private var talk: WorkspaceScreenClient.WatchTalk?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     init(client: WorkspaceClient, session: WorkspaceSession) {
@@ -431,6 +438,11 @@ private struct WorkspaceScreenViewer: View {
         .task(id: watch.watching) { if watch.watching && phase == .active { await watch.watch() } }
         .onDisappear { watch.close() }
         .interactiveDismissDisabled()
+        .sheet(item: $talk) { target in
+            WorkspaceVoiceView(mode: .talk, session: watch.session, watch: .init(target: target, current: {
+                watch.talkTarget == target
+            }))
+        }
         .alert(String(localized: "Hand control back to the agent?"), isPresented: $leaving) {
             Button(String(localized: "Hand back")) { Task { if await watch.handBack() { finish() } } }
                 .accessibilityIdentifier("workspace.screen-confirm-hand-back")
@@ -450,11 +462,14 @@ private struct WorkspaceScreenViewer: View {
     }
 
     private func ownership(_ status: WorkspaceScreenClient.Status) -> some View {
-        HStack(spacing: 8) {
+        let target = watch.talkTarget
+        return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(watch.controlling ? String(localized: "You’re in control") : String(localized: "Watching"))
                     .font(.callout.weight(.medium))
-                if let agent = status.agent, agent.state == "working" {
+                if let target {
+                    Text(verbatim: target.title).font(.caption).accessibilityIdentifier("workspace.screen-task")
+                } else if let agent = status.agent, agent.state == "working" {
                     Text(String(localized: "Agent is using this computer")).font(.caption)
                 } else if status.agent?.state == "paused" {
                     Text(String(localized: "Agent is waiting")).font(.caption)
@@ -463,6 +478,19 @@ private struct WorkspaceScreenViewer: View {
                 }
             }.lineLimit(2)
             Spacer(minLength: 0)
+            if let target {
+                Button {
+                    if watch.talkTarget == target { talk = target }
+                } label: {
+                    Label(String(localized: "Talk"), systemImage: "waveform")
+                        .font(.callout.weight(.semibold)).lineLimit(1).fixedSize()
+                        .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 46)
+                        .foregroundStyle(.black).background(.white, in: Capsule()).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress())
+                .accessibilityIdentifier("workspace.screen-talk")
+                .accessibilityValue(target.title)
+            }
             if watch.changing { ProgressView() }
             else if status.canControl {
                 Button {
