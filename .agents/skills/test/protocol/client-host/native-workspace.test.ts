@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
-import { fixture } from "./fixtures/model-browser";
+import { fixture, latestRelease, shot, shots } from "./fixtures/model-browser";
 
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_VOICE_INPUT: "1", OPENOX_LOCAL_SPEECH: "1",
@@ -147,3 +147,138 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20: paire
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
+
+test("NXW-25: a local Mac can only release a clean chat or clean General settings", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), side = await newChat(f);
+    await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Museum hours" });
+    expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+    const page = await f.open(f.mac, 1200, { hash: `#/c/${side}` });
+    const release = (on = true) => page.evaluate(on =>
+      (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on), on);
+    const ready = async () => {
+      expect(await f.until(() => release(), value => value === true)).toBeTrue();
+      expect(await page.evaluate(() => document.documentElement.inert)).toBeTrue();
+      await release(false);
+      expect(await page.evaluate(() => document.documentElement.inert)).toBeFalse();
+    };
+    const box = page.getByTestId("composer-input");
+    await box.waitFor();
+    expect(await release()).toBeUndefined();
+    await page.addInitScript(() => {
+      Reflect.set(window, "openoxNative", { platform: "macos", nativeMain: true, showHosts() {}, previewWorkspace() {} });
+    });
+    await page.reload();
+    await page.getByText("Answer 1", { exact: true }).first().waitFor();
+    expect(await release()).toBeDefined();
+    await release(false);
+    await ready();
+    await box.fill("Keep this in its original chat");
+    expect(await release()).toBeFalse();
+    await page.goto(`${f.origin}/#/side`);
+    await page.getByTestId("temporary-toggle").waitFor();
+    expect(await box.inputValue()).toBe("");
+    expect(await release()).toBeFalse();
+    await page.goto(`${f.origin}/#/c/${side}`);
+    await page.getByText("Answer 1", { exact: true }).first().waitFor();
+    expect(await box.inputValue()).toBe("Keep this in its original chat");
+    await box.fill("");
+    await ready();
+    const part = page.locator(".message-part").first();
+    await part.hover();
+    await part.getByTestId("message-reply").click();
+    await page.getByTestId("reply-draft").waitFor();
+    expect(await release()).toBeFalse();
+    await page.getByTestId("reply-cancel").click();
+    await page.getByTestId("attach-input").setInputFiles({ name: "map.txt", mimeType: "text/plain", buffer: Buffer.from("North") });
+    await page.getByTestId("attachment-chip").waitFor();
+    expect(await release()).toBeFalse();
+    await page.goto(`${f.origin}/#/settings/general`);
+    await page.getByTestId("open-native-workspace").waitFor();
+    expect(await release()).toBeFalse();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("remove-attachment").click();
+    await ready();
+    await page.goto(`${f.origin}/#/side`);
+    await page.getByTestId("temporary-toggle").click();
+    expect(await release()).toBeFalse();
+    await page.getByTestId("temporary-toggle").click();
+    await ready();
+    await page.goto(`${f.origin}/#/settings/general`);
+    await page.getByTestId("open-native-workspace").waitFor();
+    await ready();
+    await shot(page, "main-clean-general");
+    await page.getByTestId("muse-advanced-models").click();
+    expect(await release()).toBeFalse();
+    await page.keyboard.press("Escape");
+    await page.goto(`${f.origin}/#/library/spaces`);
+    await page.locator('[data-page="library"]').waitFor();
+    expect(await release()).toBeFalse();
+    await page.goto(`${f.origin}/#/c/${side}`);
+    await box.waitFor();
+    model.hold();
+    try {
+      await box.fill("Check the route");
+      await page.getByTestId("send").click();
+      expect(await f.until(async () => model.active, count => count === 1)).toBe(1);
+      expect(await release()).toBeFalse();
+    } finally { model.release(); }
+    await page.getByText("Answer 2", { exact: true }).first().waitFor();
+    await ready();
+    expect(model.requests).toHaveLength(2);
+    const phone = await f.open(f.phone, 390, { touch: true });
+    await phone.addInitScript(() => {
+      Reflect.set(window, "openoxNative", { platform: "ios", nativeMain: true, showHosts() {}, previewWorkspace() {} });
+    });
+    await phone.reload();
+    await phone.getByTestId("composer-input").waitFor();
+    expect(await phone.evaluate(() => "openoxReleaseWorkspace" in window)).toBeFalse();
+  }, settings, { name: "workspace-release" });
+}, 90_000);
+
+test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "1")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-main-"));
+  try {
+    const build = async (...args: string[]) => {
+      const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
+        "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
+        "-parse-as-library", ...args], { cwd: work, stderr: "inherit" });
+      expect(await compile.exited).toBe(0);
+    };
+    const sources: string[] = [];
+    for (const directory of ["Shared", "macOS"]) {
+      const base = join(ROOT, "apps/native", directory);
+      for (const file of await readdir(base)) if (file.endsWith(".swift")) sources.push(join(base, file));
+    }
+    await build("-D", "DEBUG", "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
+      "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
+    const info = join(work, "Info.plist");
+    await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
+      <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string></dict></plist>`);
+    const app = join(work, "workspace");
+    await build("-I", work, "-L", work, "-lWorkspaceApp", "-Xlinker", "-rpath", "-Xlinker", work,
+      "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", info,
+      join(import.meta.dir, "fixtures/workspace-main.swift"), "-o", app);
+    await fixture(async f => {
+      const model = await useModel(f), side = await newChat(f);
+      await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Sunday by the lake" });
+      const before = await f.until(() => view(f, side), item => !item.busy);
+      expect(before.busy).toBeFalse();
+      await writeFile(join(work, "launch.json"), JSON.stringify({ dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port),
+        name: "This Mac", environment: {} }));
+      for (const round of ["choose", "cold", "unpaired", "off"]) {
+        const input = { origin: f.origin, cookie: f.mac, peer: f.phone, side, connection: f.host.settings.profile.id, round, latestRelease, shots };
+        const run = Bun.spawn([app, "-OpenOxAutomation", "YES", "-EphemeralWorkspace", "YES", "-StateDirectory", work,
+          "-LocalHostHome", work, "-localHostAutoStart", "NO"], {
+          cwd: work, stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000,
+        });
+        const result = await new Response(run.stdout).text();
+        expect(await run.exited).toBe(0);
+        expect(result.trim()).toBe(round);
+      }
+      expect((await view(f, side)).blocks).toEqual(before.blocks);
+      expect(model.requests).toHaveLength(1);
+      expect(f.opened).toEqual([]);
+    }, settings, { browser: false, name: "native-main" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 300_000);

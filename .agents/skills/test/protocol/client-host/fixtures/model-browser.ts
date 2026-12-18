@@ -38,7 +38,7 @@ export const simulatedSpeech = (page: Page) => page.evaluate(() => {
   };
   Object.defineProperty(window, "SpeechRecognition", { value: ScriptedRecognition, configurable: true });
 });
-const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
+export const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 
 export async function fixture(work: (fixture: Fixture) => Promise<void>, extra: Record<string, string> = {}, options: { browser?: boolean; name?: string } = {}) {
   const spare = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), idle = spare.port;
