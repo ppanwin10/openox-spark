@@ -380,17 +380,17 @@ nonisolated struct WorkspaceClient: Sendable {
         guard result.read else { throw Issue.incompatible }
     }
 
-    func fileContents(_ path: String, limit: Int, searchTarget: UUID? = nil) async throws -> Data {
+    func fileContents(_ path: String, limit: Int) async throws -> Data {
         do {
-            let data: Data
-            if let searchTarget {
-                data = try await api.searchContents(searchTarget, limit: limit, contentEpoch: epoch)
-            } else {
-                data = try await api.contents(of: path, limit: limit, contentEpoch: epoch)
-            }
+            let data = try await api.contents(of: path, limit: limit, contentEpoch: epoch)
             try await verifyAccessScope(permissions: false)
             return data
         } catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
+    }
+
+    func mediaBytes(_ path: String, limit: Int, searchTarget: UUID? = nil) async throws -> Data {
+        do { return try await api.mediaContents(path, searchTarget: searchTarget, limit: limit, contentEpoch: epoch) }
+        catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
     }
 
     func cardPicture(_ url: URL) async throws -> CGImage {

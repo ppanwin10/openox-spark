@@ -1,6 +1,7 @@
 // Decision 0083 (part 2): requests to a computer's Host from the app itself, with this device's sign-in (the cookies of that Host's workspace) and its
 // pinned certificate, as the app's checks do. No Origin header is sent, so the Host takes it as its own page's request.
 import Foundation
+import os
 
 nonisolated struct ComputerAPI: Sendable {
     /// A refusal from the Host (`{error, code}`), or no answer at all (`reach`), which the flow shows as a pause with its cause.
@@ -29,15 +30,19 @@ nonisolated struct ComputerAPI: Sendable {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    private func session(timeout: TimeInterval, resource: TimeInterval) -> URLSession {
-        let delegate = ProbeDelegate(origin: origin, fingerprint: caFingerprint)
+    private func configuration(timeout: TimeInterval, resource: TimeInterval) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = resource
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
-        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        return configuration
+    }
+
+    private func session(timeout: TimeInterval, resource: TimeInterval) -> URLSession {
+        let delegate = ProbeDelegate(origin: origin, fingerprint: caFingerprint)
+        return URLSession(configuration: configuration(timeout: timeout, resource: resource), delegate: delegate, delegateQueue: nil)
     }
 
     private func authorized(_ method: String, _ path: String) throws -> URLRequest {
@@ -137,8 +142,86 @@ nonisolated struct ComputerAPI: Sendable {
         try await boundedRead("/api/files/content?path=" + Self.segment(path), limit: limit, contentEpoch: contentEpoch)
     }
 
-    func searchContents(_ target: UUID, limit: Int, contentEpoch: Int) async throws -> Data {
-        try await boundedRead("/api/search/targets/\(target.uuidString.lowercased())/content", limit: limit, contentEpoch: contentEpoch)
+    func mediaContents(_ path: String, searchTarget: UUID?, limit: Int, contentEpoch: Int) async throws -> Data {
+        let route = searchTarget.map { "/api/search/targets/\($0.uuidString.lowercased())/content" } ?? "/api/files/content?path=" + Self.segment(path)
+        var request = try authorized("GET", route)
+        request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
+        request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")
+        let (stream, output) = AsyncThrowingStream<Data, any Error>.makeStream()
+        let receiver = MediaReceiver(limit: limit, output: output, trust: ProbeDelegate(origin: origin, fingerprint: caFingerprint))
+        let connection = URLSession(configuration: configuration(timeout: 15, resource: 60), delegate: receiver, delegateQueue: nil)
+        defer { connection.invalidateAndCancel() }
+        let task = connection.dataTask(with: request)
+        try Task.checkCancellation()
+        task.resume()
+        var data = Data()
+        for try await chunk in stream {
+            try Task.checkCancellation()
+            data.append(chunk)
+        }
+        try Task.checkCancellation()
+        guard let response = task.response, response.expectedContentLength < 0 || data.count == response.expectedContentLength else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+
+    private final class MediaReceiver: NSObject, URLSessionDataDelegate, Sendable {
+        private let remaining: OSAllocatedUnfairLock<Int>
+        private let output: AsyncThrowingStream<Data, any Error>.Continuation
+        private let trust: ProbeDelegate
+
+        init(limit: Int, output: AsyncThrowingStream<Data, any Error>.Continuation, trust: ProbeDelegate) {
+            self.remaining = OSAllocatedUnfairLock(initialState: limit)
+            self.output = output
+            self.trust = trust
+        }
+
+        func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            trust.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            trust.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            trust.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse) async -> URLSession.ResponseDisposition {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                output.finish(throwing: Failure(status: status, code: nil, message: "HTTP \(status)", reach: nil))
+                return .cancel
+            }
+            guard response.expectedContentLength <= remaining.withLock({ $0 }) else {
+                output.finish(throwing: URLError(.dataLengthExceedsMaximum))
+                return .cancel
+            }
+            return .allow
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let fits = remaining.withLock { remaining in
+                guard data.count <= remaining else { return false }
+                remaining -= data.count
+                return true
+            }
+            guard fits else {
+                output.finish(throwing: URLError(.dataLengthExceedsMaximum))
+                dataTask.cancel()
+                return
+            }
+            output.yield(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            output.finish(throwing: error)
+        }
     }
 
     func cardImage(_ url: URL, contentEpoch: Int) async throws -> Data {

@@ -103,17 +103,15 @@ extension WorkspaceClient {
         let bytes: Data
         switch source {
         case .attachment:
-            bytes = try await fileContents(path, limit: WorkspaceMedia.limit)
+            bytes = try await mediaBytes(path, limit: WorkspaceMedia.limit)
         case .search(let id):
             guard let target = UUID(uuidString: id) else { throw Issue.preview }
-            let selected = try await searchTarget(id)
-            guard selected.kind == "file", selected.path == path else { throw Issue.preview }
-            bytes = try await fileContents(path, limit: WorkspaceMedia.limit, searchTarget: target)
+            bytes = try await mediaBytes(path, limit: WorkspaceMedia.limit, searchTarget: target)
         case .library(let category, let original):
             guard [.documents, .videos, .podcasts, .system].contains(category), !original.missing,
                   original.path == path, let size = original.size, (1...Int64(WorkspaceMedia.limit)).contains(size),
                   let digest = original.sha256, original.name.utf16.count <= 200 else { throw Issue.preview }
-            bytes = try await fileContents(path, limit: Int(size))
+            bytes = try await mediaBytes(path, limit: Int(size))
             guard bytes.count == size, Self.digest(bytes) == digest else { throw Issue.preview }
             let list: Listing = try await get("library?category=\(category.rawValue)&limit=100&q=" + ComputerAPI.segment(original.name))
             guard list.available == true, list.items?.contains(where: {
