@@ -404,7 +404,8 @@ test("MC-26b while a reply runs the picker opens, says why and greys everything 
     await page.getByTestId("model-option-openai-gpt-5-mini").click();
     await closed(page, "model-picker");
     await expectSaved(f, id, { provider: "openai", modelId: "gpt-5-mini", thinkingLevel: "medium" });
-    await page.getByTestId("model-picker").filter({ hasText: `${names["gpt-5-mini"]} · Medium` }).waitFor();
+    await chip.filter({ hasText: `${names["gpt-5-mini"]} · Medium` }).waitFor();
+    expect(await chip.locator(".model-name").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await page.context().close();
   }, { ...on, OPENOX_MUSE_APP_SHELL: "0" });
 }, 180_000);

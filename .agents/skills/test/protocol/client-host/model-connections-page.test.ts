@@ -153,7 +153,14 @@ test("MCA-03 shared narrow picker keeps search, Recent, reasoning, usage and the
       return completions("Reply", { prompt_tokens: 16, completion_tokens: 4 });
     });
     const page = await f.open(f.phone, 390, { hash: "#/side", language: "zh", dark: true, touch: true });
-    await picker(page, true);
+    await page.getByTestId("composer-input").focus();
+    await page.getByTestId("attach").tap();
+    const row = page.getByTestId("plus-model"), detail = row.locator(".plus-row-detail");
+    expect(await detail.innerText()).toContain("高 · OpenRouter · Work");
+    expect(await detail.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+    expect(await row.evaluate(node => node.clientHeight)).toBe(await page.getByTestId("plus-files").evaluate(node => node.clientHeight));
+    await shot(page, "mca-model-row-zh-390");
+    await row.tap();
     await page.getByTestId("model-search").fill("Personal gpt-5.2");
     expect(await option(page, a).count()).toBe(0);
     await option(page, b).tap();
