@@ -6,7 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
 import { simulatedSpeech } from "./fixtures/model-browser";
-import type { Browser, Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import type { Browser, Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0054, the Computer page (CP-01–CP-06, CP-09/10): an in-process Host with the scripted model and a synthetic bridge with two displays that also answers computer-use steps.
 const hostName = "Computer page fixture";
@@ -294,6 +294,29 @@ const shot = async (page: Page, name: string, height?: number) => {
   if (height) await page.setViewportSize(viewport);
 };
 const hash = (page: Page) => page.evaluate(() => location.hash);
+const webkit = (page: Page) => page.context().browser()?.browserType().name() === "webkit";
+const copyAddress = async (page: Page, button: Locator) => {
+  if (!webkit(page)) {
+    await button.click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(phoneAddress);
+    return;
+  }
+  const receipt = await page.evaluateHandle(() => {
+    const clipboard = navigator.clipboard, write = clipboard.writeText;
+    const result: { written?: Promise<string> } = {};
+    clipboard.writeText = text => {
+      clipboard.writeText = write;
+      const pending = write.call(clipboard, text);
+      result.written = pending.then(() => text);
+      return pending;
+    };
+    return result;
+  });
+  try {
+    await button.click();
+    expect(await receipt.evaluate(result => result.written)).toBe(phoneAddress);
+  } finally { await receipt.dispose(); }
+};
 const noSideScroll = (page: Page) => page.evaluate(() => {
   const root = document.querySelector<HTMLElement>('[data-testid="computer-page"]')!;
   const outside = [...root.querySelectorAll<HTMLElement>("*")].filter(element => !element.closest(".desktop-stage") && element.getClientRects().length
@@ -356,8 +379,7 @@ test("Computer page CP-01/02 without OPENOX_COMPUTER_PAGE the Desktop entry, pag
     expect(await page.getByTestId("computer-address").innerText()).toContain("qa-mac.tail0000.ts.net");
     expect(await page.getByTestId("computer-anywhere").innerText()).toBe("Works anywhere on your Tailscale network.");
     expect(await page.getByTestId("computer-tailscale").count()).toBe(0);
-    await page.getByTestId("computer-address-copy").click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(phoneAddress);
+    await copyAddress(page, page.getByTestId("computer-address-copy"));
 
     const screen = page.getByTestId("computer-screen");
     await screen.getByTestId("desktop-turn-off").waitFor();
@@ -901,9 +923,14 @@ test("Computer page CP-13 (decision 0088) a tap on a phone, a click or Enter in 
       const box = (await stage.boundingBox())!, x = box.x + box.width / 2, y = box.y + box.height / 3;
       const watching = async (what: string) => { await page.waitForTimeout(400); expect([what, await page.getByTestId("desktop-page").getAttribute("data-mode")]).toEqual([what, "watch"]); };
       if (touch) {
-        const cdp = await page.context().newCDPSession(page);
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }, { x: x + 60, y }] });
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        if (webkit(page)) {
+          for (const type of ["pointerdown", "pointerup"]) for (const pointerId of [1, 2])
+            await stage.dispatchEvent(type, { pointerType: "touch", pointerId, isPrimary: pointerId === 1, button: 0, clientX: x + (pointerId - 1) * 60, clientY: y });
+        } else {
+          const cdp = await page.context().newCDPSession(page);
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }, { x: x + 60, y }] });
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        }
         await watching("two fingers");
       } else {
         await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 60, y, { steps: 6 }); await page.mouse.up();
@@ -1168,8 +1195,7 @@ test("Computer page CP-18 (decision 0088) Advanced on a phone: the computer's na
       await page.waitForTimeout(500);
       await shot(page, `cp18-advanced-390-${language}${dark ? "-dark" : ""}`, 1700);
       if (en) {
-        await body.getByTestId("computer-address-copy").click();
-        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(phoneAddress);
+        await copyAddress(page, body.getByTestId("computer-address-copy"));
         const keep = body.getByTestId("computer-keep-awake");
         await keep.waitFor();
         const before = await keep.isChecked();
@@ -2051,6 +2077,11 @@ const fitsWidth = (page: Page) => page.evaluate(() => {
   return document.documentElement.scrollWidth <= innerWidth && outside.length === 0;
 });
 const pickers = (page: Page) => page.locator('[data-testid="permission-page"] .permission-policy').allInnerTexts().then(texts => texts.map(text => text.trim()));
+const permissionGroups = async (page: Page) => {
+  const manage = page.getByTestId("permission-objects");
+  await manage.locator(".permission-drill").first().waitFor({ timeout: 15_000 });
+  return manage.evaluate(node => Array.from(node.querySelectorAll(".permission-drill"), control => control.getAttribute("data-testid")));
+};
 
 test("Computer page CT-08 (decision 0093) Settings › Permissions › Manage › Computer on the Mac at 1280 and a paired phone at 390, in English (light) and Chinese (dark): the steps with their defaults, the app the agent used, the notes; a change from the phone saves; Reset restores the defaults", async () => {
   await fixture(true, async ({ api, as, mac, phone, open, chat }) => {
@@ -2073,10 +2104,8 @@ test("Computer page CT-08 (decision 0093) Settings › Permissions › Manage �
       const say = words[language], name = `ct08-${who}-${language}`;
       const page = await open(cookie, width, { language, dark, touch: who === "phone" });
       await page.evaluate(() => { location.hash = "#/settings/permissions"; });
-      const manage = page.getByTestId("permission-objects");
-      await manage.waitFor({ timeout: 15_000 });
       // Computer comes last under Manage, with the steps and the one app.
-      const groups = await manage.locator(".permission-drill").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")));
+      const groups = await permissionGroups(page);
       expect(groups.at(-1)).toBe("permission-group-computer");
       expect((await page.getByTestId("permission-group-computer").innerText()).split(/\n+/).map(text => text.trim()).filter(Boolean)).toEqual([say.group, "2"]);
       await page.getByTestId("permission-group-computer").click();
@@ -2169,9 +2198,7 @@ test("Computer page CT-08b (decision 0093) without OPENOX_COMPUTER_TRUST the Per
   await fixture(true, async ({ phone, open }) => {
     const page = await open(phone.cookie, 390, { touch: true });
     await page.evaluate(() => { location.hash = "#/settings/permissions"; });
-    const manage = page.getByTestId("permission-objects");
-    await manage.waitFor({ timeout: 15_000 });
-    expect(await manage.locator(".permission-drill").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid"))))
+    expect(await permissionGroups(page))
       .toEqual(["permission-group-connectors", "permission-group-websites", "permission-group-spaces", "permission-group-scheduledTasks", "permission-group-protocols"]);
     await page.context().close();
   }, true, simpleGates);
