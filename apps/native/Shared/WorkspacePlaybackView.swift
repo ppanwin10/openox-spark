@@ -34,6 +34,7 @@ struct WorkspacePlaybackView: View {
     @State private var running = false
     @State private var ended = false
     @State private var position = 0.0
+    @State private var interrupted: Double?
     @State private var observer: Any?
 
     private var player: AVPlayer { playback.player }
@@ -62,7 +63,7 @@ struct WorkspacePlaybackView: View {
             guard observer == nil else { return }
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
                 MainActor.assumeIsolated {
-                    if time.seconds.isFinite, !ended { position = max(0, min(time.seconds, length)) }
+                    if time.seconds.isFinite, !ended, interrupted == nil { position = max(0, min(time.seconds, length)) }
                 }
             }
         }
@@ -76,7 +77,20 @@ struct WorkspacePlaybackView: View {
             position = length
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: playback.item)) { _ in failed() }
-        .onChange(of: phase) { _, state in if state != .active { player.pause() } }
+        .onChange(of: phase) { _, state in
+            guard player.currentItem === playback.item else { return }
+            if state != .active {
+                player.pause()
+                if interrupted == nil, !ended {
+                    let time = player.currentTime().seconds
+                    interrupted = time.isFinite && time > 0 ? min(time, length) : position
+                }
+            } else if let prior = interrupted {
+                interrupted = nil
+                player.pause()
+                if !ended, prior > 0 { seek(prior) }
+            }
+        }
         .onDisappear {
             if let observer { player.removeTimeObserver(observer); self.observer = nil }
             playback.stop()
