@@ -1702,8 +1702,8 @@ async function savedNativeChat(scope: NativeScope) {
   if (!at || !current()) return null;
   const session = await keptRead<{ paired: boolean; device?: Device; host: { connectionId: string } }>("/api/session");
   const view = await keptRead<View>(path), summary = view?.summary, model = summary?.model;
-  if (!session?.paired || session.device?.id !== scope.device || session.host.connectionId !== scope.profile ||
-      !view || view.busy || view.pendingPrompt || view.queued?.length || view.error || !summary || summary.id !== chat ||
+  if (!session?.paired || session.device?.id !== scope.device || session.host?.connectionId !== scope.profile ||
+      !view || view.busy !== false || view.pendingPrompt || view.queued?.length || view.error || !summary || summary.id !== chat || summary.busy !== false ||
       summary.temporary || summary.archived || summary.background || !model?.connectionId || !current()) return null;
   const waiting = await keepNativeMessage({ ...scope, chat, files: [] });
   if (!current() || !["empty", "waiting", "review"].includes(waiting)) return null;
@@ -1721,7 +1721,7 @@ async function savedNativeChat(scope: NativeScope) {
   }
   if (!blocks.length) return null;
   const result = JSON.stringify({ scope, at, main: state.mainChatID, waiting, chat: { busy: false, blocks,
-    summary: { id: chat, title: summary.title, favorite: summary.favorite, unread: summary.unread, lastActivity: summary.lastActivity,
+    summary: { id: chat, title: summary.title, busy: summary.busy, favorite: summary.favorite, unread: summary.unread, lastActivity: summary.lastActivity,
       model: { provider: model.provider, connectionId: model.connectionId, modelId: model.modelId, thinkingLevel: model.thinkingLevel } } } });
   return result.length <= 1_048_576 && new TextEncoder().encode(result).length <= 1_048_576 ? result : null;
 }

@@ -118,13 +118,19 @@ private struct WorkspaceScreen: View {
                     Text(verbatim: problem)
                 } actions: {
                     if !session.expired {
-                        Button(String(localized: "Try Again")) { session.reload += 1 }
-                            .disabled(session.loading).accessibilityIdentifier("workspace.retry")
+                        Button { session.reload += 1 } label: {
+                            Text(String(localized: "Try Again")).fontWeight(.medium)
+                                .padding(.horizontal, 16).frame(minHeight: Theme.buttonHeight)
+                                .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
+                        }
+                        .buttonStyle(WorkspacePress()).disabled(session.loading).accessibilityIdentifier("workspace.retry")
                     }
                     if let returnToFull {
                         Button(String(localized: "Open full workspace"), action: returnToFull).accessibilityIdentifier("workspace.full")
                     } else {
-                        Button(String(localized: "Done")) { dismiss() }.accessibilityIdentifier("workspace.done")
+                        Button { dismiss() } label: {
+                            Text(String(localized: "Done")).frame(minWidth: 64, minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                        }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.done")
                     }
                 }
             } else {

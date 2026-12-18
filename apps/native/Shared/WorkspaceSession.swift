@@ -463,6 +463,10 @@ final class WorkspaceSession {
                         problem = nil
                         return
                     }
+                } catch is DecodingError {
+                    guard !Task.isCancelled, current else { return }
+                    fail(WorkspaceClient.Issue.incompatible)
+                    return
                 } catch {
                     guard !Task.isCancelled, current else { return }
                     fail(error)

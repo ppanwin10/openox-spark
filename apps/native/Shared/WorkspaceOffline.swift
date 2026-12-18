@@ -46,7 +46,7 @@ enum WorkspaceOutbox {
         let result = try JSONDecoder().decode(Snapshot.self, from: Data(string.utf8))
         let chat = result.chat
         guard result.current, result.scope == scope, [.empty, .waiting, .review].contains(result.waiting),
-              chat.summary.visible, chat.summary.id > 0, chat.summary.model?.pinned == true, !chat.busy, !chat.needsAttention,
+              chat.summary.visible, chat.summary.id > 0, chat.summary.model?.pinned == true, !chat.busy, !chat.summary.busy, !chat.needsAttention,
               (1...100).contains(chat.blocks.count), Set(chat.blocks.map(\.id)).count == chat.blocks.count,
               chat.blocks.allSatisfy({ $0.fromPerson || $0.kind.type == "agentContent" }) else { return nil }
         return result
