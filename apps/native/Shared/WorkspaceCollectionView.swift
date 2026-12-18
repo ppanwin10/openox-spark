@@ -16,6 +16,7 @@ struct WorkspaceCollectionView: View {
     @State private var readingSettings = false
     @State private var choosingModel = false
     @State private var choosingVoice = false
+    @State private var access: WorkspaceAccessView.Page?
     @State private var creating = false
     @FocusState private var filtering: Bool
 
@@ -32,6 +33,7 @@ struct WorkspaceCollectionView: View {
             settings
                 .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
                 .sheet(isPresented: $choosingVoice) { WorkspaceVoiceSettings(client: client, session: session) }
+                .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
                 .task {
                     readingSettings = true
                     await session.refreshAutomaticHelp()
@@ -203,8 +205,12 @@ struct WorkspaceCollectionView: View {
     }
 
     private func destination(_ name: String, _ symbol: String, _ path: String, _ value: String? = nil) -> some View {
-        let native = Page.allCases.contains { $0.path == path }
-        return Button { session.navigate(path) } label: {
+        let review = AppModel.nativeAccessSettings && client.device != nil && (path != "settings/permissions" || index.permissions)
+            ? WorkspaceAccessView.Page(rawValue: path) : nil
+        let native = review != nil || Page.allCases.contains { $0.path == path }
+        return Button {
+            if let review { access = review } else { session.navigate(path) }
+        } label: {
             HStack(spacing: 12) {
                 Label(name, systemImage: symbol)
                 Spacer()

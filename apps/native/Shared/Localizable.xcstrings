@@ -635,6 +635,16 @@
         }
       }
     },
+    "Allow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许"
+          }
+        }
+      }
+    },
     "Allow camera access for OpenOx in Settings to scan the code.": {
       "localizations": {
         "zh-Hans": {
@@ -745,6 +755,16 @@
         }
       }
     },
+    "Always ask": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终询问"
+          }
+        }
+      }
+    },
     "An earlier combine from this iPhone is still waiting on %@. It ends by itself within a day; then you can combine again.": {
       "localizations": {
         "zh-Hans": {
@@ -845,6 +865,26 @@
         }
       }
     },
+    "Ask": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "询问"
+          }
+        }
+      }
+    },
+    "Ask for some actions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分操作前询问"
+          }
+        }
+      }
+    },
     "Attach files": {
       "localizations": {
         "zh-Hans": {
@@ -925,6 +965,16 @@
         }
       }
     },
+    "Background actions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台操作"
+          }
+        }
+      }
+    },
     "Backup from before combining": {
       "localizations": {
         "zh-Hans": {
@@ -965,6 +1015,16 @@
         }
       }
     },
+    "Call connected services": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调用已连接的服务"
+          }
+        }
+      }
+    },
     "Can't reach %@": {
       "localizations": {
         "zh-Hans": {
@@ -1001,6 +1061,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已取消"
+          }
+        }
+      }
+    },
+    "Change a system setting": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改系统设置"
           }
         }
       }
@@ -1325,6 +1395,16 @@
         }
       }
     },
+    "Coding": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写代码"
+          }
+        }
+      }
+    },
     "Collapsed": {
       "localizations": {
         "zh-Hans": {
@@ -1615,6 +1695,16 @@
         }
       }
     },
+    "Connector defaults": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接器默认规则"
+          }
+        }
+      }
+    },
     "Connectors": {
       "localizations": {
         "zh-Hans": {
@@ -1835,6 +1925,26 @@
         }
       }
     },
+    "Custom": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义"
+          }
+        }
+      }
+    },
+    "Custom permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义权限"
+          }
+        }
+      }
+    },
     "Data controls": {
       "localizations": {
         "zh-Hans": {
@@ -1871,6 +1981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "要删除“%@”吗？"
+          }
+        }
+      }
+    },
+    "Delete files for good": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "彻底删除文件"
           }
         }
       }
@@ -1965,6 +2085,16 @@
         }
       }
     },
+    "Device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备"
+          }
+        }
+      }
+    },
     "Device speech recognition": {
       "localizations": {
         "zh-Hans": {
@@ -1981,6 +2111,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "设备"
+          }
+        }
+      }
+    },
+    "Direct network protocols": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接网络协议"
           }
         }
       }
@@ -2105,6 +2245,16 @@
         }
       }
     },
+    "Download files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载文件"
+          }
+        }
+      }
+    },
     "Downloaded %@": {
       "localizations": {
         "zh-Hans": {
@@ -2161,6 +2311,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑技能"
+          }
+        }
+      }
+    },
+    "Email mailbox access (IMAP, POP3)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮箱访问（IMAP、POP3）"
           }
         }
       }
@@ -2301,6 +2461,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先完成编辑或任务，并关闭对话框，再切换工作区。"
+          }
+        }
+      }
+    },
+    "File transfer (FTP)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件传输（FTP）"
+          }
+        }
+      }
+    },
+    "Fill saved credentials": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填写已保存的凭据"
           }
         }
       }
@@ -2535,6 +2715,16 @@
         }
       }
     },
+    "Host status": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机状态"
+          }
+        }
+      }
+    },
     "Hosts": {
       "localizations": {
         "zh-Hans": {
@@ -2695,12 +2885,32 @@
         }
       }
     },
+    "Install software": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装软件"
+          }
+        }
+      }
+    },
     "Instructions": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "操作步骤"
+          }
+        }
+      }
+    },
+    "Interact with pages": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与网页交互"
           }
         }
       }
@@ -2965,6 +3175,16 @@
         }
       }
     },
+    "Last seen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近活动"
+          }
+        }
+      }
+    },
     "Leave": {
       "localizations": {
         "zh-Hans": {
@@ -3205,6 +3425,16 @@
         }
       }
     },
+    "Move files to the Trash": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把文件移到废纸篓"
+          }
+        }
+      }
+    },
     "Move this iPhone's OpenOx to %@": {
       "localizations": {
         "zh-Hans": {
@@ -3251,6 +3481,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "预览原生工作区"
+          }
+        }
+      }
+    },
+    "Never": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从未活动"
           }
         }
       }
@@ -3465,6 +3705,16 @@
         }
       }
     },
+    "Not reported by this client": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此客户端未上报"
+          }
+        }
+      }
+    },
     "Not verified": {
       "localizations": {
         "zh-Hans": {
@@ -3601,6 +3851,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "MacBook 请接着电源、保持屏幕打开。合上屏幕仍会睡眠，除非接了外接显示器、键盘和鼠标。"
+          }
+        }
+      }
+    },
+    "On lets the assistant ask for approval for each connection. Off blocks it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后，助手每次连接前仍需征得你的同意。关闭后，助手不能使用该协议。"
           }
         }
       }
@@ -3895,6 +4155,26 @@
         }
       }
     },
+    "Other TCP connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他 TCP 连接"
+          }
+        }
+      }
+    },
+    "Other UDP traffic": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他 UDP 流量"
+          }
+        }
+      }
+    },
     "Other recognition options": {
       "localizations": {
         "zh-Hans": {
@@ -3905,12 +4185,32 @@
         }
       }
     },
+    "Outbound SSH / SFTP": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出站 SSH / SFTP"
+          }
+        }
+      }
+    },
     "Outcome": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "预期结果"
+          }
+        }
+      }
+    },
+    "Outgoing email (SMTP)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送邮件（SMTP）"
           }
         }
       }
@@ -3991,6 +4291,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "密码、验证码、银行卡信息和通行密钥。"
+          }
+        }
+      }
+    },
+    "Past chats": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过往对话"
           }
         }
       }
@@ -4105,6 +4415,16 @@
         }
       }
     },
+    "Phones & computers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机与电脑"
+          }
+        }
+      }
+    },
     "Podcasts": {
       "localizations": {
         "zh-Hans": {
@@ -4165,12 +4485,32 @@
         }
       }
     },
+    "Database connections": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据库连接"
+          }
+        }
+      }
+    },
     "Default": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "默认"
+          }
+        }
+      }
+    },
+    "External DNS lookups": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部 DNS 查询"
           }
         }
       }
@@ -4221,6 +4561,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "管理连接"
+          }
+        }
+      }
+    },
+    "Manage devices in full workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在完整工作区管理设备"
+          }
+        }
+      }
+    },
+    "Manage permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理权限"
+          }
+        }
+      }
+    },
+    "Manage permissions in full workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在完整工作区管理权限"
           }
         }
       }
@@ -4405,6 +4775,16 @@
         }
       }
     },
+    "Restricted by another permission": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受其他权限规则限制"
+          }
+        }
+      }
+    },
     "Resume connector": {
       "localizations": {
         "zh-Hans": {
@@ -4465,6 +4845,16 @@
         }
       }
     },
+    "Review finished work": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "审阅完成的工作"
+          }
+        }
+      }
+    },
     "Review your words": {
       "localizations": {
         "zh-Hans": {
@@ -4481,6 +4871,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "定时任务：%@"
+          }
+        }
+      }
+    },
+    "Scheduled Browser access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务使用浏览器"
+          }
+        }
+      }
+    },
+    "Scheduled connector access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务使用连接器"
           }
         }
       }
@@ -4561,6 +4971,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索模型"
+          }
+        }
+      }
+    },
+    "Search past chats": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索过往对话"
           }
         }
       }
@@ -4671,6 +5091,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "空间"
+          }
+        }
+      }
+    },
+    "Specific and advanced rules also apply.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单独设置的规则和高级规则也会生效。"
+          }
+        }
+      }
+    },
+    "Specific rules still apply. Connecting an app doesn’t grant permission to use it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单独设置的规则仍然有效。连接应用并不意味着允许助手使用它。"
           }
         }
       }
@@ -4855,6 +5295,16 @@
         }
       }
     },
+    "Unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        }
+      }
+    },
     "Undo": {
       "localizations": {
         "zh-Hans": {
@@ -4981,6 +5431,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "用表情回应"
+          }
+        }
+      }
+    },
+    "Read page content": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取网页内容"
+          }
+        }
+      }
+    },
+    "Read permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取权限"
+          }
+        }
+      }
+    },
+    "Read private workspace data": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取工作区私有数据"
           }
         }
       }
@@ -5121,6 +5601,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "向右键"
+          }
+        }
+      }
+    },
+    "Run a command in a shared folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在共享文件夹中运行命令"
+          }
+        }
+      }
+    },
+    "Run or stop something in a terminal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在终端里运行或停止程序"
           }
         }
       }
@@ -5311,6 +5811,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "加密传送，保存在电脑的安全存储中。"
+          }
+        }
+      }
+    },
+    "Set on the computer itself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只能在电脑上设置。"
           }
         }
       }
@@ -5525,6 +6035,16 @@
         }
       }
     },
+    "Start a project in a shared folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在共享文件夹中新建项目"
+          }
+        }
+      }
+    },
     "Start again": {
       "localizations": {
         "zh-Hans": {
@@ -5561,6 +6081,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先“在这台 iPhone 上开始”，再保留副本。"
+          }
+        }
+      }
+    },
+    "Start scheduled task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动定时任务"
           }
         }
       }
@@ -5631,6 +6161,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "留在这台 iPhone 上"
+          }
+        }
+      }
+    },
+    "Steps on the computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上的操作"
           }
         }
       }
@@ -5751,6 +6291,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "视频"
+          }
+        }
+      }
+    },
+    "Visit and read public pages": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问并读取公开网页"
+          }
+        }
+      }
+    },
+    "Visit websites": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问网站"
           }
         }
       }
@@ -6270,6 +6830,16 @@
         }
       }
     },
+    "This Mac (Host)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac（主机）"
+          }
+        }
+      }
+    },
     "This Mac has no camera. Paste the link or choose a picture of the code instead.": {
       "localizations": {
         "zh-Hans": {
@@ -6330,6 +6900,26 @@
         }
       }
     },
+    "This computer (Host)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑（主机）"
+          }
+        }
+      }
+    },
+    "This computer runs the Host and can’t be removed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑是主机，无法移除。"
+          }
+        }
+      }
+    },
     "This copy of the app doesn't include the Host.": {
       "localizations": {
         "zh-Hans": {
@@ -6350,12 +6940,32 @@
         }
       }
     },
+    "This device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机"
+          }
+        }
+      }
+    },
     "This device is offline.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "这台设备没有联网。"
+          }
+        }
+      }
+    },
+    "This entry is no longer available. Go back to see the latest list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此项已不可用。请返回查看最新列表。"
           }
         }
       }
@@ -6770,6 +7380,16 @@
         }
       }
     },
+    "Upload files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传文件"
+          }
+        }
+      }
+    },
     "Upload stopped. Check the chat’s files before trying again.": {
       "localizations": {
         "zh-Hans": {
@@ -7010,6 +7630,36 @@
         }
       }
     },
+    "Web access defaults": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页访问默认规则"
+          }
+        }
+      }
+    },
+    "Website access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网站访问"
+          }
+        }
+      }
+    },
+    "Websites": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网站"
+          }
+        }
+      }
+    },
     "What a computer adds": {
       "localizations": {
         "zh-Hans": {
@@ -7156,6 +7806,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开 App 时才工作"
+          }
+        }
+      }
+    },
+    "Write and delete permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入和删除权限"
           }
         }
       }

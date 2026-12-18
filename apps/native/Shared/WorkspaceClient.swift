@@ -176,13 +176,14 @@ nonisolated struct WorkspaceClient: Sendable {
         let agentName: String
         var automaticHelp: Bool?
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
-        let finishedLine, runLimits: Bool
+        let finishedLine, runLimits, permissions: Bool
     }
 
     private struct Settings: Decodable {
         struct Profile: Decodable { let id: String }
         struct Features: Decodable {
             let appShell: Bool?
+            let permissions: Bool?
             let deviceContinuity: Bool?
             let feed: Bool?
             let ideas: Bool?
@@ -309,7 +310,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
                      talk: settings.features?.voiceSteer == true, checkedTalk: settings.features?.checkedTalk == true,
                      chatSettings: settings.features?.chatSettings == true,
-                     finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true)
+                     finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true,
+                     permissions: settings.features?.permissions == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
