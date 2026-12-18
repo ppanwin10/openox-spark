@@ -259,7 +259,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       });
       // The iPhone app's bridge (build 7): record what the page asks of it.
       if (options.native) await context.addInitScript(({ files, withAway, network, preview, savedChat }) => {
-        const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[] };
+        const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[], outbox: 0 };
         const awayBridge = withAway ? (() => {
           const state = { computer: "Percy's MacBook", on: false, model: true, active: false, waiting: false, offered: false, chat: false };
           // What the app knows besides: the page's last phase, and whether this iPhone is offline with a model that needs the internet.
@@ -336,14 +336,14 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           constrained: false, charging: false, lowPower: false }); } } : {};
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", showHosts() { (calls as { hosts?: number }).hosts = ((calls as { hosts?: number }).hosts ?? 0) + 1; }, fullControl() {},
           haptic(kind: string) { calls.haptics.push(kind); }, edgeToEdge(on: boolean) { calls.edge.push(on); }, probe, ...picker, ...awayBridge, ...networkBridge,
-          ...preview ? { previewWorkspace() {} } : {},
+          ...preview ? { previewWorkspace() {}, outboxChanged() { calls.outbox++; } } : {},
           ...savedChat ? { savedChat: true } : {},
           ...(window as unknown as { __keptViewer?: object }).__keptViewer ? { keptViewer: (window as unknown as { __keptViewer: object }).__keptViewer } : {} }),
           writable: false, configurable: false });
       }, { files: options.nativeFiles, withAway: options.away === true, network: options.network ?? null,
         preview: options.nativePreview === true, savedChat: options.savedChat === true });
       // Decision 0105 (1c): the apps' bridge for their saved page.
-      if (options.savedPageBridge) await context.addInitScript(() => {
+      if (options.savedPageBridge) await context.addInitScript(preview => {
         Object.defineProperty(window, "__documentId", { value: crypto.randomUUID() });
         const record = (...call: unknown[]) => {
           const calls = JSON.parse(localStorage.getItem("ox-test.calls") ?? "[]") as unknown[];
@@ -354,6 +354,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           showHosts() {}, fullControl() {}, haptic() {}, edgeToEdge() {}, probe: () => Promise.resolve(null), retry() { record("retry"); },
           offlineCopy(exists: boolean) { record("offlineCopy", exists); }, fastOpen(on: boolean, build: string) { record("fastOpen", on); localStorage.setItem("ox-test.build", String(build)); }, openingFailed() { record("openingFailed"); },
           openLive() { record("openLive"); },
+          ...preview ? { previewWorkspace() {}, savedChat: true, outboxChanged(...args: unknown[]) { record("outbox", ...args); } } : {},
           // Decision 0085's away chat (the phases a computer's page reports to the app), with which page reported, so a page that's going (its stream
           // closing as it unloads) can't be mistaken for the next.
           away: Object.freeze((() => {
@@ -366,7 +367,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
             return { report(sent: { phase: string }) { report(sent.phase); return state(); }, set: state, chat: () => Promise.resolve({ ok: false }), open: state,
               wait: state, resume: state, dismissOffer: state, chooseModel: state, back: state };
           })()) }), writable: false, configurable: false });
-      });
+      }, options.nativePreview === true);
       // Decision 0063: the Mac app's bridge, which also takes the app shell's request not to zoom the app.
       if (options.mac) await context.addInitScript(() => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], zoom: [] as boolean[], themes: [] as string[], rails: [] as boolean[], hosts: 0 };
@@ -532,7 +533,7 @@ test.skipIf(!["before", "after"].includes(process.env.OPENOX_APP_SHELL_CAPTURE ?
 }, 300_000);
 
 type Native = { haptics: string[]; edge: boolean[] };
-const calls = (page: Page) => page.evaluate(() => (window as unknown as { __native: Native & { picks: string[]; uploads: string[]; discards: string[] } }).__native);
+const calls = (page: Page) => page.evaluate(() => (window as unknown as { __native: Native & { picks: string[]; uploads: string[]; discards: string[]; outbox: number } }).__native);
 const texts = (page: Page, selector: string) => page.locator(selector).evaluateAll(list => list.map(element => element.textContent?.trim() ?? ""));
 const drawer = (page: Page) => page.evaluate(() => document.querySelector(".shell")?.getAttribute("data-drawer"));
 const settle = (page: Page) => page.waitForTimeout(550);
@@ -12413,6 +12414,11 @@ test("PUX-13a the selected Host route and this device's saved data are not an in
   }));
 }, 120_000);
 
+const nativeChatScope = (page: Page) => page.evaluate(async () => {
+  const session = await (await fetch("/api/session")).json(), settings = await (await fetch("/api/settings")).json();
+  return { profile: settings.profile.id as string, device: session.device.id as string, epoch: settings.contentEpoch as number };
+});
+
 test("NXW-43/45: a cold native chat uses the selected page's saved messages and original encrypted queue", async () => {
   await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, host, origin, api, stopHost, startHost }) => {
     const chat = ids.sides[0]!, hash = `#/c/${chat}`, words = `Add lunch ${crypto.randomUUID()}`;
@@ -12423,10 +12429,7 @@ test("NXW-43/45: a cold native chat uses the selected page's saved messages and 
     const page = await open(390, { hash, native: true, nativePreview: true, savedChat: true, phone: true });
     page.setDefaultTimeout(8_000);
     const original = await page.getByTestId("user-message").first().innerText();
-    const scope = await page.evaluate(async () => {
-      const session = await (await fetch("/api/session")).json(), settings = await (await fetch("/api/settings")).json();
-      return { profile: settings.profile.id as string, device: session.device.id as string, epoch: settings.contentEpoch as number };
-    });
+    const scope = await nativeChatScope(page);
     const model = (await host.profile.summary(chat)).model;
     const read = (value: object = scope) => page.evaluate(async input => {
       const result = await Reflect.get(window, "openoxSavedChat")?.(input);
@@ -12487,10 +12490,7 @@ test("NXW-44: a saved native chat is not offered after its copy expires", async 
     const page = await open(390, { hash: `#/c/${chat}`, native: true, nativePreview: true, savedChat: true, phone: true });
     page.setDefaultTimeout(8_000);
     await page.getByTestId("user-message").first().waitFor();
-    const scope = await page.evaluate(async () => {
-      const session = await (await fetch("/api/session")).json(), settings = await (await fetch("/api/settings")).json();
-      return { profile: settings.profile.id, device: session.device.id, epoch: settings.contentEpoch };
-    });
+    const scope = await nativeChatScope(page);
     await until(async () => { await background(page); return keeps(await storedCopy(page), `/api/conversations/${chat}`); }, "saved conversation", 20_000);
     const shell = await (await fetch(`${origin}/offline.html`)).text();
     stopHost();
@@ -12504,6 +12504,47 @@ test("NXW-44: a saved native chat is not offered after its copy expires", async 
   }));
 }, 100_000);
 
+test("NXW-46b: a saved-first native chat learns of a route hold without a new turn or manual refresh", async () => {
+  await gatesOn({ ...continuityGates, OPENOX_OFFLINE_EDITS: "1", OPENOX_CHANGE_FEED: "1" }, () => expiringFixture(async ({ open, ids, host, origin, api, modelBase, stopHost, startHost }) => {
+    const chat = ids.sides[0]!, model = (await host.profile.summary(chat)).model!;
+    await host.saveMachine("custom", { name: "Fixture", baseUrl: modelBase, models: [model.modelId, "alternate"] }, undefined, model.connectionId);
+    const page = await open(390, { hash: `#/c/${chat}`, phone: true, savedPageBridge: true, nativePreview: true });
+    await keptChat(page, chat, { hold: false });
+    const scope = await nativeChatScope(page);
+    const draft = { ...scope, chat, model, id: crypto.randomUUID(), text: `Hold ${crypto.randomUUID()}`, files: [] };
+    const status = () => page.evaluate(value => Reflect.get(window, "openoxKeepMessage")(value), { ...scope, chat, files: [] });
+    const hints = async () => (await bridgeCalls(page)).filter(call => call[0] === "outbox");
+    const shell = await (await fetch(`${origin}/offline.html`)).text();
+    const build = await page.evaluate(() => localStorage.getItem("ox-test.build"));
+    expect(build).toMatch(/^[0-9a-f]{16}$/);
+    expect(shell).toContain(`name="openox-web" content="${build}"`);
+    await serveSaved(page, origin, () => shell);
+    await page.evaluate(() => localStorage.setItem("ox-test.opening", "1"));
+    stopHost();
+    await page.reload();
+    await page.getByTestId("user-message").first().waitFor();
+    await sameDocument(page, true);
+    await until(() => hostAwayNow(page), "saved page disconnected", 20_000);
+    expect(await status()).toBe("empty");
+    expect(await hints()).toEqual([]);
+    expect(await page.evaluate(value => Reflect.get(window, "openoxKeepMessage")(value), draft)).toBe("stored");
+    expect(await status()).toBe("waiting");
+    await host.updateChat(chat, { model: { ...model, modelId: "alternate" } });
+    await startHost();
+    await page.locator('[data-testid="queued-message"][data-queued="failed"]').waitFor({ timeout: 45_000 });
+    expect(await sameDocument(page)).toBeTrue();
+    expect(await status()).toBe("review");
+    expect(await userTexts(api, chat)).not.toContain(draft.text);
+    expect(await hints()).toEqual([["outbox"], ["outbox"]]);
+    await page.getByTestId("queued-cancel").tap();
+    await until(async () => await page.getByTestId("composer-input").inputValue() === draft.text, "held draft restored");
+    expect(await status()).toBe("empty");
+    expect(await hints()).toEqual([["outbox"], ["outbox"], ["outbox"]]);
+    expect(await userTexts(api, chat)).not.toContain(draft.text);
+    await page.context().close();
+  }));
+}, 120_000);
+
 test("NXW-15 an offline native message uses the paired page's sealed queue and the original receipt once", async () => {
   await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, host, origin, api, stopHost, startHost }) => {
     const chat = ids.sides[0]!, text = `North gate ${crypto.randomUUID()}`, hash = `#/c/${chat}`;
@@ -12513,10 +12554,7 @@ test("NXW-15 an offline native message uses the paired page's sealed queue and t
     await old.context().close();
     const page = await open(390, { hash, phone: true, native: true, nativePreview: true });
     await page.getByTestId("user-message").first().waitFor();
-    const scope = await page.evaluate(async () => {
-      const session = await (await fetch("/api/session")).json(), settings = await (await fetch("/api/settings")).json();
-      return { profile: settings.profile.id, device: session.device.id, epoch: settings.contentEpoch };
-    });
+    const scope = await nativeChatScope(page);
     const draft = { ...scope, chat, id: crypto.randomUUID(), model: (await host.profile.summary(chat)).model, text, files: [] };
     const keep = (value: object) => page.evaluate(value => Reflect.get(window, "openoxKeepMessage")(value), value);
     expect(await page.evaluate(() => typeof Reflect.get(window, "openoxKeepMessage"))).toBe("function");
@@ -12538,9 +12576,11 @@ test("NXW-15 an offline native message uses the paired page's sealed queue and t
     });
     expect(await keep(draft)).toBe("unsaved");
     expect(await page.getByTestId("queued-message").count()).toBe(0);
+    expect((await calls(page)).outbox).toBe(0);
     expect(await keep(draft)).toBe("stored");
     expect(await keep(draft)).toBe("stored");
     expect(await keep({ ...draft, text: "different words" })).toBe("unavailable");
+    expect((await calls(page)).outbox).toBe(1);
     expect((await storedPlainly(page)).stored.some(value => value.includes(text))).toBe(false);
     expect(await page.getByTestId("queued-message").filter({ hasText: text }).count()).toBe(1);
     await page.route(`${origin}/`, request => request.fulfill({ contentType: "text/html", body: offline }), { times: 1 });
@@ -12550,6 +12590,7 @@ test("NXW-15 an offline native message uses the paired page's sealed queue and t
     await page.reload();
     await until(async () => (await userTexts(api, chat)).includes(text), "native queue delivered", 30_000);
     await page.getByTestId("queued-message").waitFor({ state: "detached" });
+    expect((await calls(page)).outbox).toBe(1);
     expect((await userTexts(api, chat)).filter(value => value === text)).toHaveLength(1);
     expect(await page.evaluate(async url => (await fetch(url)).json(), `/api/conversations/${chat}/submissions/${draft.id}`))
       .toMatchObject({ requestId: draft.id, inputApplied: false, replayed: true });
