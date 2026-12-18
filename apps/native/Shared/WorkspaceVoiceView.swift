@@ -34,6 +34,7 @@ struct WorkspaceVoiceView: View {
     struct Watch {
         let target: WorkspaceScreenClient.WatchTalk
         let current: () -> Bool
+        let point: ((String) async throws -> Void)?
     }
 
     let mode: WorkspaceVoiceMode
@@ -191,6 +192,12 @@ private struct LocalVoiceReview: View {
                 let title = mode == .dictation ? String(localized: "Insert") : task == nil ? String(localized: "Send") : String(localized: "Send to task")
                 VoiceAction(title: title, id: "apply") { Task { await apply() } }
                     .disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || words.utf16.count > 4000)
+                if let point = watch?.point {
+                    VoiceAction(title: String(localized: "Show me"), id: "guide", icon: "scope") {
+                        Task { await locate(point) }
+                    }
+                    .disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || words.utf16.count > 160)
+                }
             case .waiting:
                 Label(String(localized: "Waiting for the task to read this"), systemImage: "clock")
                 Text(verbatim: words).textSelection(.enabled)
@@ -382,6 +389,23 @@ private struct LocalVoiceReview: View {
             stage = .review
         } catch {
             if !Task.isCancelled { cancel(); unavailable(error) }
+        }
+    }
+
+    private func locate(_ point: (String) async throws -> Void) async {
+        guard stage == .review, !submitting, !submitted, currentDestination, phase == .active, turn?.state == .ready else { return }
+        submitting = true
+        defer { submitting = false }
+        stage = .checking
+        do {
+            try await point(words)
+            cancel()
+            dismiss()
+        } catch {
+            guard stage == .checking else { return }
+            cancel()
+            problem = String(localized: "I can’t verify that control in this view.")
+            stage = .unsent
         }
     }
 

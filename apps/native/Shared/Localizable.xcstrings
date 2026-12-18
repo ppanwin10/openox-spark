@@ -1435,6 +1435,16 @@
         }
       }
     },
+    "Clear highlight": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除标记"
+          }
+        }
+      }
+    },
     "Clear text": {
       "localizations": {
         "zh-Hans": {
@@ -2555,6 +2565,16 @@
         }
       }
     },
+    "Exact control name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入控件的完整名称"
+          }
+        }
+      }
+    },
     "Expanded": {
       "localizations": {
         "zh-Hans": {
@@ -2661,6 +2681,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "填写已保存的凭据"
+          }
+        }
+      }
+    },
+    "Find a control on this display without clicking it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前屏幕上标出控件的位置，不会点击它。"
           }
         }
       }
@@ -2941,6 +2971,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要我做点什么？"
+          }
+        }
+      }
+    },
+    "I can’t verify that control in this view.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认这个控件在当前画面中的位置。"
           }
         }
       }
@@ -6361,6 +6401,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在访达中显示"
+          }
+        }
+      }
+    },
+    "Show me": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指给我看"
           }
         }
       }

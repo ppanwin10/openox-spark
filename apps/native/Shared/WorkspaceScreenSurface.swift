@@ -9,6 +9,9 @@ struct ScreenSurface: View {
     let mode: Mode
     @Binding var zoom: CGFloat
     let send: (WorkspaceScreenClient.Input) -> Void
+    let mark: WorkspaceScreenClient.Mark?
+    let clearMark: () -> Void
+    let unavailable: () -> Void
     @State private var offset = CGSize.zero
     @State private var cursor = Point(x: 0.5, y: 0.5)
     @State private var holding: CGPoint?
@@ -25,6 +28,14 @@ struct ScreenSurface: View {
                 Image(decorative: frame.image, scale: 1)
                     .resizable().frame(width: rect.width, height: rect.height)
                     .position(x: rect.midX, y: rect.midY)
+                if !input, let mark, let target = stage.bounds(for: mark, in: frame) {
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(.white, lineWidth: 2)
+                        .background { RoundedRectangle(cornerRadius: 6).stroke(Color(red: 0.145, green: 0.349, blue: 0.722), lineWidth: 7) }
+                        .frame(width: target.width, height: target.height)
+                        .position(x: target.midX, y: target.midY)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
                 if pointing && mode == .trackpad && input {
                     Image(systemName: "cursorarrow")
                         .foregroundStyle(.white).shadow(color: .black, radius: 1)
@@ -47,6 +58,10 @@ struct ScreenSurface: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(String(localized: "Shared screen"))
             .accessibilityIdentifier("workspace.screen-picture")
+            .onChange(of: mark) { _, value in
+                if let value, value.expires > .now, stage.bounds(for: value, in: frame) == nil { unavailable() }
+            }
+            .onChange(of: rect) { _, _ in clearMark() }
             .onChange(of: zoom) { _, value in
                 if value == 1 { offset = .zero }
                 else if mode == .trackpad { follow(cursor, in: Viewport(size: proxy.size, image: image, zoom: value, offset: offset)) }

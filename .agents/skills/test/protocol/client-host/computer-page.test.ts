@@ -1512,7 +1512,7 @@ test("VT-41/43: a control lookup belongs to its original direct viewer, task and
   const label = "Legend position";
   stepWindow = chartWindow();
   try {
-    await fixture(true, async ({ origin, phone, pair, api, as, open, chat, holdThinking, inputs, commands, frames, changePicture }) => {
+    await fixture(true, async ({ origin, phone, pair, api, as, open, chat, holdThinking, inputs, commands, frames, changePicture, send }) => {
       const id = await titled(api, "Quarterly");
       const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, touch: true });
       const client = await pair("Another phone");
@@ -1529,9 +1529,12 @@ test("VT-41/43: a control lookup belongs to its original direct viewer, task and
         await page.evaluate(() => Reflect.get(window, "watchStream").close());
         await until(async () => !(await (await api("/api/computer")).json() as { sessions: unknown[] }).sessions.length, "watch release");
       };
-      const release = holdThinking();
       await observe();
+      const previous = await status();
+      await end();
       process.env.OPENOX_NATIVE_WATCH_GUIDE = "0";
+      await observe();
+      const release = holdThinking();
       const run = chat(id, [look, look], async () => { throw Error("Unexpected approval"); });
       try {
         await until(async () => !!(await status()).guide, "first read-only outline", 3000);
@@ -1539,9 +1542,10 @@ test("VT-41/43: a control lookup belongs to its original direct viewer, task and
         expect(off.watchGuide).toBeUndefined();
         expect((await as(phone.cookie, "/api/computer/screen/guide", "POST", {})).status).toBe(404);
         process.env.OPENOX_NATIVE_WATCH_GUIDE = "1";
-        await end();
-        await observe();
+        send({ ...hello, type: "status", checkedPlan: 1 });
+        await until(async () => !!(await status()).watchGuide, "same verified picture on the current watch", 2000);
         const current = await status();
+        expect(current.guide).toBe(off.guide);
         expect(current.watchGuide).toMatchObject({ display: 1, reference: current.guide });
         if (!current.watchGuide || !current.watchTalk) throw Error("Missing scoped control offer");
         const body = { ...current.watchGuide, task: current.watchTalk.task, label };
@@ -1549,7 +1553,7 @@ test("VT-41/43: a control lookup belongs to its original direct viewer, task and
           method: "POST", headers: { origin, cookie, "x-openox-viewer": viewer, "x-openox-locked": "false",
             "content-type": "application/json" }, body: JSON.stringify({ ...body, ...extra }),
         });
-        expect((await request(off.viewer)).status).toBe(409);
+        expect((await request(previous.viewer)).status).toBe(409);
         expect((await request(current.viewer, {}, client.cookie)).status).toBe(409);
         for (const extra of [{ task: crypto.randomUUID() }, { stamp: crypto.randomUUID() }, { display: monitor },
           { reference: crypto.randomUUID() }, { label: "Series" }, { label: "Password" }, { label: "Covered field" }]) {

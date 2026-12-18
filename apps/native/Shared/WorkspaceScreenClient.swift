@@ -9,6 +9,21 @@ nonisolated struct WorkspaceScreenClient: Sendable {
         var id: String { viewer + ":" + task }
     }
 
+    struct Guide: Identifiable, Equatable, Sendable {
+        let target: WatchTalk
+        let reference, stamp: String
+        let display: Int
+        var chat: Int { target.chat }
+        var id: String { reference }
+    }
+
+    struct Mark: Equatable, Sendable {
+        let guide: Guide
+        let label: String
+        let box: CGRect
+        let expires: ContinuousClock.Instant
+    }
+
     struct Display: Decodable, Identifiable, Equatable, Sendable {
         let id, width, height: Int
         let name: String
@@ -23,6 +38,7 @@ nonisolated struct WorkspaceScreenClient: Sendable {
             let mainChat: Bool?
         }
         struct Offer: Decodable, Sendable { let chat: Int; let task: String }
+        struct GuideOffer: Decodable, Sendable { let reference, stamp: String; let display: Int }
         let name: String
         let enabled, bridge, screen, accessibility, locked, local: Bool
         let displays: [Display]
@@ -31,6 +47,7 @@ nonisolated struct WorkspaceScreenClient: Sendable {
         let viewer, quickUnlock, handBack: String?
         let agent: Agent?
         let watchTalk: Offer?
+        let watchGuide: GuideOffer?
 
         var talkTarget: WatchTalk? {
             guard !local, enabled, bridge, screen, !locked, control == false, let viewer, UUID(uuidString: viewer) != nil,
@@ -40,6 +57,13 @@ nonisolated struct WorkspaceScreenClient: Sendable {
             return WatchTalk(viewer: viewer, task: watchTalk.task, title: title, chat: watchTalk.chat)
         }
 
+        var guideTarget: Guide? {
+            guard let target = talkTarget, let guide = watchGuide, accessibility,
+                  displays.contains(where: { $0.main && $0.id == guide.display }),
+                  UUID(uuidString: guide.reference) != nil, UUID(uuidString: guide.stamp) != nil else { return nil }
+            return Guide(target: target, reference: guide.reference, stamp: guide.stamp, display: guide.display)
+        }
+
         var canWatch: Bool { boundViewer == true && !local && enabled && bridge && screen && (!locked || unlock == true) && !sessions.contains(where: \.you) }
         var canControl: Bool { viewer != nil && !local && enabled && bridge && screen && accessibility && (!locked || unlock == true) }
     }
@@ -47,11 +71,12 @@ nonisolated struct WorkspaceScreenClient: Sendable {
     struct Frame: Sendable {
         let image: CGImage
         let display: Int?
+        let stamp: String?
         var width: Int { image.width }
         var height: Int { image.height }
 
         init(_ data: Data) throws {
-            struct Picture: Decodable { let data: Data; let display: Int?; let width, height: Int }
+            struct Picture: Decodable { let data: Data; let display: Int?; let width, height: Int; let stamp: String? }
             let value = try JSONDecoder().decode(Picture.self, from: data)
             guard value.width > 0, value.height > 0, value.width <= 3840, value.height <= 2400,
                   value.data.count <= 8 * 1024 * 1024, value.data.starts(with: [0xff, 0xd8]),
@@ -62,6 +87,7 @@ nonisolated struct WorkspaceScreenClient: Sendable {
             else { throw URLError(.cannotDecodeContentData) }
             self.image = image
             display = value.display
+            stamp = value.stamp
         }
     }
 
@@ -89,6 +115,15 @@ nonisolated struct WorkspaceScreenClient: Sendable {
         func location(_ point: CGPoint) -> Point? {
             guard rect.width > 0, rect.height > 0, CGRect(origin: .zero, size: size).contains(point), rect.contains(point) else { return nil }
             return Point(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+        }
+
+        func bounds(for mark: Mark, in frame: Frame) -> CGRect? {
+            guard mark.expires > .now, frame.display == mark.guide.display, frame.stamp == mark.guide.stamp else { return nil }
+            let box = mark.box
+            let result = CGRect(x: rect.minX + box.minX * rect.width, y: rect.minY + box.minY * rect.height,
+                                width: box.width * rect.width, height: box.height * rect.height)
+            guard !result.isEmpty, CGRect(origin: .zero, size: size).contains(result.insetBy(dx: -3, dy: -3)) else { return nil }
+            return result
         }
     }
 
@@ -154,6 +189,30 @@ nonisolated struct WorkspaceScreenClient: Sendable {
     func status() async throws -> Status {
         let data = try await api.request("GET", "/api/computer", timeout: 10, contentEpoch: epoch)
         return try JSONDecoder().decode(Status.self, from: data)
+    }
+
+    func point(_ label: String, on guide: Guide) async throws -> Mark {
+        struct Query: Encodable { let reference, task, stamp, label: String; let display: Int }
+        struct Result: Decodable {
+            let reference, task, stamp: String
+            let display: Int
+            let x, y, width, height, remaining: Double
+        }
+        let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf16.count <= 160 else { throw HostProbeError.incompatible }
+        let query = Query(reference: guide.reference, task: guide.target.task, stamp: guide.stamp, label: text, display: guide.display)
+        try Task.checkCancellation()
+        let started = ContinuousClock.now
+        let data = try await api.request("POST", "/api/computer/screen/guide", body: JSONEncoder().encode(query),
+                                         contentType: "application/json", timeout: 3, contentEpoch: epoch, screen: (guide.target.viewer, false))
+        try Task.checkCancellation()
+        let value = try JSONDecoder().decode(Result.self, from: data)
+        guard value.reference == guide.reference, value.task == guide.target.task, value.stamp == guide.stamp, value.display == guide.display,
+              value.x >= 0, value.y >= 0, value.width > 0, value.height > 0, value.x + value.width <= 1, value.y + value.height <= 1,
+              value.remaining > 0, value.remaining <= 6000 else { throw HostProbeError.incompatible }
+        let expires = min(started + .milliseconds(value.remaining), ContinuousClock.now + .milliseconds(2500))
+        guard expires > .now else { throw URLError(.timedOut) }
+        return Mark(guide: guide, label: text, box: CGRect(x: value.x, y: value.y, width: value.width, height: value.height), expires: expires)
     }
 
     @concurrent func watch(phone: Bool, receive: @escaping @MainActor @Sendable (Event) async throws -> Bool) async throws {

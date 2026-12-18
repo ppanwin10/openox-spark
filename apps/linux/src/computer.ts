@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { nativeAppsEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled } from "./config";
+import { nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -791,6 +791,9 @@ export class Computer {
       ...watchTalk ? { watchTalk } : {},
       ...viewer?.handoff ? { handBack: viewer.handoff.reference } : {},
       ...guide ? { guide: guide.reference } : {},
+      ...guide && watchTalk && nativeWatchGuideEnabled() ? {
+        watchGuide: { reference: guide.reference, display: guide.display, stamp: guide.stamp },
+      } : {},
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
       sessions: [...this.viewers.values()].filter(viewer => !viewer.preview)
         .map(viewer => ({ device: viewer.device.name, since: new Date(viewer.since).toISOString(), you: viewer.device.id === device.id })),
@@ -807,15 +810,24 @@ export class Computer {
     const [action, sub, ...rest] = parts;
     if (action === "agent" && sub === "unlock" && rest.length === 1 && rest[0] === "password" && macUnlockEnabled()) return await this.passwordRoute(request, device);
     if (rest.length) throw new HTTPError(404, "Not found");
-    if (action === "guide" && !sub && request.method === "POST" && talkGuideEnabled()) {
+    const boundGuide = action === "screen" && sub === "guide" && nativeWatchGuideEnabled();
+    if ((boundGuide || action === "guide" && !sub) && request.method === "POST" && talkGuideEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Use the direct watch-only viewer.");
-      const body = await payload<{ label?: unknown; reference?: unknown }>(request, 2048);
+      const body = await payload<{ label?: unknown; reference?: unknown; task?: unknown; display?: unknown; stamp?: unknown }>(request, 2048);
       if (!body || typeof body.label !== "string" || body.label.length > 160 || !body.label.trim() || typeof body.reference !== "string"
-        || Object.keys(body).length !== 2) throw new HTTPError(400, "Choose a control by its exact name.");
+        || Object.keys(body).length !== (boundGuide ? 5 : 2)) throw new HTTPError(400, "Choose a control by its exact name.");
       const guide = this.currentGuide(device.id);
-      const box = guide && body.reference === guide.reference ? await guide.resolve(body.label.trim()) : undefined;
-      if (!box || !guide || this.currentGuide(device.id) !== guide) throw new HTTPError(409, "No current verified control.", "guide_unavailable");
-      return json({ ...box, display: guide.display, stamp: guide.stamp, remaining: Math.max(0, guide.expires - performance.now()) });
+      const matches = () => {
+        if (!guide || this.currentGuide(device.id) !== guide || guide.reference !== body.reference) return false;
+        if (!boundGuide) return true;
+        const target = this.watchTalk(this.inputViewer(request, device));
+        return nativeWatchGuideEnabled() && target?.chat === guide.task.conversation && target.task === body.task &&
+          guide.stamp === body.stamp && guide.display === body.display;
+      };
+      const box = guide && matches() ? await guide.resolve(body.label.trim()) : undefined;
+      if (!box || !guide || !matches()) throw new HTTPError(409, "No current verified control.", "guide_unavailable");
+      return json({ ...box, display: guide.display, stamp: guide.stamp, remaining: Math.max(0, guide.expires - performance.now()),
+        ...boundGuide ? { reference: guide.reference, task: body.task } : {} });
     }
     if (action === "unlock" && !sub && request.method === "POST" && macUnlockEnabled()) return await this.unlockRoute(request, device);
     if (action === "screen" && sub === "unlock" && request.method === "POST" && quickUnlockEnabled()) return await this.phoneUnlock(request, device);

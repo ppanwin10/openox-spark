@@ -113,8 +113,18 @@ private final class ScreenWatch {
     let session: WorkspaceSession
     private(set) var status: WorkspaceScreenClient.Status?
     private(set) var frame: WorkspaceScreenClient.Frame? {
-        didSet { if (frame != nil) != hasPicture { hasPicture = frame != nil } }
+        didSet {
+            if (frame != nil) != hasPicture { hasPicture = frame != nil }
+            if frame?.stamp != stamp {
+                stamp = frame?.stamp
+                clearMark()
+            }
+        }
     }
+    private var stamp: String?
+    private(set) var mark: WorkspaceScreenClient.Mark?
+    private var guideRevision = 0
+    var hiddenControl = false
     private(set) var hasPicture = false
     private(set) var state = State.watching
     var watching: Bool { state == .watching }
@@ -131,6 +141,11 @@ private final class ScreenWatch {
         guard watching, hasPicture, !changing, session.uses(client), session.index?.checkedTalk == true,
               WorkspaceRecognition.enabled else { return nil }
         return status?.talkTarget
+    }
+    var guide: WorkspaceScreenClient.Guide? {
+        guard let guide = status?.guideTarget, guide.target == talkTarget,
+              guide.display == display, guide.stamp == stamp else { return nil }
+        return guide
     }
     private var pending: [Input] = []
     private var sender: Task<Void, Never>?
@@ -169,10 +184,12 @@ private final class ScreenWatch {
                     if !update.displays.contains(where: { $0.id == self.display }) {
                         display = (update.displays.first(where: \.main) ?? update.displays.first)?.id
                     }
+                    if status?.guideTarget != update.guideTarget { clearMark() }
                     status = update
                 case .frame(let picture):
                     if status != nil, display == picture.display { frame = picture }
                 case .handBack:
+                    clearMark()
                     clearInput()
                     changing = true
                 case .end: close()
@@ -186,6 +203,21 @@ private final class ScreenWatch {
         }
     }
 
+    func clearMark() {
+        guideRevision += 1
+        if mark != nil { mark = nil }
+    }
+
+    func point(_ label: String, on source: WorkspaceScreenClient.Guide) async throws {
+        guard guide == source else { throw WorkspaceClient.Issue.replaced }
+        clearMark()
+        let revision = guideRevision
+        let result = try await client.screen.point(label, on: source)
+        try Task.checkCancellation()
+        guard revision == guideRevision, guide == source, result.expires > .now else { throw WorkspaceClient.Issue.replaced }
+        mark = result
+    }
+
     func select(_ id: Int) {
         guard !changing, status?.displays.contains(where: { $0.id == id }) == true, id != display else { return }
         if controlling { toggleControl() }
@@ -196,6 +228,7 @@ private final class ScreenWatch {
     func toggleControl() {
         guard watching, let status, !changing, session.uses(client), status.canControl, frame != nil || status.control == true else { return }
         let on = status.control != true
+        clearMark()
         clearInput()
         changing = true
         let turn = generation
@@ -342,6 +375,7 @@ private final class ScreenWatch {
     func close(dismissing: Bool = false) {
         guard watching || dismissing else { return }
         state = dismissing ? .dismissed : .ended
+        clearMark()
         clearInput()
         frame = nil
         status = nil
@@ -355,8 +389,18 @@ private struct WatchedPicture: View {
 
     var body: some View {
         if let frame = watch.frame {
-            ScreenSurface(frame: frame, input: watch.controlling, mode: mode, zoom: $zoom, send: watch.pointer)
+            ScreenSurface(frame: frame, input: watch.controlling, mode: mode, zoom: $zoom, send: watch.pointer,
+                          mark: watch.mark, clearMark: watch.clearMark, unavailable: {
+                watch.clearMark()
+                watch.hiddenControl = true
+            })
                 .id(frame.display)
+                .task(id: watch.mark?.expires) {
+                    guard let mark = watch.mark else { return }
+                    do { try await Task.sleep(until: mark.expires, clock: .continuous) }
+                    catch { return }
+                    if mark == watch.mark { watch.clearMark() }
+                }
         } else if watch.watching {
             ProgressView(String(localized: "Waiting for the screen…")).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if watch.state == .ended {
@@ -381,6 +425,8 @@ private struct WorkspaceScreenViewer: View {
     @State private var gestures = false
     @State private var showActions = false
     @State private var talk: WorkspaceScreenClient.WatchTalk?
+    @State private var guide: WorkspaceScreenClient.Guide?
+    @State private var spokenGuide: WorkspaceScreenClient.Guide?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -439,13 +485,22 @@ private struct WorkspaceScreenViewer: View {
         .onChange(of: watch.session.uses(watch.client)) { _, valid in if !valid { watch.close() } }
         .onChange(of: watch.display) { _, _ in zoom = 1 }
         .onChange(of: watch.status?.viewer) { _, _ in showActions = false }
+        .onChange(of: showActions) { _, open in if open { watch.clearMark() } }
         .task(id: watch.watching) { if watch.watching && phase == .active { await watch.watch() } }
         .onDisappear { watch.close() }
         .interactiveDismissDisabled()
         .sheet(item: $talk) { target in
             WorkspaceVoiceView(mode: .talk, session: watch.session, watch: .init(target: target, current: {
                 watch.talkTarget == target
+            }, point: spokenGuide.map { source in
+                { label in try await watch.point(label, on: source) }
             }))
+        }
+        .sheet(item: $guide) { source in
+            WorkspaceGuideView(watch: watch, source: source)
+        }
+        .alert(String(localized: "I can’t verify that control in this view."), isPresented: $watch.hiddenControl) {
+            Button(String(localized: "Done")) {}
         }
         .alert(String(localized: "Hand control back to the agent?"), isPresented: $leaving) {
             Button(String(localized: "Hand back")) { Task { if await watch.handBack() { finish() } } }
@@ -471,7 +526,9 @@ private struct WorkspaceScreenViewer: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(watch.controlling ? String(localized: "You’re in control") : String(localized: "Watching"))
                     .font(.callout.weight(.medium))
-                if let target {
+                if let mark = watch.mark {
+                    Text(verbatim: mark.label).font(.caption).accessibilityIdentifier("workspace.guide-result")
+                } else if let target {
                     Text(verbatim: target.title).font(.caption).accessibilityIdentifier("workspace.screen-task")
                 } else if let agent = status.agent, agent.state == "working" {
                     Text(String(localized: "Agent is using this computer")).font(.caption)
@@ -482,12 +539,29 @@ private struct WorkspaceScreenViewer: View {
                 }
             }.lineLimit(1)
             Spacer(minLength: 0)
+            if let source = watch.guide {
+                let clear = watch.mark != nil
+                let title = clear ? String(localized: "Clear highlight") : String(localized: "Show me")
+                Button {
+                    if clear { watch.clearMark() }
+                    else if watch.guide == source { guide = source }
+                } label: {
+                    Image(systemName: clear ? "xmark.circle" : "scope")
+                        .font(.system(size: 20, weight: .medium))
+                        .frame(width: 44, height: 44).background(.white.opacity(0.16), in: Circle()).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityLabel(title).help(title)
+                .accessibilityIdentifier(clear ? "workspace.guide-clear" : "workspace.screen-guide")
+            }
             if let target {
                 Button {
-                    if watch.talkTarget == target { talk = target }
+                    guard watch.talkTarget == target else { return }
+                    watch.clearMark()
+                    spokenGuide = watch.guide
+                    talk = target
                 } label: {
                     HStack(spacing: 6) {
-                        if typeSize <= .xLarge { Image(systemName: "waveform").accessibilityHidden(true) }
+                        if typeSize <= .xLarge && watch.guide == nil { Image(systemName: "waveform").accessibilityHidden(true) }
                         Text(String(localized: "Talk"))
                     }
                     .font(.callout.weight(.semibold)).fixedSize()
@@ -604,5 +678,77 @@ private struct WorkspaceScreenViewer: View {
     private func shortcut(_ title: String, _ value: String) -> some View {
         Button(title) { showActions = false; watch.shortcut(value) }
             .accessibilityIdentifier("workspace.screen-shortcut.\(value)")
+    }
+}
+
+private struct WorkspaceGuideView: View {
+    let watch: ScreenWatch
+    let source: WorkspaceScreenClient.Guide
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var editing: Bool
+    @State private var label = ""
+    @State private var pending = false
+    @State private var unavailable = false
+
+    private var valid: Bool {
+        watch.guide == source && !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && label.utf16.count <= 160
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(String(localized: "Show me")).font(.headline)
+                Spacer()
+                Button { pending = false; dismiss() } label: {
+                    Text(String(localized: "Cancel")).frame(minWidth: 50, minHeight: 50).contentShape(Rectangle())
+                }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.guide-cancel")
+            }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: source.target.title).font(.headline)
+                    Text(String(localized: "Find a control on this display without clicking it.")).font(.callout)
+                    TextField(String(localized: "Exact control name"), text: $label)
+                        .textFieldStyle(PillFieldStyle()).focused($editing).autocorrectionDisabled()
+                        .disabled(pending || watch.guide != source).accessibilityIdentifier("workspace.guide-label")
+                        .onSubmit { if valid { pending = true } }
+                    if unavailable || watch.guide != source {
+                        Text(String(localized: "I can’t verify that control in this view."))
+                            .font(.callout).accessibilityIdentifier("workspace.guide-missing")
+                    }
+                    if pending { ProgressView() }
+                    else {
+                        Button { pending = true } label: {
+                            Text(String(localized: "Show me")).font(.body.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
+                        }
+                        .buttonStyle(PillButtonStyle(kind: .secondary)).disabled(!valid)
+                        .accessibilityIdentifier("workspace.guide-find")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .onAppear { editing = true }
+        .interactiveDismissDisabled(pending)
+        .task(id: pending) {
+            guard pending else { return }
+            do {
+                try await watch.point(label, on: source)
+                if !Task.isCancelled { dismiss() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                unavailable = true
+                pending = false
+            }
+        }
+        #if os(macOS)
+        .frame(width: 420, height: 320)
+        #else
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(340), .large])
+        #endif
     }
 }
