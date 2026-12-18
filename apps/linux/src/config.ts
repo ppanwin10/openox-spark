@@ -131,6 +131,7 @@ export const talkGuideEnabled = () => voiceSteerEnabled() && computerTakeOverEna
 export const shoppingEnabled = () => searchEnginesEnabled() && process.env.OPENOX_SHOPPING === "1";
 export const multiBrowserEnabled = () => browserJobsEnabled() && process.env.OPENOX_MULTI_BROWSER === "1";
 export const richAnswersEnabled = () => assistantVoiceEnabled() && process.env.OPENOX_RICH_ANSWERS === "1";
+export const richSearchPreviewsEnabled = () => richAnswersEnabled() && process.env.OPENOX_RICH_SEARCH_PREVIEWS === "1";
 /** Decision 0057: a wait-then-act request becomes quiet checks; the step runs in the chat, and a block or an ending is told once. */
 export const followThroughEnabled = () => museParityEnabled() && process.env.OPENOX_FOLLOW_THROUGH === "1";
 /** Decision 0073: a follow-through waits 24 hours when no limit is given, checks less often after its first half hour, can wait again once it lapses, and

@@ -4625,6 +4625,16 @@
         }
       }
     },
+    "Preview unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法预览"
+          }
+        }
+      }
+    },
     "Previous desktop": {
       "localizations": {
         "zh-Hans": {

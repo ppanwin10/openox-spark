@@ -27,24 +27,67 @@ struct WorkspaceText: View {
 }
 
 struct WorkspaceLinkReview: ViewModifier {
-    @State private var link: URL?
+    private struct Destination: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+    @State private var link: Destination?
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
-        content
-            .environment(\.openURL, OpenURLAction { url in
-                link = url
-                return .handled
-            })
-            .alert(String(localized: "Open link?"), isPresented: Binding(get: { link != nil }, set: { if !$0 { link = nil } }), presenting: link) { url in
+        let reviewed = content.environment(\.openURL, OpenURLAction { url in
+            link = Destination(url: url)
+            return .handled
+        })
+        if AppModel.nativeRichContent {
+            reviewed.sheet(item: $link) { destination in
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(String(localized: "Open link?")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    ScrollView {
+                        Text(verbatim: destination.url.absoluteString).font(.body.monospaced())
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("workspace.link-destination")
+                    }
+                    let layout = ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { actions(for: destination.url) }
+                        VStack(spacing: 8) { actions(for: destination.url) }
+                    }
+                    layout.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(24)
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                #else
+                .frame(width: 480, height: 266)
+                #endif
+            }
+        } else {
+            reviewed.alert(String(localized: "Open link?"), isPresented: Binding(get: { link != nil }, set: { if !$0 { link = nil } }), presenting: link) { destination in
                 Button(String(localized: "Cancel"), role: .cancel) {}
-                if HostAddress.origin(of: url) != nil {
-                    Button(String(localized: "Open in browser")) { openURL(url) }
+                if HostAddress.origin(of: destination.url) != nil {
+                    Button(String(localized: "Open in browser")) { openURL(destination.url) }
                         .accessibilityIdentifier("workspace.open-link")
                 }
-            } message: { url in
-                Text(verbatim: url.absoluteString)
+            } message: { destination in
+                Text(verbatim: destination.url.absoluteString)
             }
+        }
+    }
+
+    @ViewBuilder private func actions(for url: URL) -> some View {
+        Button(role: .cancel) { link = nil } label: {
+            Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.cancel-link")
+        if HostAddress.origin(of: url) != nil {
+            Button { link = nil; openURL(url) } label: {
+                Text(String(localized: "Open in browser")).fontWeight(.medium)
+                    .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
+                    .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.open-link")
+        }
     }
 }
 
@@ -119,11 +162,23 @@ struct WorkspaceDocumentView: View {
                 }
             } else if problem == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else { Spacer() }
+            }
             if let problem {
-                Text(verbatim: problem).font(.callout).textSelection(.enabled)
-                if !editing {
-                    Button(String(localized: "Try Again")) { reload += 1 }.accessibilityIdentifier("workspace.document-retry")
+                if editing {
+                    Text(verbatim: problem).font(.callout).textSelection(.enabled)
+                } else {
+                    ContentUnavailableView {
+                        Label(String(localized: "Preview unavailable"), systemImage: WorkspaceFile.isPicture(file.path) ? "photo" : "doc")
+                    } description: {
+                        Text(verbatim: problem)
+                    } actions: {
+                        Button { reload += 1 } label: {
+                            Text(String(localized: "Try Again")).fontWeight(.medium)
+                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
+                        }
+                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-retry")
+                    }
                 }
             }
             if !editing {

@@ -347,7 +347,12 @@ private struct WorkspaceResults: View {
                 Button { Task { await open(item) } } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(verbatim: item.title.isEmpty ? String(localized: "Main chat") : item.title).font(.headline)
-                        Text(verbatim: item.snippet).lineLimit(3).foregroundStyle(Theme.secondaryText)
+                        if AppModel.nativeRichContent, item.kind == "file", let path = item.source?.path, path != item.title {
+                            Text(verbatim: path).font(.callout).lineLimit(2).truncationMode(.middle).foregroundStyle(Theme.secondaryText)
+                        }
+                        if !AppModel.nativeRichContent || item.snippet != item.title {
+                            Text(verbatim: item.snippet).lineLimit(3).foregroundStyle(Theme.secondaryText)
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(WorkspacePress()).disabled(busy).accessibilityIdentifier("workspace.result.\(item.id)")
@@ -599,13 +604,15 @@ private struct WorkspaceChat: View {
 
     private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> some View {
         let target = chat.target(for: block)
+        let answer = AppModel.nativeRichContent ? block.answer : nil
+        let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
         return HStack(alignment: .bottom, spacing: 4) {
             if block.fromPerson {
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
             }
             Group {
-                if AppModel.nativeRichContent, let answer = block.answer {
+                if let answer {
                     WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session)
                         .accessibilityElement(children: .contain)
                 } else {
@@ -620,7 +627,7 @@ private struct WorkspaceChat: View {
                 .foregroundStyle(block.fromPerson ? Color.white : Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 11).padding(.horizontal, 15)
-                .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : Color(light: 0xF4F4F5, dark: 0x1F1F20),
+                .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
                 .accessibilityIdentifier("workspace.message.\(block.id)")
             if !block.fromPerson {

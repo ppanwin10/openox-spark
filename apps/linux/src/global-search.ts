@@ -4,7 +4,7 @@ import { searchOwnerLimits } from "../../../packages/agent/src/adapters/linux/se
 import { searchRange, searchSnippet, type SearchPage, type SearchRange, type SearchResult, type SearchScope } from "./search-contract";
 import type { Host } from "./host";
 import { sameOrigin } from "./auth";
-import { museParityEnabled } from "./config";
+import { museParityEnabled, richSearchPreviewsEnabled } from "./config";
 import { HTTPError, json } from "./http";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -23,6 +23,31 @@ type Reference = { query: Query; anchor: Anchor };
 type Work = { units: number; bytes: number; entry?: { chat: number; before: number | null; parts: SearchPart[]; id: number; native: boolean; bytes: number } };
 const changed = () => new HTTPError(409, "Search sources changed. Search again; no incomplete continuation or replacement source was returned.");
 const issue = (query: Query, code: string, count = 1) => query.issues.set(code, (query.issues.get(code) ?? 0) + count);
+
+function answerExcerpt(text: string) {
+  const words = (fields: unknown[]) => fields.filter(field => typeof field === "string" && field.trim()).join(" · ");
+  return text.replace(/^```ox-(cards|table|timeline|choices)\r?\n([^\n]*)\n```[ \t]*\r?$/gm, (literal, kind: string, json: string) => {
+    let value: unknown;
+    try { value = JSON.parse(json); } catch { return literal; }
+    if (kind === "choices") return Array.isArray(value) && value.every(field => typeof field === "string") ? value.join(" / ") : literal;
+    if (!value || typeof value !== "object") return literal;
+    const data = value as Record<string, unknown>;
+    const rows = kind === "table" ? data.r : data.items;
+    if (!Array.isArray(rows) || !rows.length || rows.length > 8) return literal;
+    const contents = [words([data.g, ...Array.isArray(data.c) ? data.c : []])];
+    for (const row of rows) {
+      if (!row || typeof row !== "object") return literal;
+      if (kind === "table") {
+        if (!Array.isArray(row.cells)) return literal;
+        contents.push(words([...row.cells, row.h]));
+      } else {
+        if (typeof row.t !== "string") return literal;
+        contents.push(words([row.d, row.t, row.s, row.v, row.w, row.b, row.o, row.a, row.r, row.n, row.h]));
+      }
+    }
+    return words(contents) || literal;
+  });
+}
 
 export class GlobalSearch {
   private readonly queries = new Map<string, Query>();
@@ -122,7 +147,9 @@ export class GlobalSearch {
         const request = part.role === "user" ? /^\[OpenOx (feed|ideas) generation /.exec(part.text)?.[1] as "feed" | "ideas" | undefined : undefined;
         if (request) return { kind: "message", title: chat.title, snippet: "", match: null, request, source: { conversationId: chat.id, mainChat: chat.mainChat },
           key: `message:${part.source}`, anchor: { kind: "message", conversationId: chat.id, source: part.source, entry: part.entry, revision: hash(part.text), range } };
-        return { kind: "message", title: chat.title, ...searchSnippet(part.text, range), source: { conversationId: chat.id, mainChat: chat.mainChat },
+        const visible = part.role === "assistant" && richSearchPreviewsEnabled() && part.text.includes("```ox-") ? answerExcerpt(part.text) : part.text;
+        const snippet = searchSnippet(visible, visible === part.text ? range : this.match(query, visible));
+        return { kind: "message", title: chat.title, ...snippet, source: { conversationId: chat.id, mainChat: chat.mainChat },
           key: `message:${part.source}`, anchor: { kind: "message", conversationId: chat.id, source: part.source, entry: part.entry, revision: hash(part.text), range } };
       }
       query.before = loaded.id - 1; query.part = 0; work.entry = undefined;

@@ -226,18 +226,26 @@ test("NXW-42b: Search previews visible answer fields but opens the same original
       expect(answer.slice(target.range.start, target.range.end)).toBe(word);
       if (word === "River walk") expect(messages.at(-1)?.snippet).toContain("ox-choices");
     }
-    const page = await f.open(f.mac, 1200, { hash: `#/c/${id}` });
-    page.setDefaultTimeout(6_000);
-    await page.getByTestId("muse-search-open").click();
-    await page.getByTestId("muse-search-input").fill("Rose garden");
-    const result = page.locator('[data-search-kind="message"]').first();
-    expect(await result.locator("mark").textContent()).toBe("Rose garden");
-    expect(await result.innerText()).not.toContain("ox-cards");
-    await shot(page, "readable-search");
-    await result.click();
-    await page.getByTestId("ox-card").filter({ hasText: "Rose garden" }).waitFor();
+    for (const width of [1200, 390]) {
+      const page = await f.open(width === 1200 ? f.mac : f.phone, width, { hash: `#/c/${id}`, touch: width === 390 });
+      page.setDefaultTimeout(6_000);
+      if (width === 1200) await page.getByTestId("muse-search-open").click();
+      else {
+        await page.getByTestId("app-menu-button").click();
+        await page.getByTestId("app-search").click();
+      }
+      await page.getByTestId("muse-search-input").fill("Rose garden");
+      const result = page.locator('[data-search-kind="message"]').first();
+      expect(await result.locator("mark").textContent()).toBe("Rose garden");
+      expect(await result.innerText()).not.toContain("ox-cards");
+      await shot(page, `readable-search-${width}`);
+      await result.click();
+      await page.getByTestId("muse-search").waitFor({ state: "hidden" });
+      await page.getByTestId("ox-card").filter({ hasText: "Rose garden" }).waitFor();
+      await page.context().close();
+    }
     expect(model.requests).toHaveLength(1);
-  }, { OPENOX_RICH_SEARCH_PREVIEWS: "0" }, { name: "answer-search" });
+  }, { OPENOX_RICH_SEARCH_PREVIEWS: "0", OPENOX_DESKTOP_SHELL: "1" }, { name: "answer-search" });
 }, 45_000);
 
 test("NXW-39: an ordinary suggested reply belongs to one current assistant part", async () => {

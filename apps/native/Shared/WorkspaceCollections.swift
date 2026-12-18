@@ -15,8 +15,10 @@ extension WorkspaceClient.Block.Kind.Note {
 extension WorkspaceClient {
     nonisolated struct Search: Decodable, Sendable {
         struct Hit: Decodable, Identifiable, Sendable {
+            struct Source: Decodable, Sendable { let path: String? }
             let id, title, kind, snippet: String
             let request: String?
+            let source: Source?
         }
         let available: Bool
         let requestId: UUID

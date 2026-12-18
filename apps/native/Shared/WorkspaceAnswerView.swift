@@ -9,7 +9,7 @@ struct WorkspaceAnswerView: View {
     @ScaledMetric private var cardWidth: CGFloat = 214
     @ScaledMetric private var columnWidth: CGFloat = 132
 
-    private var surface: Color { Color(light: 0xFFFFFF, dark: 0x343436) }
+    private var surface: Color { Color(light: 0xFFFFFF, dark: 0x2B2C2E) }
     private var column: CGFloat { min(240, columnWidth) }
 
     var body: some View {
@@ -188,8 +188,12 @@ struct WorkspaceAnswerView: View {
                         if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
                     }
                     .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44)
-                    .foregroundStyle(selected ? Color.workspaceBackground : Theme.text)
-                    .background(selected ? Theme.text : surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(Theme.text)
+                    .background(surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(selected ? Theme.text : Theme.outline, lineWidth: selected ? 2 : 1)
+                    }
                     .contentShape(Rectangle())
                 }
                 .disabled(!enabled).buttonStyle(WorkspacePress())

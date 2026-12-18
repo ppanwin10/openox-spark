@@ -62,7 +62,10 @@ struct WorkspaceCollectionView: View {
                                 Button(category.title) { session.navigate(category.path) }
                                     .accessibilityIdentifier("workspace.library.\(category.id)")
                             }
-                        } label: { Label(page.title, systemImage: "square.grid.2x2") }
+                        } label: {
+                            Label(page.title, systemImage: "square.grid.2x2")
+                                .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                        }
                         .fixedSize().accessibilityIdentifier("workspace.library")
                     }
                 }
