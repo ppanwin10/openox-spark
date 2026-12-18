@@ -6,6 +6,7 @@ import Observation
 final class WorkspaceSession {
     enum Selection: Hashable { case main, new, side(Int) }
     enum Delivery { case check(UUID), retry(UUID), checkQueue(UUID) }
+    enum ReadProblem { case unavailable, uncertain(WorkspaceClient.ChatRead), unread }
     private struct Draft {
         var text: String
         let model: WorkspaceClient.Model?
@@ -51,6 +52,13 @@ final class WorkspaceSession {
     private var chosenModels: [Selection: WorkspaceClient.Model] = [:]
     private(set) var chatRequest = 0
     private(set) var panelRevision = 0
+    private(set) var updateCounts: [Int: Int]?
+    private(set) var chatUpdates: WorkspaceClient.ChatDisplay?
+    private(set) var countsUnavailable = false
+    private var updateStream = false
+    private var displayedRequest = -1
+    private var reading = Set<Int>()
+    private var readProblems: [Int: ReadProblem] = [:]
     private(set) var computerRevision = 0
     var reload = 0
     var problem: String?
@@ -357,6 +365,7 @@ final class WorkspaceSession {
         selection = next
         searchSource = nil
         chat = nil
+        chatUpdates = nil
         chatProblem = nil
         notice = nil
         chatRequest += 1
@@ -513,7 +522,13 @@ final class WorkspaceSession {
         guard current, !offline, let client else { return }
         var pending: Task<Void, Never>?
         var pendingList: Task<Void, Never>?
-        defer { pending?.cancel(); pendingList?.cancel() }
+        var pendingCounts: Task<Void, Never>?
+        defer {
+            pending?.cancel()
+            pendingList?.cancel()
+            pendingCounts?.cancel()
+            updateStream = false
+        }
         do {
             for try await event in try await client.events() {
                 guard current, !Task.isCancelled else { return }
@@ -536,7 +551,18 @@ final class WorkspaceSession {
                        chat?.busy != true || chat?.needsAttention == true { chatRequest += 1 }
                     pendingList?.cancel()
                     pendingList = Task { await refreshChatList(client) }
-                case "notifications", "todos", "schedules", "review", "approvals": panelRevision += 1
+                case "ready", "notifications":
+                    if event.name == "notifications" { panelRevision += 1 }
+                    guard AppModel.nativeChatUpdates else { continue }
+                    updateStream = false
+                    pendingCounts?.cancel()
+                    pendingCounts = Task {
+                        if event.name == "notifications" {
+                            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                        }
+                        await refreshUpdateCounts(client)
+                    }
+                case "todos", "schedules", "review", "approvals": panelRevision += 1
                 default: break
                 }
             }
@@ -550,6 +576,74 @@ final class WorkspaceSession {
     }
 
     private(set) var streamRevision = 0
+
+    private func refreshUpdateCounts(_ client: WorkspaceClient) async {
+        do {
+            let counts = try await client.chatUpdateCounts()
+            guard !Task.isCancelled, uses(client) else { return }
+            let previous = updateCounts
+            countsUnavailable = false
+            updateCounts = counts
+            updateStream = counts != nil
+            guard let counts else { chatUpdates = nil; return }
+            if let id = chatID, page == nil, previous == nil || counts[id] != nil || previous?[id] != nil {
+                chatRequest += 1
+            }
+        } catch {
+            guard !Task.isCancelled, uses(client) else { return }
+            accessFailed(error, from: client)
+            countsUnavailable = true
+            updateCounts = nil
+        }
+    }
+
+    var readProblem: ReadProblem? {
+        guard let id = chatID else { return nil }
+        return readProblems[id] ?? (countsUnavailable ? .unavailable : nil)
+    }
+
+    var checkingRead: Bool { chatID.map(reading.contains) == true }
+
+    var canAcknowledge: Bool {
+        updateStream && current && !expired && !offline && !loading && !sending && !saving && !checkingRead &&
+            readProblem == nil && page == nil && chatUpdates?.chat == chatID && displayedRequest == chatRequest
+    }
+
+    func acknowledge(_ receipt: WorkspaceClient.ChatRead, request: Int) {
+        let id = receipt.conversationId
+        guard canAcknowledge, let client, chatID == id, request == chatRequest, !Task.isCancelled else { return }
+        displayedRequest = -1
+        reading.insert(id)
+        Task {
+            defer { reading.remove(id) }
+            do { try await client.markChatUpdates(receipt) }
+            catch {
+                accessFailed(error, from: client)
+                let status = (error as? ComputerAPI.Failure)?.status
+                readProblems[id] = status.map { (400..<500).contains($0) && $0 != 408 } == true ? .unavailable : .uncertain(receipt)
+            }
+        }
+    }
+
+    func recoverRead() async {
+        guard let id = chatID, let client, uses(client), !checkingRead, let problem = readProblem else { return }
+        if case .uncertain(let receipt) = problem {
+            reading.insert(id)
+            defer { reading.remove(id) }
+            do {
+                let confirmed = try await client.checkChatUpdates(receipt)
+                guard uses(client), !Task.isCancelled else { return }
+                if !confirmed { readProblems[id] = .unread; return }
+            } catch {
+                accessFailed(error, from: client)
+                if !Task.isCancelled, chatID == id { notice = error.localizedDescription }
+                return
+            }
+        }
+        readProblems[id] = nil
+        if countsUnavailable { streamRevision += 1 }
+        else if id == chatID { chatRequest += 1 }
+    }
 
     private func refreshChatList(_ client: WorkspaceClient) async {
         do {
@@ -589,6 +683,9 @@ final class WorkspaceSession {
         }
         if expired {
             drafts.removeAll()
+            updateCounts = nil
+            readProblems.removeAll()
+            chatUpdates = nil
             chosenModels.removeAll()
             #if os(macOS)
             parked = nil
@@ -625,11 +722,27 @@ final class WorkspaceSession {
         guard !offline else { return }
         guard let client, let id = chatID else { chat = nil; return }
         let request = chatRequest
+        var snapshot: WorkspaceClient.ChatSnapshot?
+        if updateStream {
+            do { snapshot = try await client.chatUpdateSnapshot(id) }
+            catch {
+                guard request == chatRequest, !Task.isCancelled, uses(client) else { return }
+                accessFailed(error, from: client)
+                if readProblems[id] == nil { readProblems[id] = .unavailable }
+            }
+        }
         do {
-            while current && page == nil && request == chatRequest {
+            while uses(client) && page == nil && request == chatRequest && !Task.isCancelled {
                 let result = try await client.chat(id, nativeReplies: AppModel.nativeRichContent)
-                guard current, request == chatRequest, !Task.isCancelled else { return }
+                guard uses(client), request == chatRequest, !Task.isCancelled else { return }
                 chat = result
+                do {
+                    chatUpdates = try snapshot?.presented(in: result)
+                    displayedRequest = request
+                } catch {
+                    chatUpdates = nil
+                    if readProblems[id] == nil { readProblems[id] = .unavailable }
+                }
                 checkedAt = Date()
                 chatProblem = nil
                 if let row = index?.chats.firstIndex(where: { $0.id == id }) {

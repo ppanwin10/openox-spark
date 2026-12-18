@@ -2955,6 +2955,16 @@
         }
       }
     },
+    "Goal progress": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标进展"
+          }
+        }
+      }
+    },
     "Goals": {
       "localizations": {
         "zh-Hans": {

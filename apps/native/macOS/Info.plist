@@ -54,6 +54,8 @@
 	<string>$(OX_NATIVE_FILE_PLAYBACK)</string>
 	<key>OXNativeSavedChat</key>
 	<string>$(OX_NATIVE_SAVED_CHAT)</string>
+	<key>OXNativeChatUpdates</key>
+	<string>$(OX_NATIVE_CHAT_UPDATES)</string>
 	<key>OXMacWorkspaceChrome</key>
 	<string>$(OX_MAC_WORKSPACE_CHROME)</string>
 	<key>OXMacNativeMain</key>

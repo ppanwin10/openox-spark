@@ -76,7 +76,7 @@ private struct WorkspaceScreen: View {
                                 WorkspaceCollectionView(page: page, client: client, session: session, index: index)
                                     .id(page)
                             } else {
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374)
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil)
                             }
                             #if os(iOS)
                             if !index.order.tabs.isEmpty {
@@ -293,7 +293,7 @@ private struct WorkspaceChatList: View {
                     if !search && !searching {
                         WorkspacePhonePages(session: session, index: index) { searching = true; focused = true }
                     } else {
-                        row(.main, String(localized: "Main chat"), id: "main")
+                        row(.main, String(localized: "Main chat"), id: "main", summary: index.chats.first { $0.id == index.main })
                     }
                     Section(String(localized: "Side chats")) { sideChats }
                 }
@@ -328,7 +328,9 @@ private struct WorkspaceChatList: View {
                     #endif
                 Spacer(minLength: 0)
                 if summary?.busy == true { ProgressView().controlSize(.small) }
-                else if summary?.unread == true { Circle().fill(Theme.accent).frame(width: 7, height: 7) }
+                if let chat = target == .main ? index.main : summary?.id, let count = session.updateCounts?[chat] {
+                    WorkspaceUnreadCount(count: count)
+                } else if summary?.busy != true && summary?.unread == true { Circle().fill(Theme.accent).frame(width: 7, height: 7) }
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
@@ -438,6 +440,7 @@ private struct WorkspaceResults: View {
 private struct WorkspaceChat: View {
     @Bindable var session: WorkspaceSession
     let narrow: Bool
+    let covered: Bool
     @Environment(\.scenePhase) private var phase
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
@@ -447,6 +450,7 @@ private struct WorkspaceChat: View {
     @State private var fileTarget: WorkspaceSession.Destination?
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
+    @State private var update: WorkspaceClient.AgentUpdate?
     @FocusState private var editing: Bool
     @State private var reviewWaiting = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -487,6 +491,15 @@ private struct WorkspaceChat: View {
         .sheet(item: $file) { file in
             WorkspaceDocumentView(file: file, session: session)
         }
+        .sheet(item: $update) { item in
+            if let client = session.client {
+                WorkspaceUpdateView(original: item, client: client, session: session, latest: {
+                    session.chatUpdates?.cards.first { $0.id == item.id }
+                }) { source in
+                    if case .chat(let id) = source, id == session.chatID { session.openFull("c/\(id)") }
+                }
+            }
+        }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             guard let target = fileTarget else { return }
             fileTarget = nil
@@ -512,6 +525,9 @@ private struct WorkspaceChat: View {
                         ForEach(request.body) { block in row(block, in: chat) }
                     }
                     footer(chat)
+                    ForEach(session.chatUpdates?.cards ?? []) { item in
+                        WorkspaceChatUpdate(item: item) { update = item }
+                    }
                     Color.clear.frame(height: 1).id("end")
                         .onAppear { following = true }.onDisappear { following = false }
                 }
@@ -521,6 +537,12 @@ private struct WorkspaceChat: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("workspace.transcript")
+            .backgroundPreferenceValue(WorkspaceChatBounds.self) { frames in
+                if session.chatUpdates != nil, !covered, update == nil, file == nil, !choosingFiles, voice == nil,
+                   !choosingVoice, !voiceSettings, !reviewWaiting {
+                    WorkspaceChatReadObserver(session: session, frames: frames)
+                }
+            }
             .task(id: session.searchSource) {
                 guard let source = session.searchSource else { return }
                 if let matched = chat.blocks.lazy.flatMap(\.visibleParts).first(where: { block in
@@ -561,6 +583,7 @@ private struct WorkspaceChat: View {
         }
         if let note = block.note, note.kind == "initiative" || note.kind == "finished" {
             WorkspaceUpdate(note: note, session: session).id(block.id)
+                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
         } else if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
         if let learned = block.learned {
             HStack(spacing: 10) {
@@ -596,6 +619,7 @@ private struct WorkspaceChat: View {
         if let prompt = chat.pendingPrompt, let decision = chat.decision {
             WorkspaceDecisionCard(session: session, chat: chat, prompt: prompt, block: decision)
                 .id(prompt.id)
+                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == decision.id ? [.result: $0] : [:] }
         }
         ForEach(chat.queued ?? []) { item in
             WorkspaceWaitingMessage(session: session, item: item, chatID: chat.summary.id)
@@ -644,6 +668,7 @@ private struct WorkspaceChat: View {
                 .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
                 .accessibilityIdentifier("workspace.message.\(block.id)")
+                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
             if !block.fromPerson {
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
             }
@@ -663,6 +688,7 @@ private struct WorkspaceChat: View {
         let sendLabel = target == nil ? String(localized: "Send") : String(localized: "Send to task")
         return VStack(spacing: 8) {
             if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
+            if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
             if let state = session.outbox {
                 WorkspaceOutboxStatus(session: session, state: state)
             } else if case .checkQueue = session.delivery {

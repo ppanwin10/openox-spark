@@ -5,7 +5,7 @@ extension WorkspaceClient {
         enum Delivery: String, Decodable, Sendable {
             case pending, sending, accepted, failed, unknown, inApp = "in_app", suppressed
         }
-        let id, title, body, target: String
+        let id, title, body, target, tag: String
         let scope: NativeScope
         let createdAt: String
         let saved, occurred: Date
@@ -15,7 +15,7 @@ extension WorkspaceClient {
         var unread: Bool { readAt == nil && !cancelled }
         func matches(_ other: Self) -> Bool {
             scope == other.scope && id == other.id && createdAt == other.createdAt && target == other.target &&
-                title == other.title && body == other.body
+                title == other.title && body == other.body && tag == other.tag
         }
         var chat: Int? {
             guard target.hasPrefix("/#/c/"), let id = Int(target.dropFirst(5)), (0...9_007_199_254_740_991).contains(id),
@@ -28,9 +28,9 @@ extension WorkspaceClient {
         case chat(Int), full(String)
     }
 
-    private nonisolated struct Notice: Decodable {
+    private nonisolated struct Notice: Decodable, Sendable {
         struct Handoff: Decodable { let status: String }
-        let id: String
+        let id, tag: String
         let title, body: [String: String]
         let createdAt, occurredAt, readAt, cancelledAt, targetUrl: String?
         let delivery: Handoff?
@@ -48,10 +48,113 @@ extension WorkspaceClient {
             }
             guard UUID(uuidString: id) != nil, let createdAt, let occurredAt, let targetUrl, targetUrl.hasPrefix("/#/"),
                   let delivery, let status = AgentUpdate.Delivery(rawValue: delivery.status) else { throw Issue.incompatible }
-            return try AgentUpdate(id: id, title: text(title), body: text(body), target: targetUrl, scope: scope,
+            return try AgentUpdate(id: id, title: text(title), body: text(body), target: targetUrl, tag: tag, scope: scope,
                                    createdAt: createdAt, saved: date(createdAt), occurred: date(occurredAt),
                                    readAt: readAt.map(date), cancelled: cancelledAt.map(date) != nil, delivery: status)
         }
+    }
+
+    nonisolated struct ChatEvents: Decodable, Sendable {
+        private let status: String
+        private let notices: [Notice]?
+
+        func cards(chat: Int, scope: NativeScope) throws -> [AgentUpdate] {
+            guard status == "ready", let notices, notices.count <= 1000 else { throw Issue.incompatible }
+            let cards = try notices.map { try $0.update(scope) }
+            guard cards.allSatisfy({ $0.chat == chat }), Set(cards.map(\.id)).count == cards.count else { throw Issue.incompatible }
+            return cards.sorted { $0.occurred == $1.occurred ? $0.id < $1.id : $0.occurred < $1.occurred }
+        }
+    }
+
+    nonisolated struct ChatRead: Encodable, Equatable, Sendable {
+        let nativeEdit: NativeScope
+        let conversationId: Int
+        let ids: [String]
+    }
+
+    nonisolated struct ChatDisplay: Sendable {
+        let chat: Int
+        let scope: NativeScope
+        let cards: [AgentUpdate]
+        let latest: String?
+        let results, events: [String]
+
+        func receipt(latest shown: Bool, visible: Set<String>) -> ChatRead? {
+            let ids = (shown && latest != nil ? results : []) + events.filter(visible.contains)
+            return ids.isEmpty ? nil : ChatRead(nativeEdit: scope, conversationId: chat, ids: ids)
+        }
+    }
+
+    nonisolated struct ChatSnapshot: Decodable, Sendable {
+        let nativeUpdates: NativeScope
+        let conversationId, unreadCount, limit: Int
+        let available: Bool
+        let warning: String?
+        let ids: [String]
+        let proactiveIds: [String]?
+
+        func presented(in view: Chat) throws -> ChatDisplay {
+            guard view.summary.visible, view.summary.id == conversationId else { throw Issue.replaced }
+            let cards = try view.proactive?.cards(chat: conversationId, scope: nativeUpdates) ?? []
+            let tasks = Set(proactiveIds ?? [])
+            let active = Set(cards.filter(\.unread).map(\.id))
+            let readable = !view.busy || view.decision != nil
+            let latest = view.pendingPrompt == nil ? view.requests.last?.body.last(where: { !$0.fromPerson && $0.message != nil })?.id : view.decision?.id
+            return ChatDisplay(chat: conversationId, scope: nativeUpdates, cards: cards,
+                               latest: readable && view.error == nil ? latest : nil,
+                               results: ids.filter { !tasks.contains($0) && !active.contains($0) },
+                               events: readable ? ids.filter { tasks.contains($0) && active.contains($0) } : [])
+        }
+    }
+
+    nonisolated func chatUpdateCounts() async throws -> [Int: Int]? {
+        struct Counts: Decodable {
+            struct Row: Decodable { let id, unreadCount: Int }
+            let nativeUpdates: NativeScope?
+            let warning: String?
+            let available: Bool
+            let unreadCount, limit: Int?
+            let conversationCounts: [Row]?
+        }
+        let page: Counts = try await get("notifications?summary=1&native=1")
+        guard let scope = page.nativeUpdates else { return nil }
+        try checkScope(scope)
+        guard page.available, page.warning == nil, let limit = page.limit, (1...1000).contains(limit),
+              let total = page.unreadCount, (0...limit).contains(total), let rows = page.conversationCounts,
+              rows.count <= total, Set(rows.map(\.id)).count == rows.count,
+              rows.allSatisfy({ (0...9_007_199_254_740_991).contains($0.id) && (1...limit).contains($0.unreadCount) }),
+              rows.reduce(0, { $0 + $1.unreadCount }) <= total else { throw Issue.incompatible }
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.unreadCount) })
+    }
+
+    nonisolated func chatUpdateSnapshot(_ id: Int) async throws -> ChatSnapshot {
+        let page: ChatSnapshot = try await get("notifications?conversationId=\(id)&native=1")
+        try checkScope(page.nativeUpdates)
+        let all = Set(page.ids), tasks = page.proactiveIds ?? []
+        guard page.available, page.warning == nil, page.conversationId == id, (1...1000).contains(page.limit),
+              page.unreadCount == page.ids.count, all.count == page.ids.count, all.count <= page.limit,
+              all.allSatisfy({ UUID(uuidString: $0) != nil }), Set(tasks).count == tasks.count, all.isSuperset(of: tasks)
+        else { throw Issue.incompatible }
+        return page
+    }
+
+    nonisolated func markChatUpdates(_ receipt: ChatRead) async throws {
+        struct Marked: Decodable { let nativeUpdates: NativeScope; let notifications: [Notice] }
+        try checkScope(receipt.nativeEdit)
+        let reply: Marked = try await write("PUT", "notifications/read", receipt)
+        try checkScope(reply.nativeUpdates)
+        let rows = try reply.notifications.map { try $0.update(reply.nativeUpdates) }
+        guard rows.count == receipt.ids.count, Set(rows.map(\.id)) == Set(receipt.ids),
+              rows.allSatisfy({ $0.chat == receipt.conversationId && $0.readAt != nil && !$0.cancelled })
+        else { throw Issue.unconfirmed }
+    }
+
+    nonisolated func checkChatUpdates(_ receipt: ChatRead) async throws -> Bool {
+        try checkScope(receipt.nativeEdit)
+        let expected = Set(receipt.ids)
+        let matches = try await inboxEntries().compactMap(\.update).filter { expected.contains($0.id) }
+        guard matches.count == expected.count, matches.allSatisfy({ $0.chat == receipt.conversationId }) else { throw Issue.unconfirmed }
+        return matches.allSatisfy { !$0.unread }
     }
 
     nonisolated func inboxEntries() async throws -> [PanelItem] {

@@ -284,8 +284,15 @@ struct WorkspacePhonePages: View {
 
     var body: some View {
         Section {
-            Button { dismiss(); session.select(.main) } label: { Label(String(localized: "Main chat"), systemImage: "bubble.left") }
-                .accessibilityIdentifier("workspace.main")
+            Button { dismiss(); session.select(.main) } label: {
+                HStack {
+                    Label(String(localized: "Main chat"), systemImage: "bubble.left")
+                    if let id = index.main, let count = session.updateCounts?[id] {
+                        Spacer(minLength: 8)
+                        WorkspaceUnreadCount(count: count)
+                    }
+                }
+            }.accessibilityIdentifier("workspace.main")
             Button(action: search) { Label(String(localized: "Search"), systemImage: "magnifyingglass") }
                 .accessibilityIdentifier("workspace.search")
         }

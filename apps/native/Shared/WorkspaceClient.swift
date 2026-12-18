@@ -139,6 +139,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let blocks: [Block]
         let busy: Bool
         let pendingPrompt: Prompt?
+        let proactive: ChatEvents?
         let messageActions: MessageActions?
         let nativeReplies: Bool?
         var queued: [Queued]?

@@ -53,6 +53,8 @@
 	<string>$(OX_NATIVE_FILE_PLAYBACK)</string>
 	<key>OXNativeSavedChat</key>
 	<string>$(OX_NATIVE_SAVED_CHAT)</string>
+	<key>OXNativeChatUpdates</key>
+	<string>$(OX_NATIVE_CHAT_UPDATES)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
 	<key>OXCombineDifference</key>

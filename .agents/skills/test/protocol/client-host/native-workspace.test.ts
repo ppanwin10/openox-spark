@@ -328,13 +328,16 @@ test.if(process.platform === "darwin")("NXW-69–71: a paired Swift transcript a
       expect(done.error).toBeNull();
       for (const id of [chat, other]) await f.json(`/api/conversations/${id}`, "PATCH", { title: "Coast train" });
       const store = f.host.profile.inbox;
+      const published = await f.until(() => store.list(), page => page.notifications.some(row => row.delivery.status === "in_app"));
+      const [original] = published.notifications;
+      expect(original).toMatchObject({ targetUrl: `/#/c/${chat}`, delivery: { status: "in_app" }, readAt: null });
       const create = async (id: number, tag: string) => {
         const item = await store.enqueue({ ...updateDraft(`/#/c/${id}`), tag });
         await store.claim(item.id);
         await store.record(item.id, { fixture: { status: "unknown" } });
         return item.id;
       };
-      const result = await create(chat, "train"), reminder = await create(chat, `todo-${crypto.randomUUID()}`);
+      const result = original!.id, reminder = await create(chat, `todo-${crypto.randomUUID()}`);
       const goal = await create(chat, `goal-${crypto.randomUUID()}`), wrong = await create(other, "train");
       const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, chat, other, result, reminder, goal };
       const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
@@ -343,20 +346,20 @@ test.if(process.platform === "darwin")("NXW-69–71: a paired Swift transcript a
       expect(answer.trim()).toBe("Only the original reply and visible reminder were read");
       const first = await store.get(result);
       expect(first.readAt).toBeString();
-      expect(first.delivery.status).toBe("unknown");
+      expect(first.delivery.status).toBe("in_app");
       expect((await store.get(reminder)).readAt).toBe(first.readAt);
+      expect((await store.get(reminder)).delivery.status).toBe("unknown");
       expect((await store.get(goal)).readAt).toBeNull();
-      const page = await f.open(f.mac, 1280, { hash: `#/c/${chat}` });
-      const card = page.getByTestId(`proactive-notice-${goal}`);
-      await card.waitFor();
-      await card.scrollIntoViewIfNeeded();
-      expect(await card.innerText()).toContain("The station changed.");
-      const read = await f.until(() => store.get(goal), item => item.readAt !== null);
-      expect(read.readAt).toBeString();
-      await shot(page, "chat-updates-wide");
-      await page.setViewportSize({ width: 390, height: 844 });
-      await card.scrollIntoViewIfNeeded();
-      await shot(page, "chat-updates-compact");
+      for (const width of [1280, 390]) {
+        const page = await f.open(f.mac, width, { hash: `#/c/${chat}`, touch: width === 390 });
+        const card = page.getByTestId(`proactive-notice-${goal}`);
+        await card.evaluate(node => node.scrollIntoView({ block: "nearest" }));
+        await card.locator(".proactive-read-state").filter({ hasText: /^Read$/ }).waitFor();
+        expect(await card.innerText()).toContain("The station changed.");
+        expect((await store.get(goal)).readAt).toBeString();
+        await shot(page, width === 390 ? "chat-updates-compact" : "chat-updates-wide");
+        await page.context().close();
+      }
       expect((await store.get(result)).readAt).toBe(first.readAt);
       expect((await store.get(wrong)).readAt).toBeNull();
       expect(model.requests).toHaveLength(1);

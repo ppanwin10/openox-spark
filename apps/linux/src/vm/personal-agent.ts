@@ -237,13 +237,19 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
       notifications: route(async (request, url, parts, owner) => {
         const store = context.profile().inbox, id = parts[0] ?? "";
         const direct = () => nativeUpdatesEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
-        const scope = async () => {
+        const scope = async (expected?: unknown) => {
           if (!direct() || !owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use a direct paired workspace to read this update.");
           if (request.signal.aborted || context.contentBlocked?.()) throw new HTTPError(409, "Reopen the original workspace.");
-          return { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 };
+          const current = { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 };
+          if (expected !== undefined) {
+            if (!isObject(expected) || Object.keys(expected).length !== 3) throw new HTTPError(400, "Review the original update.");
+            if (expected.device !== current.device || expected.connection !== current.connection || expected.epoch !== current.epoch)
+              throw new HTTPError(409, "This update belongs to another workspace or device.");
+          }
+          return current;
         };
         const present = async (value: object) => url.searchParams.get("native") === "1" && direct() &&
-          !url.searchParams.has("conversationId") && !url.searchParams.has("summary")
+          (!parts.length || !url.searchParams.has("summary"))
           ? json({ ...value, nativeUpdates: await scope() }) : json(value);
         if (url.searchParams.has("conversationId") || id === "read") {
           if (!attention) throw new HTTPError(503, "Chat attention is disabled on this Host.");
@@ -253,10 +259,25 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
           return present(await notificationList(store, url, attention, context.notificationProblem?.() ?? null, chat => context.profile().summary(chat)));
         }
         if (parts.length === 1 && id === "read" && request.method === "PUT") {
-          const notifications = await store.readConversation(await payload(request));
-          context.logs.info("notifications", `read matched count=${notifications.length} by=web`);
+          let input = await payload<unknown>(request);
+          let nativeUpdates;
+          if (isObject(input) && Object.hasOwn(input, "nativeEdit")) {
+            const { conversationId, ids, nativeEdit } = input;
+            nativeUpdates = await scope(nativeEdit);
+            if (Object.keys(input).length !== 3 || typeof conversationId !== "number" || !Number.isSafeInteger(conversationId) || conversationId < 0)
+              throw new HTTPError(400, "Review the original chat.");
+            const chat = await context.profile().summary(conversationId).catch(error => {
+              if (error instanceof Error && error.message === "Conversation not found") throw new HTTPError(409, "The original chat is no longer available.");
+              throw error;
+            });
+            if (chat.temporary || chat.archived || chat.background || request.signal.aborted || context.contentBlocked?.())
+              throw new HTTPError(409, "Reopen the original chat.");
+            input = { conversationId, ids };
+          }
+          const notifications = await store.readConversation(input);
+          context.logs.info("notifications", `read matched count=${notifications.length} by=${nativeUpdates ? "native" : "web"}`);
           context.emit({ type: "notifications" });
-          return json({ notifications });
+          return json({ notifications, nativeUpdates });
         }
         if (parts.length === 1 && request.method === "GET") return present(await store.get(id));
         if (parts.length === 2 && parts[1] === "read" && request.method === "PUT") {
@@ -264,12 +285,10 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
           if (!isObject(input)) throw new HTTPError(400, "Send a notification-detail read request.");
           let nativeUpdates, expected;
           if (Object.hasOwn(input, "nativeEdit")) {
-            nativeUpdates = await scope();
             const { nativeEdit, expectedTarget, expectedCreatedAt } = input;
-            if (Object.keys(input).length !== 3 || !isObject(nativeEdit) || Object.keys(nativeEdit).length !== 3 ||
-              typeof expectedTarget !== "string" || typeof expectedCreatedAt !== "string") throw new HTTPError(400, "Review the original update.");
-            if (nativeEdit.device !== nativeUpdates.device || nativeEdit.connection !== nativeUpdates.connection || nativeEdit.epoch !== nativeUpdates.epoch)
-              throw new HTTPError(409, "This update belongs to another workspace or device.");
+            nativeUpdates = await scope(nativeEdit);
+            if (Object.keys(input).length !== 3 || typeof expectedTarget !== "string" || typeof expectedCreatedAt !== "string")
+              throw new HTTPError(400, "Review the original update.");
             expected = { targetUrl: expectedTarget, createdAt: expectedCreatedAt };
           } else if (Object.keys(input).length) throw new HTTPError(400, "Send an empty notification-detail read request.");
           const notice = await store.read(id, expected);

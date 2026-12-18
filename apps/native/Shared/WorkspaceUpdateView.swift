@@ -1,12 +1,12 @@
 import SwiftUI
 
-private extension WorkspaceClient.AgentUpdate {
+extension WorkspaceClient.AgentUpdate {
     var status: String {
         if cancelled { return String(localized: "Cancelled") }
         return unread ? String(localized: "Unread") : String(localized: "Read")
     }
 
-    var handoff: String {
+    fileprivate var handoff: String {
         switch delivery {
         case .pending: String(localized: "Waiting for notification handoff")
         case .sending: String(localized: "Submitting to the push service")
