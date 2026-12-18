@@ -21,13 +21,38 @@ struct WorkspaceAccessView: View {
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var content = Content.loading
+    @State private var path: [Detail] = []
     @State private var retry = 0
+    private let insets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
 
     var body: some View {
-        NavigationStack {
-            screen(nil)
-                .navigationDestination(for: Detail.self) { screen($0) }
+        VStack(spacing: 0) {
+            #if os(iOS)
+            HStack(spacing: 8) {
+                if !path.isEmpty {
+                    WorkspaceAction(title: String(localized: "Back"), icon: "chevron.left", id: "access-back") {
+                        withAnimation(reduced ? nil : .default) { _ = path.popLast() }
+                    }
+                }
+                Text(verbatim: title(path.last)).font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                WorkspaceAction(title: String(localized: "Refresh"), icon: "arrow.clockwise", id: "access-refresh") { retry += 1 }
+                Button { dismiss() } label: {
+                    Text(String(localized: "Done")).fontWeight(.semibold)
+                        .frame(minWidth: 50, minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.access-done")
+            }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+            .background(Color(uiColor: .systemGroupedBackground))
+            #endif
+            NavigationStack(path: $path) {
+                screen(nil)
+                    .navigationDestination(for: Detail.self) { screen($0) }
+            }
         }
         .task(id: "\(session.reload):\(retry)") { await load() }
         #if os(macOS)
@@ -78,14 +103,15 @@ struct WorkspaceAccessView: View {
                             .frame(minHeight: 44)
                     }
                     .accessibilityIdentifier("workspace.access-manage")
+                    .listRowInsets(insets)
                 }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(title(detail))
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .toolbar(.hidden, for: .navigationBar)
+        #else
+        .navigationTitle(title(detail))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { retry += 1 } label: { Label(String(localized: "Refresh"), systemImage: "arrow.clockwise") }
@@ -95,11 +121,13 @@ struct WorkspaceAccessView: View {
                 Button(String(localized: "Done")) { dismiss() }.accessibilityIdentifier("workspace.access-done")
             }
         }
+        #endif
     }
 
     private func title(_ detail: Detail?) -> String {
         switch detail {
         case .device: String(localized: "Device")
+        case .group(.protocols): String(localized: "Protocols")
         case .group(let category): category.title
         case .item(let category, let id):
             if case .permissions(let rules) = content, let item = rules.objects[category.rawValue]?.first(where: { $0.id == id }) {
@@ -115,11 +143,11 @@ struct WorkspaceAccessView: View {
         return layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: title)
-                if let note { Text(verbatim: note).font(.callout).foregroundStyle(.secondary) }
+                if let note { Text(verbatim: note).font(.callout).foregroundStyle(Theme.secondaryText) }
             }
             if let value {
                 if !stacked { Spacer(minLength: 0) }
-                Text(verbatim: value).foregroundStyle(.secondary)
+                Text(verbatim: value).foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(stacked ? .leading : .trailing)
             }
         }
@@ -127,6 +155,7 @@ struct WorkspaceAccessView: View {
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .listRowInsets(insets)
     }
 
     private var missing: some View {
@@ -141,7 +170,7 @@ struct WorkspaceAccessView: View {
                     row(item.title, note: item.id == list.current ? String(localized: "This device") : nil)
                     if item.kind == .local {
                         row(String(localized: "Host status"), value: String(localized: "Running"))
-                        Text(String(localized: "This computer runs the Host and can’t be removed.")).foregroundStyle(.secondary)
+                        Text(String(localized: "This computer runs the Host and can’t be removed.")).foregroundStyle(Theme.secondaryText)
                     } else {
                         row(String(localized: "Last seen"), value: item.lastActivity)
                         row("OS", value: String(localized: "Not reported by this client"))
@@ -159,6 +188,7 @@ struct WorkspaceAccessView: View {
                         }
                     }
                     .accessibilityIdentifier("workspace.device.\(item.id)")
+                    .listRowInsets(insets)
                 }
             }
         }
@@ -190,6 +220,7 @@ struct WorkspaceAccessView: View {
                                     item.custom == true ? String(localized: "Custom permissions") : nil)
                         }
                         .accessibilityIdentifier("workspace.permission-item.\(item.id)")
+                        .listRowInsets(insets)
                     }
                 }
             }
@@ -198,8 +229,8 @@ struct WorkspaceAccessView: View {
             else { missing }
         default:
             Section {
-                row(String(localized: "Connector defaults"), value: rules.defaults.connectors.title)
-                row(String(localized: "Web access defaults"), value: rules.defaults.web.title)
+                row(String(localized: "Connector defaults"), note: rules.defaults.connectors.title)
+                row(String(localized: "Web access defaults"), note: rules.defaults.web.title)
             } footer: {
                 Text(rules.advancedOverrides ? String(localized: "Specific and advanced rules also apply.") :
                         String(localized: "Specific rules still apply. Connecting an app doesn’t grant permission to use it."))
@@ -208,6 +239,7 @@ struct WorkspaceAccessView: View {
                 ForEach(rules.groups) { group in
                     NavigationLink(value: Detail.group(group.id)) { row(group.id.title, value: group.count.formatted()) }
                         .accessibilityIdentifier("workspace.permission-group.\(group.id.rawValue)")
+                        .listRowInsets(insets)
                 }
             }
         }

@@ -5445,6 +5445,16 @@
         }
       }
     },
+    "Protocols": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网络协议"
+          }
+        }
+      }
+    },
     "Read permissions": {
       "localizations": {
         "zh-Hans": {
