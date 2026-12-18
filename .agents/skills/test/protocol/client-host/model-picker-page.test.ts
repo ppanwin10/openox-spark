@@ -25,11 +25,16 @@ const signedIn = async (f: Fixture, provider: string) => {
 };
 const chat = async (f: Fixture, model: object) => (await f.json<{ id: number }>("/api/conversations", "POST", { model })).id;
 const modelOf = async (f: Fixture, id: number) => (await f.json<any>(`/api/conversations/${id}`)).summary.model;
+const expectSaved = async (f: Fixture, id: number, choice: { provider: string; modelId: string; thinkingLevel?: string }) => {
+  const saved = await f.until(() => modelOf(f, id), model => model?.modelId === choice.modelId);
+  expect(saved).toMatchObject(choice);
+};
 const catalog = async (f: Fixture, provider: string) => (await f.json<any>("/api/settings")).providers.find((entry: any) => entry.id === provider).models as { id: string; name: string; thinkingLevels?: string[] }[];
 const tap = (touch: boolean, locator: Locator) => touch ? locator.tap() : locator.click();
 /** "+" › Model, as the composer offers it on a desktop (a menu row) and on a phone (a sheet row). */
 const openPicker = async (page: Page, touch: boolean, id = "plus-model") => {
   await page.getByTestId("composer-input").waitFor();
+  await page.getByTestId("conversation-loading").waitFor({ state: "detached" });
   await page.getByTestId("composer-input").focus();
   await tap(touch, page.getByTestId("attach"));
   await tap(touch, page.getByTestId(touch ? "plus-model" : "attach-model"));
@@ -96,7 +101,7 @@ test("MC-28/29/30 Reasoning offers Off or Default and only the levels a model su
       // Another model keeps the level where it has it, and Default clears it on a model that cannot be turned off.
       await choose(page, touch, "openai", "gpt-5");
       await closed(page);
-      expect(await modelOf(f, id)).toMatchObject({ ...cannotBeOff, thinkingLevel: "high" });
+      await expectSaved(f, id, { ...cannotBeOff, thinkingLevel: "high" });
       await openPicker(page, touch);
       expect(await levels(page)).toEqual(english ? ["Default", "Minimal", "Low", "Medium", "High"] : ["默认", "极简", "低", "中", "高"]);
       expect(await checked(page)).toBe(english ? "High" : "高");
@@ -120,13 +125,13 @@ test("MC-28/29/30 Reasoning offers Off or Default and only the levels a model su
       await openPicker(page, touch);
       await choose(page, touch, "openai", "gpt-5");
       await closed(page);
-      expect(await modelOf(f, id)).toMatchObject({ ...cannotBeOff, thinkingLevel: "high" });
+      await expectSaved(f, id, { ...cannotBeOff, thinkingLevel: "high" });
       // A model that cannot reason, and one with a single level, have no Reasoning to choose.
       for (const none of ["gpt-4.1", "gpt-5-pro"]) {
         await openPicker(page, touch);
         await choose(page, touch, "openai", none);
         await closed(page);
-        expect((await modelOf(f, id)).modelId).toBe(none);
+        await expectSaved(f, id, { provider: "openai", modelId: none });
         await openPicker(page, touch);
         expect(await page.getByTestId("model-reasoning").count()).toBe(0);
         await page.keyboard.press("Escape");
@@ -258,7 +263,7 @@ test("MC-25/26/33/35 the picker lists every connection under Accounts, Keys and 
       expect((await modelOf(f, id)).provider).toBe("github-copilot");
       await page.getByTestId("model-option-github-copilot-claude-opus-5").click();
       await closed(page);
-      expect(await modelOf(f, id)).toMatchObject({ provider: "github-copilot", modelId: "claude-opus-5" });
+      await expectSaved(f, id, { provider: "github-copilot", modelId: "claude-opus-5" });
       expect(["composer-input", "attach"]).toContain(await focused(page));
       // Escape and a tap outside close it without a change.
       await openPicker(page, false);
@@ -296,7 +301,7 @@ test("MC-25/26/33/35 the picker lists every connection under Accounts, Keys and 
       await shot(phone, "picker-search-zh-390");
       await phone.getByTestId("model-option-github-copilot-kimi-k3").tap();
       await closed(phone);
-      expect(await modelOf(f, id)).toMatchObject({ provider: "github-copilot", modelId: "kimi-k3" });
+      await expectSaved(f, id, { provider: "github-copilot", modelId: "kimi-k3" });
       await phone.context().close();
     }, on);
   } finally { ollama.stop(true); }
@@ -398,11 +403,93 @@ test("MC-26b while a reply runs the picker opens, says why and greys everything 
     await page.getByTestId("model-search").fill("gpt-5-mini");
     await page.getByTestId("model-option-openai-gpt-5-mini").click();
     await closed(page, "model-picker");
-    expect(await modelOf(f, id)).toMatchObject({ provider: "openai", modelId: "gpt-5-mini", thinkingLevel: "medium" });
+    await expectSaved(f, id, { provider: "openai", modelId: "gpt-5-mini", thinkingLevel: "medium" });
     await page.getByTestId("model-picker").filter({ hasText: `${names["gpt-5-mini"]} · Medium` }).waitFor();
     await page.context().close();
   }, { ...on, OPENOX_MUSE_APP_SHELL: "0" });
 }, 180_000);
+
+test("MC-26c an existing chat never offers the new-chat model while loading", async () => {
+  for (const shell of [false, true]) await fixture(async f => {
+    await key(f, "openai");
+    await f.json("/api/settings/default-model", "PUT", { provider: "openai", modelId: "gpt-5", thinkingLevel: "low" });
+    const id = await chat(f, { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "high" });
+    for (const touch of shell ? [false, true] : [false]) {
+      const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1280, { hash: "#/side", language: touch ? "zh" : "en", dark: touch, touch });
+      const control = page.getByTestId(shell ? touch ? "plus-model" : "attach-model" : "model-picker");
+      const files = page.getByTestId(touch ? "plus-files" : "attach-files");
+      const release = Promise.withResolvers<void>();
+      await page.getByTestId("composer-input").waitFor();
+      if (!shell) expect(await control.innerText()).toBe("GPT-5 · Low");
+      await page.route(`${f.origin}/api/conversations/${id}`, async route => { await release.promise; await route.continue(); });
+      try {
+        await page.evaluate(chat => { location.hash = `#/c/${chat}`; }, id);
+        await page.getByTestId("conversation-loading").waitFor();
+        if (shell) {
+          await tap(touch, page.getByTestId("attach"));
+          await files.waitFor();
+          expect(await files.isEnabled()).toBe(true);
+        }
+        expect(await control.count()).toBe(0);
+        if (shell) {
+          await page.keyboard.press("Escape");
+          await files.waitFor({ state: "detached" });
+        }
+      } finally { release.resolve(); }
+      await page.getByTestId("conversation-loading").waitFor({ state: "detached" });
+      if (shell) await tap(touch, page.getByTestId("attach"));
+      expect(await control.innerText()).toContain(touch ? "GPT-5.2 · 高" : "GPT-5.2 · High");
+      await page.context().close();
+    }
+  }, { ...on, OPENOX_MUSE_APP_SHELL: shell ? "1" : "0", OPENOX_MODEL_CONNECTIONS: "0" });
+}, 90_000);
+
+test("MC-26d closing the picker does not release a draft to the old model while a change is pending", async () => {
+  await fixture(async f => {
+    await key(f, "openai");
+    const initial = { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "high" };
+    const id = await chat(f, initial);
+    const page = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+    const input = page.getByTestId("composer-input"), send = page.getByTestId("send");
+    const sent: string[] = [], release = Promise.withResolvers<void>();
+    f.on(openai.responses, hit => { sent.push(JSON.parse(hit.body).model); return responses("Done"); });
+    let changes = 0;
+    await page.route(`${f.origin}/api/conversations/${id}`, async route => {
+      if (route.request().method() === "PATCH") {
+        if (++changes > 1) return route.fulfill({ status: 409, json: { error: "Model change refused" } });
+        await release.promise;
+      }
+      await route.continue();
+    });
+    await input.fill("Keep this draft");
+    await openPicker(page, false);
+    try {
+      await choose(page, false, "openai", "gpt-5-mini");
+      await closed(page);
+      expect(await f.until(async () => changes, n => n === 1)).toBe(1);
+      expect(await modelOf(f, id)).toEqual(initial);
+      expect(await send.isDisabled()).toBe(true);
+      await input.press("Enter");
+      expect(await input.inputValue()).toBe("Keep this draft");
+    } finally { release.resolve(); }
+    const selected = { ...initial, modelId: "gpt-5-mini" };
+    await expectSaved(f, id, selected);
+    await page.locator('[data-testid="send"]:enabled').waitFor();
+    expect(sent).toEqual([]);
+    await send.click();
+    await page.getByTestId("agent-message").last().waitFor();
+    expect(sent).toEqual([selected.modelId]);
+    await input.fill("Still here");
+    await openPicker(page, false);
+    await choose(page, false, "openai", initial.modelId);
+    await page.getByTestId("toast-error").waitFor();
+    expect(await input.inputValue()).toBe("Still here");
+    expect(await send.isEnabled()).toBe(true);
+    expect(await modelOf(f, id)).toEqual(selected);
+    expect(changes).toBe(2);
+    expect(sent).toHaveLength(1);
+  }, { ...on, OPENOX_MODEL_CONNECTIONS: "0" });
+}, 90_000);
 
 test("MC-37 Recent lists the model in use, the default model, then the models of the last five chats, each once, and only where the list is long enough to need it", async () => {
   const server = modelServer(["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]);
