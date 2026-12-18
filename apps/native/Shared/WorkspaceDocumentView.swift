@@ -33,6 +33,7 @@ struct WorkspaceLinkReview: ViewModifier {
     }
     @State private var link: Destination?
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {
         let reviewed = content.environment(\.openURL, OpenURLAction { url in
@@ -42,22 +43,24 @@ struct WorkspaceLinkReview: ViewModifier {
         if AppModel.nativeRichContent {
             reviewed.sheet(item: $link) { destination in
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(String(localized: "Open link?")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(String(localized: "Open link?")).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                     ScrollView {
                         Text(verbatim: destination.url.absoluteString).font(.body.monospaced())
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("workspace.link-destination")
                     }
-                    let layout = ViewThatFits(in: .horizontal) {
+                    ViewThatFits(in: .horizontal) {
                         HStack(spacing: 16) { actions(for: destination.url) }
                         VStack(spacing: 8) { actions(for: destination.url) }
                     }
-                    layout.frame(maxWidth: .infinity, alignment: .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(24)
                 #if os(iOS)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
                 #else
                 .frame(width: 480, height: 266)
                 #endif
@@ -77,14 +80,17 @@ struct WorkspaceLinkReview: ViewModifier {
 
     @ViewBuilder private func actions(for url: URL) -> some View {
         Button(role: .cancel) { link = nil } label: {
-            Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+            Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.cancel-link")
         if HostAddress.origin(of: url) != nil {
             Button { link = nil; openURL(url) } label: {
                 Text(String(localized: "Open in browser")).fontWeight(.medium)
-                    .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
-                    .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: Theme.buttonHeight)
+                    .foregroundStyle(Color.workspaceBackground)
+                    .background(Theme.text, in: RoundedRectangle(cornerRadius: Theme.buttonHeight / 2, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.open-link")
         }
