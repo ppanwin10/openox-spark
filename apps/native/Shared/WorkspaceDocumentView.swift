@@ -2,11 +2,17 @@ import SwiftUI
 
 struct WorkspaceFile: Identifiable {
     let path: String
+    var source: WorkspaceClient.MediaSource = .attachment
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
 
     static func isPicture(_ path: String) -> Bool { AppModel.nativeRichContent && WorkspaceClient.supportsPicture(path) }
-    static func supports(_ path: String) -> Bool { WorkspaceClient.Document.supports(path) || isPicture(path) }
+    static func isMedia(_ path: String) -> Bool { AppModel.nativeFilePlayback && WorkspaceMedia.supports(path) }
+    static func supports(_ path: String) -> Bool { WorkspaceClient.Document.supports(path) || isPicture(path) || isMedia(path) }
+    static func symbol(_ path: String) -> String {
+        if isMedia(path) { return WorkspaceMedia.isVideo(path) ? "film" : "waveform" }
+        return isPicture(path) ? "photo" : "doc"
+    }
 }
 
 struct WorkspaceText: View {
@@ -102,6 +108,7 @@ struct WorkspaceDocumentView: View {
     let session: WorkspaceSession
     @State private var original: WorkspaceClient.Document?
     @State private var picture: CGImage?
+    @State private var playback: WorkspacePlayback?
     @State private var text = ""
     @State private var problem: String?
     @State private var editing = false
@@ -111,11 +118,12 @@ struct WorkspaceDocumentView: View {
     @Environment(\.dismiss) private var dismiss
 
     private var dirty: Bool { editing && text != original?.text }
+    private var media: Bool { WorkspaceFile.isMedia(file.path) }
 
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 8) {
-                Text(verbatim: file.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: file.name).font(.headline).lineLimit(media ? 3 : 1).truncationMode(.middle)
                 Spacer()
                 if editing {
                     Button {
@@ -139,13 +147,29 @@ struct WorkspaceDocumentView: View {
                             Text(String(localized: "Edit")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-edit")
                     }
-                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-document", size: 44) { dismiss() }
+                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-document", size: 44) {
+                        playback?.stop()
+                        dismiss()
+                    }
                 }
             }
             .disabled(saving)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .frame(minHeight: 44)
-            if let picture {
+            if let playback {
+                WorkspacePlaybackView(playback: playback, name: file.name) {
+                    playback.stop()
+                    self.playback = nil
+                    problem = String(localized: "This recording or video couldn’t be played.")
+                }
+                .onChange(of: session.uses(playback.client)) { _, current in
+                    if !current {
+                        playback.stop()
+                        self.playback = nil
+                        problem = WorkspaceClient.Issue.replaced.localizedDescription
+                    }
+                }
+            } else if let picture {
                 WorkspacePictureView(image: picture, name: file.name)
             } else if let original {
                 if editing {
@@ -166,6 +190,9 @@ struct WorkspaceDocumentView: View {
                             .accessibilityIdentifier("workspace.document")
                     }
                 }
+            } else if media && problem == nil {
+                ProgressView(String(localized: "Loading media…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("workspace.media-loading")
             } else if problem == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -174,13 +201,13 @@ struct WorkspaceDocumentView: View {
                     Text(verbatim: problem).font(.callout).textSelection(.enabled)
                 } else {
                     ContentUnavailableView {
-                        Label(String(localized: "Preview unavailable"), systemImage: WorkspaceFile.isPicture(file.path) ? "photo" : "doc")
+                        Label(String(localized: "Preview unavailable"), systemImage: WorkspaceFile.symbol(file.path))
                     } description: {
                         Text(verbatim: problem)
                     } actions: {
                         Button { reload += 1 } label: {
                             Text(String(localized: "Try Again")).fontWeight(.medium)
-                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .padding(.horizontal, 16).frame(minHeight: media ? 50 : 44)
                                 .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
                         }
                         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-retry")
@@ -189,6 +216,7 @@ struct WorkspaceDocumentView: View {
             }
             if !editing {
                 Button {
+                    playback?.stop()
                     dismiss()
                     session.openFull(WorkspaceClient.filePath(file.path))
                 } label: {
@@ -201,6 +229,7 @@ struct WorkspaceDocumentView: View {
         .frame(width: 608, height: 484)
         #endif
         .interactiveDismissDisabled(dirty || saving)
+        .onDisappear { playback?.stop() }
         .confirmationDialog(String(localized: "Discard changes?"), isPresented: $discard, titleVisibility: .visible) {
             Button(String(localized: "Discard"), role: .destructive) {
                 editing = false
@@ -219,7 +248,12 @@ struct WorkspaceDocumentView: View {
             original = nil
             picture = nil
             do {
-                if WorkspaceFile.isPicture(file.path) {
+                if media {
+                    guard client.matchesAccessHost(session.host) else { throw WorkspaceClient.Issue.incompatible }
+                    let content = try await client.media(file.path, source: file.source)
+                    guard !Task.isCancelled, session.uses(client) else { return }
+                    playback = WorkspacePlayback(content, client: client)
+                } else if WorkspaceFile.isPicture(file.path) {
                     let image = try await client.picture(file.path)
                     guard !Task.isCancelled, session.uses(client) else { return }
                     picture = image
@@ -232,7 +266,9 @@ struct WorkspaceDocumentView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 session.accessFailed(error, from: client)
-                problem = error.localizedDescription
+                if media, error as? WorkspaceClient.Issue == .preview {
+                    problem = String(localized: "Check that the original file is still available, supported and no larger than 32 MiB.")
+                } else { problem = error.localizedDescription }
             }
         }
     }

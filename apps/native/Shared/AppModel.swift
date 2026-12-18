@@ -74,6 +74,7 @@ final class AppModel {
     static let nativeWorkspace = (Bundle.main.object(forInfoDictionaryKey: "OXNativeWorkspace") as? String)?.uppercased() == "YES"
     static let nativeAccessSettings = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeAccessSettings") as? String)?.uppercased() == "YES"
     static let nativeRichContent = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeRichContent") as? String)?.uppercased() == "YES"
+    static let nativeFilePlayback = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeFilePlayback") as? String)?.uppercased() == "YES"
     static let nativeSavedChat = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeSavedChat") as? String)?.uppercased() == "YES"
     var preview: WorkspaceSession?
     #if os(iOS)

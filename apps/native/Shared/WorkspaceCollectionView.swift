@@ -120,8 +120,8 @@ struct WorkspaceCollectionView: View {
                 WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
             }
             .sheet(item: $selected) { row in
-                if let path = row.document, !row.missing, WorkspaceFile.supports(path) {
-                    WorkspaceDocumentView(file: WorkspaceFile(path: path), session: session)
+                if let path = row.document, let original = row.libraryFile, !row.missing, WorkspaceFile.supports(path) {
+                    WorkspaceDocumentView(file: WorkspaceFile(path: path, source: .library(page, original)), session: session)
                 } else if let goal = row.goal {
                     WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
                 } else if let domain = row.connector, !row.missing {

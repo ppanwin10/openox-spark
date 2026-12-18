@@ -418,7 +418,7 @@ private struct WorkspaceResults: View {
                 session.select(chat == session.index?.main ? .main : .side(chat))
                 session.searchSource = target.source
             } else if target.kind == "file", let path = target.path {
-                if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path); return }
+                if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path, source: .search(item.id)); return }
                 session.openFull(WorkspaceClient.filePath(path))
             } else { throw WorkspaceClient.Issue.incompatible }
             dismiss()
@@ -551,7 +551,7 @@ private struct WorkspaceChat: View {
                     if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path) }
                     else { session.openFull(WorkspaceClient.filePath(path)) }
                 } label: {
-                    Label((path as NSString).lastPathComponent, systemImage: WorkspaceFile.isPicture(path) ? "photo" : "doc")
+                    Label((path as NSString).lastPathComponent, systemImage: WorkspaceFile.symbol(path))
                         .lineLimit(1).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
                         .background(Theme.surface, in: Capsule())
                 }

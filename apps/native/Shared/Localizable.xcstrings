@@ -1315,6 +1315,16 @@
         }
       }
     },
+    "Check that the original file is still available, supported and no larger than 32 MiB.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认原文件仍可用、格式受支持，且大小不超过 32 MiB。"
+          }
+        }
+      }
+    },
     "Check that your computer is on and connected to the internet.": {
       "localizations": {
         "zh-Hans": {
@@ -3695,6 +3705,16 @@
         }
       }
     },
+    "Loading media…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载音视频…"
+          }
+        }
+      }
+    },
     "Loading update…": {
       "localizations": {
         "zh-Hans": {
@@ -4865,6 +4885,16 @@
         }
       }
     },
+    "Pause": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停"
+          }
+        }
+      }
+    },
     "Pause connector": {
       "localizations": {
         "zh-Hans": {
@@ -4991,6 +5021,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "手机与电脑"
+          }
+        }
+      }
+    },
+    "Play": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放"
+          }
+        }
+      }
+    },
+    "Play again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新播放"
+          }
+        }
+      }
+    },
+    "Playback position": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放进度"
           }
         }
       }
@@ -8226,6 +8286,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "本月"
+          }
+        }
+      }
+    },
+    "This recording or video couldn’t be played.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法播放这段录音或视频。"
           }
         }
       }

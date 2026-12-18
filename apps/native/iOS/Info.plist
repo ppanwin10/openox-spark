@@ -49,6 +49,8 @@
 	<string>$(OX_NATIVE_ACCESS_SETTINGS)</string>
 	<key>OXNativeRichContent</key>
 	<string>$(OX_NATIVE_RICH_CONTENT)</string>
+	<key>OXNativeFilePlayback</key>
+	<string>$(OX_NATIVE_FILE_PLAYBACK)</string>
 	<key>OXNativeSavedChat</key>
 	<string>$(OX_NATIVE_SAVED_CHAT)</string>
 	<key>OXPhoneFallback</key>

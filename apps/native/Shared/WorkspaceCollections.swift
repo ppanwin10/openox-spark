@@ -92,6 +92,7 @@ extension WorkspaceClient {
             let body: String
             let path: String?
             var document: String?
+            var libraryFile: LibraryFile?
             var goal: Goal?
             var connector: String?
             var enabled: Bool?
@@ -157,7 +158,7 @@ extension WorkspaceClient {
                 let path = page == .library ? "spaces/" + ComputerAPI.segment(file.id) : file.path.map(Self.filePath)
                 let description = file.description ?? file.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
                 return Row(id: file.id, title: file.name, body: description, path: path,
-                           document: page == .library ? nil : file.path, missing: file.missing)
+                           document: page == .library ? nil : file.path, libraryFile: page == .library ? nil : file, missing: file.missing)
             }, cursor: list.nextCursor)
         case .settings, .computer: throw Issue.incompatible
         }

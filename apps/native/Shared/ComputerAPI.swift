@@ -137,6 +137,10 @@ nonisolated struct ComputerAPI: Sendable {
         try await boundedRead("/api/files/content?path=" + Self.segment(path), limit: limit, contentEpoch: contentEpoch)
     }
 
+    func searchContents(_ target: UUID, limit: Int, contentEpoch: Int) async throws -> Data {
+        try await boundedRead("/api/search/targets/\(target.uuidString.lowercased())/content", limit: limit, contentEpoch: contentEpoch)
+    }
+
     func cardImage(_ url: URL, contentEpoch: Int) async throws -> Data {
         guard HostAddress.origin(of: url) != nil else { throw URLError(.badURL) }
         return try await boundedRead("/api/product-image?u=" + Self.segment(url.absoluteString), limit: 2 * 1024 * 1024, contentEpoch: contentEpoch)
