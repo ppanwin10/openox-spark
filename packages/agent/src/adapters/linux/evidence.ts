@@ -1276,7 +1276,14 @@ export class PublicEvidence {
       if (!route || route.kind !== "direct" || route.userAt !== user.timestamp || turn[2]?.role !== "assistant") return;
     }
     const request = typeof user.content === "string" ? user.content : user.content.length === 1 && user.content[0]?.type === "text" ? user.content[0].text : undefined;
-    if (!request || ![input.windowTitle, input.field, input.text, input.select].every(value => value === undefined || request.includes(value))) return;
+    if (!request || request.length > 2048) return;
+    const boundaries = new Set(Array.from(segmenter.segment(request), part => part.index));
+    boundaries.add(request.length);
+    const literal = (value: string) => {
+      for (const start of boundaries) if (boundaries.has(start + value.length) && request.startsWith(value, start)) return true;
+      return false;
+    };
+    if (!literal(input.windowTitle) || !literal(input.field) || !literal(input.text) || input.select !== undefined && !literal(input.select)) return;
     return { version: 1 as const, userAt: user.timestamp, callId, language: /\p{Script=Han}/u.test(request) ? "zh" : "en", selected: input.select !== undefined };
   }
   async makeReply(id: number, callId: string, text: string, chinese?: string) {

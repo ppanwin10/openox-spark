@@ -1103,6 +1103,10 @@ export const computerUseModule: VMFactory = context => {
           const controls = latest.evidence.controls;
           const editor = unique(controls, field.role, field.label);
           if (!editor || editor.controlID !== field.controlID) return interrupted();
+          if (allowProgress && index === 1) {
+            if (!editor.focused || editor.value === undefined || !text.startsWith(editor.value) || !editor.value.startsWith(prefix)) return interrupted();
+            prefix = editor.value;
+          }
           const match = row === undefined ? undefined : unique(controls, "AXRow", row);
           const checked = index === 0 ? editor.focused && editor.value === ""
             : index === 1 ? editor.focused && editor.value === text
@@ -1116,10 +1120,8 @@ export const computerUseModule: VMFactory = context => {
           }
           if (checked && (index !== 1 || row === undefined)) { target = editor; break; }
           if (checked && match && match.selected === false) { target = match; break; }
-          if (allowProgress && index === 1 && pending) {
-            if (!editor.focused || editor.value === undefined || !text.startsWith(editor.value) || !editor.value.startsWith(prefix)) return interrupted();
-            prefix = editor.value;
-          } else if (index === 1 && (editor.value && editor.value !== text || !editor.focused || controls.some(item => item.role === "AXRow" && item.label === row)))
+          if (index === 1 && (!allowProgress || checked) &&
+            (editor.value && editor.value !== text || !editor.focused || controls.some(item => item.role === "AXRow" && item.label === row)))
             return pending ? interrupted() : review("No unique unselected row. Nothing was opened.");
           if (index === 0 && editor.value !== "" || index === 2 && (!match || match.controlID !== target.controlID)) return interrupted();
           if (performance.now() >= until) return interrupted();
