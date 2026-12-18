@@ -93,7 +93,8 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       chart.fieldTrial.requests++;
       chart.fieldTrial.receipts.push(...results);
       if (!results.length && body.tools?.some(tool => tool.function.name === "ox_computer_fill"))
-        next = call("fill", { purpose: "Move the chart legend", bundleID: "com.example.chart", windowTitle: "Quarterly", field: "Legend position", text: "Right" });
+        next = call("fill", { purpose: "Move the chart legend", bundleID: "com.example.chart", windowTitle: "Quarterly", field: "Legend position", text: "Right",
+          ...extra.OPENOX_COMPUTER_FIELD_RECEIPTS === "1" ? { receiptOnly: true } : {} });
     } else if (chart) {
       const corrections = body.messages.slice(index + 1).filter(message => message.role === "user" && plain(message.content).includes(chart.correction));
       if (results.length === 1) chart.nextCorrections.push(corrections.length);
@@ -1255,9 +1256,12 @@ const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHIL
   OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test("LAP-25a a paired instruction moves the actual legend once, with the same result on desktop", async () => {
+for (const receipt of [false, true]) test(`${receipt ? "LAP-34" : "LAP-25a"} a paired instruction moves the actual legend once, with the same result on desktop`, async () => {
+  const answer = receipt ? "I entered and verified the text." : "I checked the chart.";
+  const capture = receipt ? "lap34" : "lap25a";
   const fieldTrial = { requests: 0, receipts: new Array<string>() };
-  const chart: ChartJourney = { request: "In Quarterly, set Legend position to Right. Keep the bars.", correction: "", writes: [], nextCorrections: [], fieldTrial };
+  const chart: ChartJourney = { request: receipt ? "In Quarterly, set Legend position to Right." : "In Quarterly, set Legend position to Right. Keep the bars.",
+    correction: "", writes: [], nextCorrections: [], fieldTrial };
   await fixture(true, async ({ mac, phone, api, open, inputs, commands }) => {
     const id = await titled(api, "Quarterly"), editor = chart.editor!;
     const desktop = await open(mac, 1200, { hash: `#/c/${id}`, native: "macos" });
@@ -1266,29 +1270,33 @@ test("LAP-25a a paired instruction moves the actual legend once, with the same r
       const bars = () => editor.locator("main > div > div").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
       expect(await bars()).toEqual([95, 180, 120]);
       expect((await editor.locator("#series").boundingBox())!.x).toBeLessThan(100);
-      await shot(editor, "lap25a-before");
+      await shot(editor, `${capture}-before`);
       await page.getByTestId("composer-input").fill(chart.request);
       await page.getByTestId("send").tap();
-      await desktop.getByTestId("agent-message").filter({ hasText: "I checked the chart." }).waitFor({ timeout: 10_000 });
+      await desktop.getByTestId("agent-message").filter({ hasText: answer }).waitFor({ timeout: 10_000 });
+      if (receipt) await desktop.reload();
       await page.reload();
       for (const client of [desktop, page]) {
-        await client.getByTestId("agent-message").filter({ hasText: "I checked the chart." }).waitFor({ timeout: 5_000 });
+        const confirmation = client.getByTestId("agent-message").filter({ hasText: answer });
+        await confirmation.waitFor({ timeout: 5_000 });
+        expect(await confirmation.count()).toBe(1);
         expect(await client.getByTestId("user-message").filter({ hasText: chart.request }).count()).toBe(1);
         expect(await client.getByTestId("activity-toggle").count()).toBe(1);
       }
-      expect(fieldTrial.requests).toBe(2);
-      expect(fieldTrial.receipts.map(value => JSON.parse(value))).toEqual([{ state: "verified", completed: 2 }]);
+      expect(fieldTrial.requests).toBe(receipt ? 1 : 2);
+      expect(fieldTrial.receipts.map(value => JSON.parse(value))).toEqual(receipt ? [] : [{ state: "verified", completed: 2 }]);
       expect(chart.writes).toEqual(["Right"]);
       expect(await editor.locator("#legend").inputValue()).toBe("Right");
       expect((await editor.locator("#series").boundingBox())!.x).toBeGreaterThan(480);
       expect(await bars()).toEqual([95, 180, 120]);
       expect(commands()).toEqual(["observe", "act", "observe", "act", "observe"]);
       expect(inputs()).toEqual([]);
-      await shot(editor, "lap25a-result");
-      await shot(page, "lap25a-phone");
-      await shot(desktop, "lap25a-desktop");
+      await shot(editor, `${capture}-result`);
+      await shot(page, `${capture}-phone`);
+      await shot(desktop, `${capture}-desktop`);
     } finally { await page.context().close(); await desktop.context().close(); }
   }, true, { ...talkGates, OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_COMPUTER_PLANS: "1", OPENOX_COMPUTER_FAST_FIELDS: "1",
+    OPENOX_COMPUTER_FIELD_RECEIPTS: receipt ? "1" : "0",
     OPENOX_FAST_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_RUN_LIMITS: "1", OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1", OPENOX_PROMPT_CLARITY: "1" }, chart);
 }, 60_000);
 

@@ -8,6 +8,7 @@ import { startServer } from "../../../../../apps/linux/src/server";
 import { encryptedTransport, requestChannels } from "../../../../../apps/linux/src/auth";
 import { FollowThroughRuns } from "../../../../../apps/linux/src/vm/follow-through";
 import { answered } from "./fixtures/answered";
+import { usageChunk } from "./fixtures/provider-fakes";
 
 // Decision 0049, computer use C1–C3 (CU-01–14): an in-process Host, the scripted model and a synthetic bridge with a fixture desktop.
 const screen = "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAQKADAAQAAAABAAAAKAAAAAD/wAARCAAoAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwAJCQkJCQkQCQkQFhAQEBYeFhYWFh4mHh4eHh4mLiYmJiYmJi4uLi4uLi4uNzc3Nzc3QEBAQEBISEhISEhISEhI/9sAQwELDAwSERIfEREfSzMqM0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tL/90ABAAE/9oADAMBAAIRAxEAPwD3Csq41e3hbYgLkenSrV+StnIRwdtcTXiZpmE8O1CnuzuwuHjUvKR0P9u/9Mv1/wDrUf27/wBMv1/+tUT6KyRGTzAcLnGKw68yvjsdRsqrtf0OqnQoT+H9Tof7d/6Zfr/9aj+3f+mX6/8A1q56txNFZ4hJ5gGVzjFFDHY6tdUne3oFShQh8X6mhb6vbzNscFCfXpWrXn1dtYEtZxk8nbXp5XmE8Q3CpujlxWHjTtKJ/9D2TUP+PKT6VxVdvfKWtJFUZO2uIr5TPV+9j6HrYD4WSebKRtLNj0ya6WZLX7MxFsQdp52jjiuWrUfV7p4zGQuCMHj/AOvXFgsTTgpqq99tLm9enKTjymrClr9mUm2JO0c7RzxXNebKBtDNj0ya0E1e6SMRgLgDA4/+vWXRjcTTmoKk9t9LBQpyi5cwV2un/wDHlH9K4qu3sVK2kasMHbXbkS/ey9DDH/Cj/9H3Gsu40m1nbeuUJ9On5VqUVjWoU6q5akblwnKDvFmD/YSf89D+X/16P7CT/nofy/8Ar1vUVyf2Xhf5Pxf+Zt9aq/zGD/YSf89D+X/16P7CT/nofy/+vW9RR/ZeF/k/F/5h9aq/zGXb6TawNvbLkevT8q1KKK66NCnSXLTjYxnOU3eTP//Z";
@@ -179,17 +180,19 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 }
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
-  splitPlan?: () => Promise<void>; fastFields?: boolean;
+  splitPlan?: () => Promise<void>; fastFields?: boolean; fieldProgress?: boolean; fieldReceipts?: boolean; routed?: boolean; accountUsage?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
   const env: Record<string, string> = { OPENOX_COMPUTER_USE: options.gate === false ? "0" : "1", OPENOX_REMOTE_CONTROL: options.remote ? "1" : "0", OPENOX_LOCAL_HOST_ENTRY: "1",
     OPENOX_PERSONAL_AGENT: "1", OPENOX_MUSE_PARITY: "1", OPENOX_ASSISTANT_VOICE: rich, OPENOX_RICH_ANSWERS: rich,
-    OPENOX_EVIDENCE_ONLY: "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
+    OPENOX_EVIDENCE_ONLY: options.routed ? "1" : "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
     OPENOX_COMPUTER_FAST_FIELDS: options.fastFields ? "1" : "0",
+    OPENOX_COMPUTER_FIELD_PROGRESS: options.fieldProgress ? "1" : "0", OPENOX_COMPUTER_FIELD_RECEIPTS: options.fieldReceipts ? "1" : "0",
+    OPENOX_MODEL_USAGE: options.accountUsage ? "1" : "0",
     ...options.splitPlan ? { OPENOX_COMPUTER_SESSION_REUSE: "1", OPENOX_COMPUTER_PLAN_STREAM: "1" } : {},
     ...options.plans ? { OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
       OPENOX_CLEAR_STATUS: "1", OPENOX_RUN_LIMITS: "1", OPENOX_RUN_LIMIT_STEPS: String(options.steps ?? 300), OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" } : {},
@@ -226,17 +229,21 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     const key = index < 0 || plain(body.messages[index]!.content).includes("SCRIPT:") ? undefined : namedIn(body.messages[index]!.content);
     const named = key === undefined ? undefined : scripted.get(key);
     const script = (named ?? JSON.parse(Buffer.from(/SCRIPT:([A-Za-z0-9+/=]+)/.exec(plain(body.messages[index]?.content))?.[1] ?? "", "base64").toString() || "{}")) as
-      { nonce?: string; calls?: Call[]; waits?: Record<string, number>; when?: string; then?: Call[]; say?: string; drip?: number; fail?: string; think?: string };
-    const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content));
+      { nonce?: string; calls?: Call[]; sibling?: Call; waits?: Record<string, number>; when?: string; then?: Call[]; say?: string; drip?: number; fail?: string; think?: string };
+    const routing = options.routed && body.tools?.length === 1 && body.tools[0]!.function.name === "ox_evidence_route";
+    const results = body.messages.slice(index + 1).filter(message => message.role === "tool").map(message => plain(message.content))
+      .filter(value => !options.routed || !value.startsWith('{"version":1,"userAt"'));
     if (script.waits?.[results.length]) await Bun.sleep(script.waits[results.length]!);
     // A script can branch on a flag the test sets, as a real model would on what it sees.
-    const next = (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
+    const next = routing ? { name: "ox_evidence_route", arguments: { kind: "direct", language: "en" } }
+      : (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
     if (next?.name === "ox_computer_plan" && next.arguments.observation === "latest") {
       next.arguments.observation = results.map(result => parsed(result).observation).filter(Boolean).at(-1);
     }
     // `fail`: once its steps are done, the model refuses the request, as a provider does with an error.
     if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
-    const delta = next ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } }] }
+    const delta = next ? { tool_calls: [next, ...script.sibling && !routing ? [script.sibling] : []].map((step, index) =>
+      ({ index, id: `call_${crypto.randomUUID()}`, type: "function", function: { name: step.name, arguments: JSON.stringify(step.arguments) } })) }
       : { content: script.say ?? `RESULT ${script.nonce} ${JSON.stringify(results)}` };
     const split = options.splitPlan;
     if (split && next?.name === "ox_computer_plan") {
@@ -264,7 +271,8 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
         controller.close();
       } }), { headers: { "content-type": "text/event-stream" } });
     }
-    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    const usage = options.accountUsage ? usageChunk({ prompt_tokens: 101, completion_tokens: 12, total_tokens: 113 }) : "";
+    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, next ? "tool_calls" : "stop") + usage + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
   } });
   let host: Host | undefined, server: Awaited<ReturnType<typeof startServer>> | undefined;
   try {
@@ -427,7 +435,7 @@ function workDesk(job: DeskJob, alternative = false) {
   const label = job === "search" ? "Search" : job === "chart" ? "Legend position" : "Note";
   const text = job === "search" ? alternative ? "May estimates" : "April budget" : job === "chart" ? alternative ? "Left" : "Right" : alternative ? "Buy apples" : "Buy milk";
   const state = { field: "", focused: false, selected: "", opened: false, bars: [4, 9, 3], legend: "Bottom", duplicate: false, stuck: false,
-    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false, duplicateField: false, truncated: false };
+    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false, duplicateField: false, truncated: false, earlyRow: false };
   const inputs: string[] = [], times: { op: string; at: number }[] = [];
   let revision = 0, readyAt = 0;
   const front = () => ({ app: notes, window: { title: "Workspace" } });
@@ -440,7 +448,7 @@ function workDesk(job: DeskJob, alternative = false) {
     times.push({ op: String(command.op), at: performance.now() });
     if (command.op === "observe") {
       revision++;
-      const rows = !filtered() ? [] : state.duplicate ? [row(), { ...row(), id: `d${revision}`, y: .5 }] : [row()];
+      const rows = !filtered() && !state.earlyRow ? [] : state.duplicate ? [row(), { ...row(), id: `d${revision}`, y: .5 }] : [row()];
       const elements = [field(), ...state.duplicateField ? [{ ...field(), role: "AXTextArea", id: "other", controlID: "second" }] : [], ...rows];
       return { ok: true, data: { ...front(), windowID: state.window, display: ready.display, truncated: state.truncated,
         elements: command.checkVisibility ? elements.map(item => ({ ...item, visible: !state.covered })) : elements } };
@@ -661,6 +669,155 @@ test("LAP-28 the shortcut drops the tail on a changed window, option, takeover o
     expect(await readFile(join(data, "computer-plan.json"), "utf8")).not.toContain(desk.text);
   });
 }, 60_000);
+
+test("LAP-30 an advancing field is read to completion, not typed again or selected early", async () => {
+  for (const fieldProgress of [false, true]) await fixture({ ...fillGates, fieldProgress }, async ({ bridge, chat }) => {
+    const desk = workDesk("search"), parts = ["A", "April", "April", desk.text];
+    desk.state.earlyRow = true;
+    await bridge(planBridge, cmd => {
+      if (cmd.op === "observe" && desk.inputs.at(-1) === "type" && parts.length) desk.state.field = parts.shift()!;
+      return desk.handle(cmd);
+    });
+    const result = await chat([fillField(desk)], { plain: true });
+    if (fieldProgress) {
+      expect(parsed(result.results[0]!)).toEqual({ state: "verified", completed: 3 });
+      desk.verify();
+    } else {
+      expect(parsed(result.results[0]!)).toMatchObject({ state: "uncertain", completed: 1 });
+      expect(desk.inputs).toEqual(["focus", "type"]);
+    }
+  });
+}, 30_000);
+
+test("LAP-31 a regressing, divergent, stalled or displaced value never authorizes the next click", async () => {
+  for (const change of ["shorter", "wrong", "window", "focus", "stalled"]) await fixture({ ...fillGates, fieldProgress: true }, async ({ bridge, chat, data }) => {
+    const desk = workDesk("search");
+    let reads = 0;
+    await bridge(planBridge, cmd => {
+      if (cmd.op === "observe" && desk.inputs.at(-1) === "type") {
+        reads++;
+        desk.state.field = reads === 1 || change === "stalled" ? "Apr" : reads > 2 ? desk.text : change === "wrong" ? "August" : change === "shorter" ? "A" : "April";
+        if (reads === 2 && change === "window") desk.state.window = "other";
+        if (reads === 2 && change === "focus") desk.state.focused = false;
+      }
+      return desk.handle(cmd);
+    });
+    const result = await chat([fillField(desk), fillField(desk)], { plain: true });
+    expect(parsed(result.results[0]!)).toMatchObject({ state: "uncertain", completed: 1 });
+    expect(desk.inputs).toEqual(["focus", "type"]);
+    if (change === "stalled") expect(reads).toBeGreaterThan(2);
+    else expect(reads).toBe(2);
+    expect(JSON.parse(await readFile(join(data, "computer-plan.json"), "utf8"))).toMatchObject({ state: "pending", completed: 1 });
+  });
+}, 30_000);
+
+const fieldGates = { ...fillGates, fieldProgress: true, fieldReceipts: true };
+const fieldPrompt = (desk: ReturnType<typeof workDesk>) => `In QA Notes, Workspace, set ${desk.label} to ${desk.text}${desk.label === "Search" ? " and select the exact matching row" : ""}.`;
+const fieldReplies = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent"
+  ? block.kind.items as { text?: string; source?: string }[] : []).flatMap(item => item.text ? [item.text] : []);
+async function submitField(f: Fixture, task: string, calls: Call[], sibling?: Call) {
+  const { id } = await (await f.local("/api/conversations", "POST", { model: f.host.defaultModel() })).json() as { id: number };
+  f.scripted.set(task, { calls, sibling, say: "Normal model reply." });
+  expect((await f.local(`/api/conversations/${id}/messages`, "POST", { text: task })).status).toBe(202);
+  return id;
+}
+const settledField = (f: Fixture, id: number) => poll(() => viewOf(f.api, id), view => !view.busy && !!view.messages.length, "field action to finish");
+
+test("LAP-32 a verified standalone field result is durable, localized and costs no narration request", async () => {
+  for (const routed of [false, true]) await fixture({ ...fieldGates, routed, accountUsage: true }, async f => {
+    let desk = workDesk("note");
+    await f.bridge(planBridge, cmd => desk.handle(cmd));
+    for (const select of [false, true]) {
+      desk = workDesk(select ? "search" : "note");
+      const task = select ? `在 Workspace 的 Search 中输入 ${desk.text}，并选中匹配的行。` : fieldPrompt(desk);
+      const count = f.requests.length;
+      const id = await submitField(f, task, [fillField(desk, { receiptOnly: true })]);
+      const view = await settledField(f, id);
+      desk.verify();
+      expect(f.requests.length - count).toBe(routed ? 2 : 1);
+      expect(userBubbles(view)).toBe(1);
+      const expected = select ? "已核对输入的文字和选中的行。" : "I entered and verified the text.";
+      expect(fieldReplies(view)).toEqual([expected]);
+      expect(fieldReplies(await viewOf(f.api, id))).toEqual([expected]);
+      expect(view.messages.at(-1)?.role).toBe("toolResult");
+    }
+    const recorded = f.host.usage!.summary("all").connections.flatMap(row => row.models);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ replies: f.requests.length, unreported: 0, input: 101 * f.requests.length, output: 12 * f.requests.length });
+  });
+}, 60_000);
+
+test("LAP-33 no local ending for missing literals, mixed tool rounds, earlier actions, or failed verification", async () => {
+  await fixture(fieldGates, async f => {
+    let desk = workDesk("note");
+    await f.bridge(planBridge, cmd => desk.handle(cmd));
+    for (const variant of ["ordinary", "missing", "mixed", "prior", "wrong"]) {
+      desk = workDesk("note");
+      const task = variant === "missing" ? "Use the note from earlier." : fieldPrompt(desk);
+      const fill = fillField(desk, { ...variant === "ordinary" ? {} : { receiptOnly: true }, ...variant === "wrong" ? { windowTitle: "Another" } : {} });
+      const count = f.requests.length;
+      const id = await submitField(f, task, variant === "prior" ? [call("open_app", { app: "QA Notes" }), fill] : [fill], variant === "mixed" ? deskLook : undefined);
+      const view = await settledField(f, id);
+      expect(fieldReplies(view)).toEqual(["Normal model reply."]);
+      expect(f.requests.length - count).toBe(variant === "prior" ? 3 : 2);
+      if (variant === "wrong") expect(desk.inputs).toEqual([]);
+      else desk.verify();
+    }
+  });
+}, 60_000);
+
+test("LAP-33a a correction before final readback keeps the next model turn and cannot duplicate the edit", async () => {
+  await fixture(fieldGates, async f => {
+    const desk = workDesk("note");
+    let pending: Command | undefined;
+    const mac = await f.bridge(planBridge, cmd => {
+      if (cmd.op === "observe" && desk.inputs.at(-1) === "type" && !pending) { pending = cmd; return; }
+      return desk.handle(cmd);
+    });
+    const id = await submitField(f, fieldPrompt(desk), [fillField(desk, { receiptOnly: true })]);
+    await until(() => !!pending || !f.host.profile.busy(id), "final read");
+    expect(pending).toBeDefined();
+    const correction = "Wait, check it first.";
+    const queued = await f.local(`/api/conversations/${id}/messages`, "POST", { text: correction, queue: crypto.randomUUID(), steer: true });
+    expect(await queued.json()).toMatchObject({ steer: true });
+    const reply = desk.handle(pending!);
+    if (!reply || reply === "close") throw new Error("Expected a fixture read");
+    mac.reply(pending!, reply);
+    const view = await settledField(f, id);
+    expect(fieldReplies(view)).toEqual(["Normal model reply."]);
+    expect(f.requests).toHaveLength(2);
+    expect(JSON.stringify(f.requests[1].messages).split(correction)).toHaveLength(2);
+    expect(f.host.queue.list(id)).toEqual([]);
+    desk.verify();
+  });
+}, 30_000);
+
+test("LAP-35 compare the whole reply to the fastest prior script on matched states", async () => {
+  await fixture(fieldGates, async f => {
+    const timing = process.env.OPENOX_TEST_FIELD_TIMINGS === "1";
+    let desk = workDesk("note");
+    await f.bridge(planBridge, cmd => desk.handle(cmd));
+    for (const job of ["note", "chart", "search", "focused"] as const) for (let n = 0; n < (timing ? 21 : 1); n++) {
+      for (const mode of n % 2 ? ["receipt", "script"] : ["script", "receipt"]) {
+        const receipt = mode === "receipt";
+        process.env.OPENOX_COMPUTER_FAST_FIELDS = receipt ? "1" : "0";
+        desk = workDesk(job === "focused" ? "note" : job, n % 2 === 1);
+        desk.state.focused = job === "focused";
+        const task = fieldPrompt(desk), calls = [receipt ? fillField(desk, { receiptOnly: true }) : fillScript(desk)];
+        const count = f.requests.length, start = performance.now();
+        const id = await submitField(f, task, calls);
+        const view = await settledField(f, id);
+        const replyMs = Math.round(performance.now() - start), sent = f.requests.slice(count);
+        desk.verify(receipt && job === "focused");
+        expect(sent).toHaveLength(receipt ? 1 : 2);
+        expect(fieldReplies(view)).toEqual([!receipt ? "Normal model reply." : job === "search" ? "I verified the text and the selected row." : "I entered and verified the text."]);
+        if (timing) console.log("LAP receipt", JSON.stringify({ job, n, mode, replyMs, requests: sent.length, inputs: desk.inputs.length,
+          firstMs: Math.round(desk.times.find(step => step.op === "act")!.at - start), verifiedMs: Math.round(desk.times.at(-1)!.at - start),
+          requestBytes: sent.reduce((sum, request) => sum + Buffer.byteLength(JSON.stringify(request)), 0) }));
+      }
+    }
+  });
+}, 180_000);
 
 test("LAP-02a one plan checks the field and unique dynamic row, with no intermediate model call or screenshot", async () => {
   await fixture(planGates, async ({ chat, requests, bridge }) => {

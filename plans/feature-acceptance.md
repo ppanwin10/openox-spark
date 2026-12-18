@@ -193,6 +193,9 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | LAP-27–28 | Substitute a different or ambiguous target, incomplete outline, protected field or policy; interrupt or lose a receipt after dispatch. | No unverified target, activation, screenshot, stale input or retry. Preserve the ordinary decision and stop rules and report only verified inputs. |
 | LAP-29 | Alternate the known-field shortcut with existing ways of completing the same search, note and chart tasks. | Check actual effects, model trips, request sizes and input counts. Scripted timings are not hardware results or billed costs. |
 | LAP-29a | Inspect the direct choices before and after an observation and a completed edit with the fast-field gate enabled. | Offer only the applicable shortcut, never a plan without an observation ID. Still support the existing combined script. Verify actual results. |
+| LAP-30–31 | With `OPENOX_COMPUTER_FIELD_PROGRESS`, read a named edit that appears in parts, stalls, regresses, diverges or loses its original target. | One write, no selection on partial text, no replay. Advance only after full readback. Preserve gate-off behavior and deadlines. |
+| LAP-32–33 | With `OPENOX_COMPUTER_FIELD_RECEIPTS`, request a confirmation for a single exact edit. Compare missing details, steering, mixed work, denied or unverified outcomes, routing and gate off. | Only the verified standalone case ends without another model call. Localized confirmation for this call, no invented usage. Normal completion for the others. |
+| LAP-34–35 | Read back the rendered chart and the same chat from a paired phone and desktop, and compare against the fastest existing script. | One effect and one confirmation after reload. Compare first effect and verified result separately from final reply time and available billing. |
 
 ## Foreground speech (VT)
 
