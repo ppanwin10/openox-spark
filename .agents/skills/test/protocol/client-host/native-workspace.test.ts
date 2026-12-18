@@ -184,6 +184,116 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 }, 120_000);
 
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
+const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
+
+test("NXW-47/48: only the reviewed image and original revision can change a paired agent", async () => {
+  await fixture(async f => {
+    const path = "artifacts/Coast + 海.png", moved = "artifacts/Moved.png";
+    await f.host.profile.writeFile(path, trail);
+    const initial = await f.json("/api/identity");
+    expect(initial.nativeEdit).toBeUndefined();
+    const read = () => f.json("/api/identity?native=1");
+    const offered = await read();
+    expect(offered.nativeEdit).toMatchObject({ connection: f.host.settings.profile.id, epoch: f.host.contentEpoch });
+    const { nativeEdit } = offered;
+    const image = async () => {
+      const entries = await f.json<{items:{ id: string; sha256: string; path: string }[]}>("/api/library?category=images");
+      const item = entries.items.find(row => row.path === path);
+      if (!item) throw Error("Expected an original portrait in Images");
+      return { id: item.id, sha256: item.sha256 };
+    };
+    const proof = await image();
+    const write = (changes: object) => f.api("/api/identity", "PATCH", { expectedRevision: initial.agent.revision, nativeEdit, name: "Cedar", ...changes });
+    for (const wrong of [{ epoch: nativeEdit.epoch + 1 }, { device: "another" }, { connection: crypto.randomUUID() }]) {
+      expect((await write({ nativeEdit: { ...nativeEdit, ...wrong } })).status).toBe(409);
+    }
+    expect((await write({ avatarPath: path })).status).toBe(400);
+    expect((await write({ avatarPath: path, expectedPortrait: { ...proof, sha256: [proof.sha256] } })).status).toBe(400);
+    expect((await write({ avatarPath: path, expectedPortrait: { ...proof, sha256: "0".repeat(64) } })).status).toBe(409);
+    await f.json("/api/files/move", "POST", { from: path, to: moved });
+    await f.host.profile.writeFile(path, trail);
+    const replacement = await image();
+    expect(replacement.sha256).toBe(proof.sha256);
+    expect(replacement.id).not.toBe(proof.id);
+    expect((await write({ avatarPath: path, expectedPortrait: proof })).status).toBe(409);
+    expect((await read()).agent).toEqual(initial.agent);
+    expect((await write({ avatarPath: path, expectedPortrait: replacement })).status).toBe(200);
+    expect((await write({ avatarPath: null })).status).toBe(409);
+    await f.json("/api/files/move", "POST", { from: path, to: "artifacts/River.png" });
+    const updated = await read();
+    expect(updated.agent).toMatchObject({ name: "Cedar", avatarPath: "artifacts/River.png", revision: initial.agent.revision + 1 });
+    expect(updated.portrait).toEqual(replacement);
+    expect((await f.json("/api/identity")).portrait).toBeUndefined();
+    process.env.OPENOX_NATIVE_AGENT_IDENTITY = "0";
+    expect((await read()).nativeEdit).toBeUndefined();
+    expect((await write({ expectedRevision: updated.agent.revision, avatarPath: null })).status).toBe(403);
+    expect((await read()).agent).toEqual(updated.agent);
+    await f.restart();
+    expect((await f.json("/api/identity")).agent).toEqual(updated.agent);
+    expect(f.opened).toEqual([]);
+  }, agentOptions, { browser: false, name: "native-avatar" });
+}, 60_000);
+
+test.if(process.platform === "darwin")("NXW-49/50: the paired Swift editor and browser share the portrait but not a same-named document", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await fixture(async f => {
+      const profile = (await f.json("/api/settings")).profile, before = await f.json("/api/identity"), memory = (await f.json("/api/review")).memory;
+      await f.host.profile.writeFile("Identity.md", "Ordinary file");
+      for (const path of ["artifacts/Trail.png", "notes/Trail.png"]) await f.host.profile.writeFile(path, trail);
+      await writeFile(join(work, "Coast.png"), trail);
+      await writeFile(join(work, "broken.png"), "not an image");
+      await writeFile(join(work, "oversized.jpg"), new Uint8Array(2_097_153));
+      await writeFile(join(work, "animated.gif"), Buffer.from("R0lGODlhAgACAIEAAAAA/wAAAAAAAAAAACH5BAAKAAAALAAAAAACAAIAAAgGAAEIBBAQACH5BAEKAAEALAAAAAACAAIAgf8AAAAAAAAAAAAAAAgGAAEIBBAQADs=", "base64"));
+      const journey = async (action: string) => {
+        const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: profile.id, work, action };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+        const response = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(response.trim()).toBe(action);
+      };
+      process.env.OPENOX_NATIVE_AGENT_IDENTITY = "0";
+      await journey("disabled");
+      process.env.OPENOX_NATIVE_AGENT_IDENTITY = "1";
+      await journey("edit");
+      const current = await f.json("/api/identity");
+      expect(current.agent.name).toBe("Juniper");
+      expect(current.agent.avatarPath).toMatch(/^artifacts\/avatar-[0-9a-f-]+\.png$/);
+      expect((await f.json("/api/library?category=images")).items).toHaveLength(3);
+      expect(Buffer.from(await (await f.api("/api/files/content?path=" + encodeURIComponent(current.agent.avatarPath))).arrayBuffer())).toEqual(trail);
+      expect((await f.json("/api/identity/document")).text).toBe("First\r\nSecond\n");
+      const page = await f.open(f.mac, 1200);
+      page.setDefaultTimeout(8_000);
+      await page.getByTestId("agent-presence-avatar").click();
+      await page.getByTestId("muse-agent-name").filter({ hasText: "Juniper" }).waitFor();
+      await page.getByTestId("muse-agent-identity").click();
+      await page.getByTestId("muse-identity-edit").click();
+      expect(await page.getByTestId("muse-identity-name").inputValue()).toBe("Juniper");
+      expect(await page.getByTestId("muse-avatar-path").inputValue()).toBe(current.agent.avatarPath);
+      expect(await page.getByTestId("muse-avatar-preview").evaluate(async node => {
+        if (!(node instanceof HTMLImageElement)) throw Error("Missing portrait");
+        await node.decode();
+        return [node.naturalWidth, node.naturalHeight];
+      })).toEqual([8, 5]);
+      await shot(page, "agent-browser");
+      await page.getByTestId("muse-identity-name").fill("Juniper Grove");
+      await page.getByTestId("muse-identity-save").click();
+      await page.getByTestId("muse-identity-editor").waitFor({ state: "detached" });
+      await page.context().close();
+      await journey("reset");
+      expect((await f.json("/api/identity")).agent).toMatchObject({ name: "Juniper Grove", avatarPath: null, avatarMissing: false });
+      expect((await f.json("/api/identity/document")).text).toBe("");
+      expect((await f.json("/api/library?category=images")).items).toHaveLength(3);
+      expect(await (await f.api("/api/files/content?path=Identity.md")).text()).toBe("Ordinary file");
+      expect((await f.json("/api/identity")).soul).toEqual(before.soul);
+      expect((await f.json("/api/review")).memory).toEqual(memory);
+      expect((await f.json("/api/settings")).profile).toEqual(profile);
+      expect(f.opened).toEqual([]);
+    }, agentOptions, { name: "native-agent" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 const contentOptions = { ...settings, OPENOX_NATIVE_REPLY_CHOICES: "1" };
 const optionsBlock = '```ox-choices\n["River walk","Museum garden"]\n```';
 

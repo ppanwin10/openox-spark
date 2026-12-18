@@ -87,6 +87,20 @@ async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<st
   }, { ...on, ...extra }, alone);
 }
 
+test("NXW-47: a direct agent portrait offer is not transferable to the relay", async () => {
+  await withRelay(async r => {
+    const path = "/api/identity";
+    const direct = await r.f.json(path + "?native=1");
+    expect(direct.nativeEdit?.device).toBeString();
+    const remote = await r.get(path + "?native=1", { token: true });
+    expect(remote.status).toBe(200);
+    expect(remote.json()).toEqual(await r.f.json(path));
+    const body = { name: "Not applied", expectedRevision: direct.agent.revision, nativeEdit: direct.nativeEdit };
+    expect((await r.send({ method: "PATCH", path, token: true, body: JSON.stringify(body) })).status).toBe(403);
+    expect((await r.f.json(path)).agent).toEqual(direct.agent);
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_AGENT_IDENTITY: "1" });
+}, 30_000);
+
 test("RA-45 / NXW-32a: read the entire permission list with native editing off", async () => {
   await withRelay(async r => {
     const path = "/api/permissions/@muse";

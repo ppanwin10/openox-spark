@@ -1,0 +1,80 @@
+import Foundation
+
+@main
+struct AgentJourney {
+    struct Input: Decodable {
+        let origin: URL
+        let cookie, peer, connection, work, action: String
+    }
+
+    static func main() async throws {
+        let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let directory = URL(fileURLWithPath: input.work)
+        guard HostAddress.isLoopback(input.origin), directory.lastPathComponent.hasPrefix("native-agent-") else { throw HostProbeError.wrongHost }
+        func paired(_ value: String) async throws -> WorkspaceClient {
+            let pair = value.split(separator: "=", maxSplits: 1)
+            let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(pair[0]), .value: String(pair[1])])!
+            let api = ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil)
+            return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+        }
+        let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "disabled" {
+            precondition(initial.agentProfile == nil)
+            print(input.action)
+            return
+        }
+        guard let original = initial.agentProfile, original.documentAvailable else { throw WorkspaceClient.Issue.incompatible }
+        if input.action == "reset" {
+            guard original.name == "Juniper Grove", let portrait = original.portrait else { throw WorkspaceClient.Issue.replaced }
+            let image = try await client.portrait(portrait)
+            precondition(image.width == 8 && image.height == 5)
+            let result = try await client.saveAgent(original, name: original.name, change: .reset)
+            precondition(result.portrait == nil && !result.missing)
+            let document = try await client.identityDocument()
+            precondition(document.detail.utf8.elementsEqual("First\r\nSecond\n".utf8))
+            try await client.saveIdentity(document, text: "")
+        } else {
+            let peer = try await paired(input.peer)
+            let choices = try await client.portraits(query: "Trail")
+            guard choices.items.count == 2, let chosen = choices.items.first(where: { $0.path == "notes/Trail.png" }) else {
+                throw WorkspaceClient.Issue.incompatible
+            }
+            let first = try await client.saveAgent(original, name: "Cedar", change: .use(chosen))
+            guard let other = try await peer.index().agentProfile else { throw WorkspaceClient.Issue.replaced }
+            precondition(other.name == "Cedar" && other.portrait == chosen && first.revision == original.revision + 1)
+            do {
+                _ = try await peer.saveAgent(first, name: "Wrong caller", change: .keep)
+                preconditionFailure("Reused a different caller's edit")
+            } catch WorkspaceClient.Issue.replaced {}
+            let renamed = try await peer.saveAgent(other, name: "Peer name", change: .keep)
+            precondition(renamed.portrait == chosen)
+            do {
+                _ = try await client.saveAgent(first, name: "Outdated", change: .reset)
+                preconditionFailure("Replaced a peer's edit")
+            } catch let error as ComputerAPI.Failure where error.status == 409 {}
+            let missing = try await client.identityDocument()
+            precondition(missing.revision == "missing")
+            try await client.saveIdentity(missing, text: "First\r\nSecond\n")
+            do {
+                try await peer.saveIdentity(missing, text: "Stale")
+                preconditionFailure("Replaced another description")
+            } catch let error as ComputerAPI.Failure where error.status == 409 {}
+            for path in ["broken.png", "oversized.jpg", "animated.gif"] {
+                do {
+                    _ = try await WorkspaceClient.LocalPortrait.read(directory.appending(path: path))
+                    preconditionFailure("Accepted unreadable, oversized or animated artwork")
+                } catch WorkspaceClient.Issue.preview {}
+            }
+            let local = try await WorkspaceClient.LocalPortrait.read(directory.appending(path: "Coast.png"))
+            let before = try await client.portraits(query: "")
+            precondition(before.items.count == 2)
+            guard let latest = try await client.index().agentProfile else { throw WorkspaceClient.Issue.replaced }
+            let uploaded = try await client.uploadPortrait(local, for: latest)
+            let proof = try await client.checkPortraitUpload(local)
+            precondition(uploaded == proof)
+            let saved = try await client.saveAgent(latest, name: "Juniper", change: .use(uploaded))
+            precondition(saved.portrait == uploaded)
+        }
+        print(input.action)
+    }
+}
