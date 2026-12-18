@@ -52,9 +52,16 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       };
       const document = join(work, "行程 + #.txt");
       await writeFile(document, "Take the river path after lunch.");
-      const journey = async (busy?: number, multipart?: number, access?: { device: string; changed: boolean }) => {
+      const journey = async (busy?: number, multipart?: number, access?: { device: string; changed: boolean; stale?: boolean }) => {
         const client = Bun.spawn([executable, "-StateDirectory", join(work, "host-choice")], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
           connection: f.host.settings.profile.id, busy, multipart, access })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+        if (access?.stale) {
+          const ready = Bun.file(join(work, "access-ready"));
+          expect(await f.until(() => ready.exists(), seen => seen)).toBeTrue();
+          const next = f.host.contentEpoch + 1;
+          Object.defineProperty(f.host, "contentEpoch", { get: () => next, configurable: true });
+          await writeFile(join(work, "access-changed"), "");
+        }
         const result = await new Response(client.stdout).text();
         expect(await client.exited).toBe(0);
         return result.trim();
@@ -167,6 +174,10 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       expect(await journey(undefined, undefined, { device: device.id, changed: true })).toBe(String(before + 1));
       expect(await devices()).toEqual(ids.filter(id => id !== device.id));
       expect(await revision()).toBe(before + 1);
+      await settingsPage.context().close();
+      try {
+        expect(await journey(undefined, undefined, { device: device.id, changed: true, stale: true })).toBe("held both");
+      } finally { Reflect.deleteProperty(f.host, "contentEpoch"); }
       expect(model.requests).toHaveLength(10);
       expect(f.opened).toEqual([]);
     }, settings, { name: "native-workspace" });

@@ -3,7 +3,7 @@ import Foundation
 @main
 struct WorkspaceJourney {
     struct Input: Decodable {
-        struct Access: Decodable { let device: String; let changed: Bool }
+        struct Access: Decodable { let device: String; let changed: Bool; let stale: Bool? }
         let origin: URL
         let cookie: String
         let peer: String
@@ -95,6 +95,25 @@ struct WorkspaceJourney {
 
         let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         if let access = input.access {
+            if access.stale == true {
+                let work = URL(fileURLWithPath: input.document).deletingLastPathComponent()
+                let changed = work.appending(path: "access-changed")
+                try Data().write(to: work.appending(path: "access-ready"), options: .withoutOverwriting)
+                let deadline = ContinuousClock.now + .seconds(12)
+                while !FileManager.default.fileExists(atPath: changed.path) {
+                    guard ContinuousClock.now < deadline else { throw WorkspaceClient.Issue.unconfirmed }
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                var shown = [String]()
+                do { _ = try await client.deviceList(); shown.append("devices") } catch WorkspaceClient.Issue.replaced {}
+                do { _ = try await client.permissionInventory(); shown.append("permissions") } catch WorkspaceClient.Issue.replaced {}
+                let fresh = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+                guard fresh.epoch == client.epoch + 1 else { throw WorkspaceClient.Issue.incompatible }
+                _ = try await fresh.deviceList()
+                _ = try await fresh.permissionInventory()
+                print(shown.isEmpty ? "held both" : "showed " + shown.joined(separator: " and "))
+                return
+            }
             try await review(access, from: client, peer: peer)
             return
         }
