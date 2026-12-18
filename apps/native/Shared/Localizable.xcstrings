@@ -1285,6 +1285,16 @@
         }
       }
     },
+    "Check read state": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对已读状态"
+          }
+        }
+      }
+    },
     "Check required fields and text length before saving.": {
       "localizations": {
         "zh-Hans": {
@@ -3685,6 +3695,16 @@
         }
       }
     },
+    "Loading update…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载更新…"
+          }
+        }
+      }
+    },
     "Loading usage…": {
       "localizations": {
         "zh-Hans": {
@@ -4495,6 +4515,16 @@
         }
       }
     },
+    "Open related item": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开相关内容"
+          }
+        }
+      }
+    },
     "Open the console from the Host menu while the Host on this Mac is running.": {
       "localizations": {
         "zh-Hans": {
@@ -4621,6 +4651,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Option 键"
+          }
+        }
+      }
+    },
+    "Original chat unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原对话已不可用"
+          }
+        }
+      }
+    },
+    "Original reminder: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原定提醒时间：%@"
           }
         }
       }
@@ -5151,6 +5201,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "地图"
+          }
+        }
+      }
+    },
+    "Mark as read": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标为已读"
           }
         }
       }
@@ -6045,6 +6105,26 @@
         }
       }
     },
+    "Push outcome unknown. It won’t be retried automatically.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推送结果未知，不会自动重试。"
+          }
+        }
+      }
+    },
+    "Push skipped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过推送"
+          }
+        }
+      }
+    },
     "Put away": {
       "localizations": {
         "zh-Hans": {
@@ -6115,6 +6195,16 @@
         }
       }
     },
+    "Read": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读"
+          }
+        }
+      }
+    },
     "Read page content": {
       "localizations": {
         "zh-Hans": {
@@ -6151,6 +6241,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "读取工作区私有数据"
+          }
+        }
+      }
+    },
+    "Read status is shared. Reading an update doesn’t approve an action or complete a task.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读状态在设备间同步。查看更新不会批准操作，也不会把任务标为完成。"
+          }
+        }
+      }
+    },
+    "Read status wasn’t confirmed. Check it before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未确认是否已读。请先核对状态，再决定是否重试。"
           }
         }
       }
@@ -6405,12 +6515,32 @@
         }
       }
     },
+    "Saved here. No push delivery requested.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存这条更新，未请求推送。"
+          }
+        }
+      }
+    },
     "Saved on this device. Waiting to send.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已保存在此设备上，等待发送。"
+          }
+        }
+      }
+    },
+    "Saved: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存于 %@"
           }
         }
       }
@@ -6975,6 +7105,16 @@
         }
       }
     },
+    "Still unread. You can mark it as read now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条更新仍未读。现在可以标为已读。"
+          }
+        }
+      }
+    },
     "Stop": {
       "localizations": {
         "zh-Hans": {
@@ -7190,6 +7330,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以再等一会儿，也可以重试。" } }
       }
     },
+    "Submitting to the push service": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在提交给推送服务"
+          }
+        }
+      }
+    },
     "Summarize finished tasks in Main chat": {
       "localizations": {
         "zh-Hans": {
@@ -7276,6 +7426,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务"
+          }
+        }
+      }
+    },
+    "Temporary conversation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "临时对话"
           }
         }
       }
@@ -7560,6 +7720,16 @@
         }
       }
     },
+    "The original item isn’t available. Nothing was recreated.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原内容已不可用，没有重新创建。"
+          }
+        }
+      }
+    },
     "The original portrait is missing.": {
       "localizations": {
         "zh-Hans": {
@@ -7576,6 +7746,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "原任务或语音设置已变更，转写内容未发送。"
+          }
+        }
+      }
+    },
+    "The push service accepted this update. Display on the device isn’t confirmed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推送服务已接收，尚未确认设备是否显示。"
+          }
+        }
+      }
+    },
+    "The push service didn’t accept this update.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推送服务未接收这条更新。"
           }
         }
       }
@@ -8250,6 +8440,26 @@
         }
       }
     },
+    "Unread": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未读"
+          }
+        }
+      }
+    },
+    "Unread updates: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未读更新：%@ 条"
+          }
+        }
+      }
+    },
     "Until %@": {
       "localizations": {
         "zh-Hans": {
@@ -8306,6 +8516,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先更新这台 iPhone 上的 OpenOx，才能保留副本。"
+          }
+        }
+      }
+    },
+    "Update details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新详情"
+          }
+        }
+      }
+    },
+    "Update unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法查看这条更新"
           }
         }
       }
@@ -8536,6 +8766,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等另一台设备与%@合并完成。"
+          }
+        }
+      }
+    },
+    "Waiting for notification handoff": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待投递通知"
           }
         }
       }

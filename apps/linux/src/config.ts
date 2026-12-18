@@ -256,6 +256,7 @@ export const nativeAppsEnabled = () => museParityEnabled() && process.env.OPENOX
 export const nativePermissionEditsEnabled = () => nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled() && process.env.OPENOX_NATIVE_PERMISSION_EDITS === "1";
 export const nativeAgentIdentityEnabled = () => process.env.OPENOX_NATIVE_AGENT_IDENTITY === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const nativeModelSettingsEnabled = () => process.env.OPENOX_NATIVE_MODEL_SETTINGS === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
+export const nativeUpdatesEnabled = () => process.env.OPENOX_NATIVE_UPDATES === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 /** Decision 0051: pairing QR codes open the public pairing page, which hands the invitation to the iPhone app or explains how to get it. */
 export const pairPageEnabled = () => nativeAppsEnabled() && process.env.OPENOX_PAIR_PAGE === "1";
 /** Decision 0056: the Muse app shell on every client: a floating tab bar, one sidebar with Tabs, Spaces, Connectors and Side chats, glass and motion. */

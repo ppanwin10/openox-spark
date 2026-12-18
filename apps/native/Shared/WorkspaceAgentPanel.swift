@@ -48,6 +48,10 @@ struct WorkspaceAgentPanel: View {
     @State private var expanded = true
     @State private var editing: WorkspaceClient.PanelItem?
     @State private var editingAgent: WorkspaceClient.AgentProfile?
+    @State private var update: WorkspaceClient.AgentUpdate?
+    @State private var source: WorkspaceClient.UpdateSource?
+    @State private var visibleUpdates = 30
+    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private enum Page {
@@ -105,9 +109,12 @@ struct WorkspaceAgentPanel: View {
         .sheet(item: $editingAgent) { agent in
             WorkspaceAgentEditor(agent: agent, client: client, session: session)
         }
+        .sheet(item: $update, onDismiss: finishUpdate) { item in
+            WorkspaceUpdateView(original: item, client: client, session: session) { source = $0 }
+        }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
-            page = .loading
+            if current != .inbox { page = .loading }
             do {
                 let records = try await client.panel(current)
                 guard !Task.isCancelled, selected == current else { return }
@@ -119,6 +126,17 @@ struct WorkspaceAgentPanel: View {
         }
     }
 
+    private func finishUpdate() {
+        retry += 1
+        defer { source = nil }
+        guard let source, phase == .active, session.uses(client), !session.sending else { return }
+        close()
+        switch source {
+        case .chat(let id): session.select(id == session.index?.main ? .main : .side(id))
+        case .full(let path): session.openFull(path)
+        }
+    }
+
     private var tabs: some View {
         HStack(spacing: 0) {
             ForEach(WorkspaceClient.Tab.allCases) { tab in
@@ -127,6 +145,7 @@ struct WorkspaceAgentPanel: View {
                     guard !active else { return }
                     page = .loading
                     expanded = true
+                    visibleUpdates = 30
                     withAnimation(reduced ? nil : .smooth(duration: 0.27)) { selected = tab }
                 } label: {
                     Image(systemName: tab.symbol).font(.system(size: 16))
@@ -166,12 +185,20 @@ struct WorkspaceAgentPanel: View {
             Text(verbatim: message).font(.callout)
             Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-panel")
         case .content(let entries):
+            let updates = selected == .inbox && entries.first?.update != nil
             VStack(alignment: .leading, spacing: 12) {
                 Button {
                     withAnimation(reduced ? nil : .smooth(duration: 0.38)) { expanded.toggle() }
                 } label: {
                     HStack {
-                        Text(selected.heading).font(.headline)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(selected.heading).font(.headline)
+                            if updates {
+                                let count = entries.filter { $0.update?.unread == true }.count
+                                Text(String(localized: "Unread updates: \(count.formatted())")).font(.callout)
+                                    .foregroundStyle(Theme.secondaryText).accessibilityIdentifier("workspace.updates-count")
+                            }
+                        }
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.bold()).rotationEffect(.degrees(expanded ? 90 : 0))
                     }.frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
@@ -199,6 +226,26 @@ struct WorkspaceAgentPanel: View {
                             }
                             .buttonStyle(WorkspacePress())
                             .accessibilityIdentifier("workspace.agent.skills")
+                        }
+                    } else if updates {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(entries.prefix(visibleUpdates)) { entry in
+                                if let item = entry.update {
+                                    Button { update = item } label: {
+                                        WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle)
+                                    }
+                                    .buttonStyle(WorkspacePress())
+                                    .accessibilityIdentifier("workspace.update.\(item.id)")
+                                    Divider()
+                                }
+                            }
+                            if entries.count > visibleUpdates {
+                                Button { visibleUpdates += 30 } label: {
+                                    Text(String(localized: "Load more"))
+                                        .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+                                }
+                                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.updates-more")
+                            }
                         }
                     } else {
                         LazyVStack(alignment: .leading, spacing: 16) {

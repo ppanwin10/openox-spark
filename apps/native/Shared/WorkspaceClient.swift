@@ -521,6 +521,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let title: String
         let detail: String
         var revision: String?
+        var update: AgentUpdate?
+        var sourceTitle: String?
     }
 
     private static func status(_ key: String) -> String {
@@ -561,15 +563,7 @@ nonisolated struct WorkspaceClient: Sendable {
             return [PanelItem(id: "soul", title: String(localized: "Soul"), detail: soul.text ?? "", revision: soul.revision),
                     PanelItem(id: "memory", title: String(localized: "Memory"), detail: memory.text, revision: memory.revision)]
         case .inbox:
-            struct Notice: Decodable { let id: String; let title, body: [String: String]; let cancelledAt: String? }
-            struct Inbox: Decodable { let notifications: [Notice]; let warning: String? }
-            let inbox: Inbox = try await get("notifications")
-            guard inbox.warning == nil else { throw Issue.incompatible }
-            let locale = Bundle.main.preferredLocalizations.first ?? "en"
-            return try inbox.notifications.filter { $0.cancelledAt == nil }.map { notice in
-                guard let title = notice.title[locale] ?? notice.title["en"], let detail = notice.body[locale] ?? notice.body["en"] else { throw Issue.incompatible }
-                return PanelItem(id: notice.id, title: title, detail: detail)
-            }
+            return try await inboxEntries()
         }
     }
 }

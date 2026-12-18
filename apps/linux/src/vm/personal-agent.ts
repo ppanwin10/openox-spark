@@ -1,6 +1,7 @@
 import { noticeConversationID, noticeTask, OxError, todoDeleteSchema, todoInput, type FunctionCall, type InboxNotice, type InboxStore } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { editOrderEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { editOrderEnabled, museParityEnabled, nativeUpdatesEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { Approvals } from "./approvals";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -109,12 +110,12 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
     chain = chain.then(update).catch(report);
     return chain;
   };
-  const route = (body: VMRoute): VMRoute => async (request, url, parts) => {
+  const route = (body: VMRoute): VMRoute => async (request, url, parts, owner) => {
     if (!enabled) {
       if (!parts.length && request.method === "GET" && !url.searchParams.has("conversationId")) return json({ available: false });
       throw new HTTPError(503, "The personal-agent preview is disabled on this Host.");
     }
-    try { return await body(request, url, parts); }
+    try { return await body(request, url, parts, owner); }
     catch (error) { throw error instanceof OxError ? new HTTPError(statuses[error.code] ?? 400, error.message) : error; }
   };
   const write = async (call: FunctionCall, title: string, operation: () => Promise<unknown>, proposal?: unknown) => {
@@ -233,14 +234,23 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
         }
         throw new HTTPError(404, "Not found");
       }),
-      notifications: route(async (request, url, parts) => {
+      notifications: route(async (request, url, parts, owner) => {
         const store = context.profile().inbox, id = parts[0] ?? "";
+        const direct = () => nativeUpdatesEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
+        const scope = async () => {
+          if (!direct() || !owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use a direct paired workspace to read this update.");
+          if (request.signal.aborted || context.contentBlocked?.()) throw new HTTPError(409, "Reopen the original workspace.");
+          return { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 };
+        };
+        const present = async (value: object) => url.searchParams.get("native") === "1" && direct() &&
+          !url.searchParams.has("conversationId") && !url.searchParams.has("summary")
+          ? json({ ...value, nativeUpdates: await scope() }) : json(value);
         if (url.searchParams.has("conversationId") || id === "read") {
           if (!attention) throw new HTTPError(503, "Chat attention is disabled on this Host.");
         }
         if (url.searchParams.has("conversationId") && (parts.length || request.method !== "GET")) throw new HTTPError(400, "Conversation selection is only supported on the notification collection.");
         if (!parts.length && request.method === "GET") {
-          return json(await notificationList(store, url, attention, context.notificationProblem?.() ?? null, chat => context.profile().summary(chat)));
+          return present(await notificationList(store, url, attention, context.notificationProblem?.() ?? null, chat => context.profile().summary(chat)));
         }
         if (parts.length === 1 && id === "read" && request.method === "PUT") {
           const notifications = await store.readConversation(await payload(request));
@@ -248,14 +258,24 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
           context.emit({ type: "notifications" });
           return json({ notifications });
         }
-        if (parts.length === 1 && request.method === "GET") return json(await store.get(id));
+        if (parts.length === 1 && request.method === "GET") return present(await store.get(id));
         if (parts.length === 2 && parts[1] === "read" && request.method === "PUT") {
           const input = await payload<unknown>(request);
-          if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length) throw new HTTPError(400, "Send an empty notification-detail read request.");
-          const notice = await store.read(id);
-          context.logs.info("notifications", `read id=${id} by=web`);
+          if (!isObject(input)) throw new HTTPError(400, "Send a notification-detail read request.");
+          let nativeUpdates, expected;
+          if (Object.hasOwn(input, "nativeEdit")) {
+            nativeUpdates = await scope();
+            const { nativeEdit, expectedTarget, expectedCreatedAt } = input;
+            if (Object.keys(input).length !== 3 || !isObject(nativeEdit) || Object.keys(nativeEdit).length !== 3 ||
+              typeof expectedTarget !== "string" || typeof expectedCreatedAt !== "string") throw new HTTPError(400, "Review the original update.");
+            if (nativeEdit.device !== nativeUpdates.device || nativeEdit.connection !== nativeUpdates.connection || nativeEdit.epoch !== nativeUpdates.epoch)
+              throw new HTTPError(409, "This update belongs to another workspace or device.");
+            expected = { targetUrl: expectedTarget, createdAt: expectedCreatedAt };
+          } else if (Object.keys(input).length) throw new HTTPError(400, "Send an empty notification-detail read request.");
+          const notice = await store.read(id, expected);
+          context.logs.info("notifications", `read id=${id} by=${nativeUpdates ? "native" : "web"}`);
           context.emit({ type: "notifications" });
-          return json(notice);
+          return json(nativeUpdates ? { ...notice, nativeUpdates } : notice);
         }
         throw new HTTPError(404, "Not found");
       }),

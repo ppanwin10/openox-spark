@@ -6,7 +6,7 @@ export async function workspaceCaller(work: string, name: "workspace-client" | "
   "workspace-watch-talk" | "workspace-identity" | "workspace-guide" | "workspace-models" | "workspace-updates") {
   const executable = join(work, "client");
   const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceAccess", "WorkspaceCollections",
-    "WorkspaceContent", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient", "WorkspaceAgentIdentity"]
+    "WorkspaceContent", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient", "WorkspaceAgentIdentity", "WorkspaceUpdates"]
     .map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
   const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
     "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),

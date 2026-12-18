@@ -92,10 +92,13 @@ export class InboxStore {
     return this.harness.commit(async tx => Value.Clone(enqueueNotice(await tx.doc(InboxState), draft, new Date().toISOString())), context);
   }
 
-  async read(id: string) {
+  async read(id: string, expected?: Pick<InboxNotice, "targetUrl" | "createdAt">) {
     return this.harness.commit(async tx => {
       const state = validateInbox(await tx.doc(InboxState));
       const notice = this.owned(state, id);
+      if (expected && (notice.targetUrl !== expected.targetUrl || notice.createdAt !== expected.createdAt || notice.cancelledAt !== null)) {
+        throw new OxError("conflict", "This update no longer matches the one you opened.");
+      }
       notice.readAt ??= new Date().toISOString();
       if (notice.delivery.status === "pending") notice.delivery.status = "suppressed";
       return Value.Clone(notice);
