@@ -26,10 +26,15 @@ export async function startRelayChannel(host: Host, options: { directory: string
   const stage = net.createServer(connection => {
     open.add(connection);
     let pending = Buffer.alloc(0), downstream: net.Socket | undefined, mapped: number | undefined;
+    const unmap = () => {
+      if (mapped === undefined) return;
+      policy.clients.delete(mapped);
+      mapped = undefined;
+    };
     const drop = () => { connection.destroy(); downstream?.destroy(); };
     const waiting = setTimeout(drop, headerWait);
     connection.on("error", drop);
-    connection.on("close", () => { clearTimeout(waiting); open.delete(connection); downstream?.destroy(); if (mapped !== undefined) policy.clients.delete(mapped); });
+    connection.on("close", () => { clearTimeout(waiting); open.delete(connection); downstream?.destroy(); unmap(); });
     const first = (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
       const header = readProxyV2(pending);
@@ -48,7 +53,13 @@ export async function startRelayChannel(host: Host, options: { directory: string
         connection.resume();
       });
       downstream.on("error", drop);
-      downstream.on("close", () => { if (mapped !== undefined) policy.clients.delete(mapped); connection.destroy(); });
+      downstream.on("close", () => {
+        unmap();
+        if (connection.destroyed) return;
+        if (!downstream?.readableEnded) { connection.destroy(); return; }
+        connection.setTimeout(headerWait, drop);
+        connection.destroySoon();
+      });
     };
     connection.on("data", first);
   });
