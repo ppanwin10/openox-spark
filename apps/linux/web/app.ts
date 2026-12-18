@@ -800,6 +800,7 @@ async function loadSettings() {
   setContentEpoch(state.settings.contentEpoch);
   const keepCopy = appShell() && state.settings.features?.offlineCopy === true;
   document.documentElement.toggleAttribute("data-muse", museMode());
+  document.documentElement.toggleAttribute("data-model-choice", choiceOn());
   document.documentElement.toggleAttribute("data-browser-jobs", state.settings?.features?.browserJobs === true);
   document.documentElement.toggleAttribute("data-proactive", proactiveMode());
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);

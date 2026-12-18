@@ -2191,6 +2191,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-muse] .muse-app-menu hr { height: 0.5px; margin: 4.5px 6px 7px; background: light-dark(var(--outline), #4B4B4B); }
 }
 @media (min-width: 900px) {
+  :root[data-model-choice] .muse-chat-header .topbar-actions:has(.model-chip) { min-width: 0; max-width: 60%; }
+  :root[data-model-choice] .muse-chat-header .model-chip { max-width: 280px; }
   :root[data-muse] .muse-app-menu .menu-item { font-size: 14px; }
   [data-testid="discovery-page-feed"] .discovery-list { margin-top: 36px; }
   [data-testid="discovery-page-feed"] .discovery-item-heading > .icon-button { position: relative; width: 28px; height: 28px; margin-top: 0; margin-right: -4px; }
@@ -3900,6 +3902,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell][data-no-tabbar]:not([data-desktop-shell]) .shell.app-shell[data-collapsed="true"]:not([data-context]) .composer-wrap { padding-bottom: 18px; }
 }
 :root[data-app-shell] .plus-sheet .plus-row-detail { flex: none; max-width: 50%; margin-left: auto; overflow: hidden; color: var(--text-secondary); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-app-shell][data-model-choice] .plus-sheet .plus-row-detail { flex: 1; min-width: 0; max-width: none; text-align: end; line-height: 20px;
+  white-space: normal; overflow-wrap: anywhere; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 :root[data-app-shell] .archived-list { padding: 4px 0; }
 :root[data-app-shell] .archived-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
 :root[data-app-shell] .archived-open { flex: 1; min-width: 0; padding: 10px 0 10px 16px; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
