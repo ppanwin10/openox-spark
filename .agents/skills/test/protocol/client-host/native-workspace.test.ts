@@ -13,11 +13,11 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20: paired native chat, files, decisions, active work, models and editors", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a: paired native chat, files, decisions, active work, models, editors and local choice", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
-    const sources = ["HostRecord", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
+    const sources = ["HostRecord", "HostStore", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
       ...sources, join(import.meta.dir, "fixtures/workspace-client.swift"), "-o", executable], { stderr: "inherit" });
@@ -53,7 +53,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20: paire
       const document = join(work, "行程 + #.txt");
       await writeFile(document, "Take the river path after lunch.");
       const journey = async (busy?: number, multipart?: number) => {
-        const client = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
+        const client = Bun.spawn([executable, "-StateDirectory", join(work, "host-choice")], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
           connection: f.host.settings.profile.id, busy, multipart })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
         const result = await new Response(client.stdout).text();
         expect(await client.exited).toBe(0);
@@ -247,6 +247,48 @@ test("NXW-25: a local Mac can only release a clean chat or clean General setting
     expect(await phone.evaluate(() => "openoxReleaseWorkspace" in window)).toBeFalse();
   }, settings, { name: "workspace-release" });
 }, 90_000);
+
+test("NXW-25a: closing Settings does not abandon verification of an uncertain change", async () => {
+  await fixture(async f => {
+    await useModel(f);
+    const page = await f.open(f.mac, 1200);
+    page.setDefaultTimeout(6_000);
+    await page.addInitScript(() => {
+      Reflect.set(window, "openoxNative", { platform: "macos", nativeMain: true, showHosts() {}, previewWorkspace() {} });
+    });
+    await page.reload();
+    const release = (on = true) => page.evaluate(on =>
+      (window as Window & { openoxReleaseWorkspace(on: boolean): boolean }).openoxReleaseWorkspace(on), on);
+    await page.getByTestId("composer-input").waitFor();
+    expect(await f.until(() => release(), ready => ready)).toBeTrue();
+    await release(false);
+    let writes = 0;
+    await page.route(`${f.origin}/api/permissions/@muse`, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      writes++;
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      await route.fulfill({ status: 500, json: { error: "Lost confirmation" } });
+    });
+    const settingsPage = page.getByTestId("settings");
+    const permissions = `${f.origin}/#/settings/permissions`;
+    await page.goto(permissions);
+    await page.getByTestId("permission-default-web-ask").click();
+    await page.getByTestId("permission-unknown").waitFor();
+    await page.keyboard.press("Escape");
+    await settingsPage.waitFor({ state: "detached" });
+    expect(await release()).toBeFalse();
+    await page.goto(permissions);
+    await page.getByTestId("permission-verify").click();
+    await page.getByTestId("permission-proof").waitFor();
+    await page.getByTestId("permission-reload").click();
+    expect(await page.getByTestId("permission-default-web-ask").getAttribute("aria-checked")).toBe("true");
+    await page.keyboard.press("Escape");
+    await settingsPage.waitFor({ state: "detached" });
+    expect(await f.until(() => release(), ready => ready)).toBeTrue();
+    expect(writes).toBe(1);
+  }, settings, { name: "workspace-confirmation" });
+}, 40_000);
 
 test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "attended")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-main-"));

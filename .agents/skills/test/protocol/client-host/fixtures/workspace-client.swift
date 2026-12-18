@@ -13,6 +13,38 @@ struct WorkspaceJourney {
         let multipart: Int?
     }
 
+    static func checkMainChoice(_ input: Input, peer: WorkspaceClient) throws {
+        let directory = HostStore.directory
+        guard directory.lastPathComponent == "host-choice",
+              directory.deletingLastPathComponent() == URL(fileURLWithPath: input.document).deletingLastPathComponent() else {
+            throw WorkspaceClient.Issue.replaced
+        }
+        let file = directory.appending(path: "hosts.json")
+        let local = HostStore().upsert(origin: input.origin, name: "This Mac", kind: .thisMac)
+        let store = HostStore()
+        try store.rememberNativeMain(peer.connection, for: local.id)
+        precondition(HostStore().thisMac?.nativeMainConnection == peer.connection)
+        let other = store.upsert(origin: URL(string: "https://other.invalid")!, name: "Other", kind: .remote)
+        do {
+            try store.rememberNativeMain(peer.connection, for: other.id)
+            preconditionFailure("Saved a local renderer preference for an external Host")
+        } catch HostProbeError.wrongHost {}
+        let saved = directory.appending(path: "saved.json")
+        try FileManager.default.moveItem(at: file, to: saved)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        do {
+            try store.rememberNativeMain(nil, for: local.id)
+            preconditionFailure("Reported a saved preference with no writable Host list")
+        } catch is CocoaError {}
+        precondition(store.thisMac?.nativeMainConnection == peer.connection)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: saved, to: file)
+        try store.rememberNativeMain(nil, for: local.id)
+        let reopened = HostStore()
+        precondition(reopened.selected?.id == local.id && reopened.hosts.count == 2)
+        precondition(reopened.hosts.allSatisfy { $0.nativeMainConnection == nil })
+    }
+
     static func main() async throws {
         let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
         guard HostAddress.isLoopback(input.origin) else { throw HostProbeError.wrongHost }
@@ -23,6 +55,7 @@ struct WorkspaceJourney {
         }
         let api = paired(input.cookie)
         let peer = try await WorkspaceClient.connect(paired(input.peer), expectedConnection: input.connection)
+        if input.busy == nil && input.multipart == nil { try checkMainChoice(input, peer: peer) }
         do {
             _ = try await WorkspaceClient.connect(api, expectedConnection: UUID().uuidString)
             preconditionFailure("Accepted another computer")
