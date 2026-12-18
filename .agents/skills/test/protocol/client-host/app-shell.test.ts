@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { ROOT } from "../../../../lib.ts";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 import { Host } from "../../../../../apps/linux/src/host";
 import { framePolicy, unavailablePage } from "../../../../../apps/linux/src/file-page";
 import { startServer } from "../../../../../apps/linux/src/server";
@@ -12446,6 +12447,16 @@ test("NXW-43/45: a cold native chat uses the selected page's saved messages and 
     expect(Object.keys(snapshot).sort()).toEqual(["at", "chat", "main", "scope", "waiting"]);
     expect(Object.keys(snapshot.chat).sort()).toEqual(["blocks", "busy", "summary"]);
     expect(JSON.stringify(snapshot)).not.toMatch(/"(trace|pendingPrompt|providers|messageActions|credential|authorization|cookies|deviceToken)":/);
+    if (process.platform === "darwin") {
+      const work = await mkdtemp(join(tmpdir(), "saved-journey-"));
+      try {
+        const executable = await workspaceCaller(work, "workspace-saved");
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(snapshot.chat)]), stdout: "pipe", stderr: "inherit", timeout: 15_000 });
+        const result = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(result.trim()).toBe(`idle ${chat}`);
+      } finally { await rm(work, { recursive: true, force: true }); }
+    }
     for (const wrong of [{ profile: crypto.randomUUID() }, { epoch: scope.epoch + 1 }, { device: crypto.randomUUID() }, { chat: ids.main }]) {
       expect(await read({ ...scope, ...wrong })).toBeNull();
     }

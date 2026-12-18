@@ -6,6 +6,7 @@ import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture, latestRelease, shot, shots } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
@@ -14,16 +15,6 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_PROACTIVE_MESSAGES: "1", OPENOX_RUN_LIMITS: "1", OPENOX_CHAT_SETTINGS: "1", OPENOX_VOICE_STEER: "1", OPENOX_NATIVE_APPS: "1",
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
-
-async function workspaceCaller(work: string, name: "workspace-client" | "workspace-rules" | "workspace-content") {
-  const executable = join(work, "client");
-  const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceAccess", "WorkspaceCollections", "WorkspaceContent", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
-  const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
-    "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
-    ...sources, join(import.meta.dir, `fixtures/${name}.swift`), "-o", executable], { stderr: "inherit" });
-  expect(await compile.exited).toBe(0);
-  return executable;
-}
 
 test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30: paired chat, files, decisions, models, editors, local choice and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
