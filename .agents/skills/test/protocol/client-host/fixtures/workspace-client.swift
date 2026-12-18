@@ -114,11 +114,12 @@ struct WorkspaceJourney {
                 var shown = [String]()
                 do { _ = try await client.deviceList(); shown.append("devices") } catch WorkspaceClient.Issue.replaced {}
                 do { _ = try await client.permissionInventory(); shown.append("permissions") } catch WorkspaceClient.Issue.replaced {}
+                do { _ = try await client.document("route.md"); shown.append("document") } catch WorkspaceClient.Issue.replaced {}
                 let fresh = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
                 guard fresh.epoch == client.epoch + 1 else { throw WorkspaceClient.Issue.incompatible }
                 _ = try await fresh.deviceList()
                 _ = try await fresh.permissionInventory()
-                print(shown.isEmpty ? "held both" : "showed " + shown.joined(separator: " and "))
+                print(shown.isEmpty ? "held all" : "showed " + shown.joined(separator: " and "))
                 return
             }
             try await review(access, from: client, peer: peer)

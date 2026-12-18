@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture, latestRelease, shot, shots } from "./fixtures/model-browser";
+import { completions } from "./fixtures/provider-fakes";
+import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_VOICE_INPUT: "1", OPENOX_LOCAL_SPEECH: "1",
@@ -13,7 +15,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-async function workspaceCaller(work: string, name: "workspace-client" | "workspace-rules") {
+async function workspaceCaller(work: string, name: "workspace-client" | "workspace-rules" | "workspace-content") {
   const executable = join(work, "client");
   const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceAccess", "WorkspaceCollections", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient"].map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
   const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
@@ -36,6 +38,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       await f.json("/api/skills", "POST", { name: "review-notes", description: "Use when reviewing notes.", instructions: "Check the supplied notes against the original text." });
       await f.host.profile.writeFile("route.md", "# Morning\nPark");
       await f.host.profile.writeFile("empty.txt", "");
+      await f.host.profile.writeFile("Trail + 河.png", trail);
       await f.host.profile.writeFile("too-much.txt", new Uint8Array(1_048_577).fill(97));
       const accountPath = "/api/settings/providers/openrouter/key";
       await f.json(accountPath, "PUT", { key: crypto.randomUUID() });
@@ -181,13 +184,109 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       expect(await revision()).toBe(before + 1);
       await settingsPage.context().close();
       try {
-        expect(await journey(undefined, undefined, { device: device.id, changed: true, stale: true })).toBe("held both");
+        expect(await journey(undefined, undefined, { device: device.id, changed: true, stale: true })).toBe("held all");
       } finally { Reflect.deleteProperty(f.host, "contentEpoch"); }
       expect(model.requests).toHaveLength(10);
       expect(f.opened).toEqual([]);
     }, settings, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
+
+const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
+const contentOptions = { ...settings, OPENOX_NATIVE_REPLY_CHOICES: "1" };
+const optionsBlock = '```ox-choices\n["River walk","Museum garden"]\n```';
+
+test("NXW-39: an ordinary suggested reply belongs to one current assistant part", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    model.plan = () => completions("Where next?\n\n" + optionsBlock);
+    const path = `/api/conversations/${id}`;
+    await f.json(path + "/messages", "POST", { text: "Plan a walk" });
+    const original = await f.until(() => f.json<{ busy: boolean; nativeReplies?: boolean; summary: { model: object };
+      messageActions: MessageActionsView }>(path), item => !item.busy);
+    expect(original.busy).toBeFalse();
+    expect(original.nativeReplies).toBeUndefined();
+    const targets = Object.values(original.messageActions.targets);
+    const assistant = targets.find(item => item.role === "assistant")!, user = targets.find(item => item.role === "user")!;
+    const body = { text: "Museum garden", expectedModel: original.summary.model, afterMessage: assistant.ref, requestId: crypto.randomUUID() };
+    const send = (input: object) => f.api(path + "/messages", "POST", input);
+    const read = () => f.json<{ nativeReplies?: boolean }>(path + "?native=1");
+    process.env.OPENOX_NATIVE_REPLY_CHOICES = "0";
+    expect((await read()).nativeReplies).toBeUndefined();
+    expect((await send(body)).status).toBe(400);
+    process.env.OPENOX_NATIVE_REPLY_CHOICES = "1";
+    expect((await read()).nativeReplies).toBeTrue();
+    for (const wrong of [{ afterMessage: user.ref }, { afterMessage: { ...assistant.ref, epoch: assistant.ref.epoch + 1 } },
+      { afterMessage: { ...assistant.ref, revision: "0".repeat(64) } }]) {
+      expect((await send({ ...body, ...wrong })).status).toBe(409);
+    }
+    for (const wrong of [{ reply: user.ref }, { attachments: ["note.txt"] }, { expectedModel: undefined }, { text: "/skill" }]) {
+      expect((await send({ ...body, ...wrong })).status).toBe(400);
+    }
+    expect(model.requests).toHaveLength(1);
+    expect((await send(body)).status).toBe(202);
+    expect((await f.until(() => view(f, id), item => !item.busy)).busy).toBeFalse();
+    expect(await (await send(body)).json()).toMatchObject({ replayed: true, inputApplied: false });
+    expect((await send({ ...body, afterMessage: user.ref })).status).toBe(409);
+    expect((await send({ ...body, requestId: crypto.randomUUID() })).status).toBe(409);
+    expect(model.requests).toHaveLength(2);
+    expect(lastUser(model.requests[1]!)).toBe("Museum garden");
+  }, contentOptions, { browser: false, name: "native-reply" });
+}, 45_000);
+
+test.if(process.platform === "darwin")("NXW-37/38/40–42: read original answer components and a bounded picture with another client", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-content-"));
+  try {
+    await fixture(async f => {
+      const model = await useModel(f), id = await newChat(f);
+      const source = { h: "walk.example", u: "https://walk.example/route?day=1", x: 1 };
+      const card = { ...source, t: "Garden walk", s: "North gate", v: "$6", w: "$9", b: "Save $3", n: "Bring water", a: "1 Main St", o: "9–4", r: "4.6" };
+      const section = (type: string, data: object) => "```ox-" + type + "\n" + JSON.stringify(data) + "\n```";
+      const answer = ["An afternoon outside.", section("cards", { l: "list", g: "Walks", items: [card] }),
+        "Compare the stops.", section("table", { c: ["Gate", "Time"], r: [{ ...source, cells: ["North", "10:00"] }] }),
+        section("timeline", { items: [{ ...source, d: "12 May", t: "Garden opens" }] }), "Where next?", optionsBlock].join("\n\n");
+      const examples = ["````text\n" + optionsBlock + "\n````", section("cards", { l: "list", items: [{ ...card, h: "other.example" }] }),
+        section("cards", { l: "grid", items: [{ ...card, u: "https://user@walk.example/" }] }),
+        section("table", { c: ["One", "Two"], r: [{ ...source, cells: ["One"] }] }),
+        section("choices", ["A  B", "A B"]), "```ox-choices\n[\"First\",\"Second\"]"].join("\n\n");
+      const inactive = await newChat(f);
+      model.plan = request => completions(lastUser(request) === "Examples" ? examples : lastUser(request) === optionsBlock ? answer : "See you there.");
+      for (const [chat, text] of [[id, optionsBlock], [inactive, "Examples"]] as const) {
+        await f.json(`/api/conversations/${chat}/messages`, "POST", { text });
+        expect((await f.until(() => view(f, chat), item => !item.busy)).busy).toBeFalse();
+      }
+      const path = "Trail + 河.png";
+      await f.host.profile.writeFile(path, trail);
+      await f.host.profile.writeFile("broken.png", "Not an image");
+      await f.host.profile.writeFile("oversized.jpg", new Uint8Array(8 * 1024 * 1024 + 1));
+      await f.host.profile.writeFile("animated.gif", Buffer.from("R0lGODlhAgACAIEAAAAA/wAAAAAAAAAAACH5BAAKAAAALAAAAAACAAIAAAgGAAEIBBAQACH5BAEKAAEALAAAAAACAAIAgf8AAAAAAAAAAAAAAAgGAAEIBBAQADs=", "base64"));
+      const page = await f.open(f.mac, 390, { hash: `#/c/${id}`, touch: true });
+      page.setDefaultTimeout(6_000);
+      for (const name of ["ox-cards", "ox-table", "ox-timeline", "ox-choices"]) {
+        await page.getByTestId(name).waitFor();
+        expect(await page.getByTestId(name).count()).toBe(1);
+      }
+      expect(await page.getByTestId("ox-card").getAttribute("href")).toBe(source.u);
+      expect(await page.getByTestId("ox-card").innerText()).toContain("third-party");
+      expect(Buffer.from(await (await f.api("/api/files/content?path=" + encodeURIComponent(path))).arrayBuffer())).toEqual(trail);
+      await shot(page, "content-before");
+      const executable = await workspaceCaller(work, "workspace-content");
+      const input = { origin: f.origin, cookie: f.phone, connection: f.host.settings.profile.id, id, inactive, path };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe("selected");
+      expect((await f.until(() => view(f, id), item => !item.busy)).busy).toBeFalse();
+      await page.reload();
+      await page.getByTestId("ox-choice").filter({ hasText: "Museum garden" }).and(page.locator('[data-selected="true"]')).waitFor();
+      expect(await page.getByTestId("ox-choice").first().getAttribute("aria-disabled")).toBe("true");
+      expect(model.requests).toHaveLength(3);
+      expect(lastUser(model.requests[2]!)).toBe("Museum garden");
+      expect(f.opened).toEqual([]);
+      await shot(page, "content-chosen");
+    }, contentOptions, { name: "native-content" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 95_000);
 
 const ruleOptions = { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_PERMISSION_EDITS: "1" };
 const permissions = "/api/permissions/@muse";
