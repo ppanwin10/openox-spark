@@ -43,11 +43,18 @@ struct AgentJourney {
             guard let other = try await peer.index().agentProfile else { throw WorkspaceClient.Issue.replaced }
             precondition(other.name == "Cedar" && other.portrait == chosen && first.revision == original.revision + 1)
             do {
+                _ = try await client.checkAgentSave(original, name: "Cedar", change: .keep)
+                print("Name-only result accepted a different portrait")
+                return
+            } catch WorkspaceClient.Issue.unconfirmed {}
+            do {
                 _ = try await peer.saveAgent(first, name: "Wrong caller", change: .keep)
                 preconditionFailure("Reused a different caller's edit")
             } catch WorkspaceClient.Issue.replaced {}
             let renamed = try await peer.saveAgent(other, name: "Peer name", change: .keep)
             precondition(renamed.portrait == chosen)
+            let confirmed = try await client.checkAgentSave(first, name: "Peer name", change: .keep)
+            precondition(confirmed.portrait == chosen)
             do {
                 _ = try await client.saveAgent(first, name: "Outdated", change: .reset)
                 preconditionFailure("Replaced a peer's edit")
