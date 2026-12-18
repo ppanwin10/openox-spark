@@ -790,6 +790,7 @@ export type NativeSpeech = (request: { action: "status"; language: string } | { 
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;
   nativeMain?: boolean;
+  savedChat?: boolean;
   speech?: NativeSpeech;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;
   /** Decision 0063 (the Mac app): whether the app itself may zoom (a trackpad pinch, smart zoom, View › Zoom). */

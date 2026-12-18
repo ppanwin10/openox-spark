@@ -1686,6 +1686,12 @@ export async function writeWaiting(store: string, items: { files: string[] }[]) 
 }
 /** The copy holds this read now: a change made without the Host is checked against it as it's kept (after Clear, nothing is, until it's read again). */
 export const copyHolds = (path: string) => entries.has(path);
+export function savedChatTime(path: string) {
+  const entry = entries.get(path);
+  if (!chatView.test(path) || !full || !copyOn() || !saved || !entry?.id || changed.has(path) || old.has(path)) return null;
+  const age = Date.now() - entry.at;
+  return age >= 0 && age < expiry ? entry.at : null;
+}
 export async function readEdits(): Promise<unknown> {
   if (!possible() || !localStorage.getItem(marker)) return undefined;
   return await withDatabase(async db => {

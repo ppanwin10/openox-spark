@@ -2,7 +2,18 @@ import SwiftUI
 import WebKit
 
 enum WorkspaceOutbox {
-    enum State: String { case stored, unsaved, waiting, review, empty, unavailable }
+    enum State: String, Decodable { case stored, unsaved, waiting, review, empty, unavailable }
+
+    struct Snapshot: Decodable {
+        let scope: HostRecord.ChatScope
+        let at: Double
+        let main: Int?
+        let waiting: State
+        let chat: WorkspaceClient.Chat
+
+        var date: Date { Date(timeIntervalSince1970: at / 1000) }
+        var current: Bool { (0..<(30 * 86_400)).contains(Date().timeIntervalSince(date)) }
+    }
 
     private struct Message: Encodable {
         let profile, device: String
@@ -12,20 +23,45 @@ enum WorkspaceOutbox {
         let model: WorkspaceClient.Model?
     }
 
-    static func call(host: HostRecord, client: WorkspaceClient, chat: Int, request: UUID? = nil,
-                     text: String? = nil, files: [String] = [], model: WorkspaceClient.Model? = nil) async throws -> State {
+    private static func workspace(_ host: HostRecord, scope: HostRecord.ChatScope) -> WKWebView? {
         let app = AppModel.shared
-        guard let device = client.device, !device.isEmpty, let page = app.webView, host.kind == .remote,
+        guard let page = app.webView, host.kind == .remote, let selected = app.previewHost,
               let url = page.url, host.owns(url), ["/", "/index.html"].contains(url.path), url.query == nil,
-              host.connectionID == client.connection, app.previewHost?.id == host.id,
-              page.configuration.websiteDataStore === WebsiteData.store(for: host.id) else { return .unavailable }
-        let value = Message(profile: client.connection, device: device, epoch: client.epoch, chat: chat,
+              host.connectionID == scope.profile, selected.id == host.id, selected.origin == host.origin,
+              selected.connectionID == host.connectionID, selected.caFingerprint == host.caFingerprint,
+              page.configuration.websiteDataStore === WebsiteData.store(for: host.id) else { return nil }
+        return page
+    }
+
+    static func savedChat(for host: HostRecord) async throws -> Snapshot? {
+        let app = AppModel.shared
+        guard AppModel.nativeSavedChat, let scope = app.previewHost?.savedChatScope, OfflineShell.opens(host),
+              let page = workspace(host, scope: scope) else { return nil }
+        let input = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
+        let raw = try await page.callAsyncJavaScript("return window.openoxSavedChat ? await window.openoxSavedChat(scope) : null",
+                                                     arguments: ["scope": input], in: nil, contentWorld: .page)
+        try Task.checkCancellation()
+        guard let string = raw as? String, string.utf8.count <= 1_048_576,
+              page === workspace(host, scope: scope), app.previewHost?.savedChatScope == scope, OfflineShell.opens(host) else { return nil }
+        let result = try JSONDecoder().decode(Snapshot.self, from: Data(string.utf8))
+        let chat = result.chat
+        guard result.current, result.scope == scope, [.empty, .waiting, .review].contains(result.waiting),
+              chat.summary.visible, chat.summary.id > 0, chat.summary.model?.pinned == true, !chat.busy, !chat.needsAttention,
+              (1...100).contains(chat.blocks.count), Set(chat.blocks.map(\.id)).count == chat.blocks.count,
+              chat.blocks.allSatisfy({ $0.fromPerson || $0.kind.type == "agentContent" }) else { return nil }
+        return result
+    }
+
+    static func call(host: HostRecord, scope: HostRecord.ChatScope, chat: Int, request: UUID? = nil,
+                     text: String? = nil, files: [String] = [], model: WorkspaceClient.Model? = nil) async throws -> State {
+        guard let page = workspace(host, scope: scope) else { return .unavailable }
+        let value = Message(profile: scope.profile, device: scope.device, epoch: scope.epoch, chat: chat,
                             id: request?.uuidString.lowercased(), text: text, files: files, model: model)
         let input = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
         let result = try await page.callAsyncJavaScript(
             "return window.openoxKeepMessage ? await window.openoxKeepMessage(message) : 'unavailable'",
             arguments: ["message": input], in: nil, contentWorld: .page)
-        guard page === app.webView, app.previewHost?.id == host.id, let reply = result as? String,
+        guard page === workspace(host, scope: scope), let reply = result as? String,
               let state = State(rawValue: reply) else { throw WorkspaceClient.Issue.unconfirmed }
         return state
     }
@@ -63,7 +99,11 @@ struct WorkspaceOfflineChat: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Label(String(localized: "Offline"), systemImage: "wifi.slash").font(.headline)
                     Text(verbatim: session.title + " · " + session.host.name).font(.callout).lineLimit(1)
-                    if let at = session.checkedAt {
+                    if let at = session.savedChat?.date {
+                        Text(String(localized: "Recent messages · saved \(at.formatted(date: .abbreviated, time: .shortened))"))
+                            .font(.caption).foregroundStyle(Theme.secondaryText)
+                            .accessibilityIdentifier("workspace.saved-time")
+                    } else if let at = session.checkedAt {
                         Text(String(localized: "Last connected \(at.formatted(date: .abbreviated, time: .shortened))"))
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
@@ -75,7 +115,7 @@ struct WorkspaceOfflineChat: View {
                 WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "offline-close", size: 44) {
                     dismiss()
                 }.disabled(session.sending)
-            }
+            }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             ScrollView {
                 LazyVStack(spacing: 14) {
                     ForEach(chat.blocks) { block in
@@ -87,7 +127,7 @@ struct WorkspaceOfflineChat: View {
                             }
                         }
                         if let message = block.message, !message.isEmpty {
-                            WorkspaceText(text: message, markdown: !block.fromPerson).textSelection(.enabled)
+                            WorkspaceText(text: message, markdown: !block.fromPerson && session.savedChat == nil).textSelection(.enabled)
                                 .padding(12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
                                 .frame(maxWidth: .infinity, alignment: block.fromPerson ? .trailing : .leading)
                         }
@@ -121,6 +161,7 @@ struct WorkspaceOfflineChat: View {
         .padding(20).frame(maxWidth: 700)
         .task(id: phase) {
             while phase == .active && session.offline {
+                if session.savedChat?.current == false { session.savedChatRemoved(); return }
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
                 if !Task.isCancelled && !session.loading && !session.sending { session.reload += 1 }
             }

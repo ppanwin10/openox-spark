@@ -88,12 +88,18 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
         let epoch: Int
     }
 
+    nonisolated struct ChatScope: Codable, Hashable, Sendable {
+        let profile, device: String
+        let epoch: Int
+    }
+
     let id: UUID
     var name: String
     var origin: URL
     var kind: Kind
     var connectionID: String?
     var permissionCheck: PermissionCheck?
+    var savedChatScope: ChatScope?
     #if os(macOS)
     var nativeMainConnection: String?
     #endif

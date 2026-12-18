@@ -256,6 +256,11 @@ nonisolated struct WorkspaceClient: Sendable {
     let device: String?
     let epoch: Int
 
+    var chatScope: HostRecord.ChatScope? {
+        guard let device, !device.isEmpty else { return nil }
+        return HostRecord.ChatScope(profile: connection, device: device, epoch: epoch)
+    }
+
     var screen: WorkspaceScreenClient { WorkspaceScreenClient(api: api, epoch: epoch) }
 
     func matchesAccessHost(_ host: HostRecord) -> Bool {

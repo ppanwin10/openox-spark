@@ -554,7 +554,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         guard message.frameInfo.isMainFrame, owns(message.frameInfo.securityOrigin),
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         if action == "hosts" { model.sheet = .hosts }
-        if action == "native-preview", !isPopup, !offline, model.webView === message.webView,
+        if action == "native-preview", !isPopup, !offline || AppModel.nativeSavedChat && host.kind == .remote, model.webView === message.webView,
            model.previewHost?.id == host.id, model.webView?.microphoneCaptureState == WKMediaCaptureState.none {
             model.showPreview()
         }
@@ -566,6 +566,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         }
         if action == "offline-copy", let exists = body["exists"] as? Bool, model.store.hosts.contains(where: { $0.id == host.id }) {
             OfflineShell.setCopy(exists, for: host)
+            if !exists, !isPopup, host.kind == .remote, model.webView === message.webView {
+                if model.preview?.matches(host) == true { model.preview?.savedChatRemoved() }
+                do { try model.store.rememberChatScope(nil, for: host) }
+                catch { Log.workspace.error("Could not clear the saved chat verification: \(error.localizedDescription, privacy: .private)") }
+            }
         }
         // Decision 0105 (1c): whether the page's Host has fast opening on; the saved page, opening, has no copy to show, or asks for the live page in its place
         // (a newer Host build): the same address, loaded from the Host.
@@ -689,6 +694,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           if (!handler) return;
           const shell = Object.freeze({ platform: "\(platform)", version: "\(Self.version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
             \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
+            \(AppModel.nativeSavedChat && host.kind == .remote && !isPopup && (offline || opening) ? "savedChat: true," : "")
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },
             haptic(kind) { handler.postMessage({ action: "haptic", kind: String(kind) }); },
             edgeToEdge(on) { handler.postMessage({ action: "edge-to-edge", on: on === true }); },\(platformScript)

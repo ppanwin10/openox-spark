@@ -84,7 +84,7 @@ import { closeDesktopView, desktopAway, renderDesktop, saveMacPassword, unlockFr
 import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./computer-page";
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
-import { copyHolds, onCopyWiped, readWaiting, waitingStore, writeWaiting } from "./offline-copy";
+import { copyHolds, onCopyWiped, readWaiting, savedChatTime, waitingStore, writeWaiting } from "./offline-copy";
 import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
   editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
@@ -1687,7 +1687,44 @@ async function loadWaiting() {
   try { await changeWaiting(); }
   catch { toast(t("deviceReadFailed"), "error"); }
 }
-type NativeMessage = { profile: string; device: string; epoch: number; chat: number; id: string; text: string; files: string[]; model: ModelChoice };
+type NativeScope = { profile: string; device: string; epoch: number };
+type NativeMessage = NativeScope & { chat: number; id?: string; text?: string; files: string[]; model?: ModelChoice };
+async function savedNativeChat(scope: NativeScope) {
+  const chat = chatID(), store = waitingStore();
+  if (!scope || Object.keys(scope).sort().join(",") !== "device,epoch,profile" || !chat || !store || onPhone() || !offlineShell()) return null;
+  const path = `/api/conversations/${chat}`, at = savedChatTime(path);
+  const current = () => (offlineStart() || hostAway()) && !leavingForLive && chatID() === chat && !contextRoute()
+    && savedChatTime(path) === at && waitingStore() === store && continuity() && state.paired && !readOnly()
+    && !!scope.device && state.deviceID === scope.device && state.settings?.profile.id === scope.profile && state.settings?.contentEpoch === scope.epoch
+    && state.view?.summary.id === chat && !state.view.busy && !state.view.pendingPrompt && !state.view.queued?.length
+    && !state.editing && !state.sending && !state.optimistic && !state.unconfirmedSends.size && !state.attachments.length
+    && !state.replyDrafts.has(draftKey()) && !composerRefs?.textarea.value && !state.drafts.get(draftKey());
+  if (!at || !current()) return null;
+  const session = await keptRead<{ paired: boolean; device?: Device; host: { connectionId: string } }>("/api/session");
+  const view = await keptRead<View>(path), summary = view?.summary, model = summary?.model;
+  if (!session?.paired || session.device?.id !== scope.device || session.host.connectionId !== scope.profile ||
+      !view || view.busy || view.pendingPrompt || view.queued?.length || view.error || !summary || summary.id !== chat ||
+      summary.temporary || summary.archived || summary.background || !model?.connectionId || !current()) return null;
+  const waiting = await keepNativeMessage({ ...scope, chat, files: [] });
+  if (!current() || !["empty", "waiting", "review"].includes(waiting)) return null;
+  const blocks = [];
+  for (const block of view.blocks.slice(-100)) {
+    const { id, kind } = block;
+    if (kind.type === "userText" && !kind.schedule && !kind.generationRequest && !kind.skill && typeof kind.text === "string") {
+      const files = Array.isArray(kind.files) ? kind.files.filter((name): name is string => typeof name === "string").map(name => name.split("/").at(-1)) : [];
+      blocks.push({ id, kind: { type: "userText", text: kind.text, files } });
+    } else if (kind.type === "agentContent") {
+      const items = itemsOf(block).filter(item => typeof item.text === "string" && !item.followThrough && !item.skillNote &&
+        !item.page && !item.reviewCard && !item.phoneCard && !item.combineCard).map(item => ({ text: item.text }));
+      if (items.length) blocks.push({ id, kind: { type: "agentContent", items } });
+    }
+  }
+  if (!blocks.length) return null;
+  const result = JSON.stringify({ scope, at, main: state.mainChatID, waiting, chat: { busy: false, blocks,
+    summary: { id: chat, title: summary.title, favorite: summary.favorite, unread: summary.unread, lastActivity: summary.lastActivity,
+      model: { provider: model.provider, connectionId: model.connectionId, modelId: model.modelId, thinkingLevel: model.thinkingLevel } } } });
+  return result.length <= 1_048_576 && new TextEncoder().encode(result).length <= 1_048_576 ? result : null;
+}
 async function keepNativeMessage(input: NativeMessage) {
   const store = waitingStore();
   const owns = () => !!input && !!store && store === waitingStore() && continuity() && copyOn() && state.paired && !readOnly()
@@ -6450,6 +6487,9 @@ function route() {
 Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
 if (window.top === window && nativeShell()?.previewWorkspace) {
   Object.defineProperty(window, "openoxKeepMessage", { value: keepNativeMessage, writable: false, configurable: false });
+  if (nativeShell()?.savedChat === true && offlineShell()) {
+    Object.defineProperty(window, "openoxSavedChat", { value: savedNativeChat, writable: false, configurable: false });
+  }
   if (nativeShell()?.platform === "macos" && nativeShell()?.nativeMain === true) {
     Object.defineProperty(window, "openoxReleaseWorkspace", { value: releaseForNative(), writable: false, configurable: false });
   }
