@@ -13,7 +13,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a: paired native chat, files, decisions, active work, models, editors and local choice", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30: paired chat, files, decisions, models, editors, local choice and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = join(work, "client");
@@ -52,9 +52,9 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a: p
       };
       const document = join(work, "行程 + #.txt");
       await writeFile(document, "Take the river path after lunch.");
-      const journey = async (busy?: number, multipart?: number) => {
+      const journey = async (busy?: number, multipart?: number, access?: { device: string; changed: boolean }) => {
         const client = Bun.spawn([executable, "-StateDirectory", join(work, "host-choice")], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
-          connection: f.host.settings.profile.id, busy, multipart })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+          connection: f.host.settings.profile.id, busy, multipart, access })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
         const result = await new Response(client.stdout).text();
         expect(await client.exited).toBe(0);
         return result.trim();
@@ -142,6 +142,31 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a: p
       await journey(undefined, multipart);
       const check = await view(f, multipart);
       expect(check.blocks.filter((block: { kind: { type: string } }) => block.kind.type === "userText")).toHaveLength(1);
+      const { device } = await f.host.devices.add("QA phone", "browser");
+      const devices = async () => (await f.host.devices.list()).map(row => row.id);
+      const revision = async () => (await f.json<{ revision: number }>("/api/permissions/@muse")).revision;
+      const ids = await devices(), before = await revision();
+      expect(await journey(undefined, undefined, { device: device.id, changed: false })).toBe(String(before));
+      expect(await devices()).toEqual(ids);
+      expect(await revision()).toBe(before);
+      const settingsPage = await f.open(f.mac, 1200, { hash: "#/settings/security" });
+      settingsPage.setDefaultTimeout(7_000);
+      await settingsPage.getByTestId(`muse-device-${device.id}`).waitFor();
+      expect(await settingsPage.getByTestId("settings-body").getByText("QA phone", { exact: true }).count()).toBe(2);
+      await shot(settingsPage, "devices-control");
+      await settingsPage.goto(`${f.origin}/#/settings/permissions`);
+      await settingsPage.getByTestId("permission-group-connectors").click();
+      await settingsPage.getByTestId("permission-object-@browser").click();
+      const upload = settingsPage.getByTestId("permission-policy-ox.web.browser.upload");
+      await upload.click();
+      await settingsPage.getByTestId("permission-option-block").click();
+      await upload.filter({ hasText: "Deny" }).waitFor();
+      await shot(settingsPage, "permissions-browser-control");
+      expect(await revision()).toBe(before + 1);
+      expect((await f.api(`/api/devices/${device.id}`, "DELETE")).ok).toBeTrue();
+      expect(await journey(undefined, undefined, { device: device.id, changed: true })).toBe(String(before + 1));
+      expect(await devices()).toEqual(ids.filter(id => id !== device.id));
+      expect(await revision()).toBe(before + 1);
       expect(model.requests).toHaveLength(10);
       expect(f.opened).toEqual([]);
     }, settings, { name: "native-workspace" });

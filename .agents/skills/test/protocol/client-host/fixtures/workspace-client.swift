@@ -3,6 +3,7 @@ import Foundation
 @main
 struct WorkspaceJourney {
     struct Input: Decodable {
+        struct Access: Decodable { let device: String; let changed: Bool }
         let origin: URL
         let cookie: String
         let peer: String
@@ -11,6 +12,33 @@ struct WorkspaceJourney {
         let document: String
         let busy: Int?
         let multipart: Int?
+        let access: Access?
+    }
+
+    static func review(_ access: Input.Access, from client: WorkspaceClient, peer: WorkspaceClient) async throws {
+        let phone = try await client.deviceList(), mac = try await peer.deviceList()
+        precondition(phone.current == client.device && mac.current == peer.device && phone.current != mac.current)
+        precondition(phone.devices.map(\.id) == mac.devices.map(\.id))
+        precondition(phone.devices.first?.kind == .local && phone.devices.first?.id == mac.current)
+        let twins = phone.devices.filter { $0.name == "QA phone" }
+        precondition(twins.contains { $0.id == phone.current && $0.lastSeenAt != nil })
+        if access.changed {
+            precondition(twins.count == 1 && !phone.devices.contains { $0.id == access.device })
+        } else {
+            precondition(twins.count == 2 && twins.contains { $0.id == access.device && $0.lastSeenAt == nil })
+        }
+        let rules = try await client.permissionInventory()
+        precondition(rules.defaults.connectors == .some && rules.defaults.web == .some)
+        precondition(!rules.groups.contains { $0.id == .computer })
+        guard let browser = rules.objects["connectors"]?.first(where: { $0.id == "@browser" }),
+              let upload = browser.actions?.first(where: { $0.id == "ox.web.browser.upload" }),
+              let protocols = rules.objects["protocols"] else { throw WorkspaceClient.Issue.incompatible }
+        precondition(protocols.count == 8 && protocols.allSatisfy { $0.enabled == false })
+        precondition(browser.actions?.first { $0.id == "ox.web.browser.credentials" }?.available == false)
+        precondition(upload.group == .write && upload.available)
+        if access.changed { precondition(upload.policy == .block && upload.effective == .block && browser.custom == true) }
+        else { precondition(upload.policy == nil && upload.effective == .ask) }
+        print(rules.revision)
     }
 
     static func checkMainChoice(_ input: Input, peer: WorkspaceClient) throws {
@@ -55,7 +83,7 @@ struct WorkspaceJourney {
         }
         let api = paired(input.cookie)
         let peer = try await WorkspaceClient.connect(paired(input.peer), expectedConnection: input.connection)
-        if input.busy == nil && input.multipart == nil { try checkMainChoice(input, peer: peer) }
+        if input.busy == nil && input.multipart == nil && input.access == nil { try checkMainChoice(input, peer: peer) }
         do {
             _ = try await WorkspaceClient.connect(api, expectedConnection: UUID().uuidString)
             preconditionFailure("Accepted another computer")
@@ -66,6 +94,10 @@ struct WorkspaceJourney {
         } catch WorkspaceClient.Issue.notPaired {}
 
         let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+        if let access = input.access {
+            try await review(access, from: client, peer: peer)
+            return
+        }
         if let id = input.multipart {
             let value = try await client.chat(id)
             let body = value.requests.flatMap(\.body)
