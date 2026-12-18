@@ -151,6 +151,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-61 | Compare the browser and paired Simulator list, detail, older rows, unread totals and source return in both languages, themes and at maximum type. | Real dates, visible read and delivery evidence, reachable controls, correct peer state and no new push or inference. |
 | NXW-61a | Inspect the source action through the automatic read transition and after a lost reply. Fail the list in both languages. | No movement of the related item into a read target. Use a neutral unconfirmed state until checked. Retry has at least a 44 pt hit area. |
 | NXW-61b | At maximum text leave a long notification open, read that ID from a peer and then publish another update. Repeat with an interrupted local read. | Refresh the exact detail from the matched panel event without another receipt or poll. Preserve unknown local results until explicitly checked. |
+| NXW-61c | Scroll to the very end of a long detail. Read it on another device or explicitly here. | Retire the read action in place; the bottom clamp cannot move the source into the old target. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
