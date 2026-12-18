@@ -469,8 +469,8 @@ function workDesk(job: DeskJob, alternative = false) {
     return { ok: true, data: { ...front(), windowID: state.window,
       focused: { ...state.focused ? field() : row(), pid: notes.pid }, changed: !state.stuck } };
   };
-  const verify = () => {
-    expect(inputs).toEqual(job === "search" ? ["focus", "type", "select"] : ["focus", "type"]);
+  const verify = (alreadyFocused = false) => {
+    expect(inputs).toEqual([...alreadyFocused ? [] : ["focus"], "type", ...job === "search" ? ["select"] : []]);
     expect(state.field).toBe(text);
     expect(state.selected).toBe(job === "search" ? text : "");
     expect(state.opened || state.refused).toBe(false);
@@ -540,11 +540,14 @@ test("LAP-25/29 a known field needs no model look; compare the same verified res
     let desk = workDesk("note");
     const mac = await bridge(planBridge, cmd => desk.handle(cmd));
     const timing = process.env.OPENOX_TEST_TIMINGS === "1";
-    for (const job of ["note", "chart", "search"] as const) for (let n = 0; n < (timing ? 21 : 2); n++) {
+    for (const job of ["note", "chart", "search", "focused"] as const) for (let n = 0; n < (timing ? 21 : 2); n++) {
       const modes = ["inline", "checked", "named"] as const;
       for (const mode of n % 2 ? [...modes].reverse() : modes) {
-        desk = workDesk(job, n % 2 === 1);
+        process.env.OPENOX_COMPUTER_FAST_FIELDS = mode === "named" ? "1" : "0";
+        desk = workDesk(job === "focused" ? "note" : job, n % 2 === 1);
+        desk.state.focused = job === "focused";
         const choose = job === "search";
+        const skipFocus = job === "focused" && mode === "named";
         const task = `In QA Notes, Workspace, enter ${desk.text} in ${desk.label}${choose ? " and select the matching result without opening it" : ""}.`;
         const inline = { name: "execute", arguments: { purpose: "Fill and verify", source: [
           'const view = await ox.computer.observe({purpose:"Check field",screenshot:false});',
@@ -557,12 +560,12 @@ test("LAP-25/29 a known field needs no model look; compare the same verified res
         const before = requests.length, from = mac.commands.length, start = performance.now();
         const result = await chat(calls, { plain: true, task });
         const inputs = requests.slice(before), commands = mac.commands.slice(from);
-        expect(parsed(result.results.at(-1)!)).toMatchObject({ state: "verified", completed: choose ? 3 : 2 });
-        desk.verify();
+        expect(parsed(result.results.at(-1)!)).toMatchObject({ state: "verified", completed: choose ? 3 : skipFocus ? 1 : 2 });
+        desk.verify(skipFocus);
         expect(inputs.length).toBe(mode === "checked" ? 3 : 2);
+        expect(computerTools(inputs[0]).includes("ox_computer_fill")).toBe(mode === "named");
         expect(commands.some(item => item.screenshot || item.activate)).toBe(false);
         if (mode === "named") {
-          expect(computerTools(inputs[0])).toContain("ox_computer_fill");
           expect(computerTools(inputs[1])).not.toContain("ox_computer_fill");
           expect(result.results[0]).not.toContain("observation-");
           expect(commands[0]).toMatchObject({ op: "observe", checkedPlan: 1, checkVisibility: true });
@@ -574,6 +577,25 @@ test("LAP-25/29 a known field needs no model look; compare the same verified res
     }
   });
 }, 180_000);
+
+test("LAP-29a expose only the useful shortcut for this turn without losing one-script control", async () => {
+  await fixture(fillGates, async ({ chat, requests, bridge }) => {
+    let desk = workDesk("note");
+    await bridge(planBridge, cmd => desk.handle(cmd));
+    await chat([deskLook, planFor(desk.text)], { plain: true });
+    desk.verify();
+    const choices = () => requests.map(body => computerTools(body).filter(name => ["ox_computer_plan", "ox_computer_fill"].includes(name)));
+    expect(choices()).toEqual([["ox_computer_fill"], ["ox_computer_plan"], []]);
+    desk = workDesk("note", true);
+    const inline = await chat([{ name: "execute", arguments: { purpose: "Check and edit the note", source: `
+      const view = await ox.computer.observe({purpose:"Find the field", screenshot:false});
+      return await ox.computer.plan({purpose:"Edit the note",version:1,observation:view.observation,
+        steps:[{focus:view.elements[0].id},{type:${JSON.stringify(desk.text)}}]});` } }], { plain: true });
+    expect(parsed(inline.results[0]!)).toEqual({ state: "verified", completed: 2 });
+    desk.verify();
+    expect(choices().slice(-2)).toEqual([["ox_computer_fill"], []]);
+  });
+}, 60_000);
 
 test("LAP-26 only an eligible direct request can fill; a verified focus needs no click", async () => {
   for (const fastFields of [false, true]) await fixture({ ...planGates, fastFields }, async ({ chat, requests, bridge }) => {

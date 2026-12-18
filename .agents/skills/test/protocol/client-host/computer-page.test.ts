@@ -20,7 +20,8 @@ const shots = process.env.OPENOX_TEST_ARTIFACTS;
 const latestRelease = /id: "(\d{4}-\d{2}-\d{2})"/.exec(await readFile(join(ROOT, "apps/linux/web/onboarding.ts"), "utf8"))![1]!;
 
 type Call = { name: string; arguments: Record<string, unknown> };
-type ChartJourney = { request: string; correction: string; writes: string[]; nextCorrections: number[]; editor?: Page };
+type ChartJourney = { request: string; correction: string; writes: string[]; nextCorrections: number[]; editor?: Page;
+  fieldTrial?: { requests: number; receipts: string[] } };
 type Prompt = { id: string; prompt: string; options: string[] };
 type View = { busy: boolean; error?: string | null; pendingPrompt?: Prompt; messages: { role: string; content: unknown }[] };
 type Paired = { id: string; cookie: string };
@@ -88,7 +89,12 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
       return new Response(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: { role: "assistant", content: `WAITING ${script.nonce}` }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
         { headers: { "content-type": "text/event-stream" } });
     let next = script.calls?.[results.length];
-    if (chart) {
+    if (chart?.fieldTrial) {
+      chart.fieldTrial.requests++;
+      chart.fieldTrial.receipts.push(...results);
+      if (!results.length && body.tools?.some(tool => tool.function.name === "ox_computer_fill"))
+        next = call("fill", { purpose: "Move the chart legend", bundleID: "com.example.chart", windowTitle: "Quarterly", field: "Legend position", text: "Right" });
+    } else if (chart) {
       const corrections = body.messages.slice(index + 1).filter(message => message.role === "user" && plain(message.content).includes(chart.correction));
       if (results.length === 1) chart.nextCorrections.push(corrections.length);
       const text = corrections.length ? "Right" : "Left";
@@ -167,7 +173,7 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
     const { secret } = JSON.parse(await readFile(join(data, "computer-bridge.json"), "utf8")) as { secret: string };
     const bridge = new WebSocket(`ws://127.0.0.1:${port}/api/computer/bridge`, { headers: { authorization: `Bearer ${secret}` } } as unknown as string[]);
     socket = bridge;
-    const messages: { type: string; id?: string; op?: string; action?: string; element?: string; text?: string; on?: boolean; displays?: { id: number }[]; event?: { type: string; kind?: string; held?: string[] } }[] = [];
+    const messages: { type: string; id?: string; op?: string; action?: string; element?: string; text?: string; checkVisibility?: boolean; on?: boolean; displays?: { id: number }[]; event?: { type: string; kind?: string; held?: string[] } }[] = [];
     let outline = 0;
     const holds = new Map<string, (() => void)[]>();
     bridge.addEventListener("message", event => {
@@ -186,6 +192,10 @@ async function fixture(gate: boolean, work: (fixture: Fixture) => Promise<void>,
           } else { bridge.send(JSON.stringify({ type: "result", id: message.id, ok: false, error: "element_gone" })); return; }
           const app = { name: "Chart editor", bundleID: "com.example.chart", pid: 131 };
           const control = { id: `field${outline}`, controlID: "legend", label: "Legend position", role: "AXTextField", enabled: true,
+            ...message.checkVisibility ? { visible: await field.evaluate(node => {
+              const box = node.getBoundingClientRect();
+              return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === node;
+            }) } : {},
             focused: await field.evaluate(node => node === document.activeElement), value: await field.inputValue(), x: .3, y: .45, width: .3, height: .1 };
           bridge.send(JSON.stringify({ type: "result", id: message.id, ok: true, data: { app, window: { title: "Quarterly" }, windowID: "chart",
             display: hello.display, truncated: false, elements: [control], focused: control.focused ? { ...control, pid: app.pid } : null } }));
@@ -1218,6 +1228,43 @@ const takeOverGates = { ...simpleGates, OPENOX_COMPUTER_TAKE_OVER: "1", OPENOX_N
 const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1",
   OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
+
+test("LAP-25a a paired instruction moves the actual legend once, with the same result on desktop", async () => {
+  const fieldTrial = { requests: 0, receipts: new Array<string>() };
+  const chart: ChartJourney = { request: "In Quarterly, set Legend position to Right. Keep the bars.", correction: "", writes: [], nextCorrections: [], fieldTrial };
+  await fixture(true, async ({ mac, phone, api, open, inputs, commands }) => {
+    const id = await titled(api, "Quarterly"), editor = chart.editor!;
+    const desktop = await open(mac, 1200, { hash: `#/c/${id}`, native: "macos" });
+    const page = await open(phone.cookie, 390, { hash: `#/c/${id}`, native: "ios", touch: true, dark: true });
+    try {
+      const bars = () => editor.locator("main > div > div").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+      expect(await bars()).toEqual([95, 180, 120]);
+      expect((await editor.locator("#series").boundingBox())!.x).toBeLessThan(100);
+      await shot(editor, "lap25a-before");
+      await page.getByTestId("composer-input").fill(chart.request);
+      await page.getByTestId("send").tap();
+      await desktop.getByTestId("agent-message").filter({ hasText: "I checked the chart." }).waitFor({ timeout: 10_000 });
+      await page.reload();
+      for (const client of [desktop, page]) {
+        await client.getByTestId("agent-message").filter({ hasText: "I checked the chart." }).waitFor({ timeout: 5_000 });
+        expect(await client.getByTestId("user-message").filter({ hasText: chart.request }).count()).toBe(1);
+        expect(await client.getByTestId("activity-toggle").count()).toBe(1);
+      }
+      expect(fieldTrial.requests).toBe(2);
+      expect(fieldTrial.receipts.map(value => JSON.parse(value))).toEqual([{ state: "verified", completed: 2 }]);
+      expect(chart.writes).toEqual(["Right"]);
+      expect(await editor.locator("#legend").inputValue()).toBe("Right");
+      expect((await editor.locator("#series").boundingBox())!.x).toBeGreaterThan(480);
+      expect(await bars()).toEqual([95, 180, 120]);
+      expect(commands()).toEqual(["observe", "act", "observe", "act", "observe"]);
+      expect(inputs()).toEqual([]);
+      await shot(editor, "lap25a-result");
+      await shot(page, "lap25a-phone");
+      await shot(desktop, "lap25a-desktop");
+    } finally { await page.context().close(); await desktop.context().close(); }
+  }, true, { ...talkGates, OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_COMPUTER_PLANS: "1", OPENOX_COMPUTER_FAST_FIELDS: "1",
+    OPENOX_FAST_COMPUTER_USE: "1", OPENOX_COMPUTER_TRUST: "1", OPENOX_RUN_LIMITS: "1", OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1", OPENOX_PROMPT_CLARITY: "1" }, chart);
+}, 60_000);
 
 for (const plan of [false, true]) for (const viewer of [false, true]) test(`VT-06/11 V4 the paired correction reaches the rendered chart once (${plan ? "checked" : "ordinary"}, ${viewer ? "viewer" : "chat"})`, async () => {
   const chart: ChartJourney = { request: "Put the legend on the left.", correction: "Keep the bars. Put the legend on the right.", writes: [], nextCorrections: [] };
