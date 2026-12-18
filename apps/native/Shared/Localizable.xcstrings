@@ -1085,16 +1085,6 @@
         }
       }
     },
-    "Change permissions?": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要更改权限吗？"
-          }
-        }
-      }
-    },
     "Change recognition for this workspace?": {
       "localizations": {
         "zh-Hans": {
@@ -4525,12 +4515,12 @@
         }
       }
     },
-    "Permissions changed again. These are the latest rules.": {
+    "Permissions changed again.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "权限随后又有更改。当前显示的是最新规则。"
+            "value": "权限随后又有更改。"
           }
         }
       }
@@ -5851,6 +5841,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "存储或共享"
+          }
+        }
+      }
+    },
+    "Save this rule?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要保存这条规则吗？"
           }
         }
       }

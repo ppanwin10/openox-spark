@@ -128,7 +128,7 @@ struct WorkspaceAccessView: View {
 
     private var confirmationTitle: String {
         if case .forget = confirmation { return String(localized: "Leave this change unchecked?") }
-        return String(localized: "Change permissions?")
+        return String(localized: "Save this rule?")
     }
 
     private var feedback: String? {
@@ -136,7 +136,7 @@ struct WorkspaceAccessView: View {
         case .confirmed(let revision):
             guard case .permissions(let rules) = content else { return nil }
             return rules.revision == revision ? String(localized: "Permission change confirmed.") :
-                String(localized: "Permissions changed again. These are the latest rules.")
+                String(localized: "Permissions changed again.")
         case .noReceipt(let request) where pending?.requestId == request:
             return String(localized: "No confirmation yet. The change hasn’t been sent again.")
         case .message(let text): return text
@@ -212,7 +212,7 @@ struct WorkspaceAccessView: View {
                 content = .permissions(result.rules)
                 switch result.outcome {
                 case .committed: status = .confirmed(result.rules.revision)
-                case .superseded: status = .message(String(localized: "Permissions changed again. These are the latest rules."))
+                case .superseded: status = .message(String(localized: "Permissions changed again."))
                 case .unconfirmed:
                     if case .check(let check) = request { status = .noReceipt(check.requestId) }
                 }
@@ -415,7 +415,7 @@ struct WorkspaceAccessView: View {
                 options()
             } label: {
                 HStack(spacing: 8) {
-                    label()
+                    label().multilineTextAlignment(.leading)
                     Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44).padding(insets)
