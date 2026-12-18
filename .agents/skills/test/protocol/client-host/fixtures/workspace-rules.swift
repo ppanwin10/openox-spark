@@ -61,6 +61,13 @@ struct RuleJourney {
                 preconditionFailure("Checked another caller’s receipt")
             } catch WorkspaceClient.Issue.replaced {}
             precondition(HostStore().selected?.permissionCheck != nil)
+        case "lookup-failed":
+            guard let saved = host.permissionCheck else { throw WorkspaceClient.Issue.unconfirmed }
+            do {
+                _ = try await client.checkPermission(host: host, store: store)
+                preconditionFailure("An unavailable result was treated as a receipt")
+            } catch let error as ComputerAPI.Failure where error.status == 503 {}
+            precondition(HostStore().selected?.permissionCheck == saved)
         case "verified", "unconfirmed", "superseded":
             let result = try await client.checkPermission(host: host, store: store)
             switch input.step {

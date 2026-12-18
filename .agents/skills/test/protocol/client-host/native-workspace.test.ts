@@ -230,12 +230,15 @@ test.if(process.platform === "darwin")("NXW-33–35: native permission changes s
     await fixture(async f => {
       const route = f.host.route.bind(f.host), original = route("permissions");
       if (!original) throw Error("Missing permission owner");
-      let fault: "before" | "after" | undefined, writes = 0, checks = 0;
+      let fault: "before" | "after" | "lookup" | undefined, writes = 0, checks = 0;
       const observed: typeof original = async (request, url, parts, owner) => {
-        if (parts[1] === "requests") checks++;
+        const lost = () => Response.json({ error: "Confirmation unavailable" }, { status: 503 });
+        if (parts[1] === "requests") {
+          checks++;
+          if (fault === "lookup") return lost();
+        }
         if (request.method !== "POST") return original(request, url, parts, owner);
         writes++;
-        const lost = () => Response.json({ error: "Confirmation unavailable" }, { status: 503 });
         if (fault === "before") return lost();
         const result = await original(request, url, parts, owner);
         return fault === "after" ? lost() : result;
@@ -268,8 +271,12 @@ test.if(process.platform === "darwin")("NXW-33–35: native permission changes s
       expect(stored).not.toContain(f.phone);
       await run("wrong-caller", f.mac);
       expect([writes, checks]).toEqual([3, 0]);
-      await run("verified");
+      fault = "lookup";
+      await run("lookup-failed");
       expect([writes, checks]).toEqual([3, 1]);
+      fault = undefined;
+      await run("verified");
+      expect([writes, checks]).toEqual([3, 2]);
       await page.reload();
       await page.getByTestId("permission-group-connectors").click();
       await page.getByTestId("permission-object-@browser").click();
@@ -278,7 +285,7 @@ test.if(process.platform === "darwin")("NXW-33–35: native permission changes s
       fault = "before";
       await run("lost-default");
       await run("unconfirmed");
-      expect([writes, checks, await revision()]).toEqual([4, 2, initial + 2]);
+      expect([writes, checks, await revision()]).toEqual([4, 3, initial + 2]);
       fault = "after";
       await run("lost-default");
       fault = undefined;
@@ -286,7 +293,7 @@ test.if(process.platform === "darwin")("NXW-33–35: native permission changes s
         requestId: crypto.randomUUID(), expectedRevision: initial + 3 });
       expect(later.ok).toBeTrue();
       await run("superseded");
-      expect([writes, checks, await revision()]).toEqual([6, 3, initial + 4]);
+      expect([writes, checks, await revision()]).toEqual([6, 4, initial + 4]);
       expect(f.opened).toEqual([]);
     }, ruleOptions, { name: "native-permission-edits" });
   } finally { await rm(work, { recursive: true, force: true }); }
