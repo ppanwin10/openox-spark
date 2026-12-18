@@ -14,6 +14,13 @@ struct WorkspaceAccessView: View {
         case change(Change, Rules, String)
         case forget(HostRecord.PermissionCheck)
     }
+    private enum Request {
+        case save(Change, Rules)
+        case check(HostRecord.PermissionCheck)
+    }
+    private enum RuleStatus {
+        case idle, waiting(Request), confirmed(Int), noReceipt(UUID), message(String)
+    }
     private enum Detail: Hashable {
         case device(String), group(Rules.Category), item(Rules.Category, String)
     }
@@ -32,10 +39,13 @@ struct WorkspaceAccessView: View {
     @State private var path: [Detail] = []
     @State private var retry = 0
     @State private var confirmation: Confirmation?
-    @State private var working = false
-    @State private var feedback: String?
-    @State private var unresolved: UUID?
+    @State private var status = RuleStatus.idle
     private let insets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+
+    private var working: Bool {
+        if case .waiting = status { return true }
+        return false
+    }
 
     private var pending: HostRecord.PermissionCheck? {
         guard app.store.selected?.id == session.host.id else { return nil }
@@ -62,7 +72,6 @@ struct WorkspaceAccessView: View {
             }
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
-            .background(Color(uiColor: .systemGroupedBackground))
             #endif
             if page == .permissions && session.uses(client) { permissionStatus }
             NavigationStack(path: $path) {
@@ -70,6 +79,9 @@ struct WorkspaceAccessView: View {
                     .navigationDestination(for: Detail.self) { screen($0) }
             }
         }
+        #if os(iOS)
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
         .disabled(working)
         .interactiveDismissDisabled(working)
         .alert(confirmationTitle, isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
@@ -77,7 +89,7 @@ struct WorkspaceAccessView: View {
             Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.rule-cancel")
             switch prompt {
             case .change(let change, let rules, _):
-                Button(String(localized: "Save")) { submit(change, reviewed: rules) }.accessibilityIdentifier("workspace.rule-save")
+                Button(String(localized: "Save")) { submit(.save(change, rules)) }.accessibilityIdentifier("workspace.rule-save")
             case .forget(let check):
                 Button(String(localized: "Leave unchecked"), role: .destructive) { forget(check) }
                     .accessibilityIdentifier("workspace.rule-forget")
@@ -105,10 +117,10 @@ struct WorkspaceAccessView: View {
             case .devices: next = .devices(try await client.deviceList())
             case .permissions: next = .permissions(try await client.permissionInventory())
             }
-            guard !Task.isCancelled, !working, session.uses(client) else { return }
+            guard !Task.isCancelled, !working, session.uses(client), case .loading = content else { return }
             content = next
         } catch {
-            guard !Task.isCancelled, !working, session.uses(client) else { return }
+            guard !Task.isCancelled, !working, session.uses(client), case .loading = content else { return }
             session.accessFailed(error, from: client)
             content = .failed(error is DecodingError ? WorkspaceClient.Issue.incompatible.localizedDescription : error.localizedDescription)
         }
@@ -119,25 +131,50 @@ struct WorkspaceAccessView: View {
         return String(localized: "Change permissions?")
     }
 
+    private var feedback: String? {
+        switch status {
+        case .confirmed(let revision):
+            guard case .permissions(let rules) = content else { return nil }
+            return rules.revision == revision ? String(localized: "Permission change confirmed.") :
+                String(localized: "Permissions changed again. These are the latest rules.")
+        case .noReceipt(let request) where pending?.requestId == request:
+            return String(localized: "No confirmation yet. The change hasn’t been sent again.")
+        case .message(let text): return text
+        default: return nil
+        }
+    }
+
     @ViewBuilder private var permissionStatus: some View {
-        if working {
-            ProgressView(String(localized: "Checking…")).padding(12).accessibilityIdentifier("workspace.rule-working")
+        if case .waiting(let request) = status {
+            let label = switch request {
+            case .save: String(localized: "Saving permissions…")
+            case .check: String(localized: "Checking…")
+            }
+            ProgressView(label).padding(12).accessibilityIdentifier("workspace.rule-working")
         } else if let pending {
             let mine = client.owns(pending)
-            VStack(spacing: 4) {
+            VStack(spacing: 10) {
                 Text(mine ? feedback ?? String(localized: "A permission change is unconfirmed. Checking won’t send it again.") :
                         String(localized: "This check belongs to an earlier workspace or sign-in."))
                     .font(.callout).accessibilityIdentifier("workspace.rule-pending")
-                HStack(spacing: 16) {
-                    if mine {
-                        Button { submit() } label: { Text(String(localized: "Check result")).frame(minHeight: 44) }
-                            .accessibilityIdentifier("workspace.rule-check")
-                    }
-                    if !mine || unresolved == pending.requestId {
-                        Button { confirmation = .forget(pending) } label: { Text(String(localized: "Leave unchecked")).frame(minHeight: 44) }
+                if mine {
+                    let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 16))
+                    layout {
+                        Button { submit(.check(pending)) } label: {
+                            Text(String(localized: "Check result")).fontWeight(.semibold)
+                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule())
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("workspace.rule-check")
+                        if case .noReceipt(let id) = status, id == pending.requestId {
+                            Button { confirmation = .forget(pending) } label: {
+                                Text(String(localized: "Leave unchecked")).underline().frame(minHeight: 44).contentShape(Rectangle())
+                            }
                             .accessibilityIdentifier("workspace.rule-review")
-                    }
-                }.buttonStyle(.borderless)
+                        }
+                    }.font(.callout).buttonStyle(WorkspacePress())
+                }
             }
             .multilineTextAlignment(.center).padding(.horizontal, 16).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         } else if let feedback {
@@ -147,51 +184,56 @@ struct WorkspaceAccessView: View {
     }
 
     private func forget(_ check: HostRecord.PermissionCheck) {
-        guard session.uses(client), !working, pending == check else { return }
+        guard session.uses(client), client.owns(check), pending == check,
+              case .noReceipt(let id) = status, id == check.requestId else { return }
         do {
             try app.store.replacePermissionCheck(check, with: nil, for: session.host)
-            unresolved = nil
-            feedback = String(localized: "The earlier change is still unconfirmed. Review the current rules.")
+            status = .message(String(localized: "The earlier change is still unconfirmed. Review the current rules."))
             retry += 1
-        } catch { feedback = String(localized: "Couldn’t update the saved check on this device.") }
+        } catch { status = .message(String(localized: "Couldn’t update the saved check on this device.")) }
     }
 
-    private func submit(_ change: Change? = nil, reviewed: Rules? = nil) {
+    private func submit(_ request: Request) {
         guard !working, session.uses(client) else { return }
-        working = true
-        feedback = nil
-        unresolved = nil
+        status = .waiting(request)
         Task {
-            defer { working = false }
+            defer { if working { status = .idle } }
             do {
                 guard session.uses(client) else { return }
                 let result: WorkspaceClient.PermissionResult
-                if let change, let reviewed {
+                switch request {
+                case .save(let change, let reviewed):
                     result = try await client.changePermission(change, reviewed: reviewed, host: session.host, store: app.store)
-                } else {
+                case .check(let check):
+                    guard pending == check else { return }
                     result = try await client.checkPermission(host: session.host, store: app.store)
                 }
                 guard session.uses(client) else { return }
                 content = .permissions(result.rules)
                 switch result.outcome {
-                case .committed: feedback = String(localized: "Permission change confirmed.")
-                case .superseded: feedback = String(localized: "Permissions changed again. These are the latest rules.")
+                case .committed: status = .confirmed(result.rules.revision)
+                case .superseded: status = .message(String(localized: "Permissions changed again. These are the latest rules."))
                 case .unconfirmed:
-                    unresolved = pending?.requestId
-                    feedback = String(localized: "No confirmation yet. The change hasn’t been sent again.")
+                    if case .check(let check) = request { status = .noReceipt(check.requestId) }
                 }
             } catch {
                 guard session.uses(client) else { return }
                 session.accessFailed(error, from: client)
-                if let pending {
-                    if change == nil { unresolved = pending.requestId }
-                    feedback = String(localized: "A permission change is unconfirmed. Checking won’t send it again.")
-                } else if (error as? ComputerAPI.Failure)?.status == 409 {
-                    feedback = String(localized: "Permissions changed. Review the latest rules before saving again.")
+                let code = (error as? ComputerAPI.Failure)?.status
+                if pending != nil {
+                    if error is CocoaError {
+                        status = .message(String(localized: "Couldn’t update the saved check on this device."))
+                    } else if case .check = request {
+                        status = .message(String(localized: "Couldn’t check the result. Try again. The change hasn’t been sent again."))
+                    } else { status = .idle }
+                } else if code == 409 {
+                    status = .message(String(localized: "Permissions changed. Review the latest rules before saving again."))
+                } else if code == 400 || code == 403 {
+                    status = .message(String(localized: "This change isn’t available here. Review permissions in the full workspace."))
                 } else if error is CocoaError {
-                    feedback = String(localized: "Couldn’t save the check on this device. No change was sent.")
+                    status = .message(String(localized: "Couldn’t save the check on this device. No change was sent."))
                 } else {
-                    feedback = error.localizedDescription
+                    status = .message(error.localizedDescription)
                 }
                 retry += 1
             }
@@ -376,10 +418,11 @@ struct WorkspaceAccessView: View {
                     label()
                     Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()).foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 44).padding(insets)
+                .contentShape(Rectangle()).foregroundStyle(Theme.text)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).menuOrder(.fixed)
-            .accessibilityIdentifier(id).listRowInsets(insets)
+            .accessibilityIdentifier(id).listRowInsets(EdgeInsets())
         } else { label().accessibilityIdentifier(id) }
     }
 
@@ -404,7 +447,8 @@ struct WorkspaceAccessView: View {
                 if !rows.isEmpty {
                     Section(kind.title) {
                         ForEach(rows) { action in
-                            ruleMenu(rules.editableAction(action.id) != nil, id: "workspace.permission.\(action.id)") {
+                            let offered = action.available && action.scope != "restriction" && rules.nativeEdit?.actions.contains(action.id) == true
+                            ruleMenu(offered, id: "workspace.permission.\(action.id)") {
                                 ForEach(Rules.Action.Policy.allCases, id: \.self) { value in
                                     Button {
                                         let name = category == .coding || category == .conversations ? category.title : item.title(in: category)

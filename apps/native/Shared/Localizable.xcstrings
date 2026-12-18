@@ -2495,6 +2495,16 @@
         }
       }
     },
+    "Couldn’t check the result. Try again. The change hasn’t been sent again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法查看结果，请稍后重试。系统未重复提交。"
+          }
+        }
+      }
+    },
     "Couldn’t check this page. Keep using the full workspace.": {
       "localizations": {
         "zh-Hans": {
@@ -5325,6 +5335,16 @@
         }
       }
     },
+    "This change isn’t available here. Review permissions in the full workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法在这里更改，请前往完整工作区查看权限。"
+          }
+        }
+      }
+    },
     "This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent.": {
       "localizations": {
         "zh-Hans": {
@@ -5851,6 +5871,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存目标不会启动任务，也不会更改关联任务。"
+          }
+        }
+      }
+    },
+    "Saving permissions…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存权限…"
           }
         }
       }
