@@ -736,12 +736,13 @@ final class WorkspaceSession {
                 let result = try await client.chat(id, nativeReplies: AppModel.nativeRichContent)
                 guard uses(client), request == chatRequest, !Task.isCancelled else { return }
                 chat = result
-                do {
-                    chatUpdates = try snapshot?.presented(in: result)
-                    displayedRequest = request
-                } catch {
-                    chatUpdates = nil
-                    if readProblems[id] == nil { readProblems[id] = .unavailable }
+                if let snapshot {
+                    do {
+                        chatUpdates = try snapshot.presented(in: result)
+                        displayedRequest = request
+                    } catch {
+                        if readProblems[id] == nil { readProblems[id] = .unavailable }
+                    }
                 }
                 checkedAt = Date()
                 chatProblem = nil

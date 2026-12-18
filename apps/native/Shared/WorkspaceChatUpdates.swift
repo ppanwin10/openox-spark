@@ -117,7 +117,8 @@ struct WorkspaceChatReadObserver: View {
               window.occlusionState.contains(.visible) else { return false }
         #else
         guard let window = surface.window, window.isKeyWindow, let front = window.rootViewController?.topmost,
-              surface.isDescendant(of: front.view) else { return false }
+              !front.isBeingDismissed, !front.isBeingPresented, let view = front.viewIfLoaded,
+              surface.isDescendant(of: view) else { return false }
         #endif
         return phase == .active
     }
@@ -130,7 +131,7 @@ struct WorkspaceChatReadObserver: View {
                 .background { Surface(view: surface) }
                 #endif
                 .task(id: visible) {
-                    guard let visible, foreground else { return }
+                    guard let visible else { return }
                     do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
                     if foreground && !Task.isCancelled { session.acknowledge(visible.receipt, request: visible.request) }
                 }
