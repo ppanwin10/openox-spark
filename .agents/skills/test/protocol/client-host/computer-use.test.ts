@@ -435,7 +435,7 @@ function workDesk(job: DeskJob, alternative = false) {
   const label = job === "search" ? "Search" : job === "chart" ? "Legend position" : "Note";
   const text = job === "search" ? alternative ? "May estimates" : "April budget" : job === "chart" ? alternative ? "Left" : "Right" : alternative ? "Buy apples" : "Buy milk";
   const state = { field: "", focused: false, selected: "", opened: false, bars: [4, 9, 3], legend: "Bottom", duplicate: false, stuck: false,
-    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false, duplicateField: false, truncated: false, earlyRow: false };
+    secure: false, covered: false, window: "first", refused: false, delay: 0, stale: false, duplicateField: false, truncated: false, earlyRow: false, hideRow: false };
   const inputs: string[] = [], times: { op: string; at: number }[] = [];
   let revision = 0, readyAt = 0;
   const front = () => ({ app: notes, window: { title: "Workspace" } });
@@ -443,7 +443,7 @@ function workDesk(job: DeskJob, alternative = false) {
     enabled: true, secure: state.secure, focused: state.focused, x: .1, y: .15, width: .3, height: .05 });
   const row = () => ({ id: `r${revision}`, controlID: "result", label: text, role: "AXRow", enabled: true, selected: state.selected === text,
     x: alternative ? .55 : .1, y: .4, width: .4, height: .05 });
-  const filtered = () => job === "search" && state.field === text && performance.now() >= readyAt;
+  const filtered = () => job === "search" && !state.hideRow && state.field === text && performance.now() >= readyAt;
   const handle = (command: Command): Reply => {
     times.push({ op: String(command.op), at: performance.now() });
     if (command.op === "observe") {
@@ -712,6 +712,26 @@ test("LAP-31 a regressing, divergent, stalled or displaced value never authorize
 }, 30_000);
 
 const fieldGates = { ...fillGates, fieldProgress: true, fieldReceipts: true };
+test("LAP-31a a cleared query cannot authorize a delayed row even if the query reappears", async () => {
+  await fixture(fieldGates, async ({ bridge, chat }) => {
+    const desk = workDesk("search");
+    let reads = 0;
+    await bridge(planBridge, cmd => {
+      if (cmd.op === "observe" && desk.inputs.at(-1) === "type") {
+        reads++;
+        desk.state.hideRow = reads === 1;
+        desk.state.field = reads === 2 ? "" : desk.text;
+      }
+      return desk.handle(cmd);
+    });
+    const result = await chat([fillField(desk)], { plain: true });
+    expect(desk.inputs).toEqual(["focus", "type"]);
+    expect(parsed(result.results[0]!)).toMatchObject({ state: "interrupted", completed: 2 });
+    expect(reads).toBe(2);
+    expect(desk.state.selected).toBe("");
+  });
+}, 30_000);
+
 const fieldPrompt = (desk: ReturnType<typeof workDesk>) => `In QA Notes, Workspace, set ${desk.label} to ${desk.text}${desk.label === "Search" ? " and select the exact matching row" : ""}.`;
 const fieldReplies = (view: View) => view.blocks.flatMap(block => block.kind.type === "agentContent"
   ? block.kind.items as { text?: string; source?: string }[] : []).flatMap(item => item.text ? [item.text] : []);
@@ -789,6 +809,22 @@ test("LAP-33a a correction before final readback keeps the next model turn and c
     expect(JSON.stringify(f.requests[1].messages).split(correction)).toHaveLength(2);
     expect(f.host.queue.list(id)).toEqual([]);
     desk.verify();
+  });
+}, 30_000);
+
+test("LAP-33b no automatic confirmation from a substring or a protected editor", async () => {
+  await fixture(fieldGates, async f => {
+    let desk = workDesk("note");
+    await f.bridge(planBridge, cmd => desk.handle(cmd));
+    for (const task of ["In QA Notes, Workspace, enter Buy milk.", "In Workspaces, set Note to Buy milk.", "In Workspace, set Note to Buy milk."]) {
+      desk = workDesk("note");
+      desk.state.secure = task === "In Workspace, set Note to Buy milk.";
+      const before = f.requests.length;
+      const id = await submitField(f, task, [fillField(desk, { receiptOnly: true })]);
+      expect(fieldReplies(await settledField(f, id))).toEqual(["Normal model reply."]);
+      expect(f.requests.length - before).toBe(2);
+      if (desk.state.secure) expect(desk.inputs).toEqual([]);
+    }
   });
 }, 30_000);
 
