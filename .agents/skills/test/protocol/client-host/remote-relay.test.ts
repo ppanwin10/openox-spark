@@ -87,6 +87,19 @@ async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<st
   }, { ...on, ...extra }, alone);
 }
 
+test("RA-45 / NXW-32a: read the entire permission list with native editing off", async () => {
+  await withRelay(async r => {
+    const path = "/api/permissions/@muse";
+    const direct = await r.f.json(path);
+    for (const route of [path, path + "?native=1"]) {
+      const result = await r.get(route, { token: true });
+      expect(result.status).toBe(200);
+      expect(Buffer.byteLength(result.body)).toBe(Number(result.headers.get("content-length")));
+      expect(result.json()).toEqual(direct);
+    }
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_PERMISSION_EDITS: "0" });
+}, 30_000);
+
 test("RA-45 / NXW-32: native rule editing is not offered through the read-only relay", async () => {
   await withRelay(async r => {
     const path = "/api/permissions/@muse";
@@ -94,6 +107,7 @@ test("RA-45 / NXW-32: native rule editing is not offered through the read-only r
     expect(local.nativeEdit?.actions).toContain("ox.web.browser.upload");
     const remote = await r.get(path + "?native=1", { token: true });
     expect(remote.status).toBe(200);
+    expect(Buffer.byteLength(remote.body)).toBe(Number(remote.headers.get("content-length")));
     expect(remote.json().nativeEdit).toBeUndefined();
     expect((await r.send({ method: "POST", path, token: true, body: "{}" })).status).toBe(403);
     expect((await r.f.json(path)).revision).toBe(local.revision);
