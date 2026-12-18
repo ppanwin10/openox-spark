@@ -526,10 +526,14 @@ private struct WorkspaceScreenViewer: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(watch.controlling ? String(localized: "You’re in control") : String(localized: "Watching"))
                     .font(.callout.weight(.medium))
-                if let mark = watch.mark {
-                    Text(verbatim: mark.label).font(.caption).accessibilityIdentifier("workspace.guide-result")
-                } else if let target {
-                    Text(verbatim: target.title).font(.caption).accessibilityIdentifier("workspace.screen-task")
+                if let target {
+                    Text(verbatim: target.title).font(.caption).hidden()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .leading) {
+                            Text(verbatim: watch.mark?.label ?? target.title)
+                                .font(.caption).minimumScaleFactor(0.7)
+                                .accessibilityIdentifier(watch.mark == nil ? "workspace.screen-task" : "workspace.guide-result")
+                        }
                 } else if let agent = status.agent, agent.state == "working" {
                     Text(String(localized: "Agent is using this computer")).font(.caption)
                 } else if status.agent?.state == "paused" {
@@ -561,7 +565,7 @@ private struct WorkspaceScreenViewer: View {
                     talk = target
                 } label: {
                     HStack(spacing: 6) {
-                        if typeSize <= .xLarge && watch.guide == nil { Image(systemName: "waveform").accessibilityHidden(true) }
+                        if typeSize <= .xLarge { Image(systemName: "waveform").accessibilityHidden(true) }
                         Text(String(localized: "Talk"))
                     }
                     .font(.callout.weight(.semibold)).fixedSize()
@@ -700,7 +704,7 @@ private struct WorkspaceGuideView: View {
             HStack {
                 Text(String(localized: "Show me")).font(.headline)
                 Spacer()
-                Button { pending = false; dismiss() } label: {
+                Button { pending = false; watch.clearMark(); dismiss() } label: {
                     Text(String(localized: "Cancel")).frame(minWidth: 50, minHeight: 50).contentShape(Rectangle())
                 }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.guide-cancel")
             }
@@ -709,9 +713,16 @@ private struct WorkspaceGuideView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(verbatim: source.target.title).font(.headline)
                     Text(String(localized: "Find a control on this display without clicking it.")).font(.callout)
-                    TextField(String(localized: "Exact control name"), text: $label)
-                        .textFieldStyle(PillFieldStyle()).focused($editing).autocorrectionDisabled()
+                    TextField(String(localized: "Exact control name"), text: $label, axis: .vertical)
+                        .lineLimit(1...3).submitLabel(.search)
+                        .textFieldStyle(.plain).font(.body).focused($editing).autocorrectionDisabled()
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .contentShape(Rectangle()).onTapGesture { editing = true }
+                        .accessibilityLabel(String(localized: "Exact control name"))
                         .disabled(pending || watch.guide != source).accessibilityIdentifier("workspace.guide-label")
+                        .onChange(of: label) { _, _ in unavailable = false }
                         .onSubmit { if valid { pending = true } }
                     if unavailable || watch.guide != source {
                         Text(String(localized: "I can’t verify that control in this view."))
