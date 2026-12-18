@@ -1,0 +1,70 @@
+import Foundation
+
+@main
+struct UpdateJourney {
+    struct Input: Decodable {
+        let origin: URL
+        let cookie, peer, connection, id, later, task, todo, schedule, action: String
+        let chat: Int
+        let invalid: [String]
+    }
+
+    static func main() async throws {
+        let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        guard HostAddress.isLoopback(input.origin) else { throw HostProbeError.wrongHost }
+        func paired(_ value: String) async throws -> WorkspaceClient {
+            let pair = value.split(separator: "=", maxSplits: 1)
+            let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(pair[0]), .value: String(pair[1])])!
+            return try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil),
+                                                     expectedConnection: input.connection)
+        }
+        let client = try await paired(input.cookie)
+        let list = try await client.panel(.inbox)
+        precondition(list.count == input.invalid.count + 4)
+        if input.action == "disabled" {
+            precondition(list.allSatisfy { $0.update == nil })
+            print(input.action)
+            return
+        }
+        func entry(_ id: String) throws -> WorkspaceClient.AgentUpdate {
+            guard let value = list.first(where: { $0.id == id })?.update else { throw WorkspaceClient.Issue.incompatible }
+            return value
+        }
+        let original = try entry(input.id), task = try entry(input.task)
+        let later = try entry(input.later)
+        if input.action == "removed" {
+            precondition(!original.unread && !later.unread)
+            for row in [original, task] {
+                do {
+                    _ = try await client.updateSource(row)
+                    preconditionFailure("Reopened a removed source")
+                } catch let error as ComputerAPI.Failure where error.status == 404 {}
+            }
+        } else {
+            let peer = try await paired(input.peer)
+            let detail = try await client.updateDetail(original)
+            precondition(detail.unread && detail.delivery == .accepted && later.unread)
+            let chat = try await client.updateSource(detail)
+            let reminder = try await client.updateSource(task)
+            let schedules = try await client.updateSource(entry(input.schedule))
+            precondition(chat == .chat(input.chat) && reminder == .full("todos/" + input.todo) && schedules == .full("schedules"))
+            for id in input.invalid {
+                do {
+                    _ = try await client.updateSource(entry(id))
+                    preconditionFailure("Followed a malformed or unsupported target")
+                } catch WorkspaceClient.Issue.incompatible {}
+            }
+            do {
+                _ = try await peer.markUpdate(detail)
+                preconditionFailure("Accepted another device's update")
+            } catch WorkspaceClient.Issue.replaced {}
+            let marked = try await client.markUpdate(detail)
+            let checked = try await client.updateDetail(detail)
+            precondition(!marked.unread && checked.readAt == marked.readAt && marked.delivery == .accepted)
+            let other = try await peer.panel(.inbox)
+            precondition(other.first(where: { $0.id == input.id })?.update?.readAt == marked.readAt)
+            precondition(other.first(where: { $0.id == input.later })?.update?.unread == true)
+        }
+        print(input.action)
+    }
+}

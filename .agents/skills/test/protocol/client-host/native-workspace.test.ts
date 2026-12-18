@@ -186,6 +186,118 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
+const updateOptions = { ...settings, OPENOX_NATIVE_UPDATES: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
+const updateDraft = (targetUrl: string, id: string = crypto.randomUUID()) => ({
+  id, targetUrl, tag: "workspace-update", urgency: "normal" as const, occurredAt: new Date().toISOString(),
+  title: { en: "Trip notes", "zh-Hans": "行程笔记" }, body: { en: "The station changed.", "zh-Hans": "出发车站有变。" },
+});
+
+test("NXW-57/58: only the exact active update can acquire a shared read time; cancellation wins", async () => {
+  await fixture(async f => {
+    const path = "/api/notifications", store = f.host.profile.inbox;
+    const item = await store.enqueue(updateDraft("/#/schedules"));
+    await store.claim(item.id);
+    await store.record(item.id, { fixture: { status: "unknown" } });
+    const target = `${path}/${item.id}`, read = () => f.json(`${target}?native=1`);
+    expect((await f.json(path)).nativeUpdates).toBeUndefined();
+    const { nativeUpdates } = await read();
+    expect(nativeUpdates).toMatchObject({ connection: f.host.settings.profile.id, epoch: f.host.contentEpoch });
+    expect((await f.json(`${path}?native=1`)).nativeUpdates).toEqual(nativeUpdates);
+    const body = { nativeEdit: nativeUpdates, expectedTarget: item.targetUrl, expectedCreatedAt: item.createdAt };
+    const mark = (patch: object) => f.api(`${target}/read`, "PUT", { ...body, ...patch });
+    for (const gate of ["OPENOX_NATIVE_UPDATES", "OPENOX_NATIVE_APPS", "OPENOX_MUSE_APP_SHELL"]) {
+      process.env[gate] = "0";
+      expect((await read()).nativeUpdates).toBeUndefined();
+      expect((await mark({})).status).toBe(403);
+      process.env[gate] = "1";
+    }
+    for (const mismatch of [{ device: "other" }, { connection: crypto.randomUUID() }, { epoch: nativeUpdates.epoch + 1 }]) {
+      expect((await mark({ nativeEdit: { ...nativeUpdates, ...mismatch } })).status).toBe(409);
+    }
+    expect((await mark({ expectedTarget: "/#/c/1" })).status).toBe(409);
+    expect((await mark({ expectedCreatedAt: "earlier" })).status).toBe(409);
+    expect((await mark({ expectedTarget: [item.targetUrl] })).status).toBe(400);
+    expect((await mark({ extra: true })).status).toBe(400);
+    expect((await store.get(item.id)).readAt).toBeNull();
+    const second = await store.enqueue(updateDraft(item.targetUrl));
+    const todos = f.host.profile.todos;
+    await todos.create({ title: "Check the platform", dueAt: new Date(Date.now() - 60_000).toISOString(), timeZone: "UTC" }, crypto.randomUUID());
+    const [due] = await todos.queueDue((todo, id) => updateDraft(`/#/todos/${todo.id}`, id));
+    if (!due) throw Error("Expected the pending reminder");
+    await todos.delete(due.todo.id, due.todo.revision);
+    const cancelled = await f.api(`${path}/${due.notice.id}/read`, "PUT", { ...body, expectedTarget: due.notice.targetUrl, expectedCreatedAt: due.notice.createdAt });
+    expect(cancelled.status).toBe(409);
+    expect((await store.get(due.notice.id)).readAt).toBeNull();
+    expect((await mark({})).status).toBe(200);
+    const first = await store.get(item.id);
+    expect(first.readAt).toBeString();
+    expect(first.delivery.status).toBe("unknown");
+    expect((await store.get(second.id)).readAt).toBeNull();
+    await f.restart();
+    expect((await mark({})).status).toBe(200);
+    expect(await f.json(target)).toEqual(first);
+    expect((await f.json(path)).unreadCount).toBe(1);
+    expect((await f.api(`${path}/${second.id}/read`, "PUT", {})).status).toBe(200);
+    expect((await f.json(path)).unreadCount).toBe(0);
+    expect(f.hits).toHaveLength(0);
+  }, updateOptions, { browser: false, name: "native-updates" });
+}, 60_000);
+
+test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, original sources and browser share one read without consuming a later notice", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-updates-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-updates");
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f);
+      await f.json(`/api/conversations/${chat}`, "PATCH", { title: "Coast train" });
+      const store = f.host.profile.inbox, todo = (await f.host.profile.todos.create({ title: "Train tickets" }, crypto.randomUUID())).todo;
+      const create = async (url: string) => {
+        const item = await store.enqueue(updateDraft(url));
+        await store.claim(item.id);
+        await store.record(item.id, { fixture: { status: "accepted" } });
+        return item.id;
+      };
+      const id = await create(`/#/c/${chat}`), later = await create(`/#/c/${chat}`);
+      const task = await create(`/#/todos/${todo.id}`), schedule = await create("/#/schedules");
+      const invalid = await Promise.all([`/#/c/0${chat}`, `/#/c/${chat}?other=1`, "/#/c/9007199254740992", "/#//example.invalid",
+        `/#/todos/${todo.id}/extra`, "/#/settings/models"].map(create));
+      const run = async (action: string) => {
+        const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id,
+          chat, id, later, task, todo: todo.id, schedule, invalid, action };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+        const answer = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(answer.trim()).toBe(action);
+      };
+      process.env.OPENOX_NATIVE_UPDATES = "0";
+      await run("disabled");
+      process.env.OPENOX_NATIVE_UPDATES = "1";
+      await run("read");
+      const confirmed = await store.get(id);
+      expect(confirmed.readAt).toBeString();
+      expect(confirmed.delivery.status).toBe("accepted");
+      expect((await store.get(later)).readAt).toBeNull();
+      const page = await f.open(f.mac, 390, { hash: "#/goals", touch: true });
+      await page.getByTestId("agent-presence-avatar").tap();
+      await page.getByTestId(`muse-attention-${id}`).waitFor();
+      expect(await page.getByTestId(`muse-attention-${id}`).locator(".unread").count()).toBe(0);
+      expect(await page.getByTestId(`muse-attention-${later}`).locator(".unread").count()).toBe(1);
+      await shot(page, "updates-list");
+      await page.getByTestId(`muse-attention-detail-${later}`).tap();
+      await page.getByTestId("notification-read-state").filter({ hasText: /^Read$/ }).waitFor();
+      await shot(page, "updates-detail");
+      expect((await store.get(later)).readAt).toBeString();
+      expect((await store.get(id)).readAt).toBe(confirmed.readAt);
+      expect((await f.api(`/api/conversations/${chat}`, "DELETE")).status).toBe(200);
+      await f.host.profile.todos.delete(todo.id, todo.revision);
+      await run("removed");
+      expect((await store.get(task)).readAt).toBeNull();
+      expect(model.requests).toHaveLength(0);
+      expect(f.opened).toHaveLength(0);
+    }, updateOptions, { name: "native-updates" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 test("NXW-47/48: only the reviewed image and original revision can change a paired agent", async () => {
   await fixture(async f => {
     const path = "artifacts/Coast + 海.png", moved = "artifacts/Moved.png";

@@ -87,6 +87,22 @@ async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<st
   }, { ...on, ...extra }, alone);
 }
 
+test("NXW-57: native update receipts stay with the direct caller without changing ordinary relay reads", async () => {
+  await withRelay(async r => {
+    const notice = await r.f.host.profile.inbox.enqueue({ id: crypto.randomUUID(), tag: "update", targetUrl: "/#/schedules", urgency: "normal",
+      occurredAt: new Date().toISOString(), title: { en: "Update", "zh-Hans": "更新" }, body: { en: "Available", "zh-Hans": "已就绪" } });
+    const path = `/api/notifications/${notice.id}`;
+    const { nativeUpdates } = await r.f.json(`${path}?native=1`);
+    expect(nativeUpdates?.device).toBeString();
+    const result = await r.get(path + "?native=1", { token: true });
+    expect(result.status).toBe(200);
+    expect(result.json().nativeUpdates).toBeUndefined();
+    const body = { nativeEdit: nativeUpdates, expectedTarget: notice.targetUrl, expectedCreatedAt: notice.createdAt };
+    expect((await r.send({ method: "PUT", path: `${path}/read`, token: true, body: JSON.stringify(body) })).status).toBe(403);
+    expect((await r.f.host.profile.inbox.get(notice.id)).readAt).toBeNull();
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_UPDATES: "1" });
+}, 30_000);
+
 test("NXW-52: the ordinary relay settings stay available without direct native model actions", async () => {
   await withRelay(async r => {
     const path = "/api/settings";
