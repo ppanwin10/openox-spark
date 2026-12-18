@@ -268,6 +268,103 @@ const updateDraft = (targetUrl: string, id: string = crypto.randomUUID()) => ({
   title: { en: "Trip notes", "zh-Hans": "行程笔记" }, body: { en: "The station changed.", "zh-Hans": "出发车站有变。" },
 });
 
+test("NXW-67/68: only a direct caller can acknowledge the original chat snapshot, never a later or cancelled item", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), other = await newChat(f);
+    const store = f.host.profile.inbox, target = `/#/c/${chat}`;
+    const first = await store.enqueue(updateDraft(target)), wrong = await store.enqueue(updateDraft(`/#/c/${other}`));
+    const todos = f.host.profile.todos;
+    await todos.create({ title: "Find tickets", dueAt: new Date(Date.now() - 60_000).toISOString(), timeZone: "UTC" }, crypto.randomUUID());
+    const [due] = await todos.queueDue((todo, id) => ({ ...updateDraft(target, id), tag: `todo-${todo.id}` }));
+    if (!due) throw Error("Expected the pending reminder");
+    const path = "/api/notifications", selected = `${path}?conversationId=${chat}`;
+    expect((await f.json(selected)).nativeUpdates).toBeUndefined();
+    const summary = await f.json(`${path}?summary=1&native=1`);
+    expect(summary.nativeUpdates?.device).toBeString();
+    expect(summary.conversationCounts).toContainEqual({ id: chat, unreadCount: 2 });
+    expect(JSON.stringify(summary)).not.toMatch(/Trip notes|station|targetUrl|title|body/);
+    const snapshot = await f.json(`${selected}&native=1`);
+    const { nativeUpdates: nativeEdit, ids } = snapshot;
+    expect(nativeEdit).toEqual(summary.nativeUpdates);
+    expect(new Set(ids)).toEqual(new Set([first.id, due.notice.id]));
+    expect(snapshot.proactiveIds).toEqual([due.notice.id]);
+    const later = await store.enqueue(updateDraft(target));
+    const read = (patch: object) => f.api(`${path}/read`, "PUT", { conversationId: chat, ids, nativeEdit, ...patch });
+    for (const mismatch of [{ device: "other" }, { connection: crypto.randomUUID() }, { epoch: nativeEdit.epoch + 1 }]) {
+      expect((await read({ nativeEdit: { ...nativeEdit, ...mismatch } })).status).toBe(409);
+    }
+    expect((await read({ extra: true })).status).toBe(400);
+    expect((await read({ ids: [first.id, first.id] })).status).toBe(400);
+    expect((await read({ ids: [first.id, wrong.id] })).status).toBe(409);
+    process.env.OPENOX_NATIVE_UPDATES = "0";
+    expect((await f.json(`${selected}&native=1`)).nativeUpdates).toBeUndefined();
+    expect((await read({})).status).toBe(403);
+    process.env.OPENOX_NATIVE_UPDATES = "1";
+    await todos.delete(due.todo.id, due.todo.revision);
+    expect((await read({})).status).toBe(409);
+    expect((await store.get(first.id)).readAt).toBeNull();
+    expect((await read({ ids: [first.id] })).status).toBe(200);
+    const stamp = (await store.get(first.id)).readAt;
+    expect(stamp).toBeString();
+    expect((await read({ ids: [first.id] })).status).toBe(200);
+    expect((await store.get(first.id)).readAt).toBe(stamp);
+    expect((await f.api(`/api/conversations/${other}`, "DELETE")).status).toBe(200);
+    expect((await read({ conversationId: other, ids: [wrong.id] })).status).toBe(409);
+    for (const id of [later.id, wrong.id, due.notice.id]) expect((await store.get(id)).readAt).toBeNull();
+    expect(model.requests).toHaveLength(0);
+  }, updateOptions, { browser: false, name: "native-chat-reads" });
+}, 60_000);
+
+test.if(process.platform === "darwin")("NXW-69–71: a paired Swift transcript and the browser share only displayed chat updates", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-chat-updates-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-chat-updates");
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f), other = await newChat(f);
+      model.plan = () => completions("The station changed.");
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Check the trip." });
+      const done = await f.until(() => view(f, chat), row => !row.busy && model.requests.length === 1);
+      expect(done.busy).toBeFalse();
+      expect(done.error).toBeNull();
+      for (const id of [chat, other]) await f.json(`/api/conversations/${id}`, "PATCH", { title: "Coast train" });
+      const store = f.host.profile.inbox;
+      const create = async (id: number, tag: string) => {
+        const item = await store.enqueue({ ...updateDraft(`/#/c/${id}`), tag });
+        await store.claim(item.id);
+        await store.record(item.id, { fixture: { status: "unknown" } });
+        return item.id;
+      };
+      const result = await create(chat, "train"), reminder = await create(chat, `todo-${crypto.randomUUID()}`);
+      const goal = await create(chat, `goal-${crypto.randomUUID()}`), wrong = await create(other, "train");
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, chat, other, result, reminder, goal };
+      const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+      const answer = await new Response(caller.stdout).text();
+      expect(await caller.exited).toBe(0);
+      expect(answer.trim()).toBe("Only the original reply and visible reminder were read");
+      const first = await store.get(result);
+      expect(first.readAt).toBeString();
+      expect(first.delivery.status).toBe("unknown");
+      expect((await store.get(reminder)).readAt).toBe(first.readAt);
+      expect((await store.get(goal)).readAt).toBeNull();
+      const page = await f.open(f.mac, 1280, { hash: `#/c/${chat}` });
+      const card = page.getByTestId(`proactive-notice-${goal}`);
+      await card.waitFor();
+      await card.scrollIntoViewIfNeeded();
+      expect(await card.innerText()).toContain("The station changed.");
+      const read = await f.until(() => store.get(goal), item => item.readAt !== null);
+      expect(read.readAt).toBeString();
+      await shot(page, "chat-updates-wide");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await card.scrollIntoViewIfNeeded();
+      await shot(page, "chat-updates-compact");
+      expect((await store.get(result)).readAt).toBe(first.readAt);
+      expect((await store.get(wrong)).readAt).toBeNull();
+      expect(model.requests).toHaveLength(1);
+      expect(f.opened).toHaveLength(0);
+    }, { ...updateOptions, OPENOX_PROACTIVE_AGENT: "1", OPENOX_PROACTIVE_MESSAGES: "0" }, { name: "native-chat-updates" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 test("NXW-57/58: only the exact active update can acquire a shared read time; cancellation wins", async () => {
   await fixture(async f => {
     const path = "/api/notifications", store = f.host.profile.inbox;

@@ -87,6 +87,21 @@ async function withRelay(work: (relay: Relay) => Promise<void>, extra: Record<st
   }, { ...on, ...extra }, alone);
 }
 
+test("NXW-67: no native chat snapshot offer or checked write over the relay", async () => {
+  await withRelay(async r => {
+    const path = "/api/notifications", candidate = `${path}?conversationId=1&native=1`;
+    const { nativeUpdates } = await r.f.json(candidate);
+    expect(nativeUpdates?.device).toBeString();
+    for (const url of [candidate, `${path}?summary=1&native=1`]) {
+      const page = await r.get(url, { token: true });
+      expect(page.status).toBe(200);
+      expect(page.json().nativeUpdates).toBeUndefined();
+    }
+    const body = JSON.stringify({ nativeEdit: nativeUpdates, conversationId: 1, ids: [crypto.randomUUID()] });
+    expect((await r.send({ method: "PUT", path: `${path}/read`, token: true, body })).status).toBe(403);
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_UPDATES: "1" });
+}, 30_000);
+
 test("NXW-57: native update receipts stay with the direct caller without changing ordinary relay reads", async () => {
   await withRelay(async r => {
     const notice = await r.f.host.profile.inbox.enqueue({ id: crypto.randomUUID(), tag: "update", targetUrl: "/#/schedules", urgency: "normal",
