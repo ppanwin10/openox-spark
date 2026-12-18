@@ -378,6 +378,7 @@ private struct WorkspaceScreenViewer: View {
     @State private var gestures = false
     @State private var showActions = false
     @State private var talk: WorkspaceScreenClient.WatchTalk?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     init(client: WorkspaceClient, session: WorkspaceSession) {
@@ -476,16 +477,19 @@ private struct WorkspaceScreenViewer: View {
                 } else {
                     Text(verbatim: watch.session.host.name).font(.caption).foregroundStyle(.secondary)
                 }
-            }.lineLimit(2)
+            }.lineLimit(1)
             Spacer(minLength: 0)
             if let target {
                 Button {
                     if watch.talkTarget == target { talk = target }
                 } label: {
-                    Label(String(localized: "Talk"), systemImage: "waveform")
-                        .font(.callout.weight(.semibold)).lineLimit(1).fixedSize()
-                        .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 46)
-                        .foregroundStyle(.black).background(.white, in: Capsule()).contentShape(Rectangle())
+                    HStack(spacing: 6) {
+                        if typeSize <= .xLarge { Image(systemName: "waveform").accessibilityHidden(true) }
+                        Text(String(localized: "Talk"))
+                    }
+                    .font(.callout.weight(.semibold)).fixedSize()
+                    .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(.black).background(.white, in: Capsule()).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress())
                 .accessibilityIdentifier("workspace.screen-talk")
@@ -497,7 +501,7 @@ private struct WorkspaceScreenViewer: View {
                     if watch.canHandBack { Task { await watch.handBack() } }
                     else { watch.toggleControl() }
                 } label: {
-                    Text(controlTitle).font(.callout.weight(.semibold))
+                    Text(controlTitle).font(.callout.weight(.semibold)).fixedSize()
                         .padding(.horizontal, 15).frame(minHeight: 44)
                         .background(.white.opacity(0.16), in: Capsule()).contentShape(Rectangle())
                 }
@@ -561,10 +565,10 @@ private struct WorkspaceScreenViewer: View {
     private func item(_ title: String, _ icon: String) -> some View {
         VStack(spacing: 3) {
             Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 21)
-            Text(verbatim: title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+            Text(verbatim: title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 4)
         }
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 50)
-        .contentShape(Rectangle()).accessibilityLabel(title).help(title)
+        .contentShape(Rectangle()).accessibilityElement(children: .ignore).accessibilityLabel(title).help(title)
     }
 
     @ViewBuilder private func actions(_ status: WorkspaceScreenClient.Status) -> some View {

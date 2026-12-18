@@ -75,10 +75,9 @@ struct WorkspaceVoiceView: View {
             if let watch, !confirmed, session.page != nil || session.chatID != watch.target.chat {
                 if watch.current() {
                     Text(String(localized: "Talk to this task without taking control. You’ll review your words before sending."))
-                    Button(String(localized: "Use this task")) {
+                    VoiceAction(title: String(localized: "Use this task"), id: "use-task") {
                         if watch.current() { confirmed = true }
                     }
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-use-task")
                     Button(role: .cancel) { dismiss() } label: {
                         Text(String(localized: "Cancel")).frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                     }
@@ -92,10 +91,30 @@ struct WorkspaceVoiceView: View {
                 Text(String(localized: "Use the full workspace for recognition on this Host."))
             } else {
                 Text(String(localized: "Use Voice in the full workspace for this chat."))
-                Button(String(localized: "Open full workspace")) { dismiss(); session.openFull(session.fullPath) }
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-full")
+                VoiceAction(title: String(localized: "Open full workspace"), id: "full") { dismiss(); session.openFull(session.fullPath) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct VoiceAction: View {
+    let title, id: String
+    var icon: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let icon { Label(title, systemImage: icon) }
+                else { Text(verbatim: title) }
+            }
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(PillButtonStyle(kind: .secondary))
+        .accessibilityIdentifier("workspace.voice-\(id)")
     }
 }
 
@@ -158,27 +177,25 @@ private struct LocalVoiceReview: View {
                 ProgressView().frame(maxWidth: .infinity)
             case .ready:
                 Text(instruction)
-                Button(String(localized: "Start")) {
+                VoiceAction(title: String(localized: "Start"), id: "start") {
                     stage = .starting
                     recording = Task { await listen() }
-                }.buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-start")
+                }
             case .listening:
                 Label(String(localized: "Listening on this device…"), systemImage: "waveform")
                 Text(verbatim: words).lineLimit(4).accessibilityIdentifier("workspace.voice-partial")
-                Button(String(localized: "Finish")) { finish() }
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-finish")
+                VoiceAction(title: String(localized: "Finish"), id: "finish", action: finish)
             case .review:
                 TextField(String(localized: "Review your words"), text: $words, axis: .vertical)
                     .lineLimit(2...6).textFieldStyle(.roundedBorder).accessibilityIdentifier("workspace.voice-review")
-                Button(mode == .dictation ? String(localized: "Insert") : task == nil ? String(localized: "Send") : String(localized: "Send to task")) { Task { await apply() } }
+                let title = mode == .dictation ? String(localized: "Insert") : task == nil ? String(localized: "Send") : String(localized: "Send to task")
+                VoiceAction(title: title, id: "apply") { Task { await apply() } }
                     .disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || words.utf16.count > 4000)
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-apply")
             case .waiting:
                 Label(String(localized: "Waiting for the task to read this"), systemImage: "clock")
                 Text(verbatim: words).textSelection(.enabled)
                 if turn?.state == .waiting {
-                    Button(String(localized: "Withdraw")) { Task { await withdraw() } }
-                        .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-withdraw")
+                    VoiceAction(title: String(localized: "Withdraw"), id: "withdraw") { Task { await withdraw() } }
                 }
             case .read:
                 Label(String(localized: "The task read your correction."), systemImage: "checkmark.circle")
@@ -187,15 +204,14 @@ private struct LocalVoiceReview: View {
                 Text(verbatim: words).textSelection(.enabled)
             case .unknown:
                 Text(verbatim: words).textSelection(.enabled)
-                Button(String(localized: "Check delivery")) { Task { await checkDelivery() } }
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-receipt")
+                VoiceAction(title: String(localized: "Check delivery"), id: "receipt") { Task { await checkDelivery() } }
             case .unavailable:
-                Button { settings = true } label: { Label(String(localized: "Voice settings"), systemImage: "gearshape") }
-                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-setup")
+                VoiceAction(title: String(localized: "Voice settings"), id: "setup", icon: "gearshape") { settings = true }
                 if watch == nil {
-                    Button { dismiss(); session.openFull(session.fullPath) } label: {
-                        Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
-                    }.buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.voice-full")
+                    VoiceAction(title: String(localized: "Open full workspace"), id: "full", icon: "arrow.up.forward") {
+                        dismiss()
+                        session.openFull(session.fullPath)
+                    }
                 }
             }
         }
