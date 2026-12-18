@@ -35,7 +35,7 @@ struct WorkspaceModelConnections: View {
             }
         }
         .disabled(refreshing)
-        .interactiveDismissDisabled(refreshing)
+        .interactiveDismissDisabled()
         .sheet(item: $editing) { row in
             ConnectionEditor(row: row, client: client, session: session, updated: updated)
         }
@@ -56,6 +56,7 @@ struct WorkspaceModelConnections: View {
                         .multilineTextAlignment(.leading).frame(minHeight: 50).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .accessibilityIdentifier("workspace.model-connection.\(row.id)")
                 }
             }
@@ -75,7 +76,8 @@ struct WorkspaceModelConnections: View {
         Button(action: perform) {
             Label(title, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.models-\(id)")
+        .buttonStyle(WorkspacePress()).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        .accessibilityIdentifier("workspace.models-\(id)")
     }
 
     private func reload() {
@@ -217,14 +219,13 @@ private struct ConnectionEditor: View {
         }
         .disabled(busy)
         .interactiveDismissDisabled(busy || dirty)
-        .confirmationDialog(confirmation == .reload ? String(localized: "Discard changes and reload?") : String(localized: "Discard changes?"),
-                            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-                            titleVisibility: .visible, presenting: confirmation) { intent in
+        .alert(confirmation == .reload ? String(localized: "Discard changes and reload?") : String(localized: "Discard changes?"),
+               isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { intent in
             Button(intent == .reload ? String(localized: "Reload") : String(localized: "Discard"), role: .destructive) {
                 if intent == .reload { perform(.reload) } else { dismiss() }
             }
             .accessibilityIdentifier("workspace.connection-confirm")
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.connection-keep")
         }
         #if os(macOS)
         .frame(width: 460, height: 460)
@@ -235,6 +236,7 @@ private struct ConnectionEditor: View {
         Button(action: run) {
             Text(title).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading).contentShape(Rectangle())
         }
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         .accessibilityIdentifier("workspace.connection-\(id)")
     }
 
@@ -263,7 +265,10 @@ private struct ConnectionEditor: View {
                 if status == 409 || error as? WorkspaceClient.Issue == .replaced {
                     recovery = .conflict
                     problem = String(localized: "This connection changed. Reload to review it before editing.")
-                } else if action == .readBack || action == .save && (status == nil || status == 0 || status == 408 || (status ?? 0) >= 500) {
+                } else if action == .readBack, error as? WorkspaceClient.Issue == .unconfirmed {
+                    recovery = .uncertain
+                    problem = String(localized: "The saved name doesn’t match your edit. Nothing was sent again.")
+                } else if action == .save && (status == nil || status == 0 || status == 408 || (status ?? 0) >= 500) {
                     recovery = .uncertain
                     problem = String(localized: "The result is unclear. Check before making another change.")
                 } else { problem = error.localizedDescription }

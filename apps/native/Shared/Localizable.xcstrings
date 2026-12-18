@@ -3685,6 +3685,16 @@
         }
       }
     },
+    "Loading usage…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载用量…"
+          }
+        }
+      }
+    },
     "Local recognition is unavailable or was interrupted. No audio was sent.": {
       "localizations": {
         "zh-Hans": {
@@ -7566,6 +7576,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "还无法确认操作结果。请先核对，再继续修改。"
+          }
+        }
+      }
+    },
+    "The saved name doesn’t match your edit. Nothing was sent again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存的名称和你输入的不一致。没有重复提交。"
           }
         }
       }

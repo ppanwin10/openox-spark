@@ -39,16 +39,26 @@ struct ModelUsageView: View {
                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50).contentShape(Rectangle())
                 }
                 .menuIndicator(.hidden).menuStyle(.borderlessButton).menuOrder(.fixed)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 .accessibilityIdentifier("workspace.usage-period")
             } footer: {
                 if case .report(let report) = content {
                     let start = Date(timeIntervalSince1970: report.since / 1000).formatted(date: .abbreviated, time: .omitted)
-                    Text(String(localized: "Counted by \(session.host.name) since \(start). Only reported tokens are included."))
-                    if let from = report.from { Text(verbatim: "\(from) – \(report.to)") }
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let from = report.from { Text(verbatim: from == report.to ? from : "\(from) – \(report.to)") }
+                        Text(String(localized: "Counted by \(session.host.name) since \(start). Only reported tokens are included."))
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             switch content {
-            case .loading: ProgressView().frame(maxWidth: .infinity)
+            case .loading:
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text(String(localized: "Loading usage…"))
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("workspace.usage-loading")
             case .failed(let message):
                 Text(verbatim: message)
                 Button { request.retry += 1 } label: {
@@ -59,9 +69,11 @@ struct ModelUsageView: View {
                 if report.connections.isEmpty {
                     Text(String(localized: "No replies counted in this period."))
                 }
-                ForEach(report.connections) { entry in
+                ForEach(ordered(report)) { entry in
                     Section {
-                        Text(verbatim: totals(entry.tokens, entry.replies)).font(.body.weight(.semibold))
+                        if entry.models.count > 1 {
+                            Text(verbatim: totals(entry.tokens, entry.replies)).font(.body.weight(.semibold))
+                        }
                         ForEach(entry.models) { model in
                             breakdown(model)
                         }
@@ -83,6 +95,11 @@ struct ModelUsageView: View {
         case .month: String(localized: "This month")
         case .all: String(localized: "All time")
         }
+    }
+
+    private func ordered(_ report: Report) -> [Report.Entry] {
+        let order = Dictionary(uniqueKeysWithValues: connections.enumerated().map { ($1.id, $0) })
+        return report.connections.sorted { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
     }
 
     private func name(_ entry: Report.Entry) -> String {
