@@ -708,12 +708,12 @@ const draftChoice = () => state.settings?.modelConnections
   ? state.draftModels.get(draftKey()) ?? state.settings.defaultModel ?? state.settings.unavailableDefault ?? null
   : state.draftModel ?? state.settings?.defaultModel ?? null;
 
-async function changeChatConnection(id: number, previous: ModelChoice | null, choice: ModelChoice) {
+async function changeChatModel(id: number, previous: ModelChoice | null, choice: ModelChoice) {
   const origin = state.route, settings = state.settings;
-  const valid = () => state.route === origin && state.settings?.modelConnections && state.settings.profile.id === settings?.profile.id
+  const valid = () => state.route === origin && state.settings?.modelChoice && state.settings.modelConnections === settings?.modelConnections && state.settings.profile.id === settings?.profile.id
     && state.settings.contentEpoch === settings?.contentEpoch && offered(state.settings, choice) && !isBusy() && !state.sending && !readOnly() && !hostAway() && !offlineStart();
   if (!settings || !valid()) { toast(t("modelChoiceChanged"), "error"); return; }
-  if ((!previous || !sameConnection(previous, choice)) && (state.view?.summary.id !== id || state.view.blocks.length || state.view.summary.lastActivity !== null)) {
+  if (settings.modelConnections && (!previous || !sameConnection(previous, choice)) && (state.view?.summary.id !== id || state.view.blocks.length || state.view.summary.lastActivity !== null)) {
     const name = connectionName(settings, providerFor(settings, choice)!);
     const result = await ask({ title: t("modelContextTitle", { name }), message: t("modelContextBody", { name }), testID: "model-context-confirm",
       actions: [{ value: "fresh", label: t("newChat"), primary: true }, { value: "continue", label: t("modelContinueHere") }] });
@@ -747,15 +747,17 @@ function chatModel() {
   const id = state.route.name === "chat" ? state.route.id : null;
   const view = state.view && state.view.summary.id === (id ?? PENDING) ? state.view : null;
   const unavailable = museMode() && id !== null && state.unavailableChats.has(id);
-  const exact = state.settings?.modelConnections;
-  const current = exact && id !== null ? (view?.summary ?? state.conversations.find(chat => chat.id === id))?.model ?? null : view?.summary.model ?? draftChoice();
+  const exact = state.settings?.modelConnections, choosing = choiceOn();
+  const loading = choosing && !exact && id !== null && !view;
+  const current = exact && id !== null ? (view?.summary ?? state.conversations.find(chat => chat.id === id))?.model ?? null
+    : loading ? null : view?.summary.model ?? draftChoice();
   const disabled: boolean | "busy" | "unavailable" = view?.busy || exact && state.sending ? "busy"
     : unavailable || exact && (readOnly() || hostAway() || offlineStart() || id !== null && !view) ? "unavailable" : false;
   const origin = state.route;
   const change = (choice: ModelChoice) => {
-    if (exact) {
-      if (disabled || state.route !== origin || !state.settings?.modelConnections || !offered(state.settings, choice)) { toast(t("modelChoiceChanged"), "error"); return; }
-      if (id !== null) { void changeChatConnection(id, current, choice).catch(failed); return; }
+    if (exact || choosing && id !== null) {
+      if (loading || disabled || state.route !== origin || !state.settings?.modelChoice || state.settings.modelConnections !== exact || !offered(state.settings, choice)) { toast(t("modelChoiceChanged"), "error"); return; }
+      if (id !== null) { void changeChatModel(id, current, choice).catch(failed); return; }
       state.draftModels.set(draftKey(), choice);
       renderConversationHeader();
       updateComposer();
@@ -764,7 +766,7 @@ function chatModel() {
     if (id === null) { state.draftModel = choice; renderConversationHeader(); return; }
     void api(`/api/conversations/${id}`, { method: "PATCH", json: { model: choice } }).then(() => loadView(), error => { failed(error); renderConversationHeader(); });
   };
-  return { current, disabled, change, unavailable };
+  return { current, disabled, change, unavailable, loading };
 }
 /** Decision 0062 (P1): "+" › Model, naming the current model (or Add a model when there's none). */
 function modelChoice(run: () => void) {
@@ -3755,10 +3757,10 @@ function renderConversationHeader() {
   if (!header) return;
   const id = state.route.name === "chat" ? state.route.id : null;
   const view = state.view && state.view.summary.id === (id ?? PENDING) ? state.view : null;
-  const { current: model, disabled, change, unavailable } = chatModel();
+  const { current: model, disabled, change, unavailable, loading } = chatModel();
   // Decision 0062: in the app shell the model is chosen from "+" and a chat's actions are in the sidebar, so the header has neither.
   const shell = appShell();
-  const picker = shell ? null : modelSelect(model, disabled, change, "model-picker");
+  const picker = shell || loading ? null : modelSelect(model, disabled, change, "model-picker");
   if (museMode()) {
     const focused = header.contains(document.activeElement) ? (document.activeElement as HTMLElement)?.dataset.testid : undefined;
     const more = id === null || unavailable || shell ? null : h("button", { type: "button", className: "icon-button", "aria-label": t("moreOptions"), title: t("moreOptions"),
@@ -3976,14 +3978,14 @@ function renderComposer(id: number | null) {
         // Decision 0082: services (connectors and sites) need a computer, so This iPhone doesn't offer them.
         ...state.settings?.features?.phone ? [] : [{ label: t("services"), icon: "plug" as const, testID: "plus-services", disabled: keepingFiles(), run: () => { refocus = false; startMention(); } }],
         // Decision 0062 (P1): the model, with the current one named; its sheet hands the keyboard back as "+" would have.
-        { ...modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); }),
-          disabled: keepingFiles() }] })
+        ...chatModel().loading ? [] : [{ ...modelChoice(() => { refocus = false; const { current, disabled, change } = chatModel(); modelSheet(current, disabled, change, "plus-model", wasTyping ? textarea : null); }),
+          disabled: keepingFiles() }]] })
       : (hostAway() || offlineStart()) && !keepingFiles() ? cantNow() : menu(attachButton, [
         ...(touch.matches ? [{ label: t("camera"), icon: "camera" as const, testID: "attach-camera", run: () => camera.click() }] : []),
         { label: t("photos"), icon: "image", testID: "attach-photos", run: () => photos.click() },
         { label: t("files"), icon: "clip", testID: "attach-files", run: () => picker.click() },
         ...keepingFiles() ? [] : [...state.settings?.features?.phone ? [] : [{ label: t("services"), icon: "plug" as const, testID: "attach-services", run: () => startMention() }],
-          ...appShell() ? [(({ detail, ...choice }) => ({ ...choice, label: detail ? `${choice.label} · ${detail}` : choice.label, testID: "attach-model", separatorBefore: true }))(
+          ...appShell() && !chatModel().loading ? [(({ detail, ...choice }) => ({ ...choice, label: detail ? `${choice.label} · ${detail}` : choice.label, testID: "attach-model", separatorBefore: true }))(
             modelChoice(() => modelMenu(attachButton)))] : []],
       ], { className: "attach-menu", focus: document.activeElement !== textarea }) }, icon("plus", 22));
   let wasTyping = false;
