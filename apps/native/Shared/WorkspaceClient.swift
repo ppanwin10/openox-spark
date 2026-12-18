@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 nonisolated struct WorkspaceClient: Sendable {
@@ -139,6 +140,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let busy: Bool
         let pendingPrompt: Prompt?
         let messageActions: MessageActions?
+        let nativeReplies: Bool?
         var queued: [Queued]?
         let queueTarget: String?
         let error: String?
@@ -353,13 +355,26 @@ nonisolated struct WorkspaceClient: Sendable {
         guard result.read else { throw Issue.incompatible }
     }
 
+    func fileContents(_ path: String, limit: Int) async throws -> Data {
+        do {
+            let data = try await api.contents(of: path, limit: limit, contentEpoch: epoch)
+            try await verifyAccessScope(permissions: false)
+            return data
+        } catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
+    }
+
+    func cardPicture(_ url: URL) async throws -> CGImage {
+        try await verifyAccessScope(permissions: false)
+        let data = try await api.cardImage(url, contentEpoch: epoch)
+        try await verifyAccessScope(permissions: false)
+        return try Self.decodePicture(data)
+    }
+
     func document(_ path: String) async throws -> Document {
         guard Document.supports(path) else { throw Issue.preview }
-        do {
-            let data = try await api.contents(of: path, limit: 1_048_576, contentEpoch: epoch)
-            guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { throw Issue.preview }
-            return Document(path: path, text: text)
-        } catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
+        let data = try await fileContents(path, limit: 1_048_576)
+        guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { throw Issue.preview }
+        return Document(path: path, text: text)
     }
 
     func undoSkill(_ entry: Int, in id: Int) async throws {
@@ -397,8 +412,8 @@ nonisolated struct WorkspaceClient: Sendable {
         guard result.appNavigation == order else { throw Issue.orderChanged }
     }
 
-    func chat(_ id: Int) async throws -> Chat {
-        let view: Chat = try await get("conversations/\(id)")
+    func chat(_ id: Int, nativeReplies: Bool = false) async throws -> Chat {
+        let view: Chat = try await get("conversations/\(id)" + (nativeReplies ? "?native=1" : ""))
         guard view.summary.id == id, view.summary.visible else { throw Issue.replaced }
         return view
     }
@@ -436,19 +451,24 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     func send(_ text: String, to id: Int, model: Model, requestID: UUID,
-              attachments: [Attachment] = [], reply: MessageRef? = nil) async throws {
+              attachments: [Attachment] = [], reply: MessageRef? = nil, afterMessage: MessageRef? = nil) async throws {
         struct Submission: Encodable {
             let text: String
             let expectedModel: Model
             let requestId: String
             let attachments: [String]
-            let reply: MessageRef?
+            let reply, afterMessage: MessageRef?
         }
         guard model.pinned else { throw Issue.route }
         guard attachments.count <= Attachment.limit, attachments.allSatisfy({ $0.belongs(to: id) }) else { throw Issue.attachment }
         if let reply { try validate(reply, in: id) }
+        if let afterMessage {
+            try validate(afterMessage, in: id)
+            guard reply == nil, attachments.isEmpty, !text.isEmpty, !text.hasPrefix("/"),
+                  text.unicodeScalars.count <= 80 else { throw Issue.incompatible }
+        }
         let value = Submission(text: text, expectedModel: model, requestId: requestID.uuidString.lowercased(),
-                               attachments: attachments.map(\.path), reply: reply)
+                               attachments: attachments.map(\.path), reply: reply, afterMessage: afterMessage)
         let proof: Proof = try await write("POST", "conversations/\(id)/messages", value)
         guard proof.accepted == true, proof.requestId == requestID, proof.inputApplied != proof.replayed else { throw Issue.unconfirmed }
     }

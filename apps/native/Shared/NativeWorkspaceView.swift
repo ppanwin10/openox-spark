@@ -399,7 +399,7 @@ private struct WorkspaceResults: View {
                 session.select(chat == session.index?.main ? .main : .side(chat))
                 session.searchSource = target.source
             } else if target.kind == "file", let path = target.path {
-                if WorkspaceClient.Document.supports(path) { file = WorkspaceFile(path: path); return }
+                if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path); return }
                 session.openFull(WorkspaceClient.filePath(path))
             } else { throw WorkspaceClient.Issue.incompatible }
             dismiss()
@@ -529,10 +529,10 @@ private struct WorkspaceChat: View {
         if block.fromPerson, let files = block.kind.files, !files.isEmpty {
             ForEach(Array(files.enumerated()), id: \.offset) { index, path in
                 Button {
-                    if WorkspaceClient.Document.supports(path) { file = WorkspaceFile(path: path) }
+                    if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path) }
                     else { session.openFull(WorkspaceClient.filePath(path)) }
                 } label: {
-                    Label((path as NSString).lastPathComponent, systemImage: "doc")
+                    Label((path as NSString).lastPathComponent, systemImage: WorkspaceFile.isPicture(path) ? "photo" : "doc")
                         .lineLimit(1).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
                         .background(Theme.surface, in: Capsule())
                 }
@@ -604,14 +604,20 @@ private struct WorkspaceChat: View {
             if block.fromPerson {
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
             }
-            WorkspaceText(text: message, markdown: !block.fromPerson)
+            Group {
+                if AppModel.nativeRichContent, let answer = block.answer {
+                    WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session)
+                        .accessibilityElement(children: .contain)
+                } else {
+                    WorkspaceText(text: message, markdown: !block.fromPerson).textSelection(.enabled)
+                }
+            }
                 #if os(macOS)
                 .font(.system(size: 16)).lineSpacing(3)
                 #else
                 .font(.body).lineSpacing(2)
                 #endif
                 .foregroundStyle(block.fromPerson ? Color.white : Theme.text)
-                .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 11).padding(.horizontal, 15)
                 .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : Color(light: 0xF4F4F5, dark: 0x1F1F20),

@@ -171,6 +171,16 @@
         }
       }
     },
+    "%@ · third-party": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 第三方"
+          }
+        }
+      }
+    },
     "%@'s Tabs come too.": {
       "localizations": {
         "zh-Hans": {
@@ -1895,6 +1905,16 @@
         }
       }
     },
+    "Couldn’t load image. Try again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片加载失败，点按重试"
+          }
+        }
+      }
+    },
     "Couldn’t open chat": {
       "localizations": {
         "zh-Hans": {
@@ -2545,6 +2565,16 @@
         }
       }
     },
+    "Finish your draft before choosing a reply.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先处理草稿，再选择回复。"
+          }
+        }
+      }
+    },
     "Finished: %@": {
       "localizations": {
         "zh-Hans": {
@@ -2561,6 +2591,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "即将完成…"
+          }
+        }
+      }
+    },
+    "Fit image": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适应窗口"
           }
         }
       }
@@ -4715,6 +4755,16 @@
         }
       }
     },
+    "Map": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地图"
+          }
+        }
+      }
+    },
     "Markdown files are limited to 200 KiB.": {
       "localizations": {
         "zh-Hans": {
@@ -4971,6 +5021,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "审阅完成的工作"
+          }
+        }
+      }
+    },
+    "Review the latest reply before choosing an answer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先查看最新回复，再重新选择。"
           }
         }
       }
@@ -5565,6 +5625,16 @@
         }
       }
     },
+    "Rating: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "评分：%@"
+          }
+        }
+      }
+    },
     "React": {
       "localizations": {
         "zh-Hans": {
@@ -5955,6 +6025,16 @@
         }
       }
     },
+    "Send these words as a message": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将这段文字作为消息发送"
+          }
+        }
+      }
+    },
     "Send to task": {
       "localizations": {
         "zh-Hans": {
@@ -6061,6 +6141,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示桌面"
+          }
+        }
+      }
+    },
+    "Show image": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看图片"
           }
         }
       }

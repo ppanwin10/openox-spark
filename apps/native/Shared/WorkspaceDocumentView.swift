@@ -4,6 +4,9 @@ struct WorkspaceFile: Identifiable {
     let path: String
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
+
+    static func isPicture(_ path: String) -> Bool { AppModel.nativeRichContent && WorkspaceClient.supportsPicture(path) }
+    static func supports(_ path: String) -> Bool { WorkspaceClient.Document.supports(path) || isPicture(path) }
 }
 
 struct WorkspaceText: View {
@@ -49,6 +52,7 @@ struct WorkspaceDocumentView: View {
     let file: WorkspaceFile
     let session: WorkspaceSession
     @State private var original: WorkspaceClient.Document?
+    @State private var picture: CGImage?
     @State private var text = ""
     @State private var problem: String?
     @State private var editing = false
@@ -92,7 +96,9 @@ struct WorkspaceDocumentView: View {
             .disabled(saving)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .frame(minHeight: 44)
-            if let original {
+            if let picture {
+                WorkspacePictureView(image: picture, name: file.name)
+            } else if let original {
                 if editing {
                     TextEditor(text: $text)
                         .font(.body.monospaced()).autocorrectionDisabled()
@@ -144,15 +150,74 @@ struct WorkspaceDocumentView: View {
             Button(String(localized: "Cancel"), role: .cancel) {}
         }
         .task(id: reload) {
-            guard let client = session.client else { return }
+            guard let client = session.client, session.uses(client) else {
+                problem = WorkspaceClient.Issue.replaced.localizedDescription
+                return
+            }
             problem = nil
             original = nil
+            picture = nil
             do {
-                let document = try await client.document(file.path)
+                if WorkspaceFile.isPicture(file.path) {
+                    let image = try await client.picture(file.path)
+                    guard !Task.isCancelled, session.uses(client) else { return }
+                    picture = image
+                } else {
+                    let document = try await client.document(file.path)
+                    guard !Task.isCancelled, session.uses(client) else { return }
+                    original = document
+                    text = document.text
+                }
+            } catch {
                 guard !Task.isCancelled else { return }
-                original = document
-                text = document.text
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+                session.accessFailed(error, from: client)
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private struct WorkspacePictureView: View {
+        let image: CGImage
+        let name: String
+        @State private var zoom: CGFloat = 1
+        @GestureState private var pinch: CGFloat = 1
+
+        private var scale: CGFloat { min(6, max(1, zoom * pinch)) }
+        private var percentage: String { Double(scale).formatted(.percent.precision(.fractionLength(0))) }
+
+        var body: some View {
+            VStack(spacing: 8) {
+                GeometryReader { proxy in
+                    let pixels = CGSize(width: image.width, height: image.height)
+                    let size = WorkspaceScreenClient.Viewport(size: proxy.size, image: pixels, zoom: scale).rect.size
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(decorative: image, scale: 1).resizable()
+                            .frame(width: size.width, height: size.height)
+                            .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+                            .accessibilityElement().accessibilityLabel(name)
+                            .accessibilityIdentifier("workspace.picture")
+                    }
+                    .defaultScrollAnchor(.center)
+                    .scrollDisabled(scale == 1)
+                    .simultaneousGesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
+                        .onEnded { value in zoom = min(6, max(1, zoom * value.magnification)) })
+                }
+                HStack(spacing: 12) {
+                    WorkspaceAction(title: String(localized: "Zoom Out"), icon: "minus.magnifyingglass", id: "picture-out", size: 44) {
+                        zoom = max(1, zoom / 2)
+                    }.disabled(zoom == 1)
+                    Button { zoom = 1 } label: {
+                        Text(verbatim: percentage).monospacedDigit()
+                            .frame(minWidth: 72, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Fit image"))
+                    .accessibilityValue(percentage)
+                    .accessibilityIdentifier("workspace.picture-fit")
+                    WorkspaceAction(title: String(localized: "Zoom In"), icon: "plus.magnifyingglass", id: "picture-in", size: 44) {
+                        zoom = min(6, zoom * 2)
+                    }.disabled(zoom == 6)
+                }
+            }
         }
     }
 

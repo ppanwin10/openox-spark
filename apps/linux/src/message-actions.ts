@@ -4,8 +4,8 @@ import { Value } from "typebox/value";
 import { messageRefSchema, type MessageSubmission } from "../../../packages/agent/src/adapters/linux/message-actions";
 import { messageActionLimits as limits, type MessageRef, type SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 import type { Host } from "./host";
-import { sameOrigin } from "./auth";
-import { deviceContinuityEnabled, museParityEnabled, runSignalsEnabled, steerRunEnabled } from "./config";
+import { encryptedTransport, requestChannels, sameOrigin } from "./auth";
+import { deviceContinuityEnabled, museParityEnabled, nativeReplyChoicesEnabled, runSignalsEnabled, steerRunEnabled } from "./config";
 import { queueID, queueRouteKey } from "./message-queue";
 import { HTTPError, json, payload } from "./http";
 
@@ -47,6 +47,7 @@ export async function messageActionRoute(host: Host, request: Request, url: URL,
 
 const routeChanged = () => new OxError("model_route_changed", "The original model connection could not be confirmed. Choose a model before sending.");
 export const checkedQueueEnabled = () => deviceContinuityEnabled() && runSignalsEnabled() && steerRunEnabled();
+export const canSendNativeReply = (request: Request) => nativeReplyChoicesEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
 export const expectedModelSchema = Type.Object({ provider: Type.String(), connectionId: Type.String({ minLength: 1 }), modelId: Type.String(),
   thinkingLevel: Type.Optional(Type.String()) }, { additionalProperties: false });
 const queueInput = Type.Object({
@@ -102,7 +103,7 @@ function offlineRoute(host: Host, expected: unknown): MessageSubmission["verifyM
 export async function messageSubmission(host: Host, request: Request, id: number, body: Record<string, unknown>, owner: string, timeZone?: string,
   onAdmitted?: () => void, checkTarget?: () => boolean) {
   admission(request);
-  if (Object.keys(body).some(key => !["text", "attachments", "reply", "requestId", "expectedModel"].includes(key))
+  if (Object.keys(body).some(key => !["text", "attachments", "reply", "afterMessage", "requestId", "expectedModel"].includes(key))
     || typeof body.requestId !== "string" || !uuid.test(body.requestId)
     || body.reply !== undefined && !Value.Check(messageRefSchema, body.reply)
     || body.text !== undefined && typeof body.text !== "string" || body.attachments !== undefined && (!Array.isArray(body.attachments)
@@ -112,9 +113,17 @@ export async function messageSubmission(host: Host, request: Request, id: number
   const text = typeof body.text === "string" ? body.text.trim() : "", files = body.attachments as string[] | undefined ?? [];
   if (text.length > 100_000) throw new HTTPError(413, "Messages are limited to 100,000 characters");
   if (!text && !files.length) throw new HTTPError(400, "Write a message or attach a file");
+  const afterMessage = body.afterMessage;
+  if (afterMessage !== undefined && (!canSendNativeReply(request) || !Value.Check(messageRefSchema, afterMessage)
+    || !Value.Check(expectedModelSchema, body.expectedModel) || body.reply !== undefined || files.length
+    || text.startsWith("/") || Array.from(text).length > 80)) {
+    throw new HTTPError(400, "Choose a short reply to the current message in the direct workspace.");
+  }
   const requestId = body.requestId, reply = body.reply as MessageRef | undefined, content = text || "Please review the attached files.";
-  const previous = await host.profile.messageActionsOwner().replayedSubmission(id, content, files, requestId, reply, owner);
+  const previous = await host.profile.messageActionsOwner().replayedSubmission(id, content, files, requestId, reply, owner, afterMessage);
   if (previous) return json({ accepted: true, ...previous });
+  if (afterMessage && (host.profile.pendingPrompt(id) || host.profile.waitingOnPerson(id) || host.queue.list(id).length))
+    throw new HTTPError(409, "Review the conversation before sending another reply.");
   const route = offlineRoute(host, body.expectedModel);
   const verifyModel: MessageSubmission["verifyModel"] = checkTarget && route ? (model, level) => {
     if (!checkTarget()) throw routeChanged();
@@ -124,7 +133,7 @@ export async function messageSubmission(host: Host, request: Request, id: number
   await host.profile.ready(id, verifyModel);
   const proof = await new Promise<SubmissionProof>((resolve, reject) => {
     let confirmed = false;
-    host.submit(id, content, files, undefined, requestId, undefined, { owner, epoch: host.contentEpoch, reply, verifyModel,
+    host.submit(id, content, files, undefined, requestId, undefined, { owner, epoch: host.contentEpoch, reply, afterMessage, verifyModel,
       admitted: value => { confirmed = true; if (value.inputApplied) onAdmitted?.(); resolve(value); }, refused: reject }, timeZone).then(outcome => {
       if (!confirmed) reject(new HTTPError(503, "Original submission admission is unconfirmed. Read its receipt before another send."));
       if (outcome.outcome === "failed") host.logs.warning("conversation", `message run failed conversation=${id} request=${requestId}`);

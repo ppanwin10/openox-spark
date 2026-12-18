@@ -169,9 +169,13 @@ extension WorkspaceClient {
                 !["memory.md", "soul.md", "identity.md", "skills", "repositories"].contains(owner)
         }
 
+        static func validPath(_ path: String) -> Bool {
+            !path.contains("\\") && path.rangeOfCharacter(from: .controlCharacters) == nil &&
+                !path.components(separatedBy: "/").contains(where: { ["", ".", ".."].contains($0) })
+        }
+
         static func supports(_ path: String) -> Bool {
-            guard !path.contains("\\"), path.rangeOfCharacter(from: .controlCharacters) == nil,
-                  !path.components(separatedBy: "/").contains(where: { ["", ".", ".."].contains($0) }) else { return false }
+            guard validPath(path) else { return false }
             return ["md", "markdown", "txt", "csv", "tsv", "json", "jsonl", "toml", "yaml", "yml", "log", "py", "js",
                     "ts", "css", "swift", "sql", "sh", "rs", "go", "java", "cpp", "c", "h"].contains((path as NSString).pathExtension.lowercased())
         }

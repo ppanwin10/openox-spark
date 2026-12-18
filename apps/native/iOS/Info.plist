@@ -47,6 +47,8 @@
 	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXNativeAccessSettings</key>
 	<string>$(OX_NATIVE_ACCESS_SETTINGS)</string>
+	<key>OXNativeRichContent</key>
+	<string>$(OX_NATIVE_RICH_CONTENT)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
 	<key>OXCombineDifference</key>

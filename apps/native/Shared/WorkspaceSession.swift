@@ -10,6 +10,7 @@ final class WorkspaceSession {
         let model: WorkspaceClient.Model?
         var files: [WorkspaceClient.Attachment] = []
         var quote: WorkspaceClient.Quote?
+        var afterMessage: WorkspaceClient.MessageRef?
         var delivery: Delivery?
         var isEmpty: Bool { text.isEmpty && files.isEmpty && quote == nil && delivery == nil }
     }
@@ -550,7 +551,7 @@ final class WorkspaceSession {
         let request = chatRequest
         do {
             while current && page == nil && request == chatRequest {
-                let result = try await client.chat(id)
+                let result = try await client.chat(id, nativeReplies: AppModel.nativeRichContent)
                 guard current, request == chatRequest, !Task.isCancelled else { return }
                 chat = result
                 checkedAt = Date()
@@ -570,6 +571,24 @@ final class WorkspaceSession {
             chatProblem = error.localizedDescription
             chat = nil
         }
+    }
+
+    var canChooseReply: Bool {
+        AppModel.nativeRichContent && current && !offline && !saving && destination != nil && !hasDraft &&
+            outbox == nil && chat?.busy == false && chat?.needsAttention == false
+    }
+
+    func chooseReply(_ words: String, after block: WorkspaceClient.Block, reference: WorkspaceClient.MessageRef) async {
+        guard canChooseReply, let chat, chat.replyState(for: block) == .ready(reference),
+              block.answer?.parts.contains(where: {
+                  if case .choices(let options) = $0 { return options.contains(words) }
+                  return false
+              }) == true else {
+            notice = String(localized: "Review the latest reply before choosing an answer.")
+            return
+        }
+        drafts[selection] = Draft(text: words, model: route, afterMessage: reference)
+        await submit()
     }
 
     func submit(target: String? = nil, steer: Bool = true) async {
@@ -602,18 +621,21 @@ final class WorkspaceSession {
                                                  model: model, request: request, steer: steer)
                     } else {
                         try await client.send(draft.text, to: id, model: model, requestID: request,
-                                              attachments: draft.files, reply: draft.quote?.ref)
+                                              attachments: draft.files, reply: draft.quote?.ref, afterMessage: draft.afterMessage)
                     }
                 }
                 catch let error as ComputerAPI.Failure where (400..<500).contains(error.status) && error.status != 408 {
-                    drafts[selection]?.delivery = draft.delivery
+                    if draft.afterMessage != nil { drafts[selection] = nil }
+                    else { drafts[selection]?.delivery = draft.delivery }
                     throw error
                 }
             }
             drafts[selection] = nil
         } catch {
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
-            notice = error.localizedDescription
+            if draft.afterMessage != nil, let refusal = error as? ComputerAPI.Failure, [400, 409].contains(refusal.status) {
+                notice = String(localized: "Review the latest reply before choosing an answer.")
+            } else { notice = error.localizedDescription }
         }
     }
 

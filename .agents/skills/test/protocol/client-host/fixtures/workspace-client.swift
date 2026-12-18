@@ -115,10 +115,13 @@ struct WorkspaceJourney {
                 do { _ = try await client.deviceList(); shown.append("devices") } catch WorkspaceClient.Issue.replaced {}
                 do { _ = try await client.permissionInventory(); shown.append("permissions") } catch WorkspaceClient.Issue.replaced {}
                 do { _ = try await client.document("route.md"); shown.append("document") } catch WorkspaceClient.Issue.replaced {}
+                do { _ = try await client.picture("Trail + 河.png"); shown.append("picture") } catch WorkspaceClient.Issue.replaced {}
                 let fresh = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
                 guard fresh.epoch == client.epoch + 1 else { throw WorkspaceClient.Issue.incompatible }
                 _ = try await fresh.deviceList()
                 _ = try await fresh.permissionInventory()
+                _ = try await fresh.document("route.md")
+                _ = try await fresh.picture("Trail + 河.png")
                 print(shown.isEmpty ? "held all" : "showed " + shown.joined(separator: " and "))
                 return
             }

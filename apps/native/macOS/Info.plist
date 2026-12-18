@@ -48,6 +48,8 @@
 	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXNativeAccessSettings</key>
 	<string>$(OX_NATIVE_ACCESS_SETTINGS)</string>
+	<key>OXNativeRichContent</key>
+	<string>$(OX_NATIVE_RICH_CONTENT)</string>
 	<key>OXMacWorkspaceChrome</key>
 	<string>$(OX_MAC_WORKSPACE_CHROME)</string>
 	<key>OXMacNativeMain</key>

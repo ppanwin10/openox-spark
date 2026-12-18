@@ -117,7 +117,7 @@ struct WorkspaceCollectionView: View {
                 WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
             }
             .sheet(item: $selected) { row in
-                if let path = row.document, !row.missing, WorkspaceClient.Document.supports(path) {
+                if let path = row.document, !row.missing, WorkspaceFile.supports(path) {
                     WorkspaceDocumentView(file: WorkspaceFile(path: path), session: session)
                 } else if let goal = row.goal {
                     WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }

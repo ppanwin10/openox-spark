@@ -28,7 +28,7 @@ import { framePolicy, keptPage, pagePolicy, preparePage, unavailablePage, type U
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
 import { conversationPackageLimits, conversationPackageType, discardConversationPackage, exportConversation, packageMessages, packageTitle, readConversationPackage,
   stageConversationPackage, takeConversationPackage } from "./conversation-package";
-import { checkedQueueEnabled, enqueueForTask, messageActionError, messageActionRoute, messageSubmission } from "./message-actions";
+import { canSendNativeReply, checkedQueueEnabled, enqueueForTask, messageActionError, messageActionRoute, messageSubmission } from "./message-actions";
 import { messageActionLimits } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 import { validTimeZone } from "./vm/schedules-recurrence";
 
@@ -537,7 +537,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   if (!action) {
     if (method === "GET") {
-      const view = await conversationView(host, id, relayed);
+      const original = await conversationView(host, id, relayed);
+      const view = url.searchParams.get("native") === "1" && canSendNativeReply(request) ? { ...original, nativeReplies: true } : original;
       // Decision 0105: the page asks for its view without the messages list it never reads; every other caller gets the whole view.
       if (fastOpenEnabled() && request.headers.get("x-openox-view") === "page") { const { messages: _, ...page } = view; return json(page); }
       return json(view);
@@ -559,11 +560,11 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   if (method === "POST" && action === "messages") {
     const timeZone = clientTimeZone(request);
-    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; requestId?: unknown; expectedModel?: unknown; queue?: unknown; steer?: unknown }>(request,
+    const body = await payload<{ text?: unknown; attachments?: unknown; skill?: unknown; reply?: unknown; afterMessage?: unknown; requestId?: unknown; expectedModel?: unknown; queue?: unknown; steer?: unknown }>(request,
       museParityEnabled() ? messageActionLimits.messageBodyBytes : undefined);
     // The request was handled from its headers on, and its body may have come later, after a message at home made the chat the person's own: a message from away marks the chat when it arrives.
     if (body?.expectedModel === undefined) await markRelay();
-    if (body && typeof body === "object" && (body.reply !== undefined || body.requestId !== undefined || body.expectedModel !== undefined)) {
+    if (body && typeof body === "object" && (body.reply !== undefined || body.afterMessage !== undefined || body.requestId !== undefined || body.expectedModel !== undefined)) {
       return messageSubmission(host, request, id, body, owner, timeZone, () => {
         if (!relayed) host.ownChat(id);
         else if (body.expectedModel !== undefined) host.relayChats.add(id);

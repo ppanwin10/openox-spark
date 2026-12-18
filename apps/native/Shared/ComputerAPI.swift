@@ -133,7 +133,16 @@ nonisolated struct ComputerAPI: Sendable {
     }
 
     func contents(of path: String, limit: Int, contentEpoch: Int) async throws -> Data {
-        var request = try authorized("GET", "/api/files/content?path=" + Self.segment(path))
+        try await boundedRead("/api/files/content?path=" + Self.segment(path), limit: limit, contentEpoch: contentEpoch)
+    }
+
+    func cardImage(_ url: URL, contentEpoch: Int) async throws -> Data {
+        guard HostAddress.origin(of: url) != nil else { throw URLError(.badURL) }
+        return try await boundedRead("/api/product-image?u=" + Self.segment(url.absoluteString), limit: 2 * 1024 * 1024, contentEpoch: contentEpoch)
+    }
+
+    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int) async throws -> Data {
+        var request = try authorized("GET", path)
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
         request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")
         let connection = session(timeout: 15, resource: 60)
