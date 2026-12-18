@@ -186,6 +186,62 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
+test.if(process.platform === "darwin")("NXW-62/63: the paired viewer plays only a bounded original file, never an expired Search or replacement", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-playback-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-playback");
+    await fixture(async f => {
+      const profile = f.host.profile, path = "artifacts/Station + 海.wav";
+      const samples = Buffer.alloc(48_000);
+      const header = Buffer.alloc(44);
+      header.write("RIFF"); header.writeUInt32LE(36 + samples.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8_000, 24); header.writeUInt32LE(16_000, 28);
+      header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(samples.length, 40);
+      const wav = Buffer.concat([header, samples]);
+      await profile.writeFile(path, wav);
+      await profile.writeFile("artifacts/Other.mp4", wav);
+      await profile.writeFile("artifacts/List.m4a", "#EXTM3U\n#EXTINF:4,\nclip.ts\n");
+      await profile.writeFile("artifacts/Damaged.wav", "RIFF1234WAVE");
+      await profile.writeFileStream("artifacts/Too large.wav", (async function* () {
+        const chunk = new Uint8Array(1_048_576);
+        for (let i = 0; i < 32; i++) yield chunk;
+        yield new Uint8Array(1);
+      })(), 33 * 1_048_576);
+      const entries = async () => (await f.json<{ items: { id: string; path: string; sha256: string }[] }>("/api/library?category=documents")).items;
+      const original = (await entries()).find(row => row.path === path);
+      if (!original) throw Error("Missing original audio");
+      expect((await f.json("/api/library?category=podcasts")).items).toHaveLength(0);
+      const run = async (replaced: boolean) => {
+        const input = { origin: f.origin, cookie: f.phone, connection: f.host.settings.profile.id, original, replaced };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+        const result = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(result.trim()).toBe(replaced ? "rejected" : "verified");
+      };
+      await run(false);
+      const page = await f.open(f.mac, 390, { hash: "#/library/documents", touch: true });
+      page.setDefaultTimeout(7_000);
+      await page.getByTestId(`library-item-open-${original.id}`).first().tap();
+      const audio = page.getByTestId("file-audio");
+      await audio.waitFor();
+      expect(await audio.evaluate((media: HTMLAudioElement) => media.paused)).toBeTrue();
+      await audio.evaluate(async (media: HTMLAudioElement) => { media.muted = true; await media.play(); });
+      await page.waitForFunction(() => (document.querySelector("audio")?.currentTime ?? 0) > 0.1);
+      expect(await audio.evaluate((media: HTMLAudioElement) => { media.pause(); return media.duration; })).toBeCloseTo(3, 2);
+      await shot(page, "playback-audio");
+      await page.getByTestId("file-close").click();
+      await profile.removeFile(path);
+      await profile.writeFile(path, wav);
+      const recreated = (await entries()).find(row => row.path === path);
+      expect(recreated?.id).not.toBe(original.id);
+      expect(recreated?.sha256).toBe(original.sha256);
+      await run(true);
+      expect(f.hits).toHaveLength(0);
+      expect(f.opened).toHaveLength(0);
+    }, settings, { name: "native-playback" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 const updateOptions = { ...settings, OPENOX_NATIVE_UPDATES: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 const updateDraft = (targetUrl: string, id: string = crypto.randomUUID()) => ({
   id, targetUrl, tag: "workspace-update", urgency: "normal" as const, occurredAt: new Date().toISOString(),
