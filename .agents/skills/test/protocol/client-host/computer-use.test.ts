@@ -534,6 +534,13 @@ const fillGates = { ...planGates, fastFields: true };
 const fillField = (desk: ReturnType<typeof workDesk>, overrides: Record<string, unknown> = {}) => call("fill", {
   bundleID: notes.bundleID, windowTitle: "Workspace", field: desk.label, text: desk.text, ...desk.label === "Search" ? { select: desk.text } : {}, ...overrides,
 });
+const fillScript = (desk: ReturnType<typeof workDesk>) => ({ name: "execute", arguments: { purpose: "Fill and verify", source: [
+  'const view = await ox.computer.observe({purpose:"Check field",screenshot:false});',
+  `if(view.truncated || view.app?.bundleID!==${JSON.stringify(notes.bundleID)} || view.window?.title!=="Workspace") return;`,
+  `const matches = view.elements.filter(e=>e.label===${JSON.stringify(desk.label)});`,
+  'if(matches.length!==1) return;',
+  `return await ox.computer.plan({purpose:"Fill field",version:1,observation:view.observation,steps:[{focus:matches[0].id},{type:${JSON.stringify(desk.text)}}${desk.label === "Search" ? `,{select:${JSON.stringify(desk.text)}}` : ""}]});`,
+].join("\n") } });
 
 test("LAP-25/29 a known field needs no model look; compare the same verified results with a plan and one script", async () => {
   await fixture(fillGates, async ({ chat, requests, bridge }) => {
@@ -549,16 +556,10 @@ test("LAP-25/29 a known field needs no model look; compare the same verified res
         const choose = job === "search";
         const skipFocus = job === "focused" && mode === "named";
         const task = `In QA Notes, Workspace, enter ${desk.text} in ${desk.label}${choose ? " and select the matching result without opening it" : ""}.`;
-        const inline = { name: "execute", arguments: { purpose: "Fill and verify", source: [
-          'const view = await ox.computer.observe({purpose:"Check field",screenshot:false});',
-          `if(view.truncated || view.app?.bundleID!==${JSON.stringify(notes.bundleID)} || view.window?.title!=="Workspace") return;`,
-          `const matches = view.elements.filter(e=>e.label===${JSON.stringify(desk.label)});`,
-          'if(matches.length!==1) return;',
-          `return await ox.computer.plan({purpose:"Fill field",version:1,observation:view.observation,steps:[{focus:matches[0].id},{type:${JSON.stringify(desk.text)}}${choose ? `,{select:${JSON.stringify(desk.text)}}` : ""}]});`,
-        ].join("\n") } };
-        const calls = mode === "named" ? [fillField(desk)] : mode === "checked" ? [deskLook, planFor(desk.text, choose)] : [inline];
+        const calls = mode === "named" ? [fillField(desk)] : mode === "checked" ? [deskLook, planFor(desk.text, choose)] : [fillScript(desk)];
         const before = requests.length, from = mac.commands.length, start = performance.now();
         const result = await chat(calls, { plain: true, task });
+        const replyMs = Math.round(performance.now() - start);
         const inputs = requests.slice(before), commands = mac.commands.slice(from);
         expect(parsed(result.results.at(-1)!)).toMatchObject({ state: "verified", completed: choose ? 3 : skipFocus ? 1 : 2 });
         desk.verify(skipFocus);
@@ -570,7 +571,7 @@ test("LAP-25/29 a known field needs no model look; compare the same verified res
           expect(result.results[0]).not.toContain("observation-");
           expect(commands[0]).toMatchObject({ op: "observe", checkedPlan: 1, checkVisibility: true });
         }
-        if (timing) console.log("LAP field", JSON.stringify({ job, n, mode, requests: inputs.length, inputs: desk.inputs.length,
+        if (timing) console.log("LAP field", JSON.stringify({ job, n, mode, requests: inputs.length, inputs: desk.inputs.length, replyMs,
           verifiedMs: Math.round(desk.times.at(-1)!.at - start), requestBytes: inputs.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value)), 0),
           argumentBytes: calls.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value.arguments)), 0) }));
       }
@@ -587,10 +588,7 @@ test("LAP-29a expose only the useful shortcut for this turn without losing one-s
     const choices = () => requests.map(body => computerTools(body).filter(name => ["ox_computer_plan", "ox_computer_fill"].includes(name)));
     expect(choices()).toEqual([["ox_computer_fill"], ["ox_computer_plan"], []]);
     desk = workDesk("note", true);
-    const inline = await chat([{ name: "execute", arguments: { purpose: "Check and edit the note", source: `
-      const view = await ox.computer.observe({purpose:"Find the field", screenshot:false});
-      return await ox.computer.plan({purpose:"Edit the note",version:1,observation:view.observation,
-        steps:[{focus:view.elements[0].id},{type:${JSON.stringify(desk.text)}}]});` } }], { plain: true });
+    const inline = await chat([fillScript(desk)], { plain: true });
     expect(parsed(inline.results[0]!)).toEqual({ state: "verified", completed: 2 });
     desk.verify();
     expect(choices().slice(-2)).toEqual([["ox_computer_fill"], []]);

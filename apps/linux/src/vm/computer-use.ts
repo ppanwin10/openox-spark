@@ -52,9 +52,9 @@ const character = (key: string) => /^(?:Shift\+)?(?:[^+]|Space)$/.test(key);
 const typesInto = (action: string, key: string) => action === "type" || action === "press" && (character(key) || key === "ControlOrMeta+v");
 const sameApp = (one: App | null, other: App | null) => !!one && !!other && one.pid === other.pid && one.bundleID === other.bundleID;
 const unknownFront = (): Front => ({ app: null, window: null });
-const namedEditor = (controls: PlanControl[], label: string) => {
-  const fields = controls.filter(item => item.label === label && (item.role === "AXTextField" || item.role === "AXTextArea"));
-  return fields.length === 1 ? fields[0] : undefined;
+const uniqueControl = (controls: PlanControl[], label: string, role?: string) => {
+  const matches = controls.filter(item => item.label === label && (role ? item.role === role : item.role === "AXTextField" || item.role === "AXTextArea"));
+  return matches.length === 1 ? matches[0] : undefined;
 };
 const screenPage = () => computerPageEnabled() ? "the Computer page" : "the Desktop page";
 
@@ -1023,7 +1023,7 @@ export const computerUseModule: VMFactory = context => {
       if (seen === "stopped" || !current() || !latest?.evidence || latest.id !== seen.observation || latest.evidence.route !== route) return changed();
       if (latest.app?.bundleID !== bundleID || latest.window?.title !== windowTitle || verdict(computer, latest.app) !== "allow")
         return review("The expected window is not available for a checked edit. No input sent.");
-      const editor = namedEditor(latest.evidence.controls, field);
+      const editor = uniqueControl(latest.evidence.controls, field);
       if (!editor) return review("No unique matching field. No input sent.");
       const steps = [{ focus: editor.id }, { type: text }, ...select !== undefined ? [{ select }] : []];
       return await handlers["ox.computer.plan"]!({ ...bounded, args: { version: 1, observation: seen.observation, steps } });
@@ -1067,8 +1067,7 @@ export const computerUseModule: VMFactory = context => {
     const interrupted = () => ({ state: pending ? "uncertain" : "interrupted", completed,
       reason: pending ? "Input not confirmed. Do not repeat it." : "Control or request changed. Discard the rest of the plan." });
     const unique = (controls: PlanControl[], role: string, label: string) => {
-      const matches = controls.filter(item => item.label === label && item.role === role);
-      const match = named && role !== "AXRow" ? namedEditor(controls, label) : matches.length === 1 ? matches[0] : undefined;
+      const match = uniqueControl(controls, label, named && role !== "AXRow" ? undefined : role);
       return match && match.role === role && safe(match) ? match : undefined;
     };
     let target = field;
@@ -1170,7 +1169,9 @@ export const computerUseModule: VMFactory = context => {
       if (!handlers["ox.computer.plan"]) return [];
       const run = id !== undefined && eligible(id);
       if (!run || attempted.has(run)) return ["ox.computer.plan", "ox.computer.fill"];
-      return handlers["ox.computer.fill"] && !computerFastFieldsEnabled() ? ["ox.computer.fill"] : [];
+      if (!handlers["ox.computer.fill"]) return [];
+      if (!computerFastFieldsEnabled() || latest?.evidence?.run === run) return ["ox.computer.fill"];
+      return ["ox.computer.plan"];
     },
     transientImages: id => !computerOutlineOnly() && latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
     conversationRemoved: async id => { forget(id); },
