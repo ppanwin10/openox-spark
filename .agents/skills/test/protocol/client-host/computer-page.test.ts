@@ -1284,7 +1284,11 @@ test("VT-37/38: a native correction cannot move to another viewer of the same ta
     };
     try {
       await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(actual), "targeted task working");
-      const task = host.queueTarget(actual), expectedModel = (await host.profile.summary(actual)).model;
+      const shown = await (await as(phone.cookie, `/api/conversations/${actual}`)).json() as {
+        queueTarget?: string; summary: { model: { connectionId: string } };
+      };
+      const task = shown.queueTarget, expectedModel = shown.summary.model;
+      if (!task) throw Error("Missing task on the paired conversation");
       const body = { version: 4, chat: actual, task, expectedModel };
       expect((await (await as(phone.cookie, "/api/computer")).json() as { watchTalk?: unknown }).watchTalk).toBeUndefined();
       expect((await watch(false)).watchTalk).toBeUndefined();
