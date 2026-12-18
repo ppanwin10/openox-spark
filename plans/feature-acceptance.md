@@ -149,6 +149,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-59 | Open the original chat, Todo, watch or schedule. Try malformed and deleted sources. | Validate supported same-Host paths and actual identities. Preserve drafts. Never recreate an item or launch an arbitrary link. |
 | NXW-60 | Close a delayed detail, inspect partially visible text, then lose a read reply before or after commit. Check the stored result and change another record from a peer. | No read from a list, hidden detail or automatic retry. Reconcile only the original update. Keep disclosure state. |
 | NXW-61 | Compare the browser and paired Simulator list, detail, older rows, unread totals and source return in both languages, themes and at maximum type. | Real dates, visible read and delivery evidence, reachable controls, correct peer state and no new push or inference. |
+| NXW-61a | Inspect the source action through the automatic read transition and after a lost reply. Fail the list in both languages. | No movement of the related item into a read target. Use a neutral unconfirmed state until checked. Retry has at least a 44 pt hit area. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
