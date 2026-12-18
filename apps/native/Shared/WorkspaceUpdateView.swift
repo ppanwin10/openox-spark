@@ -118,11 +118,23 @@ struct WorkspaceUpdateView: View {
                             if let problem {
                                 Text(verbatim: problem).font(.callout).accessibilityIdentifier("workspace.update-feedback")
                             }
-                            if item.unread && (state != .ready || visible == false) && state != .sending {
-                                action(unconfirmed ? String(localized: "Check read state") : String(localized: "Mark as read"),
-                                       icon: unconfirmed ? "arrow.clockwise" : "checkmark", id: unconfirmed ? "verify" : "mark") {
-                                    acknowledge(item, checking: unconfirmed)
+                            if item.unread && (visible == false || state == .manual || unconfirmed) {
+                                if unconfirmed {
+                                    action(String(localized: "Check read state"), icon: "arrow.clockwise", id: "verify") {
+                                        acknowledge(item, checking: true)
+                                    }
+                                } else {
+                                    action(String(localized: "Mark as read"), icon: "checkmark", id: "mark") {
+                                        acknowledge(item, checking: false)
+                                    }
                                 }
+                            } else if original.unread && item.readAt != nil && visible == false {
+                                actionLabel(String(localized: "Mark as read"), icon: "checkmark")
+                                    .hidden()
+                                    .overlay {
+                                        Label(String(localized: "Read"), systemImage: "checkmark.circle")
+                                            .accessibilityIdentifier("workspace.update-receipt")
+                                    }
                             }
                             Text(String(localized: "Read status is shared. Reading an update doesn’t approve an action or complete a task."))
                                 .font(.footnote).foregroundStyle(Theme.secondaryText)
@@ -175,11 +187,15 @@ struct WorkspaceUpdateView: View {
         .font(.callout).fixedSize(horizontal: false, vertical: true)
     }
 
+    private func actionLabel(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon).multilineTextAlignment(.leading)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 50)
+    }
+
     private func action(_ title: String, icon: String, id: String, run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Label(title, systemImage: icon).multilineTextAlignment(.leading)
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 50)
+            actionLabel(title, icon: icon)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18)).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).disabled(!active || busy).accessibilityIdentifier("workspace.update-\(id)")
