@@ -1,4 +1,5 @@
-import { codingWorkEnabled, computerTrustEnabled, connectedReadsEnabled, museParityEnabled, publicLookupEnabled, recallEnabled, reviewCardEnabled, startWithoutCardEnabled } from "../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
+import { codingWorkEnabled, computerTrustEnabled, connectedReadsEnabled, museParityEnabled, nativePermissionEditsEnabled, publicLookupEnabled, recallEnabled, reviewCardEnabled, startWithoutCardEnabled } from "../config";
 import { computerPermissions } from "./computer-use";
 import { HTTPError, json, payload } from "../http";
 import type { VMRoute } from "./context";
@@ -132,16 +133,39 @@ export function musePermissionRoute(services: Services): VMRoute {
     if (Buffer.byteLength(JSON.stringify(result)) > 4 * 1024 * 1024) throw new HTTPError(503, "The complete permission inventory exceeds its response limit.");
     return result;
   };
-  return async (request, _url, parts, owner) => {
+  const editableActions = ({ objects }: Awaited<ReturnType<typeof inventory>>) => [
+    objects.connectors.find(row => row.id === "@browser"), objects.computer?.find(row => row.id === "@computer"),
+    objects.coding?.find(row => row.id === "@coding"), objects.conversations?.find(row => row.id === "@conversations"),
+  ].flatMap(row => row?.available ? row.actions.filter(action => action.available && action.scope !== "restriction").map(action => action.id) : []);
+  return async (request, url, parts, owner) => {
     if (!museParityEnabled()) throw new HTTPError(404, "Muse permissions are not enabled.");
     if (!owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "The original paired owner is unavailable.");
     if (parts.length === 2 && parts[0] === "requests" && uuid(parts[1]) && request.method === "GET") return json(await approvals.requestProof(owner, parts[1]));
     if (parts.length) throw new HTTPError(404, "Permission request not found.");
-    if (request.method === "GET") return json(await inventory());
+    const canEdit = () => nativePermissionEditsEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
+    if (request.method === "GET") {
+      const data = await inventory();
+      if (url.searchParams.get("native") !== "1" || !canEdit()) return json(data);
+      return json({ ...data, nativeEdit: { device: owner, connection: context.settings().profile.id,
+        epoch: context.contentEpoch?.() ?? 0, actions: editableActions(data) } });
+    }
     if (request.method !== "POST") throw new HTTPError(405, "Use a permission request.");
     const body = await payload<Record<string, unknown>>(request, 8192);
     if (!isObject(body) || !uuid(body.requestId) || !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0) throw new HTTPError(400, "Send the permission request identity and current revision.");
-    const { requestId, expectedRevision, ...fields } = body;
+    const { requestId, expectedRevision, nativeEdit, ...fields } = body;
+    const checkScope = () => {
+      if (!canEdit()) throw new HTTPError(403, "Use a direct paired workspace to change these permissions.");
+      if (!isObject(nativeEdit) || Object.keys(nativeEdit).sort().join(",") !== "connection,device,epoch" ||
+          nativeEdit.device !== owner || nativeEdit.connection !== context.settings().profile.id ||
+          nativeEdit.epoch !== (context.contentEpoch?.() ?? 0) || request.signal.aborted)
+        throw new HTTPError(409, "Reopen the original workspace before changing permissions.");
+    };
+    if (nativeEdit !== undefined) {
+      checkScope();
+      if (fields.confirm !== true || fields.operation !== "default" && fields.operation !== "action")
+        throw new HTTPError(400, "Confirm the reviewed permission change.");
+      delete fields.confirm;
+    }
     const keys = Object.keys(fields).sort().join(",");
     const data = await inventory();
     const computerRows = (data.objects as { computer?: ObjectRow[] }).computer ?? [];
@@ -149,8 +173,9 @@ export function musePermissionRoute(services: Services): VMRoute {
     const codingRows = (data.objects as { coding?: ObjectRow[] }).coding ?? [];
     const rows = [...data.objects.connectors, ...data.objects.websites, ...data.objects.spaces, ...data.objects.scheduledTasks, ...computerRows, ...codingRows, ...conversationRows];
     let change: PermissionChange;
-    if (fields.operation === "default" && keys === "operation,target,value" && ["connectors", "web"].includes(String(fields.target)) && ["some", "ask"].includes(String(fields.value))) {
-      change = fields as PermissionChange;
+    if (fields.operation === "default" && keys === "operation,target,value" && (fields.target === "connectors" || fields.target === "web")
+        && (fields.value === "some" || fields.value === "ask")) {
+      change = { operation: fields.operation, target: fields.target, value: fields.value };
     } else if (fields.operation === "protocol" && keys === "confirm,enabled,id,operation" && fields.confirm === true
       && typeof fields.enabled === "boolean" && directProtocols.some(item => item.id === fields.id)) {
       change = fields as PermissionChange;
@@ -166,6 +191,8 @@ export function musePermissionRoute(services: Services): VMRoute {
         ...computerRows.map(row => `computer:${row.id}`), ...codingRows.map(row => `coding:${row.id}`), ...conversationRows.map(row => `conversations:${row.id}`)].includes(fields.object)) {
       change = fields as PermissionChange;
     } else throw new HTTPError(400, "Choose an available permission, default or explicitly confirmed reset.");
+    if (nativeEdit !== undefined && change.operation === "action" && (!change.policy || !editableActions(data).includes(change.id)))
+      throw new HTTPError(400, "Choose an available built-in permission.");
     const epoch = context.contentEpoch?.() ?? 0;
     const result = await approvals.change(owner, requestId, Number(expectedRevision), change, next => {
       if (change.operation !== "reset") return;
@@ -187,6 +214,7 @@ export function musePermissionRoute(services: Services): VMRoute {
       if (kind === "connector") delete next.sources[id];
     }, async () => {
       if (context.contentEpoch?.() !== epoch || context.contentBlocked?.() || !await context.ownerActive?.(owner)) throw new HTTPError(409, "The workspace or paired owner changed. Nothing was saved.");
+      if (nativeEdit !== undefined) checkScope();
     });
     return json(result);
   };

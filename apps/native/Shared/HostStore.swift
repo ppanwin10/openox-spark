@@ -89,6 +89,16 @@ final class HostStore {
         save()
     }
 
+    func replacePermissionCheck(_ previous: HostRecord.PermissionCheck?, with check: HostRecord.PermissionCheck?, for host: HostRecord) throws {
+        guard selected?.id == host.id, let index = hosts.firstIndex(where: { $0.id == host.id }),
+              hosts[index].kind == host.kind, hosts[index].origin == host.origin, hosts[index].connectionID == host.connectionID,
+              hosts[index].caFingerprint == host.caFingerprint, hosts[index].permissionCheck == previous else { throw HostProbeError.wrongHost }
+        var next = hosts
+        next[index].permissionCheck = check
+        try write(next)
+        hosts = next
+    }
+
     #if os(macOS)
     func rememberNativeMain(_ connection: String?, for id: UUID) throws {
         guard selectedID == id, let index = hosts.firstIndex(where: { $0.id == id && $0.kind == .thisMac }),

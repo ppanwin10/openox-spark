@@ -9,6 +9,11 @@ struct WorkspaceAccessView: View {
 
     private typealias Devices = WorkspaceClient.DeviceList
     private typealias Rules = WorkspaceClient.PermissionInventory
+    private typealias Change = WorkspaceClient.PermissionChange
+    private enum Confirmation {
+        case change(Change, Rules, String)
+        case forget(HostRecord.PermissionCheck)
+    }
     private enum Detail: Hashable {
         case device(String), group(Rules.Category), item(Rules.Category, String)
     }
@@ -19,13 +24,23 @@ struct WorkspaceAccessView: View {
     let page: Page
     let client: WorkspaceClient
     let session: WorkspaceSession
+    @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var content = Content.loading
     @State private var path: [Detail] = []
     @State private var retry = 0
+    @State private var confirmation: Confirmation?
+    @State private var working = false
+    @State private var feedback: String?
+    @State private var unresolved: UUID?
     private let insets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+
+    private var pending: HostRecord.PermissionCheck? {
+        guard app.store.selected?.id == session.host.id else { return nil }
+        return app.store.selected?.permissionCheck
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,9 +64,30 @@ struct WorkspaceAccessView: View {
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
             .background(Color(uiColor: .systemGroupedBackground))
             #endif
+            if page == .permissions && session.uses(client) { permissionStatus }
             NavigationStack(path: $path) {
                 screen(nil)
                     .navigationDestination(for: Detail.self) { screen($0) }
+            }
+        }
+        .disabled(working)
+        .interactiveDismissDisabled(working)
+        .alert(confirmationTitle, isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+               presenting: confirmation) { prompt in
+            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.rule-cancel")
+            switch prompt {
+            case .change(let change, let rules, _):
+                Button(String(localized: "Save")) { submit(change, reviewed: rules) }.accessibilityIdentifier("workspace.rule-save")
+            case .forget(let check):
+                Button(String(localized: "Leave unchecked"), role: .destructive) { forget(check) }
+                    .accessibilityIdentifier("workspace.rule-forget")
+            }
+        } message: { prompt in
+            switch prompt {
+            case .change(_, _, let choice):
+                Text(verbatim: choice + "\n\n" + String(localized: "This changes permissions for everyone using \(session.host.name) and clears temporary approvals. Other restrictions still apply."))
+            case .forget:
+                Text(String(localized: "This device will stop checking the earlier change. It won’t send it again or undo anything. Review the current rules before making another change."))
             }
         }
         .task(id: "\(session.reload):\(retry)") { await load() }
@@ -61,7 +97,7 @@ struct WorkspaceAccessView: View {
     }
 
     private func load() async {
-        guard session.uses(client) else { return }
+        guard !working, session.uses(client) else { return }
         content = .loading
         do {
             let next: Content
@@ -69,12 +105,96 @@ struct WorkspaceAccessView: View {
             case .devices: next = .devices(try await client.deviceList())
             case .permissions: next = .permissions(try await client.permissionInventory())
             }
-            guard !Task.isCancelled, session.uses(client) else { return }
+            guard !Task.isCancelled, !working, session.uses(client) else { return }
             content = next
         } catch {
-            guard !Task.isCancelled, session.uses(client) else { return }
+            guard !Task.isCancelled, !working, session.uses(client) else { return }
             session.accessFailed(error, from: client)
             content = .failed(error is DecodingError ? WorkspaceClient.Issue.incompatible.localizedDescription : error.localizedDescription)
+        }
+    }
+
+    private var confirmationTitle: String {
+        if case .forget = confirmation { return String(localized: "Leave this change unchecked?") }
+        return String(localized: "Change permissions?")
+    }
+
+    @ViewBuilder private var permissionStatus: some View {
+        if working {
+            ProgressView(String(localized: "Checking…")).padding(12).accessibilityIdentifier("workspace.rule-working")
+        } else if let pending {
+            let mine = client.owns(pending)
+            VStack(spacing: 4) {
+                Text(mine ? feedback ?? String(localized: "A permission change is unconfirmed. Checking won’t send it again.") :
+                        String(localized: "This check belongs to an earlier workspace or sign-in."))
+                    .font(.callout).accessibilityIdentifier("workspace.rule-pending")
+                HStack(spacing: 16) {
+                    if mine {
+                        Button { submit() } label: { Text(String(localized: "Check result")).frame(minHeight: 44) }
+                            .accessibilityIdentifier("workspace.rule-check")
+                    }
+                    if !mine || unresolved == pending.requestId {
+                        Button { confirmation = .forget(pending) } label: { Text(String(localized: "Leave unchecked")).frame(minHeight: 44) }
+                            .accessibilityIdentifier("workspace.rule-review")
+                    }
+                }.buttonStyle(.borderless)
+            }
+            .multilineTextAlignment(.center).padding(.horizontal, 16).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        } else if let feedback {
+            Text(verbatim: feedback).font(.callout).multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 8)
+                .accessibilityIdentifier("workspace.rule-result")
+        }
+    }
+
+    private func forget(_ check: HostRecord.PermissionCheck) {
+        guard session.uses(client), !working, pending == check else { return }
+        do {
+            try app.store.replacePermissionCheck(check, with: nil, for: session.host)
+            unresolved = nil
+            feedback = String(localized: "The earlier change is still unconfirmed. Review the current rules.")
+            retry += 1
+        } catch { feedback = String(localized: "Couldn’t update the saved check on this device.") }
+    }
+
+    private func submit(_ change: Change? = nil, reviewed: Rules? = nil) {
+        guard !working, session.uses(client) else { return }
+        working = true
+        feedback = nil
+        unresolved = nil
+        Task {
+            defer { working = false }
+            do {
+                guard session.uses(client) else { return }
+                let result: WorkspaceClient.PermissionResult
+                if let change, let reviewed {
+                    result = try await client.changePermission(change, reviewed: reviewed, host: session.host, store: app.store)
+                } else {
+                    result = try await client.checkPermission(host: session.host, store: app.store)
+                }
+                guard session.uses(client) else { return }
+                content = .permissions(result.rules)
+                switch result.outcome {
+                case .committed: feedback = String(localized: "Permission change confirmed.")
+                case .superseded: feedback = String(localized: "Permissions changed again. These are the latest rules.")
+                case .unconfirmed:
+                    unresolved = pending?.requestId
+                    feedback = String(localized: "No confirmation yet. The change hasn’t been sent again.")
+                }
+            } catch {
+                guard session.uses(client) else { return }
+                session.accessFailed(error, from: client)
+                if let pending {
+                    if change == nil { unresolved = pending.requestId }
+                    feedback = String(localized: "A permission change is unconfirmed. Checking won’t send it again.")
+                } else if (error as? ComputerAPI.Failure)?.status == 409 {
+                    feedback = String(localized: "Permissions changed. Review the latest rules before saving again.")
+                } else if error is CocoaError {
+                    feedback = String(localized: "Couldn’t save the check on this device. No change was sent.")
+                } else {
+                    feedback = error.localizedDescription
+                }
+                retry += 1
+            }
         }
     }
 
@@ -202,7 +322,7 @@ struct WorkspaceAccessView: View {
             if !rules.groups.contains(where: { $0.id == category }) { missing }
             else if items.isEmpty { Text(String(localized: "Nothing here yet")) }
             else if category == .coding || category == .conversations {
-                if let item = items.first { actions(item) }
+                if let item = items.first { actions(item, in: rules, category: category) }
             } else if category == .protocols {
                 Section {
                     ForEach(items) { item in
@@ -226,12 +346,12 @@ struct WorkspaceAccessView: View {
                 }
             }
         case .item(let category, let id):
-            if let item = rules.objects[category.rawValue]?.first(where: { $0.id == id }) { actions(item) }
+            if let item = rules.objects[category.rawValue]?.first(where: { $0.id == id }) { actions(item, in: rules, category: category) }
             else { missing }
         default:
             Section {
-                row(String(localized: "Connector defaults"), note: rules.defaults.connectors.title)
-                row(String(localized: "Web access defaults"), note: rules.defaults.web.title)
+                defaultRule(.connectors, title: String(localized: "Connector defaults"), current: rules.defaults.connectors, in: rules)
+                defaultRule(.web, title: String(localized: "Web access defaults"), current: rules.defaults.web, in: rules)
             } footer: {
                 Text(rules.advancedOverrides ? String(localized: "Specific and advanced rules also apply.") :
                         String(localized: "Specific rules still apply. Connecting an app doesn’t grant permission to use it."))
@@ -246,15 +366,56 @@ struct WorkspaceAccessView: View {
         }
     }
 
-    @ViewBuilder private func actions(_ item: Rules.Item) -> some View {
+    @ViewBuilder private func ruleMenu<Options: View, Label: View>(_ enabled: Bool, id: String,
+                                                                 @ViewBuilder options: () -> Options, @ViewBuilder label: () -> Label) -> some View {
+        if enabled && pending == nil && client.matchesAccessHost(session.host) {
+            Menu {
+                options()
+            } label: {
+                HStack(spacing: 8) {
+                    label()
+                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()).foregroundStyle(Theme.text)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).menuOrder(.fixed)
+            .accessibilityIdentifier(id).listRowInsets(insets)
+        } else { label().accessibilityIdentifier(id) }
+    }
+
+    private func defaultRule(_ target: Change.Target, title: String, current: Rules.Defaults.Rule, in rules: Rules) -> some View {
+        ruleMenu(rules.nativeEdit != nil, id: "workspace.default.\(target.rawValue)") {
+            ForEach(Rules.Defaults.Rule.allCases, id: \.self) { value in
+                Button {
+                    confirmation = .change(.defaults(target, value), rules, title + ": " + value.title)
+                } label: {
+                    if value == current { Label(value.title, systemImage: "checkmark") }
+                    else { Text(value.title) }
+                }
+                .disabled(value == current).accessibilityIdentifier("workspace.rule-option.\(value.rawValue)")
+            }
+        } label: { row(title, note: current.title) }
+    }
+
+    @ViewBuilder private func actions(_ item: Rules.Item, in rules: Rules, category: Rules.Category) -> some View {
         if let actions = item.actions, item.available, !actions.isEmpty {
             ForEach(Rules.Action.Kind.allCases, id: \.self) { kind in
                 let rows = actions.filter { $0.group == kind }
                 if !rows.isEmpty {
                     Section(kind.title) {
                         ForEach(rows) { action in
-                            row(action.title, value: action.status, note: action.note)
-                                .accessibilityIdentifier("workspace.permission.\(action.id)")
+                            ruleMenu(rules.editableAction(action.id) != nil, id: "workspace.permission.\(action.id)") {
+                                ForEach(Rules.Action.Policy.allCases, id: \.self) { value in
+                                    Button {
+                                        let name = category == .coding || category == .conversations ? category.title : item.title(in: category)
+                                        confirmation = .change(.action(action.id, value), rules, name + " · " + action.title + ": " + value.title)
+                                    } label: {
+                                        if value == action.policy { Label(value.title, systemImage: "checkmark") }
+                                        else { Text(value.title) }
+                                    }
+                                    .disabled(value == action.policy).accessibilityIdentifier("workspace.rule-option.\(value.rawValue)")
+                                }
+                            } label: { row(action.title, value: action.status, note: action.note) }
                         }
                     }
                 }
@@ -312,15 +473,21 @@ private extension WorkspaceClient.PermissionInventory.Action.Kind {
     }
 }
 
-private extension WorkspaceClient.PermissionInventory.Action {
-    var title: String { Bundle.main.localizedString(forKey: label, value: label, table: nil) }
-    var status: String {
-        if !available && !id.hasPrefix("ox.computer.app:") { return String(localized: "Unavailable") }
-        switch effective {
+private extension WorkspaceClient.PermissionInventory.Action.Policy {
+    var title: String {
+        switch self {
         case .allow: return String(localized: "Allow")
         case .ask: return String(localized: "Ask")
         case .block: return String(localized: "Deny")
         }
+    }
+}
+
+private extension WorkspaceClient.PermissionInventory.Action {
+    var title: String { Bundle.main.localizedString(forKey: label, value: label, table: nil) }
+    var status: String {
+        if !available && !id.hasPrefix("ox.computer.app:") { return String(localized: "Unavailable") }
+        return effective.title
     }
     var note: String? {
         if !available && id.hasPrefix("ox.computer.app:") { return String(localized: "Set on the computer itself.") }

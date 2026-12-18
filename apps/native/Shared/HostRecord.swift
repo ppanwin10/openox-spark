@@ -81,11 +81,19 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
+    struct PermissionCheck: Codable, Hashable, Sendable {
+        let requestId: UUID
+        let expectedRevision: Int
+        let connection, device: String
+        let epoch: Int
+    }
+
     let id: UUID
     var name: String
     var origin: URL
     var kind: Kind
     var connectionID: String?
+    var permissionCheck: PermissionCheck?
     #if os(macOS)
     var nativeMainConnection: String?
     #endif

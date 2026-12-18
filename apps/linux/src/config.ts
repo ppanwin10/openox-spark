@@ -250,6 +250,7 @@ export const quietDiscoveryEnabled = (settings: Pick<HostSettings, "quietDiscove
 export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";
 /** Decision 0046: workspace hooks that apply only inside the native OpenOx app (switch computer, app notification copy). */
 export const nativeAppsEnabled = () => museParityEnabled() && process.env.OPENOX_NATIVE_APPS === "1";
+export const nativePermissionEditsEnabled = () => nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled() && process.env.OPENOX_NATIVE_PERMISSION_EDITS === "1";
 /** Decision 0051: pairing QR codes open the public pairing page, which hands the invitation to the iPhone app or explains how to get it. */
 export const pairPageEnabled = () => nativeAppsEnabled() && process.env.OPENOX_PAIR_PAGE === "1";
 /** Decision 0056: the Muse app shell on every client: a floating tab bar, one sidebar with Tabs, Spaces, Connectors and Side chats, glass and motion. */

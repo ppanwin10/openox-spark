@@ -485,6 +485,16 @@
         }
       }
     },
+    "A permission change is unconfirmed. Checking won’t send it again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一项权限更改尚未确认。查看结果不会再次提交。"
+          }
+        }
+      }
+    },
     "A waiting message needs review.": {
       "localizations": {
         "zh-Hans": {
@@ -1075,6 +1085,16 @@
         }
       }
     },
+    "Change permissions?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要更改权限吗？"
+          }
+        }
+      }
+    },
     "Change recognition for this workspace?": {
       "localizations": {
         "zh-Hans": {
@@ -1201,6 +1221,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请检查必填项和文本长度后再保存。"
+          }
+        }
+      }
+    },
+    "Check result": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看结果"
           }
         }
       }
@@ -1895,12 +1925,32 @@
         }
       }
     },
+    "Couldn’t save the check on this device. No change was sent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在本机保存核对记录，未提交任何更改。"
+          }
+        }
+      }
+    },
     "Couldn’t save this message on this device. Your draft is still here.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "这台设备未能保存消息，草稿仍在输入框里。"
+          }
+        }
+      }
+    },
+    "Couldn’t update the saved check on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新本机的核对记录。"
           }
         }
       }
@@ -3205,6 +3255,26 @@
         }
       }
     },
+    "Leave this change unchecked?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不再核对这次更改？"
+          }
+        }
+      }
+    },
+    "Leave unchecked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不再核对"
+          }
+        }
+      }
+    },
     "Leave…": {
       "localizations": {
         "zh-Hans": {
@@ -3581,6 +3651,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "电脑上还没装 OpenOx？看看怎么设置"
+          }
+        }
+      }
+    },
+    "No confirmation yet. The change hasn’t been sent again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时没有确认结果。系统未重复提交。"
           }
         }
       }
@@ -4415,12 +4495,42 @@
         }
       }
     },
+    "Permission change confirmed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限更改已确认。"
+          }
+        }
+      }
+    },
     "Permissions": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "权限"
+          }
+        }
+      }
+    },
+    "Permissions changed again. These are the latest rules.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限随后又有更改。当前显示的是最新规则。"
+          }
+        }
+      }
+    },
+    "Permissions changed. Review the latest rules before saving again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限已更改，请先查看最新规则，再重新选择。"
           }
         }
       }
@@ -5221,6 +5331,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "更改将对整个工作区生效，不会登录或退出账号、移除连接器，也不会撤回已发出的操作。"
+          }
+        }
+      }
+    },
+    "This changes permissions for everyone using %@ and clears temporary approvals. Other restrictions still apply.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此更改会影响所有使用“%@”的人，并清除临时授权。其他限制仍然有效。"
           }
         }
       }
@@ -6730,6 +6850,16 @@
         }
       }
     },
+    "The earlier change is still unconfirmed. Review the current rules.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次更改的结果仍未确认，请查看当前规则。"
+          }
+        }
+      }
+    },
     "The export didn't finish. %@": {
       "localizations": {
         "zh-Hans": {
@@ -6920,6 +7050,16 @@
         }
       }
     },
+    "This check belongs to an earlier workspace or sign-in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条核对记录来自先前的工作区或登录会话。"
+          }
+        }
+      }
+    },
     "This computer (Host)": {
       "localizations": {
         "zh-Hans": {
@@ -6976,6 +7116,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台设备没有联网。"
+          }
+        }
+      }
+    },
+    "This device will stop checking the earlier change. It won’t send it again or undo anything. Review the current rules before making another change.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机将停止核对上次更改的结果，不会重新提交或撤销任何操作。下次更改前请先查看当前规则。"
           }
         }
       }

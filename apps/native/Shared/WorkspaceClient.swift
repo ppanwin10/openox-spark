@@ -256,6 +256,12 @@ nonisolated struct WorkspaceClient: Sendable {
 
     var screen: WorkspaceScreenClient { WorkspaceScreenClient(api: api, epoch: epoch) }
 
+    func matchesAccessHost(_ host: HostRecord) -> Bool {
+        guard api.origin == host.origin, api.caFingerprint == host.caFingerprint,
+              api.origin.scheme == "https" || HostAddress.isLoopback(api.origin) else { return false }
+        return host.kind == .thisMac && HostAddress.isLoopback(host.origin) || host.kind == .remote && host.connectionID == connection
+    }
+
     func events() async throws -> AsyncThrowingStream<ComputerAPI.Event, any Error> { try api.events() }
 
     static func connect(_ api: ComputerAPI, expectedConnection: String?, kind: HostRecord.Kind = .remote) async throws -> Self {
