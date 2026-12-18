@@ -110,7 +110,10 @@ struct WorkspaceAgentPanel: View {
             WorkspaceAgentEditor(agent: agent, client: client, session: session)
         }
         .sheet(item: $update, onDismiss: finishUpdate) { item in
-            WorkspaceUpdateView(original: item, client: client, session: session) { source = $0 }
+            WorkspaceUpdateView(original: item, client: client, session: session, latest: {
+                guard case .content(let entries) = page else { return nil }
+                return entries.first { $0.id == item.id }?.update
+            }) { source = $0 }
         }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected

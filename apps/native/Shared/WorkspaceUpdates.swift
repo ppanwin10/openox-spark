@@ -1,7 +1,7 @@
 import Foundation
 
 extension WorkspaceClient {
-    nonisolated struct AgentUpdate: Identifiable, Sendable {
+    nonisolated struct AgentUpdate: Identifiable, Equatable, Sendable {
         enum Delivery: String, Decodable, Sendable {
             case pending, sending, accepted, failed, unknown, inApp = "in_app", suppressed
         }
@@ -13,6 +13,10 @@ extension WorkspaceClient {
         let cancelled: Bool
         let delivery: Delivery
         var unread: Bool { readAt == nil && !cancelled }
+        func matches(_ other: Self) -> Bool {
+            scope == other.scope && id == other.id && createdAt == other.createdAt && target == other.target &&
+                title == other.title && body == other.body
+        }
         var chat: Int? {
             guard target.hasPrefix("/#/c/"), let id = Int(target.dropFirst(5)), (0...9_007_199_254_740_991).contains(id),
                   target == "/#/c/\(id)" else { return nil }
@@ -89,8 +93,7 @@ extension WorkspaceClient {
     private nonisolated func verifiedUpdate(_ notice: Notice, original: AgentUpdate) throws -> AgentUpdate {
         guard notice.nativeUpdates == original.scope else { throw Issue.replaced }
         let current = try notice.update(original.scope)
-        guard current.id == original.id, current.target == original.target, current.createdAt == original.createdAt,
-              current.title == original.title, current.body == original.body else { throw Issue.replaced }
+        guard current.matches(original) else { throw Issue.replaced }
         return current
     }
 

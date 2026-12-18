@@ -54,6 +54,7 @@ struct WorkspaceUpdateView: View {
     let original: WorkspaceClient.AgentUpdate
     let client: WorkspaceClient
     let session: WorkspaceSession
+    let latest: () -> WorkspaceClient.AgentUpdate?
     let open: (WorkspaceClient.UpdateSource) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -149,6 +150,7 @@ struct WorkspaceUpdateView: View {
         }
         .background(Color.workspaceBackground)
         .task(id: retry) { await load() }
+        .onChange(of: latest()) { _, current in adoptRead(current) }
         .task(id: automatic) {
             guard automatic else { return }
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
@@ -189,9 +191,17 @@ struct WorkspaceUpdateView: View {
             let result = try await client.updateDetail(original)
             guard !Task.isCancelled, !closing, session.uses(client) else { return }
             item = result
+            adoptRead(latest())
         } catch {
             if !Task.isCancelled { problem = error.localizedDescription }
         }
+    }
+
+    private func adoptRead(_ current: WorkspaceClient.AgentUpdate?) {
+        guard let item, item.unread, let current, current.matches(item), !current.unread,
+              session.uses(client), !closing, !unconfirmed, state != .sending else { return }
+        self.item = current
+        problem = nil
     }
 
     private func acknowledge(_ value: WorkspaceClient.AgentUpdate, checking: Bool) {
