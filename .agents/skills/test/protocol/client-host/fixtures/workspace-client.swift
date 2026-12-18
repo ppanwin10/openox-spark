@@ -88,10 +88,17 @@ struct WorkspaceJourney {
             _ = try await WorkspaceClient.connect(api, expectedConnection: UUID().uuidString)
             preconditionFailure("Accepted another computer")
         } catch HostProbeError.wrongHost {}
+        let signedOut = ComputerAPI(origin: input.origin, cookies: [], caFingerprint: nil)
         do {
-            _ = try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [], caFingerprint: nil), expectedConnection: input.connection)
+            _ = try await WorkspaceClient.connect(signedOut, expectedConnection: input.connection)
             preconditionFailure("Opened without a pairing")
         } catch WorkspaceClient.Issue.notPaired {}
+        if input.busy == nil && input.multipart == nil && input.access == nil {
+            do {
+                _ = try await WorkspaceClient.connect(signedOut, expectedConnection: input.connection, kind: .thisMac)
+                preconditionFailure("Opened without a local sign-in")
+            } catch WorkspaceClient.Issue.localSignIn {}
+        }
 
         let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         if let access = input.access {
