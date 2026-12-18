@@ -76,6 +76,12 @@ final class WorkspaceSession {
         current && !expired && !offline && client?.connection == source.connection &&
             client?.device == source.device && client?.epoch == source.epoch
     }
+
+    func accessFailed(_ error: any Error, from source: WorkspaceClient) {
+        guard uses(source) else { return }
+        if error as? WorkspaceClient.Issue == .replaced || (error as? ComputerAPI.Failure)?.status == 401 { fail(error) }
+    }
+
     var chatID: Int? {
         switch selection {
         case .main: index?.main

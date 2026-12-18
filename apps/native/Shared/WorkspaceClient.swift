@@ -280,10 +280,20 @@ nonisolated struct WorkspaceClient: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func navigation() async throws -> (Settings, Spaces, Order) {
-        async let places: Spaces = get("spaces/navigation")
+    private func currentSettings() async throws -> Settings {
         let settings: Settings = try await get("settings")
         guard settings.profile.id == connection, settings.contentEpoch == epoch else { throw Issue.replaced }
+        return settings
+    }
+
+    func verifyAccessScope(permissions: Bool) async throws {
+        guard let features = try await currentSettings().features, features.appShell == true,
+              !permissions || features.permissions == true else { throw Issue.incompatible }
+    }
+
+    private func navigation() async throws -> (Settings, Spaces, Order) {
+        async let places: Spaces = get("spaces/navigation")
+        let settings = try await currentSettings()
         guard let flags = settings.features, flags.appShell == true else { throw Issue.incompatible }
         let spaces = try await places
         return (settings, spaces, try spaces.order(pages: flags.pages, saved: settings.appNavigation))
@@ -320,8 +330,7 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     func automaticHelp() async throws -> Bool? {
-        let settings: Settings = try await get("settings")
-        guard settings.profile.id == connection, settings.contentEpoch == epoch else { throw Issue.replaced }
+        let settings = try await currentSettings()
         return settings.features?.personalInitiative == true ? settings.quietDiscovery : nil
     }
 

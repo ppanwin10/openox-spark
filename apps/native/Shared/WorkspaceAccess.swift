@@ -25,6 +25,7 @@ extension WorkspaceClient {
               list.devices.allSatisfy({ !$0.id.isEmpty && !$0.name.isEmpty && ($0.lastSeenAt == nil || $0.lastSeen != nil) }) else {
             throw Issue.incompatible
         }
+        try await verifyAccessScope(permissions: false)
         return list
     }
 
@@ -89,6 +90,7 @@ extension WorkspaceClient {
     nonisolated func permissionInventory() async throws -> PermissionInventory {
         guard device?.isEmpty == false else { throw Issue.notPaired }
         let inventory: PermissionInventory = try await get("permissions/@muse")
+        try await verifyAccessScope(permissions: true)
         return try inventory.checked()
     }
 }

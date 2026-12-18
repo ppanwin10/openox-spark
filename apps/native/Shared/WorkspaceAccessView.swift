@@ -72,7 +72,8 @@ struct WorkspaceAccessView: View {
             guard !Task.isCancelled, session.uses(client) else { return }
             content = next
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, session.uses(client) else { return }
+            session.accessFailed(error, from: client)
             content = .failed(error is DecodingError ? WorkspaceClient.Issue.incompatible.localizedDescription : error.localizedDescription)
         }
     }
@@ -130,7 +131,7 @@ struct WorkspaceAccessView: View {
         case .group(.protocols): String(localized: "Protocols")
         case .group(let category): category.title
         case .item(let category, let id):
-            if case .permissions(let rules) = content, let item = rules.objects[category.rawValue]?.first(where: { $0.id == id }) {
+            if session.uses(client), case .permissions(let rules) = content, let item = rules.objects[category.rawValue]?.first(where: { $0.id == id }) {
                 item.title(in: category)
             } else { category.title }
         case nil: page.title
