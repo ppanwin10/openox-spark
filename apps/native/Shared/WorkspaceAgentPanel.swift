@@ -190,40 +190,9 @@ struct WorkspaceAgentPanel: View {
                         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.edit-agent")
                     }
                     if entries.isEmpty { Text(selected.empty).foregroundStyle(Theme.secondaryText) }
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(entries) { entry in
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: selected.symbol).frame(width: 40, height: 40)
-                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(verbatim: entry.title).font(.body.weight(.medium))
-                                        .accessibilityIdentifier("workspace.panel.\(entry.id)")
-                                    if selected == .identity {
-                                        DisclosureGroup {
-                                            Text(verbatim: entry.detail)
-                                                .font(.callout).textSelection(.enabled)
-                                        } label: {
-                                            Text(verbatim: identitySummary(entry)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
-                                        }
-                                        .disabled(entry.detail.isEmpty)
-                                        .accessibilityIdentifier("workspace.identity.\(entry.id)")
-                                        if entry.revision != nil {
-                                            Button { editing = entry } label: {
-                                                Label(String(localized: "Edit"), systemImage: "pencil")
-                                                    .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(WorkspacePress())
-                                            .accessibilityLabel(String(localized: "Edit \(entry.title)"))
-                                            .accessibilityIdentifier("workspace.edit.\(entry.id)")
-                                        }
-                                    } else {
-                                        Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
-                                    }
-                                }.textSelection(.enabled)
-                            }
-                        }
-                        if selected == .identity {
+                    if selected == .identity {
+                        VStack(alignment: .leading, spacing: 16) {
+                            ForEach(entries) { entry in row(entry) }
                             Button { close(); session.navigate("settings/skills") } label: {
                                 Label(String(localized: "Skills"), systemImage: "wrench.and.screwdriver")
                                     .padding(.horizontal, 16).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
@@ -231,11 +200,46 @@ struct WorkspaceAgentPanel: View {
                             .buttonStyle(WorkspacePress())
                             .accessibilityIdentifier("workspace.agent.skills")
                         }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(entries) { entry in row(entry) }
+                        }
                     }
-
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func row(_ entry: WorkspaceClient.PanelItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: selected.symbol).frame(width: 40, height: 40)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: entry.title).font(.body.weight(.medium))
+                    .accessibilityIdentifier("workspace.panel.\(entry.id)")
+                if selected == .identity {
+                    DisclosureGroup {
+                        Text(verbatim: entry.detail).font(.callout).textSelection(.enabled)
+                    } label: {
+                        Text(verbatim: identitySummary(entry)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
+                    }
+                    .disabled(entry.detail.isEmpty)
+                    .accessibilityIdentifier("workspace.identity.\(entry.id)")
+                    if entry.revision != nil {
+                        Button { editing = entry } label: {
+                            Label(String(localized: "Edit"), systemImage: "pencil")
+                                .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(WorkspacePress())
+                        .accessibilityLabel(String(localized: "Edit \(entry.title)"))
+                        .accessibilityIdentifier("workspace.edit.\(entry.id)")
+                    }
+                } else {
+                    Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
+                }
+            }.textSelection(.enabled)
         }
     }
 

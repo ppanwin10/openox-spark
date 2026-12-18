@@ -65,115 +65,12 @@ struct WorkspaceAgentEditor: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button { if dirty { confirm = .discard } else { dismiss() } } label: {
-                    Text(String(localized: "Cancel")).frame(minWidth: 44, minHeight: 50).contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("workspace.agent-cancel")
-                Spacer(minLength: 0)
-                Text(String(localized: "Edit agent identity")).font(.headline).multilineTextAlignment(.center)
-                Spacer(minLength: 0)
-                if busy { ProgressView().controlSize(.small) }
-                Button { save() } label: {
-                    Text(String(localized: "Save")).fontWeight(.semibold)
-                        .frame(minWidth: 44, minHeight: 50).contentShape(Rectangle())
-                }
-                .disabled(!dirty || !valid || local != nil || checking != nil)
-                .opacity(dirty && valid && local == nil && checking == nil ? 1 : 0.45)
-                .accessibilityIdentifier("workspace.agent-save")
-            }
-            .buttonStyle(WorkspacePress()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .padding(.horizontal, 20).padding(.top, 8)
-            if let problem {
-                VStack(spacing: 4) {
-                    Text(verbatim: problem).font(.callout).accessibilityIdentifier("workspace.agent-error")
-                    HStack(spacing: 16) {
-                        if let checking {
-                            Button(String(localized: "Check result")) { if checking == .save { save() } else { upload() } }
-                                .accessibilityIdentifier("workspace.agent-check")
-                        }
-                        Button(String(localized: "Reload")) { if dirty { confirm = .reload } else { reload() } }
-                            .accessibilityIdentifier("workspace.agent-reload")
-                    }
-                    .buttonStyle(.bordered).controlSize(.large)
-                }.padding(.horizontal, 20)
-            }
-            Form {
-                Section {
-                    TextField(String(localized: "Agent name"), text: $name, axis: .vertical)
-                        .focused($focused).autocorrectionDisabled()
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                        .contentShape(Rectangle()).onTapGesture { focused = true }.listRowInsets(EdgeInsets())
-                        .accessibilityIdentifier("workspace.agent-field")
-                    if !valid { Text(String(localized: "Enter an agent name of up to 100 characters.")).font(.callout) }
-                } header: {
-                    Text(String(localized: "Agent name"))
-                } footer: {
-                    Text(String(localized: "This changes your agent, not the workspace name, Memory or permissions."))
-                }
-                Section {
-                    HStack(spacing: 16) {
-                        AgentPortrait(name: name, image: image, size: 72)
-                        if local != nil {
-                            Text(String(localized: "Preview on this device")).font(.callout)
-                        } else if let selected {
-                            Text(verbatim: selected.path).font(.callout).accessibilityIdentifier("workspace.agent-path")
-                        } else if original.missing && change == .keep {
-                            Text(String(localized: "The original portrait is missing."))
-                        } else {
-                            Text(String(localized: "Default portrait")).font(.callout)
-                        }
-                    }
-                    if local != nil {
-                        action(String(localized: "Upload to Images"), icon: "arrow.up.circle", id: "upload", perform: upload)
-                        action(String(localized: "Cancel"), icon: "xmark", id: "cancel-upload") { local = nil }
-                    } else {
-                        action(String(localized: "Choose from Images"), icon: "photo", id: "images") { picker = true }
-                        action(String(localized: "Choose Image…"), icon: "folder", id: "local") { importing = true }
-                        if selected != nil || original.missing && change == .keep {
-                            action(String(localized: "Reset portrait"), icon: "arrow.counterclockwise", id: "reset") { confirm = .reset }
-                        }
-                    }
-                } header: {
-                    Text(String(localized: "Portrait"))
-                } footer: {
-                    if local != nil {
-                        Text(String(localized: "Uploading adds the image to \(session.host.name). It stays in Images even if you cancel this edit."))
-                    } else {
-                        Text(String(localized: "Choose a still image up to 2 MiB and 16 megapixels. Save links the original file."))
-                    }
-                }
-                if original.documentAvailable {
-                    Section {
-                        action("Identity.md", icon: "doc.text", id: "document") {
-                            run { document = try await client.identityDocument() }
-                        }
-                    } header: {
-                        Text(String(localized: "Role and tagline"))
-                    } footer: {
-                        Text(String(localized: "This document saves separately."))
-                    }
-                }
-            }
-            .formStyle(.grouped).scrollDismissesKeyboard(.interactively)
-            .disabled(checking != nil)
+        Group {
+            if let confirm { confirmation(confirm) }
+            else { form }
         }
         .disabled(busy)
-        .interactiveDismissDisabled(busy || dirty)
-        .alert(confirmationTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { action in
-            switch action {
-            case .discard: Button(String(localized: "Discard"), role: .destructive) { dismiss() }
-            case .reload: Button(String(localized: "Reload"), role: .destructive) { reload() }
-            case .reset:
-                Button(String(localized: "Reset portrait"), role: .destructive) {
-                    change = original.portrait == nil && !original.missing ? .keep : .reset
-                    preview = nil
-                }
-            }
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        }
+        .interactiveDismissDisabled(busy || dirty || confirm != nil)
         .sheet(isPresented: $picker) {
             PortraitPicker(client: client, session: session) { item, image in
                 change = item == original.portrait ? .keep : .use(item)
@@ -194,6 +91,113 @@ struct WorkspaceAgentEditor: View {
         #endif
     }
 
+    private var form: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button { if dirty { confirm = .discard } else { dismiss() } } label: {
+                    Text(String(localized: "Cancel")).frame(minWidth: 44, minHeight: 50).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("workspace.agent-cancel")
+                Spacer(minLength: 0)
+                Text(String(localized: "Edit agent identity")).font(.headline).multilineTextAlignment(.center)
+                Spacer(minLength: 0)
+                if busy { ProgressView().controlSize(.small) }
+                Button { save() } label: {
+                    Text(String(localized: "Save")).fontWeight(.semibold)
+                        .frame(minWidth: 44, minHeight: 50).contentShape(Rectangle())
+                }
+                .disabled(!dirty || !valid || local != nil || checking != nil)
+                .opacity(dirty && valid && local == nil && checking == nil ? 1 : 0.45)
+                .accessibilityIdentifier("workspace.agent-save")
+            }
+            .buttonStyle(WorkspacePress()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .padding(.horizontal, 20).padding(.top, 8)
+            ScrollViewReader { position in
+                Form {
+                    if let problem {
+                        Section {
+                            Text(verbatim: problem).font(.callout).fixedSize(horizontal: false, vertical: true)
+                                .id("problem").accessibilityIdentifier("workspace.agent-error")
+                            if let checking {
+                                action(String(localized: "Check result"), icon: "checkmark.circle", id: "check") {
+                                    if checking == .save { save() } else { upload() }
+                                }
+                            }
+                            action(String(localized: "Reload"), icon: "arrow.clockwise", id: "reload") {
+                                if dirty { confirm = .reload } else { reload() }
+                            }
+                        }
+                    }
+                    fields.disabled(checking != nil)
+                }
+                .formStyle(.grouped).scrollDismissesKeyboard(.interactively)
+                .onChange(of: problem) { _, message in
+                    if message != nil { position.scrollTo("problem", anchor: .top) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var fields: some View {
+        Section {
+            TextField(String(localized: "Agent name"), text: $name, axis: .vertical)
+                .focused($focused).autocorrectionDisabled()
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle()).onTapGesture { focused = true }.listRowInsets(EdgeInsets())
+                .accessibilityLabel(String(localized: "Agent name"))
+                .accessibilityIdentifier("workspace.agent-field")
+            if !valid { Text(String(localized: "Enter an agent name of up to 100 characters.")).font(.callout) }
+        } header: {
+            Text(String(localized: "Agent name"))
+        } footer: {
+            Text(String(localized: "This changes your agent, not the workspace name, Memory or permissions."))
+        }
+        Section {
+            HStack(spacing: 16) {
+                AgentPortrait(name: name, image: image, size: 72)
+                if local != nil {
+                    Text(String(localized: "Preview on this device")).font(.callout)
+                } else if let selected {
+                    Text(verbatim: selected.path).font(.callout).accessibilityIdentifier("workspace.agent-path")
+                } else if original.missing && change == .keep {
+                    Text(String(localized: "The original portrait is missing."))
+                } else {
+                    Text(String(localized: "Default portrait")).font(.callout)
+                }
+            }
+            if local != nil {
+                action(String(localized: "Upload to Images"), icon: "arrow.up.circle", id: "upload", perform: upload)
+                action(String(localized: "Cancel"), icon: "xmark", id: "cancel-upload") { local = nil }
+            } else {
+                action(String(localized: "Choose from Images"), icon: "photo", id: "images") { picker = true }
+                action(String(localized: "Choose Image…"), icon: "folder", id: "local") { importing = true }
+                if selected != nil || original.missing && change == .keep {
+                    action(String(localized: "Reset portrait"), icon: "arrow.counterclockwise", id: "reset") { confirm = .reset }
+                }
+            }
+        } header: {
+            Text(String(localized: "Portrait"))
+        } footer: {
+            if local != nil {
+                Text(String(localized: "Uploading adds the image to \(session.host.name). It stays in Images even if you cancel this edit."))
+            } else {
+                Text(String(localized: "Choose a still image up to 2 MiB and 16 megapixels. Save links the original file."))
+            }
+        }
+        if original.documentAvailable {
+            Section {
+                action("Identity.md", icon: "doc.text", id: "document") {
+                    run { document = try await client.identityDocument() }
+                }
+            } header: {
+                Text(String(localized: "Role and tagline"))
+            } footer: {
+                Text(String(localized: "This document saves separately."))
+            }
+        }
+    }
+
     private func action(_ title: String, icon: String, id: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             Label(title, systemImage: icon).frame(minHeight: 44, alignment: .leading)
@@ -201,12 +205,40 @@ struct WorkspaceAgentEditor: View {
         .accessibilityIdentifier("workspace.agent-\(id)")
     }
 
-    private var confirmationTitle: String {
-        switch confirm {
-        case .reload: String(localized: "Discard changes and reload?")
-        case .reset: String(localized: "Reset the portrait? The original image will stay in Images.")
-        default: String(localized: "Discard changes?")
+    private func confirmation(_ action: Confirmation) -> some View {
+        let labels = switch action {
+        case .reload: (String(localized: "Discard changes and reload?"), String(localized: "Reload"))
+        case .reset: (String(localized: "Reset the portrait? The original image will stay in Images."), String(localized: "Reset portrait"))
+        case .discard: (String(localized: "Discard changes?"), String(localized: "Discard"))
         }
+        return ScrollView {
+            VStack(spacing: 18) {
+                Text(labels.0).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Button(role: .destructive) {
+                    confirm = nil
+                    switch action {
+                    case .discard: dismiss()
+                    case .reload: reload()
+                    case .reset:
+                        change = original.portrait == nil && !original.missing ? .keep : .reset
+                        preview = nil
+                    }
+                } label: {
+                    Text(labels.1).font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        .padding(10).frame(maxWidth: .infinity, minHeight: 50)
+                        .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: RoundedRectangle(cornerRadius: 24))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("workspace.agent-confirm")
+                Button(role: .cancel) { confirm = nil } label: {
+                    Text(String(localized: "Cancel")).frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
+                }
+                .keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.agent-keep")
+            }
+            .buttonStyle(WorkspacePress()).padding(24)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func run(check: Check? = nil, _ operation: @escaping () async throws -> Void) {
@@ -225,6 +257,8 @@ struct WorkspaceAgentEditor: View {
                     error is DecodingError || error as? WorkspaceClient.Issue == .unconfirmed {
                     checking = check
                     problem = String(localized: "The result is unclear. Check before making another change.")
+                } else if error as? WorkspaceClient.Issue == .preview {
+                    problem = String(localized: "Choose a different still image. This one can’t be used as a portrait.")
                 } else if status == 409 {
                     problem = String(localized: "The agent or picture changed. Reload to review the latest version.")
                 } else { problem = error.localizedDescription }
@@ -273,77 +307,101 @@ private struct PortraitPicker: View {
     let session: WorkspaceSession
     let choose: (WorkspaceClient.Portrait, CGImage) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
+    private struct Search: Equatable {
+        var query = ""
+        var after: String?
+        var retry = 0
+    }
+    @State private var search = Search()
+    @State private var selected: WorkspaceClient.Portrait?
     @State private var items: [WorkspaceClient.Portrait] = []
     @State private var cursor: String?
     @State private var loading = true
     @State private var problem: String?
-    @State private var retry = 0
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                Text(String(localized: "Images")).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { selected = nil; dismiss() } label: {
+                    Text(String(localized: "Cancel")).frame(minWidth: 50, minHeight: 50).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("workspace.portrait-cancel")
+            }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.horizontal, 20).padding(.top, 10)
             List {
                 if let problem {
                     Text(verbatim: problem).font(.callout)
-                    Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.portrait-retry")
+                    Button(String(localized: "Try Again")) { search.retry += 1 }.accessibilityIdentifier("workspace.portrait-retry")
                 }
                 if !loading && items.isEmpty && problem == nil && cursor == nil {
                     Text(String(localized: "No matching still images"))
                 }
                 ForEach(items) { item in
-                    Button {
-                        loading = true
-                        Task {
-                            defer { loading = false }
-                            do {
-                                let image = try await client.portrait(item)
-                                guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
-                                choose(item, image)
-                                dismiss()
-                            } catch { problem = error.localizedDescription }
+                    Button { selected = item } label: {
+                        HStack {
+                            Label(item.path, systemImage: "photo")
+                            Spacer(minLength: 0)
+                            if selected == item { ProgressView() }
                         }
-                    } label: {
-                        Label(item.path, systemImage: "photo").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("workspace.portrait.\(item.id)")
                 }
                 if loading { ProgressView() }
                 else if let cursor {
-                    Button(String(localized: "More")) { Task { await load(after: cursor) } }
+                    Button(String(localized: "More")) { search.after = cursor }
                         .accessibilityIdentifier("workspace.portrait-more")
                 }
             }
-            .disabled(loading)
-            .navigationTitle(String(localized: "Images"))
-            .searchable(text: $query, prompt: String(localized: "Search this list"))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "Cancel")) { dismiss() }.accessibilityIdentifier("workspace.portrait-cancel")
-                }
+            .disabled(loading || selected != nil)
+            .scrollDismissesKeyboard(.interactively)
+            TextField(String(localized: "Search this list"), text: Binding(get: { search.query }, set: { value in
+                selected = nil
+                search = Search(query: value)
+            }))
+            .textFieldStyle(PillFieldStyle()).padding(16).autocorrectionDisabled()
+            .accessibilityIdentifier("workspace.portrait-search")
+        }
+        .interactiveDismissDisabled(selected != nil)
+        .task(id: search) { await load() }
+        .task(id: selected) {
+            guard let item = selected else { return }
+            problem = nil
+            do {
+                let image = try await client.portrait(item)
+                guard !Task.isCancelled, selected == item, session.uses(client) else { return }
+                choose(item, image)
+                dismiss()
+            } catch {
+                guard !Task.isCancelled, selected == item else { return }
+                selected = nil
+                problem = error as? WorkspaceClient.Issue == .preview ?
+                    String(localized: "Choose a different still image. This one can’t be used as a portrait.") : error.localizedDescription
             }
         }
-        .task(id: "\(retry):\(query)") { await load(after: nil) }
         #if os(macOS)
         .frame(width: 440, height: 468)
         #endif
     }
 
-    private func load(after: String?) async {
-        let requested = query
+    private func load() async {
+        let requested = search
         loading = true
         problem = nil
-        if after == nil { items = []; cursor = nil }
-        defer { if !Task.isCancelled, query == requested { loading = false } }
+        if requested.after == nil { items = []; cursor = nil }
+        defer { if !Task.isCancelled, search == requested { loading = false } }
         do {
-            if !requested.isEmpty && after == nil { try await Task.sleep(for: .milliseconds(240)) }
-            let page = try await client.portraits(query: requested, cursor: after)
-            guard !Task.isCancelled, requested == query, session.uses(client) else { return }
+            if !requested.query.isEmpty && requested.after == nil { try await Task.sleep(for: .milliseconds(240)) }
+            let page = try await client.portraits(query: requested.query, cursor: requested.after)
+            guard !Task.isCancelled, requested == search, session.uses(client) else { return }
             let ids = Set(items.map(\.id))
             items += page.items.filter { !ids.contains($0.id) }
             cursor = page.cursor
         } catch {
-            if !Task.isCancelled, requested == query { problem = error.localizedDescription }
+            if !Task.isCancelled, requested == search { problem = error.localizedDescription }
         }
     }
 }

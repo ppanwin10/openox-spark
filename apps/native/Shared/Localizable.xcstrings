@@ -1355,6 +1355,16 @@
         }
       }
     },
+    "Choose a different still image. This one can’t be used as a portrait.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张图片无法用作头像。请换一张静态图片。"
+          }
+        }
+      }
+    },
     "Choose a model": {
       "localizations": {
         "zh-Hans": {
