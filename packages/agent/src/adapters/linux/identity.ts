@@ -62,12 +62,16 @@ export class IdentityStore {
     }, context);
   }
   async get(): Promise<AgentIdentity> {
+    return (await this.withPortrait()).agent;
+  }
+  async withPortrait() {
     const state = validated(await this.harness.snapshot(Identity, context) ?? initial()), files = await this.harness.snapshot(ProfileFileState, context);
     const file = state.avatarFileId ? Object.values(files?.files ?? {}).find(file => [file.id, ...(file.aliases ?? [])].includes(state.avatarFileId!)
       && publicLibraryFile(file, files?.deletedConversations ?? [])) : undefined;
-    return { name: state.name, avatarPath: file?.path ?? null, avatarMissing: state.avatarFileId !== null && !file, revision: state.revision, updatedAt: state.updatedAt };
+    const agent = { name: state.name, avatarPath: file?.path ?? null, avatarMissing: state.avatarFileId !== null && !file, revision: state.revision, updatedAt: state.updatedAt };
+    return { agent, portrait: file ? { id: file.aliases?.[0] ?? file.id, sha256: file.sha256 } : undefined };
   }
-  async update(value: unknown) {
+  async update(value: unknown, expectedPortrait?: { id: string; sha256: string }) {
     const input = identityInput(identityPatchSchema, value);
     await this.harness.commit(async tx => {
       const state = validated(await tx.doc(Identity));
@@ -80,6 +84,10 @@ export class IdentityStore {
         else {
           const path = canonical(input.avatarPath), files = await tx.doc(ProfileFileState);
           const file: ProfileFileRecord | undefined = Object.values(files.files).find(file => file.path === path && publicLibraryFile(file, files.deletedConversations));
+          if (expectedPortrait && (!file || file.sha256 !== expectedPortrait.sha256 ||
+            file.id !== expectedPortrait.id && !file.aliases?.includes(expectedPortrait.id))) {
+            throw new OxError("conflict", "The selected image changed. Choose it again before saving.");
+          }
           if (!file) throw new OxError("invalid_argument", "Choose an existing public image artifact of at most 2 MiB.");
           if (files.pending.length) throw new OxError("conflict", "The original file is changing. Refresh before saving the portrait.");
           await validateArtwork(path, file, this.readArtwork);

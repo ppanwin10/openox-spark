@@ -47,6 +47,7 @@ struct WorkspaceAgentPanel: View {
     @State private var retry = 0
     @State private var expanded = true
     @State private var editing: WorkspaceClient.PanelItem?
+    @State private var editingAgent: WorkspaceClient.AgentProfile?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private enum Page {
@@ -68,12 +69,24 @@ struct WorkspaceAgentPanel: View {
             ScrollView {
                 VStack(spacing: 20) {
                     VStack(spacing: 10) {
-                        Text(verbatim: String(index.agentName.prefix(1)).uppercased())
-                            .font(.system(size: 48, weight: .medium, design: .rounded))
-                            .frame(width: 128, height: 128)
-                            .background(Theme.surface, in: Circle())
-                            .accessibilityHidden(true)
-                        Text(verbatim: index.agentName).font(.title.weight(.medium)).multilineTextAlignment(.center)
+                        let agent = session.index?.agentProfile
+                        let name = agent?.name ?? index.agentName
+                        AgentPortrait(name: name, image: session.portrait, size: 128)
+                            .overlay(alignment: .bottomTrailing) {
+                                if let agent {
+                                    WorkspaceAction(title: String(localized: "Edit portrait"), icon: "pencil", id: "edit-portrait",
+                                                    selected: true, glyph: 16) { editingAgent = agent }
+                                }
+                            }
+                        Text(verbatim: name).font(.title.weight(.medium)).multilineTextAlignment(.center)
+                            .accessibilityIdentifier("workspace.agent-name")
+                        if agent?.missing == true {
+                            Text(String(localized: "The original portrait is missing.")).font(.callout)
+                        } else if let problem = session.portraitProblem {
+                            Text(verbatim: problem).font(.callout)
+                            Button(String(localized: "Try Again")) { Task { await session.loadPortrait(using: client) } }
+                                .accessibilityIdentifier("workspace.retry-portrait")
+                        }
                         Label(session.chat?.busy == true ? String(localized: "Working…") : String(localized: "Connected"),
                               systemImage: "bolt.fill")
                             .font(.subheadline).foregroundStyle(Theme.secondaryText)
@@ -88,6 +101,9 @@ struct WorkspaceAgentPanel: View {
         .background(Color.workspaceBackground)
         .sheet(item: $editing) { entry in
             WorkspaceRecordEditor(.identity(entry), client: client, session: session) { retry += 1 }
+        }
+        .sheet(item: $editingAgent) { agent in
+            WorkspaceAgentEditor(agent: agent, client: client, session: session)
         }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
@@ -163,6 +179,16 @@ struct WorkspaceAgentPanel: View {
                 .buttonStyle(WorkspacePress())
                 .accessibilityIdentifier("workspace.section.\(selected.rawValue)")
                 if expanded {
+                    if selected == .identity, let agent = session.index?.agentProfile {
+                        Button { editingAgent = agent } label: {
+                            Label(String(localized: "Edit agent identity"), systemImage: "pencil")
+                                .font(.body.weight(.medium)).padding(.horizontal, 16)
+                                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.buttonHeight / 2))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.edit-agent")
+                    }
                     if entries.isEmpty { Text(selected.empty).foregroundStyle(Theme.secondaryText) }
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(entries) { entry in

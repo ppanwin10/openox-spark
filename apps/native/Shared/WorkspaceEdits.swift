@@ -41,10 +41,19 @@ extension WorkspaceClient {
 
     nonisolated func saveIdentity(_ item: PanelItem, text: String) async throws {
         struct Source: Decodable { let text, revision: String }
-        guard let revision = item.revision, ["soul", "memory"].contains(item.id) else { throw Issue.incompatible }
-        let result: Source = try await write("PUT", item.id == "soul" ? "identity/soul" : "review/memory",
-                                             ["text": text, "expectedSourceRevision": revision])
+        guard let revision = item.revision else { throw Issue.incompatible }
+        let path: String
+        switch item.id {
+        case "soul": path = "identity/soul"
+        case "memory": path = "review/memory"
+        case "description":
+            guard text.utf16.count <= 8000, try await currentAgent().documentAvailable else { throw Issue.incompatible }
+            path = "identity/document"
+        default: throw Issue.incompatible
+        }
+        let result: Source = try await write("PUT", path, ["text": text, "expectedSourceRevision": revision])
         guard result.text == text, !result.revision.isEmpty else { throw Issue.replaced }
+        if item.id == "description", result.revision != Self.digest(Data(text.utf8)) { throw Issue.unconfirmed }
     }
 
     nonisolated struct Skill: Decodable, Identifiable, Sendable {

@@ -94,6 +94,7 @@ private struct WorkspaceScreen: View {
                         #endif
                     }
                     .workspaceHints(reduced: reduced)
+                    .task(id: index.agentProfile?.portrait) { await session.loadPortrait(using: client) }
                     .sheet(item: $sheet) { item in
                         if item == .model {
                             WorkspaceModelPicker(session: session, forNewChats: false)
@@ -214,6 +215,13 @@ private struct WorkspaceScreen: View {
                 #else
                 sheet = .agent
                 #endif
+            }
+            .overlay {
+                if let portrait = session.portrait {
+                    Image(decorative: portrait, scale: 1).resizable().scaledToFill()
+                        .frame(width: 32, height: 32).background(Theme.surface).clipShape(Circle())
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             #if os(iOS)
             WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "done") { dismiss() }

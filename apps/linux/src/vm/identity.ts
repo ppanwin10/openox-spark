@@ -1,10 +1,14 @@
 import { identityInput, identityPatchSchema, soulPatchSchema, OxError, type FunctionCall } from "@openox/agent/linux";
-import { museParityEnabled } from "../config";
+import { Type } from "typebox";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
+import { museParityEnabled, nativeAgentIdentityEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
 
 const statuses: Record<string, number> = { conflict: 409, not_found: 404, unavailable: 503, limit_exceeded: 409 };
+const caller = Type.Object({ device: Type.String(), connection: Type.String(), epoch: Type.Integer() }, { additionalProperties: false });
+const portrait = Type.Object({ id: Type.String({ minLength: 1, maxLength: 512 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, { additionalProperties: false });
 export const identityModule: VMFactory = context => {
   const enabled = museParityEnabled(), approvals = FunctionApprovals.for(context.paths.state);
   const snapshot = async () => {
@@ -13,10 +17,21 @@ export const identityModule: VMFactory = context => {
     return { agent, soul };
   };
   const changed = () => context.emit({ type: "identity" });
-  const route: VMRoute = async (request, _url, parts) => {
+  const route: VMRoute = async (request, url, parts, owner) => {
     if (!enabled) { if (!parts.length && request.method === "GET") return json({ available: false }); throw new HTTPError(503, "Agent identity is disabled on this Host."); }
+    const direct = () => nativeAgentIdentityEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
+    const scope = async () => {
+      if (!direct() || !owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use a direct paired workspace to edit this agent.");
+      if (context.contentBlocked?.() || request.signal.aborted) throw new HTTPError(409, "Reopen the original workspace.");
+      return { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 };
+    };
     try {
-      if (!parts.length && request.method === "GET") return json({ available: true, documentAvailable: true, ...await snapshot() });
+      if (!parts.length && request.method === "GET") {
+        if (url.searchParams.get("native") !== "1" || !direct()) return json({ available: true, documentAvailable: true, ...await snapshot() });
+        await context.profile().syncLibrary();
+        const [identity, soul] = await Promise.all([context.profile().identity.withPortrait(), context.profile().soulSnapshot()]);
+        return json({ available: true, documentAvailable: true, ...identity, soul, nativeEdit: await scope() });
+      }
       if (parts.length === 1 && parts[0] === "document") {
         if (request.method === "GET") return json(await context.profile().identity.document());
         if (request.method === "PUT") {
@@ -26,8 +41,21 @@ export const identityModule: VMFactory = context => {
         }
       }
       if (!parts.length && request.method === "PATCH") {
+        const body = await payload<Record<string, unknown>>(request);
         await context.profile().syncLibrary();
-        const result = await context.profile().identity.update(await payload(request)); changed(); return json(result);
+        if (body?.nativeEdit !== undefined) {
+          const { nativeEdit, expectedPortrait, ...fields } = body;
+          const current = await scope(), reviewed = identityInput(caller, nativeEdit);
+          if (reviewed.device !== current.device || reviewed.connection !== current.connection || reviewed.epoch !== current.epoch)
+            throw new HTTPError(409, "Reopen the original workspace before editing this agent.");
+          if ((typeof fields.avatarPath === "string") !== (expectedPortrait !== undefined))
+            throw new HTTPError(400, "Choose the original reviewed portrait.");
+          const proof = expectedPortrait === undefined ? undefined : identityInput(portrait, expectedPortrait);
+          const result = await context.profile().identity.update(fields, proof);
+          changed();
+          return json(result);
+        }
+        const result = await context.profile().identity.update(body); changed(); return json(result);
       }
       if (parts.length === 1 && parts[0] === "soul" && request.method === "PUT") {
         const input = identityInput(soulPatchSchema, await payload(request));

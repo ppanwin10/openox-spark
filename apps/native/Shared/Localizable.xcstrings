@@ -645,6 +645,16 @@
         }
       }
     },
+    "Agent name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助理名称"
+          }
+        }
+      }
+    },
     "Agent reaction: %@": {
       "localizations": {
         "zh-Hans": {
@@ -1085,6 +1095,16 @@
         }
       }
     },
+    "Can’t show this portrait. Check the original image in the full workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法显示头像。请在完整工作区查看原图。"
+          }
+        }
+      }
+    },
     "Change a system setting": {
       "localizations": {
         "zh-Hans": {
@@ -1361,6 +1381,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择一张包含主机配对二维码的截图或照片。"
+          }
+        }
+      }
+    },
+    "Choose a still image up to 2 MiB and 16 megapixels. Save links the original file.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择不超过 2 MiB、1600 万像素以内的静态图片。保存后会直接使用原图。"
+          }
+        }
+      }
+    },
+    "Choose from Images": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从图片库选择"
           }
         }
       }
@@ -2035,6 +2075,16 @@
         }
       }
     },
+    "Default portrait": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认头像"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "zh-Hans": {
@@ -2205,6 +2255,16 @@
         }
       }
     },
+    "Discard changes and reload?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃更改并重新加载？"
+          }
+        }
+      }
+    },
     "Discard changes?": {
       "localizations": {
         "zh-Hans": {
@@ -2365,12 +2425,32 @@
         }
       }
     },
+    "Edit agent identity": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑助理资料"
+          }
+        }
+      }
+    },
     "Edit goal": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "编辑目标"
+          }
+        }
+      }
+    },
+    "Edit portrait": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑头像"
           }
         }
       }
@@ -2431,6 +2511,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入地址和配对码"
+          }
+        }
+      }
+    },
+    "Enter an agent name of up to 100 characters.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请填写助理名称，最多 100 个字符。"
           }
         }
       }
@@ -3745,6 +3835,16 @@
         }
       }
     },
+    "No matching still images": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有找到符合条件的静态图片"
+          }
+        }
+      }
+    },
     "No notifications": {
       "localizations": {
         "zh-Hans": {
@@ -4635,6 +4735,26 @@
         }
       }
     },
+    "Portrait": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "头像"
+          }
+        }
+      }
+    },
+    "Preview on this device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在本机预览"
+          }
+        }
+      }
+    },
     "Preview unavailable": {
       "localizations": {
         "zh-Hans": {
@@ -4971,6 +5091,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "回复"
+          }
+        }
+      }
+    },
+    "Reset portrait": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认头像"
+          }
+        }
+      }
+    },
+    "Reset the portrait? The original image will stay in Images.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认头像？原图会保留在图片库中。"
           }
         }
       }
@@ -5445,6 +5585,16 @@
         }
       }
     },
+    "This changes your agent, not the workspace name, Memory or permissions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里只修改助理资料，不会更改工作区名称、记忆或权限。"
+          }
+        }
+      }
+    },
     "This chat isn’t available for offline sending. Reconnect to send your draft.": {
       "localizations": {
         "zh-Hans": {
@@ -5851,6 +6001,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "向右键"
+          }
+        }
+      }
+    },
+    "Role and tagline": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色与简介"
           }
         }
       }
@@ -6930,6 +7090,16 @@
         }
       }
     },
+    "The agent or picture changed. Reload to review the latest version.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助理资料或图片已更改。请重新加载以查看最新内容。"
+          }
+        }
+      }
+    },
     "The camera scanner isn't available on this device. Paste the link or choose a picture of the code instead.": {
       "localizations": {
         "zh-Hans": {
@@ -7040,12 +7210,32 @@
         }
       }
     },
+    "The original portrait is missing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到头像原图。"
+          }
+        }
+      }
+    },
     "The original task or speech setting changed. Your words weren’t sent.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "原任务或语音设置已变更，转写内容未发送。"
+          }
+        }
+      }
+    },
+    "The result is unclear. Check before making another change.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还无法确认操作结果。请先核对，再继续修改。"
           }
         }
       }
@@ -7260,6 +7450,16 @@
         }
       }
     },
+    "This description stays in the workspace. It isn’t added to model instructions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份简介只保存在工作区，不会写入模型指令。"
+          }
+        }
+      }
+    },
     "This device": {
       "localizations": {
         "zh-Hans": {
@@ -7286,6 +7486,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "本机将停止核对上次更改的结果，不会重新提交或撤销任何操作。下次更改前请先查看当前规则。"
+          }
+        }
+      }
+    },
+    "This document saves separately.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份文档单独保存。"
           }
         }
       }
@@ -7730,12 +7940,32 @@
         }
       }
     },
+    "Upload to Images": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传到图片库"
+          }
+        }
+      }
+    },
     "Uploading %@…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "正在上传“%@”…"
+          }
+        }
+      }
+    },
+    "Uploading adds the image to %@. It stays in Images even if you cancel this edit.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片会上传到 %@。即使取消本次编辑，图片也会保留在图片库中。"
           }
         }
       }

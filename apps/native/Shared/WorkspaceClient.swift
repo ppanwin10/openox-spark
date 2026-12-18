@@ -177,6 +177,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let modelChoice: Bool
         let canSend: Bool
         let agentName: String
+        let agentProfile: AgentProfile?
         var automaticHelp: Bool?
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
         let finishedLine, runLimits, permissions: Bool
@@ -244,11 +245,19 @@ nonisolated struct WorkspaceClient: Sendable {
 
     private struct ConversationID: Decodable { let id: Int? }
     private struct Conversations: Decodable { let items: [Summary] }
-    private struct Identity: Decodable {
-        struct Agent: Decodable { let name: String }
+    struct Identity: Decodable {
+        struct Agent: Decodable {
+            let name: String
+            let avatarPath: String?
+            let avatarMissing: Bool?
+            let revision: Int?
+        }
         struct Soul: Decodable { let text: String?; let revision: String? }
         let agent: Agent
         let soul: Soul
+        let available, documentAvailable: Bool?
+        let nativeEdit: AgentScope?
+        let portrait: Artwork?
     }
 
     private let api: ComputerAPI
@@ -322,15 +331,16 @@ nonisolated struct WorkspaceClient: Sendable {
     func index() async throws -> Index {
         async let main: ConversationID = get("conversations/main")
         async let list = chatList()
-        async let identity: Identity = get("identity")
+        async let identity: Identity = get("identity?native=1")
         let (settings, spaces, order) = try await navigation()
-        let (id, items, agent) = try await (main.id, list, identity.agent)
+        let (id, items, details) = try await (main.id, list, identity)
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
                      computerTakeOver: settings.features?.computerTakeOver == true && settings.features?.computerPage == true,
                      defaultModel: settings.defaultModel, modelChoice: settings.modelChoice == true && settings.modelConnections == true,
-                     canSend: settings.features?.deviceContinuity == true, agentName: agent.name,
+                     canSend: settings.features?.deviceContinuity == true, agentName: details.agent.name,
+                     agentProfile: try agentProfile(from: details),
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
                      talk: settings.features?.voiceSteer == true, checkedTalk: settings.features?.checkedTalk == true,
@@ -374,6 +384,14 @@ nonisolated struct WorkspaceClient: Sendable {
         let data = try await api.cardImage(url, contentEpoch: epoch)
         try await verifyAccessScope(permissions: false)
         return try Self.decodePicture(data)
+    }
+
+    func uploadPortrait(_ local: LocalPortrait, for original: AgentProfile) async throws -> Portrait {
+        guard try await currentAgent() == original else { throw Issue.replaced }
+        try Task.checkCancellation()
+        let route = "/api/files/content?path=" + ComputerAPI.segment(local.path)
+        _ = try await api.request("PUT", route, body: local.data, contentType: "application/octet-stream", contentEpoch: epoch)
+        return try await checkPortraitUpload(local)
     }
 
     func document(_ path: String) async throws -> Document {

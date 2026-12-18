@@ -102,6 +102,18 @@ extension WorkspaceClient {
         var incomplete = false
     }
 
+    nonisolated struct LibraryFile: Decodable, Sendable {
+        let id, name: String
+        let description, path, sha256: String?
+        let size: Int64?
+        let missing: Bool
+    }
+    nonisolated struct Listing: Decodable, Sendable {
+        let available: Bool?
+        let spaces, items: [LibraryFile]?
+        let nextCursor: String?
+    }
+
     nonisolated func collection(_ page: Page, cursor: String? = nil) async throws -> Collection {
         typealias Row = Collection.Row
         let query = "?limit=60" + (cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? "")
@@ -139,13 +151,6 @@ extension WorkspaceClient {
             let list: Skills = try await get("skills")
             return Collection(rows: list.skills.map { Row(id: $0.name, title: $0.name, body: $0.description, path: nil, enabled: $0.enabled) })
         case .library, .documents, .images, .videos, .podcasts, .system:
-            struct File: Decodable {
-                let id, name: String
-                let description, path: String?
-                let size: Int64?
-                let missing: Bool
-            }
-            struct Listing: Decodable { let spaces, items: [File]?; let nextCursor: String? }
             let list: Listing = try await get(page == .library ? "spaces" + query : "library" + query + "&category=" + page.rawValue)
             guard let items = page == .library ? list.spaces : list.items else { throw Issue.incompatible }
             return Collection(rows: items.map { file in

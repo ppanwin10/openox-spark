@@ -61,7 +61,7 @@ struct WorkspaceRecordEditor: View {
         case .skill:
             return !title.isEmpty && !summary.isEmpty && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .identity(let item):
-            return item.id == "soul" ? draft.text.utf16.count <= 8_000 : draft.text.utf8.count <= 524_288
+            return item.id == "memory" ? draft.text.utf8.count <= 524_288 : draft.text.utf16.count <= 8_000
         }
     }
 
@@ -124,7 +124,8 @@ struct WorkspaceRecordEditor: View {
                     bodyEditor(String(localized: "Instructions"), lines: 8)
                 case .identity(let entry):
                     bodyEditor(entry.title, lines: 12)
-                    Text(String(localized: "Changes apply to this workspace. Don’t include passwords or codes."))
+                    Text(entry.id == "description" ? String(localized: "This description stays in the workspace. It isn’t added to model instructions.") :
+                            String(localized: "Changes apply to this workspace. Don’t include passwords or codes."))
                         .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
                 if !valid && draft != original {

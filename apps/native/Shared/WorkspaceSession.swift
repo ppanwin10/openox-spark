@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -22,7 +23,16 @@ final class WorkspaceSession {
 
     let host: HostRecord
     private(set) var client: WorkspaceClient?
-    private(set) var index: WorkspaceClient.Index?
+    private(set) var index: WorkspaceClient.Index? {
+        didSet {
+            if oldValue?.agentProfile?.portrait != index?.agentProfile?.portrait {
+                portrait = nil
+                portraitProblem = nil
+            }
+        }
+    }
+    private(set) var portrait: CGImage?
+    private(set) var portraitProblem: String?
     private(set) var selection = Selection.main
     var searchSource: String?
     private(set) var page: WorkspaceClient.Page?
@@ -77,6 +87,19 @@ final class WorkspaceSession {
     func uses(_ source: WorkspaceClient) -> Bool {
         current && !expired && !offline && client?.connection == source.connection &&
             client?.device == source.device && client?.epoch == source.epoch
+    }
+
+    func loadPortrait(using client: WorkspaceClient) async {
+        guard let selected = index?.agentProfile?.portrait, uses(client), portrait == nil else { return }
+        do {
+            let image = try await client.portrait(selected)
+            guard !Task.isCancelled, uses(client), index?.agentProfile?.portrait == selected else { return }
+            portrait = image
+            portraitProblem = nil
+        } catch {
+            guard !Task.isCancelled, uses(client), index?.agentProfile?.portrait == selected else { return }
+            portraitProblem = String(localized: "Can’t show this portrait. Check the original image in the full workspace.")
+        }
     }
 
     func accessFailed(_ error: any Error, from source: WorkspaceClient) {
