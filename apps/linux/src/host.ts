@@ -8,6 +8,7 @@ import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
 import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
+import { computerFieldReceiptsEnabled } from "./config";
 import { personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
@@ -178,7 +179,7 @@ export class Host {
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
   /** Decision 0120: the run a message the person typed has started in a chat, while it works: what a steer is sent to, and whether the run began as relay work (the chat was the relay's when it started). */
-  private readonly ownRuns = new Map<number, { request: string; relay: boolean; direct?: true; computer?: ComputerRun }>();
+  private readonly ownRuns = new Map<number, { request: string; relay: boolean; direct?: true; computer?: ComputerRun; fieldReceipt?: true }>();
   readonly talk = new TalkTurns(this);
   private queueSweep?: ReturnType<typeof setInterval>;
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
@@ -403,6 +404,12 @@ export class Host {
       onSettled: (id, outcome, requestID, request) => host.finished(id, outcome, requestID, request), onAttention: (id, request) => host.attention(id, request),
       onHandoff: (id, text, title) => host.handoffAnswered(id, text, title),
       ...(steerRunEnabled() ? { afterTools: (id: number) => host.handOverSteers(id) } : {}),
+      ...(computerFieldReceiptsEnabled() ? { fieldReceiptScope: (id: number) => {
+        const run = host.ownRuns.get(id), computer = host.computer, target = host.queueTarget(id);
+        if (!computerFieldReceiptsEnabled() || !run?.fieldReceipt || !run.computer || run.computer.correction() ||
+          !target || computer?.planEpoch === undefined || run.computer.epoch !== host.contentEpoch) return;
+        return `${target}:${computer.planEpoch}:${computer.personEpoch}`;
+      } } : {}),
       onReport: error => logs.error("agent", describe(error)) });
     if (richAnswersEnabled() && browserJobsEnabled()) Approvals.for(context.paths.state).searchJob = id => host.profile.searchJob(id);
     if (richAnswersEnabled()) Approvals.for(context.paths.state).discoveryRun = id => host.profile.discoveryRun(id);
@@ -1162,7 +1169,8 @@ export class Host {
             request: requestID, owner: directOwner, epoch: this.contentEpoch, receipt: join(this.paths.data, "computer-plan.json"),
             route: () => this.queueRoute(id), correction: () => this.queue.steers(id, requestID).length > 0,
           } : undefined;
-          this.ownRuns.set(id, { request: requestID, relay, computer, ...directOwner && !relay ? { direct: true as const } : {} });
+          this.ownRuns.set(id, { request: requestID, relay, computer, ...directOwner && !relay ? { direct: true as const } : {},
+            ...ordinary && computer && computerFieldReceiptsEnabled() ? { fieldReceipt: true as const } : {} });
         }
       };
       const begin = () => {

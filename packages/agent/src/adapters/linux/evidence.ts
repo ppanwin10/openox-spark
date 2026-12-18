@@ -240,6 +240,8 @@ export const evidenceRichPublishSchema = Type.Object({ ...evidencePublishSchema.
   posts: Type.Optional(Type.Array(postSchema, { maxItems: 6 })), ideas: Type.Optional(Type.Array(ideaSchema, { maxItems: 8 })) }, strict);
 const replySchema = Type.Object({ version: Type.Literal(1), userAt: Type.Number({ minimum: 1 }), callId: Type.String({ minLength: 1 }),
   text: Type.String({ minLength: 1, maxLength: 16_384 }), at: Type.Number({ minimum: 1 }) }, strict);
+const fieldReceiptSchema = Type.Object({ version: Type.Literal(1), userAt: Type.Number({ minimum: 1 }), callId: Type.String({ minLength: 1 }),
+  language, selected: Type.Boolean(), at: Type.Number({ minimum: 1 }) }, strict);
 export type EvidenceRoute = Static<typeof storedRouteSchema>;
 export type EvidenceSelections = Static<typeof evidenceSelectionsSchema>;
 export type EvidenceReply = Static<typeof replySchema>;
@@ -290,6 +292,14 @@ export function ownNames(page: Pick<Source, "url" | "title" | "site">) {
 export function evidenceReply(message: Message): EvidenceReply | undefined {
   if (message.role !== "toolResult") return undefined;
   const details = message.details;
+  if (message.toolName === "ox_computer_fill" && !message.isError && details && typeof details === "object" && "fieldReceipt" in details) {
+    if (!Value.Check(fieldReceiptSchema, details.fieldReceipt) || details.fieldReceipt.callId !== message.toolCallId)
+      throw new OxError("unavailable", "The original field confirmation is invalid. Check the field before doing anything else.");
+    const { language, selected, ...entry } = details.fieldReceipt;
+    const text = language === "zh" ? selected ? "已核对输入的文字和选中的行。" : "已输入并核对文字。"
+      : selected ? "I verified the text and the selected row." : "I entered and verified the text.";
+    return { ...entry, text };
+  }
   if (!details || typeof details !== "object" || !("sourceReply" in details)) return undefined;
   const lookupFailure = (message.toolName === "ox_web_search" || message.toolName === "ox_web_fetch")
     && message.isError && "publicLookupFailure" in details && details.publicLookupFailure === true;
@@ -1254,6 +1264,20 @@ export class PublicEvidence {
       return { name, body, action };
     });
     return { kind: goal.kind, generationId: goal.id, items };
+  }
+  async standaloneField(id: number, callId: string, input: { windowTitle: string; field: string; text: string; select?: string }) {
+    const turn = (await this.recent(id, true)).flatMap(entry => entry.model ?? []).filter(message => message.role !== "system");
+    const assistant = turn[0], user = turn.at(-1);
+    if (assistant?.role !== "assistant" || user?.role !== "user" || isSteerMessage(user)) return;
+    const parts = assistant.content.filter(part => part.type !== "thinking" && (part.type !== "text" || part.text.trim()));
+    if (parts.length !== 1 || parts[0]?.type !== "toolCall" || parts[0].id !== callId || parts[0].name !== "ox_computer_fill") return;
+    if (turn.length !== 2) {
+      const route = turn.length === 4 && evidenceRoute(turn[1]!);
+      if (!route || route.kind !== "direct" || route.userAt !== user.timestamp || turn[2]?.role !== "assistant") return;
+    }
+    const request = typeof user.content === "string" ? user.content : user.content.length === 1 && user.content[0]?.type === "text" ? user.content[0].text : undefined;
+    if (!request || ![input.windowTitle, input.field, input.text, input.select].every(value => value === undefined || request.includes(value))) return;
+    return { version: 1 as const, userAt: user.timestamp, callId, language: /\p{Script=Han}/u.test(request) ? "zh" : "en", selected: input.select !== undefined };
   }
   async makeReply(id: number, callId: string, text: string, chinese?: string) {
     const { message } = await this.user(id);

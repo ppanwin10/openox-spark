@@ -93,6 +93,11 @@ export const computerUseContracts = {
   },
 };
 
+export const standaloneFieldInput = Type.Object({
+  ...computerUseContracts["ox.computer.fill"].inputSchema.properties,
+  receiptOnly: Type.Optional(Type.Literal(true, { description: "Only if the entire request is this literal field edit and optional row selection. Finish with a verified receipt instead of another reply. Omit for explanations or further work." })),
+}, strict);
+
 /** Decision 0071 (OPENOX_FAST_COMPUTER_USE): an action says what it did (the focused control, whether its value changed) and can look in the same call;
  * each tool points to the computer-use section of the system prompt. */
 const playbook = " The computer_use section of the system prompt says how to finish in few steps.";

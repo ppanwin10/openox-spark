@@ -1,7 +1,7 @@
 import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerEventsEnabled, computerFastFieldsEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled } from "../config";
+import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -1037,6 +1037,7 @@ export const computerUseModule: VMFactory = context => {
     const id = call.conversationId, run = eligible(id), computer = context.computer?.(), task = computer?.agentTask;
     const named = call.name === "ox.computer.fill";
     const first = latest, basis = first?.evidence;
+    const allowProgress = named && computerFieldProgressEnabled();
     let completed = 0, pending = false;
     const review = (reason: string) => ({ state: "review", completed, reason });
     if (!run || !computer || !task || !first || !basis || first.conversation !== id || task !== owner || task.conversation !== id ||
@@ -1056,7 +1057,8 @@ export const computerUseModule: VMFactory = context => {
     const planID = crypto.randomUUID(), end = performance.now() + 5_000;
     const signal = AbortSignal.any([call.signal, AbortSignal.timeout(5_000)]);
     const bound = { ...call, signal };
-    const current = () => (!named || computerFastFieldsEnabled()) && !signal.aborted && !task.stopped.aborted && task.state.kind === "working" && !task.handedBack &&
+    const current = () => (!named || computerFastFieldsEnabled()) && (!allowProgress || computerFieldProgressEnabled()) &&
+      !signal.aborted && !task.stopped.aborted && task.state.kind === "working" && !task.handedBack &&
       !task.asking && performance.now() < end && eligible(id) === run && computer.agentTask === task &&
       computer.planEpoch === basis.bridge && computer.personEpoch === basis.person && sameApp(first.app, front.app) &&
       verdict(computer, first.app) === "allow" && approvals.requestOf(call) === run.request;
@@ -1093,6 +1095,7 @@ export const computerUseModule: VMFactory = context => {
         if (!pending || !current()) return interrupted();
         const until = Math.min(end, performance.now() + 2_000);
         const read = { ...bound, signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]) };
+        let prefix = "";
         for (;;) {
           if (!await authorized()) return interrupted();
           const seen = await look(read, computer, task, false, true);
@@ -1113,7 +1116,10 @@ export const computerUseModule: VMFactory = context => {
           }
           if (checked && (index !== 1 || row === undefined)) { target = editor; break; }
           if (checked && match && match.selected === false) { target = match; break; }
-          if (index === 1 && (editor.value && editor.value !== text || !editor.focused || controls.some(item => item.role === "AXRow" && item.label === row)))
+          if (allowProgress && index === 1 && pending) {
+            if (!editor.focused || editor.value === undefined || !text.startsWith(editor.value) || !editor.value.startsWith(prefix)) return interrupted();
+            prefix = editor.value;
+          } else if (index === 1 && (editor.value && editor.value !== text || !editor.focused || controls.some(item => item.role === "AXRow" && item.label === row)))
             return pending ? interrupted() : review("No unique unselected row. Nothing was opened.");
           if (index === 0 && editor.value !== "" || index === 2 && (!match || match.controlID !== target.controlID)) return interrupted();
           if (performance.now() >= until) return interrupted();

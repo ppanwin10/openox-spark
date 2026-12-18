@@ -27,6 +27,7 @@ import type { HostContext } from "../../core/host-context";
 import { executeGuidance } from "../../core/tool-prompts";
 import { bundledSkills } from "../../core/bundled-skills";
 import computerUsePlaybook from "./computer-use-playbook.md" with { type: "text" };
+import { computerUseContracts, standaloneFieldInput } from "./computer-use-contracts";
 import { isSkillResourcePath, parseSkill } from "@openox/protocol/skills";
 import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
@@ -165,6 +166,7 @@ export interface LinuxProfileOptions {
   followThrough?: boolean;
   /** Decision 0071: computer use in few turns: act says what it did and can look in the same call; the computer-use playbook is a prompt section. */
   fastComputerUse?: boolean;
+  fieldReceiptScope?(conversationID: number): string | undefined;
   /** Decision 0072: procedures learned from the person's requests become their skills, attached to later requests that fit, with a note and Undo in the chat. */
   skillsFromHistory?: boolean;
   personalLearning?(id: number, text: string): boolean;
@@ -1086,6 +1088,7 @@ export class LinuxProfile {
     const native = (name: string, toolName = directToolName(name)) => {
       const contract = this.contracts[name];
       if (!contract) throw new Error(`Missing direct function contract: ${name}`);
+      const receiptScope = name === "ox.computer.fill" ? this.options.fieldReceiptScope : undefined;
       const description = toolName === evidenceReadNames.get("ox.web.search")
         ? "Discover public links through DuckDuckGo, Brave or Google only; account sessions and private services are refused. Reuses original search permissions and up to three credential-free GET reads (6 KiB each). Search previews are leads, not evidence. Use actual captured source/passage IDs to finalize; ranking does not establish authority, truth or exhaustive coverage."
         : name === "ox.web.search" && this.supported.has("ox.web.engineSearch")
@@ -1097,7 +1100,7 @@ export class LinuxProfile {
         : `Direct JSON interface to ${name}. Results are returned automatically. ${contract.description}`
           + (name === "ox.web.fetch" && this.options.renderedReads ? " Script-built public pages are rendered anonymously when needed." : "");
       return defineTool({ name: toolName, description,
-        parameters: contract.inputSchema, replay: "unsafe", outputLimits: execute.outputLimits,
+        parameters: receiptScope ? standaloneFieldInput : contract.inputSchema, replay: "unsafe", outputLimits: execute.outputLimits,
         ...this.options.clearTools ? { prepareArguments: (args: unknown) => (toolName === evidenceReadNames.get("ox.web.search") ? siteScoped(withAliases(name, args)) : withAliases(name, args)) as never } : {},
         executionMode: this.options.fewerTurns && [...evidenceReadNames.values()].includes(toolName) ? "parallel" : "sequential",
         execute: async (args, api, toolContext): Promise<ToolExecutionResult> => {
@@ -1121,11 +1124,23 @@ export class LinuxProfile {
             }
           }
           // Goal checks keep to their public-research scope (anonymous search sites), so they don't try the configured search engine.
-          const source = directToolSource(directToolName(name), args, true, { engine: this.supported.has("ox.web.engineSearch") && !this.options.functions?.goalTask?.(api.conversationId) });
+          const field = receiptScope && Value.Check(standaloneFieldInput, args) && args.receiptOnly ? args : undefined;
+          const scope = field && receiptScope?.(api.conversationId);
+          const receipt = scope && field ? await this.evidence.standaloneField(api.conversationId, api.callId, field) : undefined;
+          const input = field ? Object.fromEntries(Object.entries(field).filter(([key]) => key !== "receiptOnly")) : args;
+          const source = directToolSource(directToolName(name), input, true, { engine: this.supported.has("ox.web.engineSearch") && !this.options.functions?.goalTask?.(api.conversationId) });
           if (!source) throw new Error(`Missing direct function: ${name}`);
           if (source.length > executionSourceLimit) throw new OxError("limit_exceeded", "Direct tool arguments exceed this execution's input limit.", "Narrow the input or split independent bounded operations.");
           const result = await execute.execute({ purpose: args.purpose, source }, api, toolContext);
           if (!result.details || typeof result.details !== "object" || Array.isArray(result.details)) throw new Error("Native execution is missing its original diagnostics.");
+          if (receipt && scope && !result.isError && result.output?.length === 1 && result.output[0]?.type === "text") {
+            const proof: unknown = JSON.parse(result.output[0].text);
+            if (Value.Check(computerUseContracts["ox.computer.fill"].outputSchema, proof) && proof.state === "verified" &&
+              proof.completed >= (receipt.selected ? 2 : 1) && proof.completed <= (receipt.selected ? 3 : 2) && scope === receiptScope?.(api.conversationId)) {
+              toolContext.abortSignal?.throwIfAborted();
+              return { ...result, details: { ...result.details, source, fieldReceipt: { ...receipt, at: Date.now() } }, control: { terminate: true } };
+            }
+          }
           const lookup = this.options.publicLookup?.(api.conversationId);
           if (lookup && (name === "ox.web.search" || name === "ox.web.fetch")) {
             const details = { ...result.details, source, lookupReceipt: lookup.observed };
@@ -2569,7 +2584,7 @@ export class LinuxProfile {
   private async completedLearning(id: number, scope: NonNullable<Live["learning"]>, conversation: Conversation, result: Awaited<ReturnType<ProfileRuntime["run"]>>) {
     if (result.receipt.type !== "input" || result.receipt.status !== "done") return;
     const receipt: LearningReceipt = { chat: id, connection: scope.connection, entry: result.receipt.entry, answer: result.receipt.answer, at: this.sendingSince.get(id) ?? Date.now() };
-    for (let index = result.messages.length - 2; index >= 0; index--) {
+    for (let index = result.messages.length - 1; index >= 0; index--) {
       const message = result.messages[index]!;
       if (message.role === "user" && !isSteerMessage(message)) break;
       if (message.role !== "toolResult") continue;
@@ -3124,7 +3139,11 @@ export class LinuxProfile {
           : "Goal check completed with no substantive update." };
       }
       const sourceReply = last && evidenceReply(last);
-      if (result.receipt.status === "done" && sourceReply) return { outcome: "completed", text: sourceReply.text };
+      if (result.receipt.status === "done" && sourceReply) {
+        if (live.learning && last?.role === "toolResult" && last.toolName === "ox_computer_fill")
+          await this.completedLearning(id, live.learning, conversation, result).catch(error => this.options.onReport?.(error));
+        return { outcome: "completed", text: sourceReply.text };
+      }
       if (this.options.directTools && result.receipt.status === "unanswered" && result.receipt.reason === "aborted") return { outcome: "cancelled", stopped: true };
       if (last?.role === "assistant" && last.stopReason === "aborted") return { outcome: "cancelled", stopped: true };
       if (result.receipt.status !== "done" || last?.role !== "assistant" || last.stopReason === "error") {

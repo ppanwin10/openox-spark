@@ -6,6 +6,7 @@ import { Value } from "typebox/value";
 import { RESERVED_SKILL_NAMES, SKILL_NAME_RE, parseSkill } from "@openox/protocol/skills";
 import { displayed, skillNoteKind, skillNoteOf, stepsOf, userInput, type SkillNote } from "./transcript";
 import { isSteerMessage } from "./steer";
+import { evidenceReply } from "./evidence";
 
 /** Decision 0072 (OPENOX_SKILLS_FROM_HISTORY): procedures learned from the person's own requests, saved as their skills and attached to later requests. */
 
@@ -126,6 +127,7 @@ export function requestRecord(entries: readonly EntryRecord[]): RequestRecord | 
     } else if (message.role === "toolResult") {
       const step = steps.get(message.toolCallId);
       if (!step) continue;
+      if (message.toolName === "ox_computer_fill") reply = evidenceReply(message)?.text ?? reply;
       const text = plain(message.content).replace(/\s+/g, " ").trim();
       step.failed = message.isError;
       step.outcome = message.isError ? `failed: ${clip(text, 200)}` : /"changed"\s*:\s*false/.test(text) ? "ok, but the focused control didn't change" : "ok";

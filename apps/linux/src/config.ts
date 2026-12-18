@@ -63,6 +63,8 @@ export const computerPlansEnabled = () => fastComputerUseEnabled() && computerOu
 export const computerEventsEnabled = () => computerPlansEnabled() && process.env.OPENOX_COMPUTER_EVENTS === "1";
 export const computerFastFieldsEnabled = () => computerPlansEnabled() && computerTrustEnabled() && !phoneHostEnabled()
   && process.env.OPENOX_COMPUTER_FAST_FIELDS === "1";
+export const computerFieldProgressEnabled = () => computerFastFieldsEnabled() && process.env.OPENOX_COMPUTER_FIELD_PROGRESS === "1";
+export const computerFieldReceiptsEnabled = () => computerFastFieldsEnabled() && process.env.OPENOX_COMPUTER_FIELD_RECEIPTS === "1";
 /** Decisions 0058 and 0059: a locked Mac is unlocked with a saved password (the Mac app types it), or the user unlocks it from a device or at the Mac. */
 export const macUnlockEnabled = () => computerUseEnabled() && process.env.OPENOX_MAC_UNLOCK === "1";
 export const quickUnlockEnabled = () => macUnlockEnabled() && remoteControlEnabled() && appShellEnabled() && nativeAppsEnabled()
