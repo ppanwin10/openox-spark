@@ -4525,6 +4525,16 @@
         }
       }
     },
+    "Open full workspace to send": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前往完整工作区发送消息"
+          }
+        }
+      }
+    },
     "Open in browser": {
       "localizations": {
         "zh-Hans": {
@@ -9286,6 +9296,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "默认模型 %@ 也会一起搬过去。"
+          }
+        }
+      }
+    },
+    "Your draft stays here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿会留在这里。"
           }
         }
       }

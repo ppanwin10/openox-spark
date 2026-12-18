@@ -468,12 +468,13 @@ private struct WorkspaceChat: View {
             } else if session.chatID != nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Spacer()
-                Text(String(localized: "How can I help?")).font(.title2.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                Spacer()
+                ViewThatFits(in: .vertical) {
+                    Text(String(localized: "How can I help?")).font(.title2.weight(.medium))
+                    Color.clear.frame(height: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            composer
+            composer.layoutPriority(1)
         }
         .task(id: phase == .active ? session.chatRequest : -1) { if phase == .active { await session.readChat() } }
         .task(id: phase == .active ? session.chatID : nil) {
@@ -687,6 +688,33 @@ private struct WorkspaceChat: View {
             .accessibilityIdentifier("workspace.open-chat")
     }
 
+    private var sendInFullWorkspace: some View {
+        Button { session.openFull(session.fullPath) } label: {
+            VStack(spacing: 2) {
+                Text(String(localized: "Open full workspace to send")).font(.callout.weight(.medium))
+                if session.hasDraft {
+                    Text(String(localized: "Your draft stays here.")).font(.footnote).foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: Theme.buttonHeight)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18)).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .accessibilityIdentifier("workspace.send-in-full")
+    }
+
+    @ViewBuilder private var sendGuidance: some View {
+        if session.index?.canSend == false {
+            if session.delivery == nil { sendInFullWorkspace }
+        } else if session.index?.modelChoice == true {
+            Text(String(localized: "Check the model and account in the chat menu before sending.")).font(.callout)
+        } else {
+            Text(String(localized: "Check the model and account in the full workspace before sending.")).font(.callout)
+            fullButton
+        }
+    }
+
     private var composer: some View {
         let target = session.chat?.queueTarget
         let sendLabel = target == nil ? String(localized: "Send") : String(localized: "Send to task")
@@ -711,12 +739,9 @@ private struct WorkspaceChat: View {
             } else if let target, session.delivery == nil {
                 WorkspaceQueueOptions(session: session, target: target)
             } else if !session.routeReady && (session.chatID == nil || session.chat != nil) {
-                if session.index?.modelChoice == true {
-                    Text(String(localized: "Check the model and account in the chat menu before sending.")).font(.callout)
-                } else {
-                    Text(String(localized: "Check the model and account in the full workspace before sending.")).font(.callout)
-                    fullButton
-                }
+                sendGuidance
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
             let layout = narrow || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
@@ -766,6 +791,7 @@ private struct WorkspaceChat: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .padding(6)
             .background(Color(light: 0xF2F2F3, dark: 0x323232), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .overlay {
