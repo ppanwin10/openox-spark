@@ -495,6 +495,16 @@
         }
       }
     },
+    "7 days": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近 7 天"
+          }
+        }
+      }
+    },
     "A permission change is unconfirmed. Checking won’t send it again.": {
       "localizations": {
         "zh-Hans": {
@@ -571,6 +581,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "添加主机"
+          }
+        }
+      }
+    },
+    "Add a connection, sign in or remove a connection in the full workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要添加或移除连接，或登录账号，请打开完整工作区。"
           }
         }
       }
@@ -661,6 +681,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "助手的回应：%@"
+          }
+        }
+      }
+    },
+    "All time": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
           }
         }
       }
@@ -1045,6 +1075,16 @@
         }
       }
     },
+    "Cache read: %@ · Write: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存读取：%@ · 写入：%@"
+          }
+        }
+      }
+    },
     "Call connected services": {
       "localizations": {
         "zh-Hans": {
@@ -1231,6 +1271,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认发送状态"
+          }
+        }
+      }
+    },
+    "Check now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即检查"
           }
         }
       }
@@ -1785,6 +1835,16 @@
         }
       }
     },
+    "Connection name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接名称"
+          }
+        }
+      }
+    },
     "Connector defaults": {
       "localizations": {
         "zh-Hans": {
@@ -2005,6 +2065,16 @@
         }
       }
     },
+    "Couldn’t reach the provider": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接到服务商"
+          }
+        }
+      }
+    },
     "Couldn’t save the check on this device. No change was sent.": {
       "localizations": {
         "zh-Hans": {
@@ -2031,6 +2101,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法更新本机的核对记录。"
+          }
+        }
+      }
+    },
+    "Counted by %@ since %@. Only reported tokens are included.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 从 %@ 开始统计，只计入服务端报告的 token。"
           }
         }
       }
@@ -2425,6 +2505,16 @@
         }
       }
     },
+    "Earlier usage without a connection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未关联到具体连接的早期用量"
+          }
+        }
+      }
+    },
     "Edit": {
       "localizations": {
         "zh-Hans": {
@@ -2761,6 +2851,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "向前删除"
+          }
+        }
+      }
+    },
+    "Free": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "免费版"
           }
         }
       }
@@ -3115,6 +3215,16 @@
         }
       }
     },
+    "Input: %@ · Output: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入：%@ · 输出：%@"
+          }
+        }
+      }
+    },
     "Insert": {
       "localizations": {
         "zh-Hans": {
@@ -3385,6 +3495,16 @@
         }
       }
     },
+    "Key refused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥被拒绝"
+          }
+        }
+      }
+    },
     "Keyboard": {
       "localizations": {
         "zh-Hans": {
@@ -3441,6 +3561,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "要断开与%@的连接吗？"
+          }
+        }
+      }
+    },
+    "Leave blank to use the original label. This won’t change which account your chats use.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空可恢复原来的名称。改名不会切换聊天使用的账号。"
           }
         }
       }
@@ -3521,6 +3651,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "资料库"
+          }
+        }
+      }
+    },
+    "Limit reached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达使用上限"
           }
         }
       }
@@ -3895,12 +4035,32 @@
         }
       }
     },
+    "No model connections yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有连接模型。"
+          }
+        }
+      }
+    },
     "No notifications": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "暂无通知"
+          }
+        }
+      }
+    },
+    "No replies counted in this period.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这段时间没有记录到回复。"
           }
         }
       }
@@ -3961,6 +4121,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 iPhone 不支持。"
+          }
+        }
+      }
+    },
+    "Not checked yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未检查"
           }
         }
       }
@@ -4525,6 +4695,16 @@
         }
       }
     },
+    "Paid": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "付费版"
+          }
+        }
+      }
+    },
     "Pair a Phone…": {
       "localizations": {
         "zh-Hans": {
@@ -4691,6 +4871,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已暂停：请在这台 iPhone 上打开 Tailscale，连上后会继续。"
+          }
+        }
+      }
+    },
+    "Period": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时间范围"
           }
         }
       }
@@ -5045,6 +5235,16 @@
         }
       }
     },
+    "Reasoning included in output: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其中用于推理的输出：%@"
+          }
+        }
+      }
+    },
     "Recent decisions": {
       "localizations": {
         "zh-Hans": {
@@ -5115,6 +5315,16 @@
         }
       }
     },
+    "Removed connection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除的连接"
+          }
+        }
+      }
+    },
     "Reopen the preview from the selected Host.": {
       "localizations": {
         "zh-Hans": {
@@ -5131,6 +5341,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "请等当前任务结束后再引用回复或使用技能。"
+          }
+        }
+      }
+    },
+    "Replies without token counts: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未报告 token 数的回复：%@ 条"
+          }
+        }
+      }
+    },
+    "Replies: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复：%@ 条"
           }
         }
       }
@@ -6305,6 +6535,16 @@
         }
       }
     },
+    "Server not running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务未运行"
+          }
+        }
+      }
+    },
     "Set on the computer itself.": {
       "localizations": {
         "zh-Hans": {
@@ -6425,12 +6665,32 @@
         }
       }
     },
+    "Sign in again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要重新登录"
+          }
+        }
+      }
+    },
     "Sign in to the Host on this Mac": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "登录这台 Mac 上的主机"
+          }
+        }
+      }
+    },
+    "Signed in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登录"
           }
         }
       }
@@ -6881,6 +7141,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已撤回。"
+          }
+        }
+      }
+    },
+    "Working · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接正常 · %@"
           }
         }
       }
@@ -7490,6 +7760,16 @@
         }
       }
     },
+    "This connection changed. Reload to review it before editing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接信息已更改。请重新加载，确认后再编辑。"
+          }
+        }
+      }
+    },
     "This copy of the app doesn't include the Host.": {
       "localizations": {
         "zh-Hans": {
@@ -7710,6 +7990,16 @@
         }
       }
     },
+    "This month": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本月"
+          }
+        }
+      }
+    },
     "This removes the personal skill and its files from this workspace.": {
       "localizations": {
         "zh-Hans": {
@@ -7780,12 +8070,32 @@
         }
       }
     },
+    "Today": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天"
+          }
+        }
+      }
+    },
     "Toggle full screen": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "切换全屏"
+          }
+        }
+      }
+    },
+    "Tokens: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token 数：%@"
           }
         }
       }
@@ -8030,6 +8340,16 @@
         }
       }
     },
+    "Usage": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用量"
+          }
+        }
+      }
+    },
     "Use %@'s": {
       "localizations": {
         "zh-Hans": {
@@ -8136,6 +8456,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择这项任务"
+          }
+        }
+      }
+    },
+    "Use up to 60 characters on one line.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称不能换行，最多 60 个字符。"
           }
         }
       }

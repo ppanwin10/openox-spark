@@ -256,8 +256,13 @@ nonisolated struct WorkspaceClient: Sendable {
         let agent: Agent
         let soul: Soul
         let available, documentAvailable: Bool?
-        let nativeEdit: AgentScope?
+        let nativeEdit: NativeScope?
         let portrait: Artwork?
+    }
+
+    struct NativeScope: Codable, Hashable, Sendable {
+        let connection, device: String
+        let epoch: Int
     }
 
     private let api: ComputerAPI
@@ -271,6 +276,10 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     var screen: WorkspaceScreenClient { WorkspaceScreenClient(api: api, epoch: epoch) }
+
+    func checkScope(_ scope: NativeScope) throws {
+        guard scope.device == device, scope.connection == connection, scope.epoch == epoch else { throw Issue.replaced }
+    }
 
     func matchesAccessHost(_ host: HostRecord) -> Bool {
         guard api.origin == host.origin, api.caFingerprint == host.caFingerprint,

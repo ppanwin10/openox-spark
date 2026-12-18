@@ -294,8 +294,11 @@ class FileCredentials implements CredentialStore {
       this.needsSignIn.delete(slotOf(connection));
     });
   }
-  rename(id: string, alias: unknown) {
-    return this.queued(() => this.write(this.values, this.connections!.rename(id, alias)));
+  rename(id: string, alias: unknown, verify?: () => Promise<void>) {
+    return this.queued(async () => {
+      if (verify) await verify();
+      await this.write(this.values, this.connections!.rename(id, alias));
+    });
   }
   async read(providerId: string) {
     const slot = this.slot(providerId);
@@ -644,7 +647,7 @@ export class Providers {
     if (typeof change.connectionId === "string") this.forget(connectionRef(provider, change.connectionId));
     return connection.id;
   }
-  renameConnection(id: string, alias: unknown) { return this.credentials.rename(id, alias); }
+  renameConnection(id: string, alias: unknown, verify?: () => Promise<void>) { return this.credentials.rename(id, alias, verify); }
   /** A run on an account's provider was refused for its sign-in (a refused refresh is noticed by the store itself). */
   markSignInAgain(providerId: string) { this.credentials.markSignInAgain(providerId); }
   clearSignInAgain(providerId: string) { this.credentials.clearSignInAgain(providerId); }

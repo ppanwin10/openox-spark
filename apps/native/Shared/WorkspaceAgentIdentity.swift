@@ -4,11 +4,6 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension WorkspaceClient {
-    nonisolated struct AgentScope: Codable, Hashable, Sendable {
-        let connection, device: String
-        let epoch: Int
-    }
-
     nonisolated struct Artwork: Codable, Hashable, Sendable {
         let id, sha256: String
 
@@ -26,7 +21,7 @@ extension WorkspaceClient {
     }
 
     nonisolated struct AgentProfile: Equatable, Identifiable, Sendable {
-        let scope: AgentScope
+        let scope: NativeScope
         let name: String
         let revision: Int
         let portrait: Portrait?
@@ -67,13 +62,9 @@ extension WorkspaceClient {
         }
     }
 
-    private nonisolated func checkAgentScope(_ scope: AgentScope) throws {
-        guard scope.device == device, scope.connection == connection, scope.epoch == epoch else { throw Issue.replaced }
-    }
-
     nonisolated func agentProfile(from value: Identity) throws -> AgentProfile? {
         guard let scope = value.nativeEdit else { return nil }
-        try checkAgentScope(scope)
+        try checkScope(scope)
         let agent = value.agent
         guard value.available == true, let revision = agent.revision, (1..<Int.max).contains(revision),
               !agent.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, agent.name.utf16.count <= 100,
@@ -126,7 +117,7 @@ extension WorkspaceClient {
 
     nonisolated func saveAgent(_ original: AgentProfile, name: String, change: PortraitChange) async throws -> AgentProfile {
         struct Edit: Encodable {
-            let nativeEdit: AgentScope
+            let nativeEdit: NativeScope
             let name: String
             let expectedRevision: Int
             let change: PortraitChange
@@ -146,7 +137,7 @@ extension WorkspaceClient {
                 }
             }
         }
-        try checkAgentScope(original.scope)
+        try checkScope(original.scope)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf16.count <= 100 else { throw Issue.incompatible }
         if case .use(let item) = change, !Self.supportsPicture(item.path) || !item.proof.valid { throw Issue.preview }
@@ -157,7 +148,7 @@ extension WorkspaceClient {
     }
 
     nonisolated func checkAgentSave(_ original: AgentProfile, name: String, change: PortraitChange) async throws -> AgentProfile {
-        try checkAgentScope(original.scope)
+        try checkScope(original.scope)
         let latest = try await currentAgent()
         guard latest.revision == original.revision + 1, latest.name == name.trimmingCharacters(in: .whitespacesAndNewlines) else {
             throw Issue.unconfirmed

@@ -10,6 +10,7 @@ struct WorkspaceModelPicker: View {
     @State private var original: WorkspaceClient.Model?
     @State private var choice: WorkspaceClient.Model?
     @State private var query = ""
+    @State private var managing = false
     @State private var confirming = false
     @State private var saving = false
     @State private var problem: String?
@@ -25,6 +26,26 @@ struct WorkspaceModelPicker: View {
     }
 
     var body: some View {
+        Group {
+            if managing, let client = session.client, let catalog, let connections = catalog.connections {
+                WorkspaceModelConnections(client: client, session: session, connections: connections, usageAvailable: catalog.usageAvailable,
+                                          back: { managing = false }, full: openFull, updated: { self.catalog = $0 })
+            } else {
+                picker
+            }
+        }
+        #if os(macOS)
+        .frame(width: 500, height: 520)
+        #endif
+        .task(id: reload) { await load() }
+    }
+
+    private func openFull() {
+        dismiss()
+        session.openFull("settings/models")
+    }
+
+    private var picker: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Text(forNewChats ? String(localized: "Default for new chats") : String(localized: "Model for this chat"))
@@ -44,12 +65,15 @@ struct WorkspaceModelPicker: View {
             }
             HStack {
                 Button {
-                    dismiss()
-                    session.openFull("settings/models")
+                    if catalog?.connections != nil, let client = session.client, client.matchesAccessHost(session.host), session.uses(client) {
+                        searching = false
+                        managing = true
+                    } else { openFull() }
                 } label: {
-                    Text(String(localized: "Manage connections")).frame(minHeight: 44).contentShape(Rectangle())
+                    Text(String(localized: "Manage connections")).frame(minHeight: 50).contentShape(Rectangle())
                 }
-                .buttonStyle(WorkspacePress()).disabled(saving).accessibilityIdentifier("workspace.manage-models")
+                .buttonStyle(WorkspacePress()).disabled(saving || catalog == nil && problem == nil)
+                .accessibilityIdentifier("workspace.manage-models")
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
                 let disabled = !canChange || selected?.unavailable != false || choice == original || problem != nil
@@ -66,9 +90,6 @@ struct WorkspaceModelPicker: View {
             }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
         .padding(20)
-        #if os(macOS)
-        .frame(width: 500, height: 520)
-        #endif
         .interactiveDismissDisabled(saving)
         .confirmationDialog(String(localized: "Change the model for this chat?"), isPresented: $confirming, titleVisibility: .visible) {
             Button(String(localized: "New chat")) { save(fresh: true) }.accessibilityIdentifier("workspace.model-fresh")
@@ -79,7 +100,6 @@ struct WorkspaceModelPicker: View {
                 Text(String(localized: "If you continue here, your next message can share this chat’s history and draft with \(selected.connection). A new chat leaves them here."))
             }
         }
-        .task(id: reload) { await load() }
     }
 
     @ViewBuilder private var currentChoice: some View {

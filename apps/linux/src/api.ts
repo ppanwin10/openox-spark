@@ -7,7 +7,7 @@ import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
-import { AuthError, clearedCookie, deviceCookie, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
+import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, localMachines, vertexProviderID } from "./providers";
 import { connectionConflict, type ConnectionChange } from "./model-connections";
 import { periods, type Period } from "./model-usage";
@@ -16,7 +16,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { allowsURL, resolvesPublic } from "./vm/net";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { chatSettingsEnabled, remoteAccessEnabled } from "./config";
+import { chatSettingsEnabled, nativeModelSettingsEnabled, remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -826,8 +826,49 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
   throw new HTTPError(404, "Not found");
 }
 
+function modelScope(host: Host, request: Request, owner: string) {
+  if (nativeModelSettingsEnabled() && host.providers.connections && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request)) {
+    return { device: owner, connection: host.settings.profile.id, epoch: host.contentEpoch };
+  }
+}
+
+function modelAction(parts: string[], method: string) {
+  return parts[0] === "connections" && parts.length === 3 &&
+    (parts[2] === "name" && method === "PATCH" || parts[2] === "status" && method === "POST");
+}
+
+async function updateModelConnection(host: Host, request: Request, id: string, owner: string) {
+  const rename = request.method === "PATCH";
+  if (!modelScope(host, request, owner)) throw new HTTPError(403, "Use a direct paired workspace to manage this connection.");
+  const body = await payload<{ provider?: unknown; expectedAlias?: unknown; alias?: unknown;
+    nativeEdit?: { device?: unknown; connection?: unknown; epoch?: unknown } }>(request);
+  const { provider, expectedAlias, nativeEdit } = body ?? {};
+  if (typeof provider !== "string" || !provider || typeof expectedAlias !== "string" || !nativeEdit || Object.keys(nativeEdit).length !== 3
+    || typeof nativeEdit.device !== "string" || typeof nativeEdit.connection !== "string" || !Number.isSafeInteger(nativeEdit.epoch)
+    || Object.keys(body).length !== (rename ? 4 : 3) || rename && typeof body.alias !== "string") {
+    throw new HTTPError(400, "Review the original connection and name.");
+  }
+  const verify = async () => {
+    const caller = await host.devices.authenticate(requestToken(request, host.browserCookieName));
+    const scope = modelScope(host, request, owner);
+    if (!scope || caller?.id !== owner || request.signal.aborted || scope.device !== nativeEdit.device ||
+      scope.connection !== nativeEdit.connection || scope.epoch !== nativeEdit.epoch) throw connectionConflict();
+    const current = host.providers.connections?.find(provider, id);
+    if (!current || (current.alias ?? "") !== expectedAlias || !host.providers.configured(provider, id)) throw connectionConflict();
+  };
+  if (rename) {
+    await host.providers.renameConnection(id, body.alias, verify);
+    host.emit({ type: "settings" });
+  } else {
+    await verify();
+    await host.checkConnection(id);
+  }
+  return json({ ...await settings(host), nativeModels: modelScope(host, request, owner) });
+}
+
 async function settingsRoute(host: Host, request: Request, parts: string[], owner: string) {
   const method = request.method;
+  if (modelAction(parts, method)) return updateModelConnection(host, request, parts[1]!, owner);
   if (parts.length === 0 && method === "GET") return json(await settings(host));
   if (providerSignInEnabled()) {
     const handled = await signInRoute(host, request, parts, owner);
@@ -862,9 +903,16 @@ async function settingsRoute(host: Host, request: Request, parts: string[], owne
   if (parts[0] === "models" && parts.length === 1 && method === "GET") return json(await host.servedModels());
   if (parts[0] === "usage" && parts.length === 1 && host.usage) {
     if (method === "GET") {
-      const period = new URL(request.url).searchParams.get("period") ?? "all";
+      const params = new URL(request.url).searchParams, period = params.get("period") ?? "all";
       if (!(periods as readonly string[]).includes(period)) throw new HTTPError(400, "Choose today, week, month or all.");
-      return json({ ...host.usage.summary(period as Period), reported: host.providers.reports() });
+      const summary = host.usage.summary(period as Period);
+      const nativeModels = params.get("native") === "1" && modelScope(host, request, owner);
+      if (nativeModels) {
+        const connections = summary.connections.map(entry => "connectionId" in entry && !host.providers.connections?.find(entry.provider, entry.connectionId)
+          ? { ...entry, removed: true } : entry);
+        return json({ ...summary, nativeModels, connections });
+      }
+      return json({ ...summary, reported: host.providers.reports() });
     }
     if (method === "DELETE") { await host.usage.clear(); return json({ ...host.usage.summary("all"), reported: host.providers.reports() }); }
   }
@@ -1157,7 +1205,11 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       host.notifications.present(device.id, tab, body.visible);
       return json({ ok: true });
     }
-    if (group === "settings" && request.method === "GET" && !rest.length) return json(await settings(host));
+    if (group === "settings" && request.method === "GET" && !rest.length) {
+      const page = await settings(host);
+      const nativeModels = url.searchParams.get("native") === "1" && modelScope(host, request, device.id);
+      return json(nativeModels ? { ...page, nativeModels } : page);
+    }
     // Decision 0059: unlocking from a device works with computer use alone, for the chat's unlock card.
     if (group === "computer" && host.computer && (remoteControlEnabled() || computerUseEnabled() && ["agent", "permissions"].includes(rest[0] ?? "")
       || macUnlockEnabled() && rest[0] === "unlock"
@@ -1169,7 +1221,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     const reading = group === "files" && rest.length === 1 && rest[0] === "stat";
     return await host.withContentRequest(request, request.method !== "GET" && !reading && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals", "talk"].includes(group ?? "")
-      || group === "settings" && rest[0] === "quiet-discovery" || group === "changes" && offlineEditsEnabled()), async () => {
+      || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
     if (group === "talk" && voiceSteerEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");
       try { return await host.talk.route(request, rest, device, clientTimeZone(request)); }
