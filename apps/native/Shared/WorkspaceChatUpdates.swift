@@ -98,6 +98,7 @@ struct WorkspaceChatReadObserver: View {
 
     let session: WorkspaceSession
     let frames: WorkspaceChatBounds.Value
+    let covered: Bool
     @Environment(\.scenePhase) private var phase
     #if os(macOS)
     @Environment(\.controlActiveState) private var controlState
@@ -132,8 +133,14 @@ struct WorkspaceChatReadObserver: View {
                 #endif
                 .task(id: visible) {
                     guard let visible else { return }
-                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
-                    if foreground && !Task.isCancelled { session.acknowledge(visible.receipt, request: visible.request) }
+                    while !Task.isCancelled {
+                        let active = foreground
+                        do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                        if active && foreground {
+                            session.acknowledge(visible.receipt, request: visible.request)
+                            return
+                        }
+                    }
                 }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
@@ -143,7 +150,7 @@ struct WorkspaceChatReadObserver: View {
         #if os(macOS)
         guard controlState == .key else { return nil }
         #endif
-        guard phase == .active, session.canAcknowledge, let updates = session.chatUpdates else { return nil }
+        guard !covered, phase == .active, session.canAcknowledge, let updates = session.chatUpdates else { return nil }
         let viewport = CGRect(origin: .zero, size: proxy.size)
         var cards = Set<String>()
         var latest = false

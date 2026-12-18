@@ -491,15 +491,11 @@ private struct WorkspaceChat: View {
         .sheet(item: $file) { file in
             WorkspaceDocumentView(file: file, session: session)
         }
-        .sheet(item: $update) { item in
-            if let client = session.client {
-                WorkspaceUpdateView(original: item, client: client, session: session, latest: {
-                    session.chatUpdates?.cards.first { $0.id == item.id }
-                }) { source in
-                    if case .chat(let id) = source, id == session.chatID { session.openFull("c/\(id)") }
-                }
-            }
-        }
+        #if os(iOS)
+        .fullScreenCover(item: $update, content: updateDetail)
+        #else
+        .sheet(item: $update, content: updateDetail)
+        #endif
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             guard let target = fileTarget else { return }
             fileTarget = nil
@@ -511,6 +507,16 @@ private struct WorkspaceChat: View {
         .onDisappear { upload?.cancel() }
         .onChange(of: session.quote) { _, quote in if quote != nil { editing = true } }
         .onChange(of: session.selection) { _, _ in following = true }
+    }
+
+    @ViewBuilder private func updateDetail(_ item: WorkspaceClient.AgentUpdate) -> some View {
+        if let client = session.client {
+            WorkspaceUpdateView(original: item, client: client, session: session, latest: {
+                session.chatUpdates?.cards.first { $0.id == item.id }
+            }) { source in
+                if case .chat(let id) = source, id == session.chatID { session.openFull("c/\(id)") }
+            }
+        }
     }
 
     private func transcript(_ chat: WorkspaceClient.Chat) -> some View {
@@ -538,9 +544,9 @@ private struct WorkspaceChat: View {
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("workspace.transcript")
             .backgroundPreferenceValue(WorkspaceChatBounds.self) { frames in
-                if session.chatUpdates != nil, !covered, update == nil, file == nil, !choosingFiles, voice == nil,
-                   !choosingVoice, !voiceSettings, !reviewWaiting {
-                    WorkspaceChatReadObserver(session: session, frames: frames)
+                if AppModel.nativeChatUpdates {
+                    WorkspaceChatReadObserver(session: session, frames: frames, covered: covered || update != nil ||
+                        file != nil || choosingFiles || voice != nil || choosingVoice || voiceSettings || reviewWaiting)
                 }
             }
             .task(id: session.searchSource) {
