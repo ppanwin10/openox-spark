@@ -214,6 +214,7 @@ test("NXW-32/34: native rule offers belong to one direct paired caller and a rev
     expect((await post({ operation: "action", id: "ox.web.browser.credentials", policy: "ask", confirm: true })).status).toBe(400);
     expect((await post({ operation: "action", id: "ox.web.browser.upload", policy: null, confirm: true })).status).toBe(400);
     expect((await post({ operation: "action", id: "ox.connector.background:github.com", policy: "ask", confirm: true })).status).toBe(400);
+    expect((await post({ ...change, value: ["ask"] })).status).toBe(400);
     process.env.OPENOX_NATIVE_PERMISSION_EDITS = "0";
     expect((await read()).nativeEdit).toBeUndefined();
     expect((await post()).status).toBe(403);
@@ -227,9 +228,10 @@ test.if(process.platform === "darwin")("NXW-33–35: native permission changes s
     const executable = await workspaceCaller(work, "workspace-rules");
     const state = join(work, "rule-state");
     await fixture(async f => {
-      const routes = f.host.vm!.routes, original = routes.permissions!;
+      const route = f.host.route.bind(f.host), original = route("permissions");
+      if (!original) throw Error("Missing permission owner");
       let fault: "before" | "after" | undefined, writes = 0, checks = 0;
-      routes.permissions = async (request, url, parts, owner) => {
+      const observed: typeof original = async (request, url, parts, owner) => {
         if (parts[1] === "requests") checks++;
         if (request.method !== "POST") return original(request, url, parts, owner);
         writes++;
@@ -238,6 +240,7 @@ test.if(process.platform === "darwin")("NXW-33–35: native permission changes s
         const result = await original(request, url, parts, owner);
         return fault === "after" ? lost() : result;
       };
+      f.host.route = group => group === "permissions" ? observed : route(group);
       const run = async (step: string, cookie = f.phone) => {
         const input = { step, origin: f.origin, cookie, connection: f.host.settings.profile.id };
         const child = Bun.spawn([executable, "-StateDirectory", state], {
