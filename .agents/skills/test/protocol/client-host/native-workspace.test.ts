@@ -196,6 +196,50 @@ const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQ
 const contentOptions = { ...settings, OPENOX_NATIVE_REPLY_CHOICES: "1" };
 const optionsBlock = '```ox-choices\n["River walk","Museum garden"]\n```';
 
+test("NXW-42b: Search previews visible answer fields but opens the same original", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const source = { h: "garden.example", u: "https://garden.example/" };
+    const answer = ["Afternoon walk.", "```ox-cards", JSON.stringify({ l: "list", items: [{ ...source, t: "Rose garden", n: "Open today" }] }), "```",
+      "```ox-table", JSON.stringify({ c: ["Gate", "Time"], r: [{ ...source, cells: ["North", "10:15"] }] }), "```",
+      "```ox-timeline", JSON.stringify({ items: [{ ...source, d: "Tuesday", t: "Flower show" }] }), "```", optionsBlock].join("\n");
+    model.plan = () => completions(answer);
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: optionsBlock });
+    expect((await f.until(() => view(f, id), item => !item.busy)).busy).toBeFalse();
+    const find = async (query: string) => {
+      const request = crypto.randomUUID();
+      const hits = await f.json<{ items: { id: string; kind: string; snippet: string; match: { start: number; end: number } }[] }>(
+        "/api/search?scope=chats&q=" + encodeURIComponent(query) + "&requestId=" + request);
+      const hit = hits.items.find(row => row.kind === "message")!;
+      const { target } = await f.json<{ target: { source: string; range: { start: number; end: number } } }>("/api/search/targets/" + hit.id);
+      expect((await f.api("/api/search/" + request, "DELETE")).ok).toBeTrue();
+      return { hit, target, messages: hits.items.filter(row => row.kind === "message") };
+    };
+    const before = await find("Rose garden");
+    expect(before.hit.snippet).toContain('"items"');
+    process.env.OPENOX_RICH_SEARCH_PREVIEWS = "1";
+    for (const word of ["Rose garden", "10:15", "Tuesday", "River walk"]) {
+      const { hit, target, messages } = await find(word);
+      expect(hit.snippet).not.toMatch(/ox-|\"items\"|\"cells\"/);
+      expect(hit.snippet.slice(hit.match.start, hit.match.end)).toBe(word);
+      expect(target.source).toBe(before.target.source);
+      expect(answer.slice(target.range.start, target.range.end)).toBe(word);
+      if (word === "River walk") expect(messages.at(-1)?.snippet).toContain("ox-choices");
+    }
+    const page = await f.open(f.mac, 1200, { hash: `#/c/${id}` });
+    page.setDefaultTimeout(6_000);
+    await page.getByTestId("muse-search-open").click();
+    await page.getByTestId("muse-search-input").fill("Rose garden");
+    const result = page.locator('[data-search-kind="message"]').first();
+    expect(await result.locator("mark").textContent()).toBe("Rose garden");
+    expect(await result.innerText()).not.toContain("ox-cards");
+    await shot(page, "readable-search");
+    await result.click();
+    await page.getByTestId("ox-card").filter({ hasText: "Rose garden" }).waitFor();
+    expect(model.requests).toHaveLength(1);
+  }, { OPENOX_RICH_SEARCH_PREVIEWS: "0" }, { name: "answer-search" });
+}, 45_000);
+
 test("NXW-39: an ordinary suggested reply belongs to one current assistant part", async () => {
   await fixture(async f => {
     const model = await useModel(f), id = await newChat(f);
