@@ -213,7 +213,8 @@ struct WorkspaceAgentPanel: View {
 
     private func row(_ entry: WorkspaceClient.PanelItem) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: selected.symbol).frame(width: 40, height: 40)
+            Image(systemName: selected.symbol).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 40, height: 40)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {

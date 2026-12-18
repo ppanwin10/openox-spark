@@ -163,9 +163,10 @@ extension WorkspaceClient {
             throw Issue.unconfirmed
         }
         switch change {
-        case .keep: break
+        case .keep:
+            guard latest.missing == original.missing, latest.portrait?.proof == original.portrait?.proof else { throw Issue.unconfirmed }
         case .reset: guard latest.portrait == nil, !latest.missing else { throw Issue.unconfirmed }
-        case .use(let chosen): guard latest.portrait == chosen else { throw Issue.unconfirmed }
+        case .use(let chosen): guard latest.portrait?.proof == chosen.proof else { throw Issue.unconfirmed }
         }
         return latest
     }
