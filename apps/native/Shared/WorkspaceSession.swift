@@ -404,10 +404,10 @@ final class WorkspaceSession {
             #if os(macOS)
             if AppModel.shared.mainWorkspace === self { expected = expected ?? parked?.connection ?? host.nativeMainConnection }
             #endif
-            let next = try await WorkspaceClient.connect(api, expectedConnection: expected)
+            let next = try await WorkspaceClient.connect(api, expectedConnection: expected, kind: host.kind)
             if let client, next.epoch != client.epoch || next.device != client.device { throw WorkspaceClient.Issue.replaced }
             #if os(macOS)
-            if AppModel.shared.mainWorkspace === self, next.device?.isEmpty != false { throw WorkspaceClient.Issue.notPaired }
+            if AppModel.shared.mainWorkspace === self, next.device?.isEmpty != false { throw WorkspaceClient.Issue.localSignIn }
             if let parked, next.epoch != parked.epoch || next.device != parked.device { throw WorkspaceClient.Issue.replaced }
             #endif
             let snapshot = try await next.index()
@@ -509,7 +509,7 @@ final class WorkspaceSession {
         let status = (error as? ComputerAPI.Failure)?.status
         switch error {
         case HostProbeError.certificate, HostProbeError.incompatible, HostProbeError.wrongHost,
-             WorkspaceClient.Issue.notPaired, WorkspaceClient.Issue.replaced:
+             WorkspaceClient.Issue.notPaired, WorkspaceClient.Issue.localSignIn, WorkspaceClient.Issue.replaced:
             expired = true
         default: expired = status == 401 || status == 403
         }
@@ -523,7 +523,7 @@ final class WorkspaceSession {
             client = nil
         }
         offline = false
-        problem = error.localizedDescription
+        problem = status == 401 && host.kind == .thisMac ? WorkspaceClient.Issue.localSignIn.localizedDescription : error.localizedDescription
         index = nil
         chat = nil
     }

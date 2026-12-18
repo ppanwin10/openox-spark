@@ -2,11 +2,12 @@ import Foundation
 
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
-        case notPaired, incompatible, replaced, route, orderChanged, unconfirmed, attachment, reaction, preview
+        case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, attachment, reaction, preview
 
         var errorDescription: String? {
             switch self {
             case .notPaired: String(localized: "Pair with this computer before opening its workspace.")
+            case .localSignIn: String(localized: "Open the full workspace to sign in on this Mac.")
             case .incompatible: String(localized: "Use the full workspace for this Host.")
             case .replaced: String(localized: "This workspace changed. Reopen it before continuing.")
             case .route: String(localized: "Check the model and account in the full workspace before sending.")
@@ -257,9 +258,9 @@ nonisolated struct WorkspaceClient: Sendable {
 
     func events() async throws -> AsyncThrowingStream<ComputerAPI.Event, any Error> { try api.events() }
 
-    static func connect(_ api: ComputerAPI, expectedConnection: String?) async throws -> Self {
+    static func connect(_ api: ComputerAPI, expectedConnection: String?, kind: HostRecord.Kind = .remote) async throws -> Self {
         let session = try await HostProbe.session(origin: api.origin, cookies: api.cookies, connectionID: expectedConnection, caFingerprint: api.caFingerprint)
-        guard session.paired else { throw Issue.notPaired }
+        guard session.paired else { throw kind == .thisMac ? Issue.localSignIn : Issue.notPaired }
         let settings = try JSONDecoder().decode(Settings.self, from: await api.request("GET", "/api/settings"))
         guard settings.profile.id == session.host.connectionId, !settings.profile.id.isEmpty else { throw HostProbeError.wrongHost }
         guard settings.features?.appShell == true, settings.contentEpoch >= 0 else { throw Issue.incompatible }
