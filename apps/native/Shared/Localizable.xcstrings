@@ -3935,6 +3935,16 @@
         }
       }
     },
+    "Needs review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要确认"
+          }
+        }
+      }
+    },
     "Never": {
       "localizations": {
         "zh-Hans": {
@@ -8896,6 +8906,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等%2$@上的“%1$@”完成…"
+          }
+        }
+      }
+    },
+    "Waiting to send": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待发送"
           }
         }
       }

@@ -70,12 +70,18 @@ enum WorkspaceOutbox {
 struct WorkspaceOutboxStatus: View {
     let session: WorkspaceSession
     let state: WorkspaceOutbox.State
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let status = state == .review ? String(localized: "A waiting message needs review.") :
+            String(localized: "Saved on this device. Waiting to send.")
+        let compact = state == .review ? String(localized: "Needs review") : String(localized: "Waiting to send")
         HStack {
-            Text(state == .review ? String(localized: "A waiting message needs review.") :
-                    String(localized: "Saved on this device. Waiting to send."))
+            Text(verbatim: typeSize.isAccessibilitySize ? compact : status)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(status)
+                .accessibilityIdentifier("workspace.outbox-status")
             WorkspaceAction(title: String(localized: "Refresh"), icon: "arrow.clockwise", id: "outbox-refresh", size: 44) {
                 Task { await session.checkOutbox() }
             }
