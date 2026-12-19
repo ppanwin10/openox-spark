@@ -121,7 +121,13 @@ test("NXW-103: browser scroll is quiet, one picture opens, retries deliberately 
         await shot(page, `pictures-${width}`);
         const viewer = page.getByTestId("feed-image-viewer"), stage = page.getByTestId("feed-image-stage");
         await page.route(`**${route(post, "1")}`, handler => handler.fulfill({ status: 503 }), { times: 1 });
-        await button.click();
+        const unclipped = await button.locator("small").evaluate(source => source.scrollWidth <= source.clientWidth);
+        const positions = () => row.locator(".feed-picture").evaluateAll(buttons => buttons.map(node => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return { x, y, width, height };
+        }));
+        const initial = await positions();
+        if (touch) await button.tap(); else await button.click();
         await viewer.getByTestId("feed-picture-retry").waitFor();
         expect(reads).toHaveLength(before);
         const contrast = await viewer.evaluate(dialog => {
@@ -135,7 +141,7 @@ test("NXW-103: browser scroll is quiet, one picture opens, retries deliberately 
           return (Math.max(text, surface) + .05) / (Math.min(text, surface) + .05);
         });
         await shot(page, `failure-${width}`);
-        await viewer.getByTestId("feed-picture-retry").click();
+        if (touch) await viewer.getByTestId("feed-picture-retry").tap(); else await viewer.getByTestId("feed-picture-retry").click();
         await stage.locator("img").waitFor();
         expect(await stage.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(8);
         expect(reads.slice(before)).toEqual([images[1]!]);
@@ -147,17 +153,25 @@ test("NXW-103: browser scroll is quiet, one picture opens, retries deliberately 
           await stage.evaluate(element => element.addEventListener("dblclick", event => element.setAttribute("data-first", String(event.timeStamp)), { once: true }));
           await stage.dblclick();
           const first = await stage.getAttribute("data-first");
-          expect({ first, zoom: await stage.getAttribute("data-zoomed"), contrast }).toMatchObject({ zoom: "true", contrast: expect.any(Number) });
+          expect({ first, zoom: await stage.getAttribute("data-zoomed") }).toMatchObject({ zoom: "true" });
           await stage.press("0");
           expect(await stage.getAttribute("data-zoomed")).toBe("false");
           await page.keyboard.press("Escape");
-        } else await viewer.getByTestId("feed-image-close").click();
+        } else {
+          expect(unclipped).toBeTrue();
+          expect(await stage.evaluate(node => getComputedStyle(node).boxShadow)).toBe("none");
+          await viewer.getByTestId("feed-image-close").tap();
+        }
         expect(contrast).toBeGreaterThanOrEqual(4.5);
         await viewer.waitFor({ state: "detached" });
+        expect(await positions()).toEqual(initial);
         if (!touch) expect(await button.evaluate(element => element === document.activeElement)).toBeTrue();
         await row.getByTestId(`feed-picture-${post}-file`).click();
         await stage.locator("img").waitFor();
         await viewer.getByTestId("feed-image-close").click();
+        await viewer.waitFor({ state: "detached" });
+        expect(await row.getByTestId(`feed-picture-${post}-file`).innerText()).toContain("West + 西.png");
+        await shot(page, `returned-${width}`);
         expect(reads.slice(before)).toEqual([images[1]!]);
         await row.getByTestId(`feed-act-${post}`).click();
         expect(await page.getByTestId("composer-input").inputValue()).toContain(bulletin.sources[0]!.url);
