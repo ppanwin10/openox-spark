@@ -2177,7 +2177,8 @@ test("FI-01d: Feed editor actions stay above the keyboard and inside the desktop
           });
           await page.waitForFunction(() => document.documentElement.hasAttribute("data-keyboard"));
         }
-        await shot(page, mac ? "feed-mac-form" : "feed-keyboard");
+        const editor = page.getByTestId("feed-prompt-editor");
+        await editor.evaluate(async dialog => { await Promise.all(dialog.getAnimations().map(animation => animation.finished)); });
         expect((await box(page, '[data-testid="feed-prompt-editor"]')).top).toBeGreaterThanOrEqual(mac ? 40 : 59);
         for (const id of ["cancel", "save"]) {
           const action = await box(page, `[data-testid="feed-prompt-${id}"]`);
@@ -2188,9 +2189,10 @@ test("FI-01d: Feed editor actions stay above the keyboard and inside the desktop
         const visible = await box(page, '[data-testid="feed-prompt-editor"] .sheet-body');
         expect(input.height).toBeGreaterThanOrEqual(88);
         expect(input.bottom + 3).toBeLessThanOrEqual(visible.bottom);
+        await shot(page, mac ? "feed-mac-form" : "feed-keyboard");
         const save = page.getByTestId("feed-prompt-save");
         if (mac) await save.click(); else await save.tap();
-        await page.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
+        await editor.waitFor({ state: "detached" });
         await page.getByTestId("feed-prompt-text").filter({ hasText: text }).waitFor();
       } finally { await page.context().close(); }
     }
