@@ -225,6 +225,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-96 | Approve, deny or block a publication. Compare real posts, no updates, no publication and failure. | Report only the original run’s receipts. No fabricated success or change to the permission owner. |
 | NXW-97 | Stop an active generation and try its old Stop during another turn in that conversation. | Never stop a different request or erase its published items. |
 | NXW-98 | Exercise Generate, interrupted dispatch, review, stop and return across full workspace and SwiftUI. | Keep drafts and existing pages. No generation on entry, editing, checking, changing caller or unavailable configuration. |
+| NXW-98a | Inspect a working generation and an actual pending decision on a 390 px phone. | No duplicate progress label or spinner while waiting for a decision. Keep Review and Stop together. |
+| NXW-98b | Return to Feed before its first POST loses its response. | Show the check on the current page, hold Host switching and release only after resolving the original request. |
 | NXW-99 | Check both gates, English and Chinese, phone and desktop at ordinary and large type. | Visible model and distinct status, reachable named actions; disabled trial preserves prior behavior. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.

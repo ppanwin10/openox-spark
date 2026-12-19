@@ -192,6 +192,7 @@ test("NXW-98: rich Feed can stop only the held run, and opens its original publi
     expect(first.status).toBe("running");
     expect(await generate.isEnabled()).toBeFalse();
     await shot(page, "working-390");
+    const repeated = await status.getByText("Generating", { exact: true }).count();
     await stop.click();
     await status.filter({ hasText: "Generation stopped" }).waitFor();
     model.release();
@@ -207,7 +208,11 @@ test("NXW-98: rich Feed can stop only the held run, and opens its original publi
     const next = (await f.json(feed)).generation;
     expect(next.id).not.toBe(first.id);
     await shot(page, "decision-390");
-    await page.getByTestId("discovery-generation-open").click();
+    const open = page.getByTestId("discovery-generation-open");
+    const review = await open.boundingBox(), cancel = await stop.boundingBox();
+    expect({ repeated, waitingSpinner: await generate.locator(".spinner").count(),
+      together: Math.abs(review!.y - cancel!.y) < 1 }).toEqual({ repeated: 0, waitingSpinner: 0, together: true });
+    await open.click();
     await page.waitForURL(`${f.origin}/#/discuss/c/${next.conversationId}?from=%23%2Ffeed`);
     await page.getByTestId("space-context-chat").getByText(/gallery/i).first().waitFor();
     expect((await f.json(feed)).items).toEqual([]);
@@ -215,3 +220,38 @@ test("NXW-98: rich Feed can stop only the held run, and opens its original publi
     expect((await view(f, next.conversationId)).pendingPrompt).toBeTruthy();
   } finally { model.release(); await page.context().close(); }
 }, checked, { name: "feed-stop-ui" }), 60_000);
+
+test("NXW-98b: returning before the response fails keeps the original check and Host guard", () => fixture(async f => {
+  const model = await useModel(f), page = await f.open(f.mac, 1200, { hash: "#/feed" });
+  const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  page.setDefaultTimeout(6_000);
+  let writes = 0;
+  try {
+    await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "macos", hostSwitch: true, showHosts() {}, previewWorkspace() {} }));
+    await page.reload();
+    const inspect = () => page.evaluate(() => (window as Window & { openoxHostSwitch?(action: string, id: string): string })
+      .openoxHostSwitch?.("inspect", crypto.randomUUID()));
+    const generate = page.getByTestId("feed-generate");
+    await page.route("**/api/feed/generate", async route => {
+      writes++; started.resolve(); await release.promise;
+      await route.fulfill({ status: 503, json: { error: "Interrupted" } });
+    });
+    await generate.click();
+    await started.promise;
+    await page.goto(`${f.origin}/#/ideas`);
+    await page.getByTestId("discovery-page-ideas").waitFor();
+    expect(await inspect()).toBe("pending");
+    await page.goto(`${f.origin}/#/feed`);
+    await generate.waitFor();
+    expect(await generate.isEnabled()).toBeFalse();
+    release.resolve();
+    await page.getByTestId("feed-check-generation").click();
+    await page.getByTestId("feed-retry-generation").waitFor();
+    expect(await inspect()).toBe("pending");
+    await page.getByTestId("feed-generation-recovery").getByRole("button", { name: "Cancel" }).click();
+    await page.locator('[data-testid="feed-generate"]:enabled').waitFor();
+    expect(await inspect()).toBe("ready");
+    expect(writes).toBe(1);
+    expect(model.requests).toHaveLength(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, checked, { name: "return-feed" }), 60_000);
