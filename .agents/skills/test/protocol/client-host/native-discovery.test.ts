@@ -163,6 +163,71 @@ test("NXW-93b: dismissed posts and Ideas cannot start a draft or accept a reacti
   expect((await f.json("/api/conversations")).items).toHaveLength(1);
 }, discoverySettings, { name: "restore-only" }), 60_000);
 
+test("NXW-93c: a withdrawn chat Idea takes its open menu with it", () => fixture(async f => {
+  const { idea, other, model } = await discoveryConversation(f);
+  const count = model.requests.length;
+  const page = await f.open(f.phone, 390, { hash: "#/ideas", touch: true });
+  try {
+    const row = page.getByTestId(`idea-row-${idea}`);
+    await page.getByTestId(`discovery-item-menu-${idea}`).tap();
+    await page.getByTestId("idea-more").waitFor();
+    await f.json("/api/settings/quiet-discovery", "PUT", { enabled: false });
+    await row.waitFor({ state: "detached" });
+    await page.getByTestId(`idea-row-${other}`).waitFor();
+    await shot(page, "idea-withdrawn");
+    expect(await page.getByTestId("idea-more").count()).toBe(0);
+    expect(await page.getByTestId("idea-do").count()).toBe(0);
+    await page.goto(`${f.origin}/#/main`);
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+    expect(model.requests).toHaveLength(count);
+  } finally { await page.context().close(); }
+}, discoverySettings, { name: "idea-withdrawn" }), 60_000);
+
+test("NXW-93c: neither draft action accepts a changed, unreadable or late Idea", () => fixture(async f => {
+  const { other, model } = await discoveryConversation(f);
+  const count = model.requests.length;
+  const page = await f.open(f.mac, 1200, { hash: "#/ideas" });
+  const release = Promise.withResolvers<void>();
+  try {
+    const menu = page.getByTestId(`discovery-item-menu-${other}`), error = page.getByTestId("discovery-read-error");
+    const editor = page.getByTestId("composer-input");
+    for (const action of ["idea-more", "idea-do"]) {
+      await menu.click();
+      await page.route("**/api/ideas?*", async route => {
+        if (action === "idea-do") return route.fulfill({ status: 503, json: { error: "Read interrupted" } });
+        const response = await route.fetch(), data = await response.json();
+        const item = data.items.find((row: { id: string }) => row.id === other);
+        item.revision++;
+        await route.fulfill({ response, json: data });
+      }, { times: 1 });
+      await page.getByTestId(action).click();
+      await error.or(editor).first().waitFor();
+      expect(await editor.count()).toBe(0);
+      expect(new URL(page.url()).hash).toBe("#/ideas");
+      await page.getByTestId("discovery-retry").click();
+      await error.waitFor({ state: "hidden" });
+    }
+    await menu.click();
+    const started = Promise.withResolvers<void>();
+    await page.route("**/api/ideas?*", async route => {
+      started.resolve();
+      await release.promise;
+      await route.continue();
+    }, { times: 1 });
+    await page.getByTestId("idea-more").click();
+    await started.promise;
+    await page.goto(`${f.origin}/#/feed`);
+    await page.getByTestId("feed-prompt").waitFor();
+    const done = page.waitForResponse(response => new URL(response.url()).pathname === "/api/ideas");
+    release.resolve();
+    await (await done).finished();
+    await page.goto(`${f.origin}/#/main`);
+    expect(await editor.inputValue()).toBe("");
+    expect((await f.json("/api/conversations")).items).toHaveLength(1);
+    expect(model.requests).toHaveLength(count);
+  } finally { release.resolve(); await page.context().close(); }
+}, discoverySettings, { name: "idea-current" }), 60_000);
+
 test.if(process.platform === "darwin")("NXW-81–85 / NXW-90–91: native feedback, original chat and discussion use only the reviewed record", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-discovery-"));
   try {

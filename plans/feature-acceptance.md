@@ -213,6 +213,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-93 | Review both native actions and browser menus in English and Chinese at compact and desktop widths. | Reachable named actions, correct selected feedback and no scheduling guidance for a retained Idea draft. |
 | NXW-93a | Wait for Main with an existing quote or file after More like this. | The notice floats above the actual composer without covering any part of the protected draft. |
 | NXW-93b | Open reactions at 320 px and desktop width, cancel and select. Reveal hidden items. | All six controls fit. Escape changes nothing. Hidden items only offer restoration, not new work. |
+| NXW-93c | Withdraw an Idea under its menu. Try either draft action before a refresh, interrupt the check or leave while it is pending. | Close a replaced row’s menu. Require the current item in its original live page; no draft, new destination or send from stale or late data. |
+| NXW-93d | Reopen an Apple reaction picker, press Escape first, cancel explicitly or tap outside. | Clearly indicate the saved reaction, offer a named 44 pt cancel control and dismiss without changing the reaction, revision or Love. |
+| NXW-93e | Stage a request for similar Ideas in Main and return to it after editing. | Show the suggested text across the phone composer above the actions. Keep ordinary Main text, title, route and independent Side drafts unchanged. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
