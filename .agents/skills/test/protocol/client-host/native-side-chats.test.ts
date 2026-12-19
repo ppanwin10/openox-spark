@@ -187,6 +187,75 @@ test("NXW-126: the full workspace reports an offscreen Side draft, not its words
   } finally { await page.context().close(); }
 }, enabled, { name: "side-parked" }), 60_000);
 
+test("NXW-128b: all four Side touch actions stay reachable on a compact and rotated page", () => fixture(async f => {
+  await useModel(f);
+  const id = await ask(f, "Gallery visit");
+  const page = await f.open(f.phone, 375, { touch: true });
+  try {
+    await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
+    const row = page.getByTestId(`conversation-${id}`);
+    const sizes: number[] = [];
+    for (const [width, height] of [[375, 812], [812, 375]] as const) {
+      await page.setViewportSize({ width, height });
+      await row.click({ button: "right" });
+      const menu = page.getByTestId("row-menu");
+      await menu.waitFor({ timeout: 5_000 });
+      const actions = menu.getByRole("menuitem");
+      expect(await actions.allTextContents()).toEqual(["Rename", "Pin", "Archive", "Delete"]);
+      sizes.push(...await actions.evaluateAll(items => items.map(item => (item as HTMLElement).offsetHeight)));
+      const rect = await menu.boundingBox();
+      expect(rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= width && rect.y + rect.height <= height).toBeTrue();
+      await shot(page, `side-menu-${width}`);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "detached" });
+    }
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(44);
+  } finally { await page.context().close(); }
+}, enabled, { name: "side-touch" }), 60_000);
+
+test("NXW-128c: the paired renderer recognizes only its own departure, without hiding an unrelated deletion", () => fixture(async f => {
+  await useModel(f);
+  const { id: main } = await f.json("/api/conversations/main", "POST", {});
+  await ask(f, "Keep the lunch plan", main);
+  const id = await ask(f, "Gallery visit"), other = await ask(f, "Train tickets");
+  const page = await f.open(f.phone, 390, { hash: `#/c/${id}`, touch: true });
+  try {
+    await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "ios", showHosts() {}, previewWorkspace() {} }));
+    await page.reload();
+    await page.getByText("Gallery visit", { exact: true }).last().waitFor();
+    const session = await page.evaluate(async () => (await fetch("/api/session")).json());
+    const scope = { chat: id, profile: session.profile.id, device: session.device.id, epoch: f.host.contentEpoch };
+    const hold = (request: string) => page.evaluate(input => Reflect.get(window, "openoxSideChatReady")(input), { ...scope, request });
+    const release = (request: string, changed: boolean) => page.evaluate(({ request, changed }) =>
+      Reflect.get(window, "openoxFinishSideChat")(request, changed), { request, changed });
+    const held = () => page.evaluate(() => document.documentElement.inert);
+    const first = crypto.randomUUID(), second = crypto.randomUUID();
+    expect(await hold(first)).toBeTrue();
+    expect(await held()).toBeTrue();
+    expect(await hold(second)).toBeFalse();
+    expect(await release(second, true)).toBeFalse();
+    expect(await held()).toBeTrue();
+    expect(await release(first, false)).toBeTrue();
+    expect(await held()).toBeFalse();
+    expect(page.url()).toEndWith(`#/c/${id}`);
+    expect(await hold(second)).toBeTrue();
+    const seen = page.waitForResponse(res => new URL(res.url()).pathname === path(id) && res.status() === 404, { timeout: 8_000 });
+    expect((await remove(f, id, await latest(f, id))).status).toBe(200);
+    await seen;
+    expect(await release(second, true)).toBeTrue();
+    await page.waitForURL("**/#/main");
+    await page.getByText("Keep the lunch plan", { exact: true }).last().waitFor();
+    expect(await held()).toBeFalse();
+    expect(await page.getByTestId("toast-error").count()).toBe(0);
+    await shot(page, "side-return-main");
+    await page.goto(f.origin + `/#/c/${other}`);
+    await page.getByText("Train tickets", { exact: true }).last().waitFor();
+    expect((await remove(f, other, await latest(f, other))).status).toBe(200);
+    await page.getByTestId("toast-error").filter({ hasText: "no longer available" }).waitFor({ timeout: 8_000 });
+    expect(await held()).toBeFalse();
+  } finally { await page.context().close(); }
+}, enabled, { name: "side-return" }), 60_000);
+
 test.if(process.platform === "darwin")("NXW-124/127: paired Swift edits check stale peers, a lost response and actual departure", async () => {
   const work = await mkdtemp(join(tmpdir(), "side-chat-caller-"));
   try {

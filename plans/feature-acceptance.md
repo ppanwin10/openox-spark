@@ -272,6 +272,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-126 | Attempt deletion during a task, upload, pending input or draft. Delete only after deliberate confirmation. | No implicit Stop, dropped work or foreign changes. Verify the original and its files are no longer available. |
 | NXW-127 | Lose an acknowledgement or change the displayed chat during review. | No false confirmation or automatic resubmission. Preserve a conflicting draft and refresh actual state. |
 | NXW-128 | Compare shared Apple menus and browser controls in both languages, compact and large type. | Separate menu and selection, real confirmations and working return. No actions for Main. |
+| NXW-128a | Press Escape on a cold confirmation, then submit a revised name with Return after reviewing a peer change. | First Escape cancels without leaving the list. Reopening the field restores focus and preserves the proposed name. |
+| NXW-128b | At the bottom of Side chats compare Pin, a long title and the notice. Open each web action by touch. | The final row stays clear, titles can wrap at large type and authored touch choices measure at least 44 px. |
+| NXW-128c | Remove a Side chat also open in the paired full workspace. Cancel or interrupt a second review and compare a real peer deletion. | Only the matching page hold can settle. Confirmed departure opens Main without a stale failure; real peer loss is not suppressed. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
