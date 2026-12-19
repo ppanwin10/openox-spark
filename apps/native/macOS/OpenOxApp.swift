@@ -73,6 +73,7 @@ struct MacRootView: View {
     private var content: some View {
         RootView()
             .frame(minWidth: AppModel.workspaceChrome ? 768 : 720, minHeight: 520)
+            .modifier(HostSwitchAlert(inPicker: false))
             .toolbar {
                 if !model.compactTitle {
                     ToolbarItem(placement: .primaryAction) { HostsToolbarMenu() }
@@ -118,9 +119,10 @@ struct HostSwitchItems: View {
     var body: some View {
         ForEach(Array(model.store.hosts.enumerated()), id: \.element.id) { index, host in
             // The app keeps running with its window closed; switching from the menu bar shows the chosen Host.
-            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { if $0 { model.store.select(host.id); openWindow(id: "main") } })) {
+            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { if $0 { model.selectSavedHost(host); openWindow(id: "main") } })) {
                 Text(verbatim: host.kind == .thisMac ? "\(host.name) — \(model.localHost.statusText)" : host.name)
             }
+            .disabled(AppModel.nativeHostSwitch && (model.sheet != nil || model.hostSwitch != nil || model.switchingWorkspace))
             .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
         }
     }

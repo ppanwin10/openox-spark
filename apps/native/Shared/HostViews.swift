@@ -425,10 +425,7 @@ struct HostsView: View {
                 Section {
                     ForEach(model.store.visible) { host in
                         HStack(spacing: 12) {
-                            Button {
-                                model.store.select(host.id)
-                                dismiss()
-                            } label: { row(host) }
+                            Button { model.selectSavedHost(host) } label: { row(host) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("hosts.row.\(host.address)")
                             #if os(iOS)
@@ -499,6 +496,7 @@ struct HostsView: View {
             } message: {
                 Text(String(localized: "This signs this app out of \(removing?.name ?? ""). The device stays paired on the Host until you remove it there."))
             }
+            .modifier(HostSwitchAlert(inPicker: true))
             #if os(iOS)
             // Decision 0083 (part 2): On this iPhone's Export, presented from this sheet's stack (a List row isn't a steady place to present from).
             .sheet(item: Binding(get: { CombineCenter.shared.exported }, set: { CombineCenter.shared.exported = $0 })) { DownloadSheet(file: $0) }

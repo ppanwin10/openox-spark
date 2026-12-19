@@ -698,6 +698,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
           if (!handler) return;
           const shell = Object.freeze({ platform: "\(platform)", version: "\(Self.version)", opening: \(opening), showHosts() { handler.postMessage({ action: "hosts" }); },
             \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
+            \(AppModel.nativeHostSwitch && !isPopup && (host.kind == .remote || host.kind == .thisMac) ? "hostSwitch: true," : "")
             \(AppModel.nativeWorkspace && host.kind == .remote && !isPopup ? "outboxChanged() { handler.postMessage({ action: 'outbox-changed' }); }," : "")
             \(AppModel.nativeSavedChat && host.kind == .remote && !isPopup && (offline || opening) ? "savedChat: true," : "")
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },

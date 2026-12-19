@@ -127,7 +127,7 @@ let pendingWrites = 0;
 export const writingToHost = () => pendingWrites > 0;
 export async function api<T>(path: string, init: APIInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
-  if (method === "GET" || nativeShell()?.nativeMain !== true) return request<T>(path, init, method);
+  if (method === "GET" || nativeShell()?.nativeMain !== true && nativeShell()?.hostSwitch !== true) return request<T>(path, init, method);
   pendingWrites++;
   try { return await request<T>(path, init, method); }
   finally { pendingWrites--; }
@@ -791,6 +791,7 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   previewWorkspace?(): void;
   outboxChanged?(): void;
   nativeMain?: boolean;
+  hostSwitch?: boolean;
   savedChat?: boolean;
   speech?: NativeSpeech;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;

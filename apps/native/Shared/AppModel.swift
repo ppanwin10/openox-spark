@@ -77,6 +77,8 @@ final class AppModel {
     static let nativeFilePlayback = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeFilePlayback") as? String)?.uppercased() == "YES"
     static let nativeSavedChat = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeSavedChat") as? String)?.uppercased() == "YES"
     static let nativeChatUpdates = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeChatUpdates") as? String)?.uppercased() == "YES"
+    static let nativeHostSwitch = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeHostSwitch") as? String)?.uppercased() == "YES"
+    var hostSwitch: SavedHostSwitch?
     var preview: WorkspaceSession?
     #if os(iOS)
     var previewPresented = false
@@ -113,7 +115,9 @@ final class AppModel {
         #endif
     }
 
-    var sheet: AppSheet?
+    var sheet: AppSheet? {
+        didSet { if oldValue != sheet { hostSwitch = nil } }
+    }
     var navigation: NavigationRequest?
     var download: DownloadedFile?
     var popup: Popup?
@@ -275,7 +279,7 @@ final class AppModel {
     }
 
     private var canSwitchWorkspace: Bool {
-        sheet == nil && popup == nil && keptViewer == nil && filesInFlight == 0 && !fullControl && navigation == nil
+        sheet == nil && hostSwitch == nil && popup == nil && keptViewer == nil && filesInFlight == 0 && !fullControl && navigation == nil
     }
 
     private var canLeaveMain: Bool {

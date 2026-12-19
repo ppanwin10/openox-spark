@@ -55,6 +55,8 @@
 	<string>$(OX_NATIVE_SAVED_CHAT)</string>
 	<key>OXNativeChatUpdates</key>
 	<string>$(OX_NATIVE_CHAT_UPDATES)</string>
+	<key>OXNativeHostSwitch</key>
+	<string>$(OX_NATIVE_HOST_SWITCH)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
 	<key>OXCombineDifference</key>

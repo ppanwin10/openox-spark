@@ -48,8 +48,13 @@ final class WorkspaceSession {
     private(set) var checkedAt: Date?
     private(set) var outbox: WorkspaceOutbox.State?
     @ObservationIgnored private var outboxRead = 0
-    private var drafts: [Selection: Draft] = [:]
-    private var chosenModels: [Selection: WorkspaceClient.Model] = [:]
+    @ObservationIgnored private(set) var draftRevision = 0
+    private var drafts: [Selection: Draft] = [:] {
+        didSet { draftRevision += 1 }
+    }
+    private var chosenModels: [Selection: WorkspaceClient.Model] = [:] {
+        didSet { draftRevision += 1 }
+    }
     private(set) var chatRequest = 0
     private(set) var panelRevision = 0
     private(set) var updateCounts: [Int: Int]?
@@ -136,6 +141,8 @@ final class WorkspaceSession {
     var fullPath: String { chatID.map { "c/\($0)" } ?? (selection == .main ? "main" : "side") }
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil }
+    var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
+    var holdsHostSwitch: Bool { sending || saving || drafts.values.contains { $0.delivery != nil } }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
             (chatID == nil || chat != nil && chat?.busy == false && chat?.needsAttention == false)

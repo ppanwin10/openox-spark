@@ -7450,6 +7450,46 @@
         }
       }
     },
+    "Can’t switch Hosts yet": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法切换主机" } }
+      }
+    },
+    "Couldn’t verify the current workspace. Try switching again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法确认当前工作区的状态，请重新切换。" } }
+      }
+    },
+    "Finish edits and uploads, check pending messages and close open dialogs before switching.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先完成编辑和上传，确认消息的发送状态，并关闭对话框后再切换。" } }
+      }
+    },
+    "Stay here": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "留在这里" } }
+      }
+    },
+    "Switch anyway": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仍要切换" } }
+      }
+    },
+    "Drafts may be lost": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "草稿可能丢失" } }
+      }
+    },
+    "Switch to %@? This page can’t check for unfinished drafts or uploads.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "切换到“%@”？此页面无法检查是否有未发送的草稿或正在上传的文件。" } }
+      }
+    },
+    "Switch to %@? Unsent text, quotes and file selections won’t move with you.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "切换到“%@”？未发送的文字、引用和已选附件不会转到另一台主机。" } }
+      }
+    },
     "Switch Host": {
       "localizations": {
         "zh-Hans": {

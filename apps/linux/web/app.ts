@@ -5553,7 +5553,14 @@ const textFields = "textarea:not([readonly]):not([disabled]), [contenteditable]:
 const onScreen = (element: Element) => element.getClientRects().length > 0 && !element.closest("[inert]");
 /** The shown chat's draft key; null away from a chat. */
 const shownKey = () => state.route.name === "chat" ? draftKey() : null;
-function refreshBusy(general?: HTMLDialogElement) {
+const transferring = () => state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0 || state.sending;
+function unsentWork() {
+  const shown = shownKey();
+  return !!composerRefs?.textarea.value || state.attachments.length > 0 || state.replyDrafts.size > 0
+    || [...state.drafts].some(([key, text]) => text && !(key === "space-new" && text === t("spaceCreateDraft")))
+    || [...state.attachmentDrafts].some(([key, files]) => key !== shown && files.length > 0);
+}
+function refreshBusy(general?: HTMLDialogElement, switchingHost = false) {
   const key = shownKey(), box = composerRefs?.textarea.isConnected ? composerRefs.textarea : null;
   const typed = (text: string | undefined) => !!text?.trim() && !(key === "space-new" && text === t("spaceCreateDraft"));
   // The shown chat's own work: its message box, files and quote.
@@ -5566,43 +5573,82 @@ function refreshBusy(general?: HTMLDialogElement) {
   const modal = [...document.querySelectorAll("dialog[open]")].some(dialog => dialog !== general)
     || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
   const root = document.documentElement;
-  return composing || temporary || written || modal || state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0
-    || dictating() || state.sending || !!state.editBackup || root.hasAttribute("data-control-view")
+  return (!switchingHost && composing) || temporary || written || modal || transferring()
+    || dictating() || !!state.editBackup || root.hasAttribute("data-control-view")
     // A phone's keyboard is up: the person is typing.
     || root.hasAttribute("data-keyboard");
+}
+
+function holdWorkspace(dialog?: HTMLDialogElement) {
+  const root = document.documentElement, focus = document.activeElement;
+  root.inert = true;
+  if (dialog) dialog.inert = true;
+  return () => {
+    root.inert = false;
+    if (dialog) dialog.inert = false;
+    if (focus instanceof HTMLElement && focus.isConnected) focus.focus({ preventScroll: true });
+  };
 }
 
 function releaseForNative() {
   const root = document.documentElement, edited = new WeakSet<Element>();
   document.addEventListener("input", event => { if (event.target instanceof Element) edited.add(event.target); }, true);
-  let held: { general?: HTMLDialogElement; focus: Element | null } | undefined;
+  let resume: (() => void) | undefined;
   return (on: boolean) => {
-    if (!on && held) {
-      root.inert = false;
-      if (held.general) held.general.inert = false;
-      if (held.focus instanceof HTMLElement && held.focus.isConnected) held.focus.focus({ preventScroll: true });
-      held = undefined;
+    if (!on && resume) {
+      resume();
+      resume = undefined;
       return false;
     }
-    if (on !== true || held || root.inert || !appShell() || !state.deviceID || !attentionReady() || readOnly() || monitor.troubled
+    if (on !== true || resume || root.inert || !appShell() || !state.deviceID || !attentionReady() || readOnly() || monitor.troubled
       || hostAway() || offlineStart() || leavingForLive || state.conversationsStatus !== "ready" || writingToHost()
       || !state.settings || pendingSettingsVerification(state.settings)) return false;
     if (state.route.name !== "chat" || contextRoute() || !composerRefs?.textarea.isConnected || state.drawer || state.editing
       || state.route.id !== null && state.view?.summary.id !== state.route.id || state.view?.summary.temporary || state.optimistic
       || state.view?.pendingPrompt || state.view?.queued?.length || state.conversations.some(chat => chat.busy) || isBusy()
-      || state.pendingServices.length || state.unconfirmedSends.size || replySends.size || state.replyDrafts.size || changingModels.size
+      || state.pendingServices.length || state.unconfirmedSends.size || replySends.size || changingModels.size
       || state.draftModels.size || flushing || sendingQueued || readQueue().length || document.querySelector(".talk-strip")) return false;
-    if (composerRefs.textarea.value || [...state.drafts].some(([key, value]) => value && !(key === "space-new" && value === t("spaceCreateDraft")))
-      || [...state.attachmentDrafts].some(([key, files]) => key !== shownKey() && files.length)) return false;
+    if (unsentWork()) return false;
     const general = settingsOpen() && settingsTab() === "general" ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
     if (settingsOpen() && (!general || general.inert || !general.querySelector(".muse-mode-picker")
       || general.querySelector('textarea, [contenteditable], [aria-busy="true"], input:disabled, input:focus')
       || [...general.querySelectorAll("input,select")].some(field => edited.has(field)))) return false;
     if (refreshBusy(general)) return false;
-    held = { general, focus: document.activeElement };
-    root.inert = true;
-    if (general) general.inert = true;
+    resume = holdWorkspace(general);
     return true;
+  };
+}
+
+function releaseForHostSwitch() {
+  let review: { id: string; draft: boolean; device: typeof state.deviceID; profile?: string; epoch?: number } | undefined;
+  let held: { id: string; resume: () => void } | undefined;
+  const invalidate = () => { review = undefined; };
+  document.addEventListener("input", invalidate, true);
+  window.addEventListener("hashchange", invalidate);
+  return (action: "inspect" | "leave" | "resume", id: string) => {
+    if (action === "resume" && held && held.id === id) {
+      held.resume();
+      held = undefined;
+      return "resumed";
+    }
+    const previous = review;
+    invalidate();
+    const tab = settingsTab();
+    const dialog = settingsOpen() && (!tab || tab === "connections" || tab === "general")
+      ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
+    if (held || document.documentElement.inert || dialog?.inert || writingToHost() || leavingForLive || refreshBusy(dialog, true)
+      || state.editing || state.optimistic || state.unconfirmedSends.size || replySends.size || changingModels.size || flushing || sendingQueued
+      || document.querySelector(".talk-strip") || state.settings && pendingSettingsVerification(state.settings)) return "pending";
+    const draft = unsentWork() || state.draftModels.size > 0 || state.pendingServices.length > 0;
+    const device = state.deviceID, profile = state.settings?.profile.id, epoch = state.settings?.contentEpoch;
+    if (action === "inspect") {
+      review = { id, draft, device, profile, epoch };
+      return draft ? "draft" : "ready";
+    }
+    if (action !== "leave" || !previous || previous.id !== id || previous.draft !== draft
+      || previous.device !== device || previous.profile !== profile || previous.epoch !== epoch) return "pending";
+    held = { id, resume: holdWorkspace(dialog) };
+    return "released";
   };
 }
 // Other chats' drafts, files and quotes, kept in this tab's session storage over the reload, for the same profile and content.
@@ -6319,12 +6365,11 @@ const settingsHost: SettingsHost = {
   },
   openHost: async (address, live = () => true) => {
     if (!live()) return;
-    if (state.uploading || state.sending) { failed(new Error(t("hostSwitchPending"))); return; }
-    const unsent = !!composerRefs?.textarea.value.trim() || state.attachments.length > 0 || [...state.drafts.values()].some(value => value.trim());
-    if (unsent && await ask({ title: t("hostSwitchDraftTitle"), message: t("hostSwitchDraftBody"), confirm: t("hostSwitchLeave"),
+    if (transferring()) { failed(new Error(t("hostSwitchPending"))); return; }
+    if (unsentWork() && await ask({ title: t("hostSwitchDraftTitle"), message: t("hostSwitchDraftBody"), confirm: t("hostSwitchLeave"),
       cancel: t("hostSwitchStay") }) !== "confirm") return;
     if (!live()) return;
-    if (state.uploading || state.sending) { failed(new Error(t("hostSwitchPending"))); return; }
+    if (transferring()) { failed(new Error(t("hostSwitchPending"))); return; }
     location.assign(address);
   },
   openPage: id => leaveSettings(() => openViewer(id)),
@@ -6500,6 +6545,9 @@ if (window.top === window && nativeShell()?.previewWorkspace) {
   }
   if (nativeShell()?.platform === "macos" && nativeShell()?.nativeMain === true) {
     Object.defineProperty(window, "openoxReleaseWorkspace", { value: releaseForNative(), writable: false, configurable: false });
+  }
+  if (nativeShell()?.hostSwitch === true) {
+    Object.defineProperty(window, "openoxHostSwitch", { value: releaseForHostSwitch(), writable: false, configurable: false });
   }
 }
 
