@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { bulletin, discoverySettings } from "./fixtures/discovery-records";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HTTPError } from "../../../../../apps/linux/src/http";
+import { bulletin, discoveryConversation, discoverySettings, proposal } from "./fixtures/discovery-records";
 import { callTool, lastUser, useModel, view, type Model } from "./fixtures/held-model";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 
 const checked = { ...discoverySettings, OPENOX_NATIVE_APPS: "1", OPENOX_CHECKED_FEED: "1" };
 const feed = "/api/feed";
@@ -255,3 +260,54 @@ test("NXW-98b: returning before the response fails keeps the original check and 
     expect(model.requests).toHaveLength(0);
   } finally { release.resolve(); await page.context().close(); }
 }, checked, { name: "return-feed" }), 60_000);
+
+test.if(process.platform === "darwin")("NXW-99: paired Swift Feed control checks a lost result, the original decision and a separate Stop", async () => {
+  const work = await mkdtemp(join(tmpdir(), "feed-client-"));
+  try {
+    const app = await workspaceCaller(work, "workspace-discovery");
+    await fixture(async f => {
+      const { chat, post, idea, other, list, model } = await discoveryConversation(f);
+      const requests = model.requests.length, main = await f.json("/api/conversations/main");
+      const run = async (action: string, request: string) => {
+        const input = { origin: f.origin, cookie: f.mac, peer: f.phone, connection: f.host.settings.profile.id,
+          chat, post, idea, other, action, request, words: proposal.action, citation: bulletin.sources[0]!.url, why: bulletin.why };
+        const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
+        const output = await new Response(caller.stdout).text();
+        expect(await caller.exited).toBe(0);
+        expect(output.trim()).toBe(action);
+      };
+      const first = crypto.randomUUID(), second = crypto.randomUUID();
+      const admitted: string[] = [];
+      const originalRequest = f.host.withContentRequest.bind(f.host);
+      f.host.withContentRequest = async <T>(req: Request, mutation: boolean, work: () => Promise<T>) => {
+        const response = await originalRequest(req, mutation, work);
+        if (req.method === "POST" && new URL(req.url).pathname === `${feed}/generate`) {
+          admitted.push(req.headers.get("idempotency-key")!);
+          if (admitted.length === 1) throw new HTTPError(503, "No response after admission");
+        }
+        return response;
+      };
+      await f.json("/api/permissions", "PUT", { scope: "action", id: "ox.feed.publish", policy: "ask" });
+      publish(model, first, []);
+      await run("generate", first);
+      expect(admitted).toEqual([first]);
+      expect(await f.until(() => f.json(original(first)), v => v.awaitingDecision)).toMatchObject({ awaitingDecision: true });
+      await run("review-generation", first);
+      expect(await f.until(() => f.json(original(first)), v => v.status !== "running")).toMatchObject({ status: "noUpdate", publicationCount: 0 });
+      expect(model.requests).toHaveLength(requests + 2);
+      model.plan = undefined;
+      model.hold();
+      try {
+        await run("stop-generation", second);
+        expect(await f.until(() => f.json(original(second)), v => v.status === "cancelled")).toMatchObject({ status: "cancelled" });
+      } finally { model.release(); }
+      process.env.OPENOX_CHECKED_FEED = "0";
+      await run("generation-off", crypto.randomUUID());
+      expect(admitted).toEqual([first, second]);
+      expect(await f.json("/api/conversations/main")).toEqual(main);
+      expect(await list("feed")).toHaveLength(1);
+      expect(await list("ideas")).toHaveLength(2);
+      expect(f.opened).toEqual([]);
+    }, checked, { name: "feed-native", browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);

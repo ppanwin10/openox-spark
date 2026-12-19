@@ -7,6 +7,7 @@ struct DiscoveryJourney {
         let cookie, peer, connection, post, idea, other, words, citation, why, action: String
         let chat: Int
         let text, proposed: String?
+        let request: UUID?
     }
 
     static func main() async throws {
@@ -30,6 +31,53 @@ struct DiscoveryJourney {
         }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
+        if let request = input.request, let prompt = feed.feedPrompt {
+            switch input.action {
+            case "generation-off":
+                precondition(prompt.review == nil)
+                do {
+                    _ = try await client.generateFeed(prompt, request: request)
+                    preconditionFailure("Generation used an absent offer")
+                } catch WorkspaceClient.Issue.incompatible {}
+            case "generate":
+                precondition(prompt.review?.model?.pinned == true && prompt.run == nil)
+                do {
+                    _ = try await peer.generateFeed(prompt, request: request)
+                    preconditionFailure("Accepted another device's review")
+                } catch WorkspaceClient.Issue.replaced {}
+                do {
+                    _ = try await client.checkFeed(prompt, request: request)
+                    preconditionFailure("Found a request before sending it")
+                } catch let failure as ComputerAPI.Failure where failure.status == 404 {}
+                do {
+                    _ = try await client.generateFeed(prompt, request: request)
+                    preconditionFailure("No receipt arrived")
+                } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
+                let run = try await client.checkFeed(prompt, request: request)
+                precondition(run.id == request && run.status == .running && run.conversationId != nil)
+                let chats = try await client.chatList()
+                precondition(!chats.contains(where: { $0.id == run.conversationId }))
+            case "review-generation":
+                guard prompt.run?.id == request, prompt.run?.awaitingDecision == true else { throw WorkspaceClient.Issue.incompatible }
+                let original = try await client.generationChat(prompt)
+                guard let pending = original.pendingPrompt, original.decision != nil, pending.options.contains("Approve"),
+                      original.summary.background == true else { throw WorkspaceClient.Issue.incompatible }
+                try await client.answer(pending, in: original.summary.id, option: "Approve", feed: prompt)
+            case "stop-generation":
+                precondition(prompt.run?.status == .noUpdate)
+                let run = try await client.generateFeed(prompt, request: request)
+                let current = try await client.discovery(.feed)
+                guard let updated = current.feedPrompt, updated.run?.id == run.id, run.id == request else { throw WorkspaceClient.Issue.unconfirmed }
+                do {
+                    _ = try await peer.stopFeed(updated)
+                    preconditionFailure("Stopped from a borrowed review")
+                } catch WorkspaceClient.Issue.replaced {}
+                _ = try await client.stopFeed(updated)
+            default: throw WorkspaceClient.Issue.incompatible
+            }
+            print(input.action)
+            return
+        }
         if input.action == "prompt" {
             guard let prompt = feed.feedPrompt, let proposed = input.proposed, prompt.text == input.text, prompt.revision == 2 else {
                 throw WorkspaceClient.Issue.incompatible
