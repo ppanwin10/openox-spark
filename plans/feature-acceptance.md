@@ -220,6 +220,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-93g | Show the retained-draft notice over actual messages and a file or quote in both themes. | The previous reply cannot show through the notice, even when background blur is unavailable. Keep the composer and draft accessible. |
 | NXW-93h | Change feedback on a scrolled post, including at maximum type. Hold and fail a follow-up read. | Keep the same caller’s disabled rows and scroll position through a refresh. No blank frame or duplicate row. Clear inaccessible content on failure, and recover by reading, not writing. |
 | NXW-93i | While testing steady post refreshes, withdraw a chat Idea from another caller with its native menu open. | No obsolete actions remain over the neighbouring row, even disabled. Reopen the original only if the source becomes available again. |
+| NXW-94 | Request Feed generation with the displayed default, prompt, prior run and caller. Race another request or change one input. | Reject a different intent before admission. Same-key replay shares one hidden chat and one turn. |
+| NXW-95 | Lose a reply before or after storing, check after restart or a model change. | Live GET of the original UUID only. Explicit retry reuses the exact review, never a new implicit model request. |
+| NXW-96 | Approve, deny or block a publication. Compare real posts, no updates, no publication and failure. | Report only the original run’s receipts. No fabricated success or change to the permission owner. |
+| NXW-97 | Stop an active generation and try its old Stop during another turn in that conversation. | Never stop a different request or erase its published items. |
+| NXW-98 | Exercise Generate, interrupted dispatch, review, stop and return across full workspace and SwiftUI. | Keep drafts and existing pages. No generation on entry, editing, checking, changing caller or unavailable configuration. |
+| NXW-99 | Check both gates, English and Chinese, phone and desktop at ordinary and large type. | Visible model and distinct status, reachable named actions; disabled trial preserves prior behavior. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
