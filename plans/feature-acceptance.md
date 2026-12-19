@@ -211,6 +211,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-91 | Use a stale, borrowed, hidden or unsupported record or lose the reply. | No hidden or local-source reaction, false success, blind repeat or authority from another caller. |
 | NXW-92 | Choose More like this with a free Main, text, a quote or an attachment. Reopen the original Idea action. | Stage only in a free Main. Preserve occupied drafts, pending work and separate discussions. No automatic message, reservation or Goal. |
 | NXW-93 | Review both native actions and browser menus in English and Chinese at compact and desktop widths. | Reachable named actions, correct selected feedback and no scheduling guidance for a retained Idea draft. |
+| NXW-93a | Wait for Main with an existing quote or file after More like this. | The notice floats above the actual composer without covering any part of the protected draft. |
+| NXW-93b | Open reactions at 320 px and desktop width, cancel and select. Reveal hidden items. | All six controls fit. Escape changes nothing. Hidden items only offer restoration, not new work. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

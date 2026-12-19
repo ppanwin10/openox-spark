@@ -67,9 +67,14 @@ for (const touch of [false, true]) {
       };
       await more();
       await held.waitFor();
+      await page.waitForFunction(() => !document.getAnimations().some(animation =>
+        animation.playState === "running" && animation.effect?.getTiming().iterations === 1));
       await shot(page, touch ? "idea-file" : "idea-quote");
       expect(await field.inputValue()).toBe("");
-      expect(await page.getByTestId("toast-info").innerText()).not.toMatch(/scheduled|安排的任务/);
+      const notice = page.getByTestId("toast-info");
+      expect(await notice.innerText()).not.toMatch(/scheduled|安排的任务/);
+      const message = await notice.boundingBox(), composer = await page.getByTestId("composer").boundingBox();
+      expect(message!.y + message!.height).toBeLessThanOrEqual(composer!.y - 4);
       if (!touch) {
         await page.getByTestId("reply-cancel").click();
         await more();
@@ -86,6 +91,74 @@ for (const touch of [false, true]) {
   }, { ...discoverySettings, OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" },
   { name: "more-ideas" }), 60_000);
 }
+
+test("NXW-93b: the complete Feed picker fits, cancels and changes only its own post", () => fixture(async f => {
+  const { model, post, list } = await discoveryConversation(f);
+  const count = model.requests.length;
+  for (const width of [320, 1200]) {
+    const touch = width === 320;
+    const page = await f.open(touch ? f.phone : f.mac, width, { hash: "#/feed", touch, dark: !touch });
+    try {
+      const entry = page.getByTestId(`feed-post-${post}`), picker = page.locator(".feed-reactions");
+      const react = entry.getByRole("button", { name: "React", exact: true });
+      if (touch) await entry.locator("h2").tap(); else await entry.hover();
+      await react.click();
+      await picker.waitFor();
+      const choices = picker.locator("button");
+      expect(await choices.allInnerTexts()).toEqual(["👍", "❤️", "😂", "😮", "😢", "🙏"]);
+      await shot(page, `reactions-${width}`);
+      const bounds = await choices.evaluateAll(items => items.map(item => {
+        const box = item.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
+          box.height >= 44 && box.width >= 44 && item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }));
+      expect(bounds).toEqual(Array(6).fill(true));
+      const current = (await list("feed"))[0]!.revision;
+      await page.keyboard.press("Escape");
+      await picker.waitFor({ state: "detached", timeout: 2_000 });
+      expect((await list("feed"))[0]!.revision).toBe(current);
+      await react.click();
+      await (touch ? choices.first() : choices.last()).click();
+      const saved = entry.locator(".feed-post-reaction");
+      await saved.waitFor();
+      expect(await saved.innerText()).toBe(touch ? "👍" : "🙏");
+      expect((await list("feed"))[0]).toMatchObject({ revision: current + 1, loved: false });
+      await saved.click();
+      await saved.waitFor({ state: "detached" });
+      expect((await list("feed"))[0]).not.toHaveProperty("reaction");
+    } finally { await page.context().close(); }
+  }
+  expect(model.requests).toHaveLength(count);
+}, discoverySettings, { name: "feed-picker" }), 60_000);
+
+test("NXW-93b: dismissed posts and Ideas cannot start a draft or accept a reaction", () => fixture(async f => {
+  const { model, post, other, list } = await discoveryConversation(f);
+  const count = model.requests.length;
+  for (const [pageName, id] of [["feed", post], ["ideas", other]] as const) {
+    await f.json(`/api/${pageName}/items/${id}`, "PATCH", { expectedRevision: 1, hidden: true });
+    const page = await f.open(f.phone, 390, { hash: `#/${pageName}`, touch: true });
+    try {
+      await page.getByTestId("discovery-menu").click();
+      await page.getByTestId("discovery-show-hidden").click();
+      const row = page.getByTestId(pageName === "feed" ? `feed-post-${id}` : `idea-row-${id}`);
+      await row.waitFor();
+      if (pageName === "feed") {
+        await row.locator("h2").tap();
+        expect(await row.getByRole("button", { name: "React", exact: true }).isVisible()).toBeFalse();
+        expect(await page.getByTestId(`feed-act-${id}`).isVisible()).toBeFalse();
+      } else expect(await row.locator(".idea-row-open").isEnabled()).toBeFalse();
+      await page.getByTestId(`discovery-item-menu-${id}`).click();
+      await page.getByTestId("discovery-restore").waitFor();
+      expect(await page.getByTestId("idea-more").count()).toBe(0);
+      await shot(page, `restore-${pageName}`);
+      await page.getByTestId("discovery-restore").click();
+      expect(await f.until(() => list(pageName), items => items.some(item => item.id === id)))
+        .toContainEqual(expect.objectContaining({ id, hidden: false, revision: 3 }));
+    } finally { await page.context().close(); }
+  }
+  expect(model.requests).toHaveLength(count);
+  expect((await f.json("/api/conversations")).items).toHaveLength(1);
+}, discoverySettings, { name: "restore-only" }), 60_000);
 
 test.if(process.platform === "darwin")("NXW-81–85 / NXW-90–91: native feedback, original chat and discussion use only the reviewed record", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-discovery-"));
