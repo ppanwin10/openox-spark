@@ -394,6 +394,9 @@ export class Host {
         && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       personalInitiative: personalInitiativeEnabled(),
+      ...(evidenceOnlyEnabled() && (personalInitiativeEnabled() || modelRoutePinEnabled()) ? {
+        topicRequest: (id: number) => Approvals.for(context.paths.state).personalRequest(id),
+      } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => !evidenceOnlyEnabled() && quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
       // Decision 0105: fields are dated for changes made away from the Host (step 3), and on This iPhone for merging back by difference (step 4, 4a-2).

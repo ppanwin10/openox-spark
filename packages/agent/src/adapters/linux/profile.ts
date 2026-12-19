@@ -189,6 +189,7 @@ export interface LinuxProfileOptions {
   onResearchPage?(page: { spaceId: string; title: string }): void;
   planning?: { defaultReminderTime(): string | null; quietDiscovery?(): boolean };
   personalInitiative?: boolean;
+  topicRequest?(conversationID: number): boolean;
   onApprovalRecorded?(): void;
   messageActionsEpoch?(): number;
   /** Decision 0105 (step 3, 3a): to-dos and goals keep the time each field last changed, so a change a device made without the Host wins only where it's the latest. */
@@ -457,7 +458,13 @@ export class LinuxProfile {
   get approvalHistory() { return this.approvalHistoryStore ??= new ApprovalHistoryStore(this.runtime.harness, this.options.onApprovalRecorded); }
   private get evidence() {
     if (!this.evidenceStore) { this.evidenceStore = new PublicEvidence(this.runtime, this.discovery); this.evidenceStore.readableQuotes = this.options.readableQuotes === true; this.evidenceStore.onePass = this.options.onePassChecks === true; this.evidenceStore.photoQuestions = this.options.assistantVoice === true && this.options.richAnswers === true; this.evidenceStore.partyTotals = this.evidenceStore.photoQuestions; this.evidenceStore.richPages = this.evidenceStore.photoQuestions; this.evidenceStore.agentInterpretation = this.options.agentInterpretation === true;
-      this.evidenceStore.learnedSkills = this.options.learnedSkills === true && !!this.options.renderPage; }
+      this.evidenceStore.learnedSkills = this.options.learnedSkills === true && !!this.options.renderPage;
+      if (this.options.topicRequest) this.evidenceStore.topicScope = async id => {
+        if (!this.options.routePinned) return this.id;
+        const connection = (await this.choiceOf(id))?.connectionId;
+        return connection ? `${this.id}:${connection}` : undefined;
+      };
+    }
     return this.evidenceStore;
   }
   /** The person's saved learned skills (page-reading procedures), with their extraction code. */
@@ -1201,7 +1208,13 @@ export class LinuxProfile {
           // Decision 0078: a public request's route lists the person's saved learned skills, so the agent needn't ask for them.
           const skills = this.options.fewerTurns && route.kind === "public" && this.options.learnedSkills && this.options.renderPage
             ? (await this.learnedSkillList()).map(({ name, description, site, exampleUrl }) => ({ name, description, site, exampleUrl })) : undefined;
-          if (route.kind !== "clarify") return { output: [{ type: "text", text: JSON.stringify(skills ? { ...route, skills } : route) }], details: { sourceRoute: route } };
+          if (route.kind !== "clarify") {
+            const id = api.conversationId;
+            const topic = route.kind === "public" && !route.goal && !this.origins.get(id) && this.options.topicRequest?.(id)
+              ? await this.evidence.topicOrigin(id, route) : undefined;
+            return { output: [{ type: "text", text: JSON.stringify(skills ? { ...route, skills } : route) }],
+              details: { sourceRoute: route, ...topic ? { topicOrigin: topic } : {} } };
+          }
           const text = route.language === "zh" ? "请说明要查公开资料，还是处理你自己的文件或数据。尚未进行公开检索。" : "Please clarify whether to research public sources or work with your own files or data. No public search has run.";
           const sourceReply = await this.evidence.makeReply(api.conversationId, api.callId, text);
           return { output: [{ type: "text", text }], details: { sourceRoute: route, sourceReply }, control: { terminate: true } };

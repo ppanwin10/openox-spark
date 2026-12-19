@@ -671,6 +671,7 @@ export class PublicEvidence {
   onePass = false;
   agentInterpretation = false;
   learnedSkills = false;
+  topicScope?: (id: number) => Promise<string | undefined>;
   private readonly runtime: ProfileRuntime;
   private readonly discovery: DiscoveryStore;
   constructor(runtime: ProfileRuntime, discovery: DiscoveryStore) { this.runtime = runtime; this.discovery = discovery; }
@@ -1134,9 +1135,18 @@ export class PublicEvidence {
     const path = `research/${built.toISOString().slice(0, 10)}-${slug}-${id}.html`;
     return { title, path, html: page };
   }
+  async topicOrigin(id: number, route: EvidenceRoute) {
+    const scope = await this.topicScope?.(id);
+    if (!scope) return;
+    const { entry, message } = await this.user(id);
+    if (message.timestamp !== route.userAt || isSteerMessage(message) || entry.kind === "ox.user.reply") return;
+    return hash(JSON.stringify([scope, id, entry.id, route.userAt]));
+  }
   async topics(id: number) {
     const topics: { id: string; text: string }[] = [];
     const coverage = "bounded recent public requests, not a preference profile";
+    const scope = await this.topicScope?.(id);
+    if (this.topicScope && !scope) return { topics, coverage: "No verified topic scope for this generation." };
     // Past the read budget, the topics found so far are the list (the newest chats come first): a large chat no longer stops Feed and Ideas.
     const partial = { topics, coverage: `${coverage}; the newest chats only (read budget reached)` };
     // Feed and Ideas generation runs aren't the person's requests.
@@ -1152,17 +1162,25 @@ export class PublicEvidence {
           this.runtime.harness.snapshot(ConversationPresentation, conversation.id, context),
           this.runtime.harness.snapshot(ConversationApplicationMetadata, conversation.id, context),
         ]);
-        if (!presentation?.visible || metadata?.fields.temporary === true) continue;
+        const fields = metadata?.fields;
+        if (!presentation?.visible || fields?.temporary === true || fields?.recallOff === true || fields?.quietDiscoveryExcluded === true ||
+            fields?.discoveryRun === true || fields?.backgroundGoal || scope && (fields?.parent !== undefined || fields?.archived === true)) continue;
         if (generations.has(conversation.id)) continue;
+        if (scope && await this.topicScope!(conversation.id) !== scope) continue;
         if (bytes >= 4_194_304) return partial;
         const entries = await this.recent(conversation.id);
         bytes += Buffer.byteLength(JSON.stringify(entries));
         const users = new Set(entries.flatMap(entry => entry.model ?? []).flatMap(message => {
           const route = evidenceRoute(message);
-          return route?.kind === "public" && !route.goal ? [route.userAt] : [];
+          if (route?.kind !== "public" || route.goal || message.role !== "toolResult") return [];
+          if (!scope) return [String(route.userAt)];
+          const details = message.details;
+          return details && typeof details === "object" && "topicOrigin" in details && typeof details.topicOrigin === "string" ? [details.topicOrigin] : [];
         }));
         for (const entry of entries) for (const message of entry.model ?? []) {
-          if (message.role !== "user" || !users.has(message.timestamp)) continue;
+          if (message.role !== "user" || isSteerMessage(message) || entry.kind === "ox.user.reply") continue;
+          const key = scope ? hash(JSON.stringify([scope, conversation.id, entry.id, message.timestamp])) : String(message.timestamp);
+          if (!users.has(key)) continue;
           const text = typeof message.content === "string" ? message.content : message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
           if (text.includes("[Attachment:") || text.includes("Quoted message (user-selected data")) continue;
           for (const passage of passages(text)) {
