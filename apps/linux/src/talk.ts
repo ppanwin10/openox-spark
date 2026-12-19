@@ -127,7 +127,7 @@ export class TalkTurns {
       if (turn.state !== "waiting" || this.host.queue.get(item.id) !== item) return;
       if (!allowed || item.held) { this.finish(turn, "review"); return; }
       turn.state = "sending";
-      const applied = await this.host.profile.steer(turn.chat, item.text, [], turn.id, () => this.unchanged(turn) && !item.held);
+      const applied = await this.host.steer(turn.chat, item.text, [], turn.id, () => this.unchanged(turn) && !item.held);
       this.finish(turn, applied ? "read" : "review");
     } catch (error) {
       this.host.logs.warning("talk", `could not confirm delivery conversation=${turn.chat} state=${turn.state} failure=${error instanceof Error ? error.name : "unknown"}`);

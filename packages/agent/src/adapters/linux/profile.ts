@@ -2985,7 +2985,7 @@ export class LinuxProfile {
    * Decision 0120: the person's words for the run that is working in this chat, admitted to the agent core as a steer, which it places as a user message right after the tool round that has just finished.
    * False when the chat is not working, so nothing was admitted. The request id is the waiting message's own, so a repeat of a hand-over is the same message.
    */
-  async steer(id: number, text: string, attachments: string[], requestId: string, current?: () => boolean): Promise<boolean> {
+  async steer(id: number, text: string, attachments: string[], requestId: string, current?: () => boolean, chatOnly = false): Promise<boolean> {
     if (!this.busy(id)) return false;
     const conversation = await this.handle(id);
     if (current && !current()) return false;
@@ -2993,7 +2993,12 @@ export class LinuxProfile {
     const files = attachments.map(path => canonical(path));
     const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
     try {
-      await conversation.submit({ type: "input", requestId, whenBusy: "steer", whenIdle: "reject", content: steerContent(content), entry: { kind: steerKind, data: { version: 1 } } }, context);
+      const input = { type: "input", requestId, whenBusy: "steer", whenIdle: "reject", content: steerContent(content), entry: { kind: steerKind, data: { version: 1 } } } as const;
+      if (chatOnly) await conversation.commit(async tx => {
+        await this.quietDiscovery.excludeChat(id, tx);
+        await conversation.submit(tx, input);
+      }, context);
+      else await conversation.submit(input, context);
       return true;
     } catch (error) {
       if (error instanceof Error && error.name === "ConversationIdle") return false;

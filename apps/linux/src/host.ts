@@ -74,6 +74,8 @@ export const chatChangeUnavailable = (change: { favorite?: unknown; archived?: u
 const chatValues = (summary: { title: string; favorite: boolean; archived?: boolean; recallOff?: boolean }): Record<ChatField, unknown> =>
   ({ title: summary.title, favorite: summary.favorite, archived: summary.archived === true, recall: summary.recallOff !== true });
 const chatChanged = (before: Record<ChatField, unknown>, after: Record<ChatField, unknown>) => chatFields.filter(field => before[field] !== after[field]);
+const scopedChatContext = () => (evidenceOnlyEnabled() || richAnswersEnabled()) && (personalInitiativeEnabled() || modelRoutePinEnabled() || personalLearningEnabled());
+const chatExclusionAvailable = () => quietDiscoveryAvailable() || scopedChatContext();
 
 type Listed = { id?: unknown; root?: unknown; max_model_len?: unknown };
 
@@ -394,7 +396,7 @@ export class Host {
         && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       personalInitiative: personalInitiativeEnabled(),
-      ...((evidenceOnlyEnabled() || richAnswersEnabled()) && (personalInitiativeEnabled() || modelRoutePinEnabled() || personalLearningEnabled()) ? {
+      ...(scopedChatContext() ? {
         contextRequest: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id) && !requestsChatOnly(text),
       } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => !evidenceOnlyEnabled() && quietDiscoveryEnabled(host.settings) } } : {}),
@@ -925,6 +927,13 @@ export class Host {
     return run && (!relayed || run.relay) ? run.request : undefined;
   }
 
+  async steer(chat: number, text: string, files: string[], request: string, current: () => boolean) {
+    const exclude = chatExclusionAvailable() && requestsChatOnly(text);
+    const applied = await this.profile.steer(chat, text, files, request, current, exclude);
+    if (applied && exclude && quietDiscoveryEnabled(this.settings)) this.emit({ type: "discovery" });
+    return applied;
+  }
+
   /** Decision 0120: a round of tools has finished, and the run reads at its next step what was sent to it: its steers go to the agent core, which places them before the next request. One that finds the chat idle, or cannot be handed over, stays waiting and goes next. What waits is looked at again before each hand-over, so a steer taken back or held while an earlier one was being handed over is not read. Words from away are read only while the run is still relay work: a message at home accepted since the steer was queued has made the chat the person's own, and the steer waits and goes next. */
   async handOverSteers(chat: number) {
     const run = this.ownRuns.get(chat);
@@ -936,7 +945,7 @@ export class Host {
       if (item.relayed && !(run.relay && this.relayChats.has(chat))) return;
       const pending = item;
       try {
-        const applied = await this.profile.steer(chat, pending.text || "Please review the attached files.", pending.files, pending.id, () =>
+        const applied = await this.steer(chat, pending.text || "Please review the attached files.", pending.files, pending.id, () =>
           this.ownRuns.get(chat) === run && (!pending.relayed || run.relay && this.relayChats.has(chat)) &&
           (!pending.checkedFor || pending.checkedFor === this.queueTarget(chat)) && this.queue.beginSteer(pending));
         if (!applied) return;
@@ -1178,7 +1187,7 @@ export class Host {
       };
       const begin = () => {
         this.computer?.turnStarted(id, (foreground || !!follow?.trusted) && !(origin && "handoff" in origin));
-        if (chatOnly && quietDiscoveryAvailable()) return this.profile.quietDiscovery.excludeChat(id).then(() => {
+        if (chatOnly && chatExclusionAvailable()) return this.profile.quietDiscovery.excludeChat(id).then(() => {
           if (quietDiscoveryEnabled(this.settings)) this.emit({ type: "discovery" });
           record();
         });

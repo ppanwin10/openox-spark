@@ -243,11 +243,12 @@ export class QuietDiscoveryStore {
     if (delivered) this.onChange?.(main);
     return delivered;
   }
-  async excludeChat(id: number) {
-    await this.harness.commit(async tx => {
+  async excludeChat(id: number, transaction?: Tx) {
+    const exclude = async (tx: Tx) => {
       if (!await discoveryChatVisible(tx, id)) return;
       (await tx.doc(ConversationApplicationMetadata, id as ConversationId)).fields.quietDiscoveryExcluded = true;
-    }, context);
+    };
+    return transaction ? exclude(transaction) : this.harness.commit(exclude, context);
   }
   async chatEligible(id: number) { return this.harness.commit(tx => discoveryChatVisible(tx, id, true, this.personal), context); }
   async ideaSource(conversation: number, title: string, turn?: string) {
