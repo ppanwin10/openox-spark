@@ -14,12 +14,12 @@ export const bulletin = {
 export const suggestion = { title: "Plan the gallery visit", suggestion: "Compare the two evening routes." };
 export const proposal = { name: "Pack for a day trip", body: "A short list keeps the bag light.", action: "Help me make a packing list.", category: "Travel" };
 
-export async function discoveryConversation(f: Fixture) {
+export async function discoveryConversation(f: Fixture, pictures?: { imagePath?: string; images?: string[] }) {
   const model = await useModel(f);
   const chat = await newChat(f);
   const path = `/api/conversations/${chat}`;
   const question = "Save the gallery bulletin to Feed and suggest a route comparison and a packing list.";
-  const publish = `await ox.feed.publish(${JSON.stringify({ purpose: "Save the requested gallery bulletin", items: [bulletin] })});
+  const publish = `await ox.feed.publish(${JSON.stringify({ purpose: "Save the requested gallery bulletin", items: [{ ...bulletin, ...pictures }] })});
     await ox.idea.publish(${JSON.stringify({ purpose: "Save the packing suggestion", items: [proposal] })});
     return await ox.discovery.propose(${JSON.stringify({ purpose: "Offer a next step without starting it", item: suggestion })});`;
   model.plan = request => lastUser(request) === question && request.messages.at(-1)?.role === "user"

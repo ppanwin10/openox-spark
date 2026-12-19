@@ -31,6 +31,25 @@ struct DiscoveryJourney {
         }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
+        if input.action == "pictures" {
+            guard let entry = feed.rows.first?.discovery, entry.id == input.post else { throw WorkspaceClient.Issue.replaced }
+            precondition(entry.pictures.map(\.id) == ["file", "0", "1", "2"])
+            do {
+                _ = try await peer.feedPicture(entry, slot: "1")
+                preconditionFailure("Reused another caller's review")
+            } catch WorkspaceClient.Issue.replaced {}
+            for slot in ["file", "1"] {
+                let image = try await client.feedPicture(entry, slot: slot)
+                precondition(image.width == 8 && image.height == 5)
+            }
+            _ = try await peer.changeDiscovery(peer.discovery(.feed).rows[0].discovery!, .love)
+            do {
+                _ = try await client.feedPicture(entry, slot: "1")
+                preconditionFailure("Read a superseded post")
+            } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+            print(input.action)
+            return
+        }
         if let request = input.request, let prompt = feed.feedPrompt {
             switch input.action {
             case "generation-off":

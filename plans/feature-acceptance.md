@@ -232,6 +232,11 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-99b | Publish, interrupt before submission or encounter an unknown request with no linked chat. Inspect web touch controls. | No future age for a new item, no impossible handoff, no chat-message retry copy. Touch targets on the original web decision and return path are at least 44 px. |
 | NXW-99c | Change the generation conversation model after readiness but before admission. | No submission or model turn on the replacement route. Do not mark an unconfirmed request submitted. |
 | NXW-99d | Let the first request on an empty Feed run across two status refreshes. | Retain the prompt and original Stop. No self-cancelled refresh or new request. |
+| NXW-100 | List a post with a public file and three source pictures on two direct paired devices. Open one. | No image request on entry. One selected slot on the original post only; no client-supplied URL or path, credentials or model dispatch. |
+| NXW-101 | Change caller, epoch, post or stored file. Move the original, reuse its path or hide the post during a read. | Reject stale selection before returning bytes. Follow only the reviewed original, including after refresh. No late result on another page. |
+| NXW-102 | Exercise restrictions, redirects, wrong types, oversize, interruption, failure and Retry. | Check public access for every destination. Return only a bounded raster still or a clear failure. Never retry, download or persist automatically. |
+| NXW-103 | Open one picture on desktop and phone; zoom, fit, cancel and return in both languages. | Picture-only zoom, named reachable targets, no selection or draft changes, no layout or focus loss. |
+| NXW-104 | Compare older and gate-off Hosts, native controls off, hidden and unavailable records, Ideas and saved copies. | No checked action without a matching live offer. Keep the previous viewer and do not reinterpret a source link as a picture. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
