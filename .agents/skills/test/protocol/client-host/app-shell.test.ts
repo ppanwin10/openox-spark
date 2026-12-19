@@ -12712,10 +12712,14 @@ test("NXW-79b/c a contradictory sealed outbox result is held across reload and r
     expect(await check.evaluate(button => button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await shot(page, "receipt-queue");
     await check.tap();
-    const failure = page.getByTestId("toast-error").filter({ hasText: "wasn’t sent again" });
-    await failure.waitFor();
+    await page.getByText(/wasn’t sent again/).last().waitFor();
     expect([reads, writes, await bubble.count()]).toEqual([1, 1, 1]);
-    await failure.getByTestId("toast-dismiss").tap();
+    expect(await bubble.innerText()).toContain("wasn’t sent again");
+    expect(await check.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    })).toBeTrue();
+    await shot(page, "receipt-unavailable");
     await page.getByTestId("queued-cancel").tap();
     await shot(page, "receipt-restore");
     await page.getByTestId("queued-review-confirm").getByRole("button", { name: "Cancel" }).click();
@@ -12732,6 +12736,7 @@ test("NXW-79b/c a contradictory sealed outbox result is held across reload and r
     await input.fill("A different note");
     await check.tap();
     await bubble.waitFor({ state: "detached" });
+    expect(await page.getByText(/wasn’t sent again/).count()).toBe(0);
     expect(await input.inputValue()).toBe("A different note");
     expect(await page.getByTestId("reply-source").isVisible()).toBeTrue();
     expect([reads, writes]).toEqual([2, 1]);
