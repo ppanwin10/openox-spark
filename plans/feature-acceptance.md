@@ -246,6 +246,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-109 | Rename, finish, reopen and delete with explicit confirmation; repeat after a competing change or lost response. | Revision-checked writes. No unconfirmed success or blind retry. Keep linked tasks and activity. |
 | NXW-110 | Create and update from a scripted chat; approve and deny separate proposals. | Original receipts and actual latest status and history on both callers. No durable change after denial. |
 | NXW-111 | Inspect menus, sheets, recovery and keyboard at desktop and phone widths with both languages, themes and large type. | Readable controls, reachable independent touch targets and original page on return. |
+| NXW-111a | Inspect a paused one-time scheduled task and the actual scaled name and creation sheets. | Show a single original instant without raw UTC recurrence text. Preserve distinct action identifiers and at least 44 pt targets after presentation. |
 | NXW-112 | Compare prior Goal editor, richer UI off and an older Host. | Preserve original owners, client controls and independently gated offline behavior. No second sender. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.

@@ -30,6 +30,10 @@ import Foundation
         precondition(all.tracking.last?.status == "Choose a route")
         let tasks = try await client.goalTasks(original)
         precondition(tasks.map(\.id) == [input.reminder, input.schedule] && tasks.last?.state == "paused")
+        guard tasks.last?.when == Date(timeIntervalSince1970: 2_062_116_000), tasks.last?.summary == nil else {
+            print("The single scheduled time was missing or repeated as a raw recurrence")
+            return
+        }
         do {
             _ = try await peer.checkedGoal(original)
             preconditionFailure("Another device used a borrowed selection")
