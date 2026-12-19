@@ -1211,6 +1211,71 @@ test("NXW-75c: browser, earlier shell, local entry, linked invitation and Host o
   }, { ...settings, OPENOX_NATIVE_APPS: enabled ? "1" : "0" }, { name: "pair-switch-control" });
 }, 45_000);
 
+test("NXW-75d: after sign-out a short phone can scroll to both pairing actions above the keyboard", async () => {
+  await fixture(async f => {
+    f.host.localWorkspaceOrigin = null;
+    const page = await f.open(f.phone, 320, { touch: true, hash: "#/settings" });
+    page.setDefaultTimeout(8_000);
+    await page.addInitScript(switchShell, "ios" as const);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.reload();
+    await page.getByTestId("muse-settings-logout").click();
+    await page.getByTestId("dialog").locator('button[type="submit"]').click();
+    const picker = page.getByTestId("pair-hosts");
+    await picker.waitFor();
+    await page.getByTestId("pair-name").focus();
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--safe-top", "59px");
+      document.documentElement.style.setProperty("--safe-bottom", "34px");
+      const view = window.visualViewport!;
+      Object.defineProperty(view, "height", { configurable: true, get: () => 400 });
+      view.dispatchEvent(new Event("resize"));
+    });
+    await page.waitForFunction(() => document.documentElement.hasAttribute("data-keyboard"));
+    await picker.evaluate(button => button.scrollIntoView({ block: "end", behavior: "instant" }));
+    await shot(page, "pair-short-keyboard");
+    for (const id of ["pair-name", "pair-submit", "pair-hosts"]) {
+      const bounds = await page.getByTestId(id).evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, edges: [rect.top + 3, rect.bottom - 3].every(y =>
+          node.contains(document.elementFromPoint(rect.left + rect.width / 2, y))) };
+      });
+      expect(bounds.top).toBeGreaterThanOrEqual(59);
+      expect(bounds.bottom).toBeLessThanOrEqual(400);
+      expect(bounds.edges).toBeTrue();
+    }
+    await picker.tap();
+    await page.waitForFunction(() => !document.documentElement.hasAttribute("data-keyboard"));
+    expect(await switchReview(page)("inspect")).toBe("ready");
+    expect(await page.evaluate(() => Reflect.get(window, "hostPickerCalls"))).toEqual([0]);
+  }, settings, { name: "pair-keyboard" });
+}, 40_000);
+
+test("NXW-75e: a switch after revocation waits for the original copy owner", async () => {
+  await fixture(async f => {
+    f.host.localWorkspaceOrigin = null;
+    const page = await f.open(f.phone, 390, { touch: true });
+    page.setDefaultTimeout(10_000);
+    await page.addInitScript(switchShell, "ios" as const);
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.waitForFunction(() => !!localStorage.getItem("ox.offlineCopy"));
+    const held = Promise.withResolvers<void>(), check = switchReview(page);
+    let reading = false;
+    await page.exposeFunction("checkHeldFiles", async () => { reading = true; await held.promise; return []; });
+    await page.evaluate(() => Reflect.set(Reflect.get(window, "openoxNative"), "kept", Reflect.get(window, "checkHeldFiles")));
+    try {
+      const device = (await f.host.devices.list()).find(item => item.name === "QA phone")!;
+      expect(await f.json(`/api/devices/${device.id}`, "DELETE")).toMatchObject({ revoked: true });
+      await page.getByTestId("pair-hosts").waitFor();
+      expect(await f.until(async () => reading, Boolean)).toBeTrue();
+      expect(await check("inspect")).toBe("pending");
+    } finally { held.resolve(); }
+    expect(await f.until(() => check("inspect"), state => state === "ready")).toBe("ready");
+    expect(await page.evaluate(() => localStorage.getItem("ox.offlineCopy"))).toBeNull();
+  }, settings, { name: "pair-removal" });
+}, 40_000);
+
 test("NXW-74: a pending upload or an uncertain send cannot be discarded by a Host switch", async () => {
   await fixture(async f => {
     const model = await useModel(f), side = await newChat(f);
