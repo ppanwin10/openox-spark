@@ -1234,6 +1234,13 @@ test("NXW-75d: after sign-out a short phone can scroll to both pairing actions a
     await page.waitForFunction(() => document.documentElement.hasAttribute("data-keyboard"));
     await picker.evaluate(button => button.scrollIntoView({ block: "end", behavior: "instant" }));
     await shot(page, "pair-short-keyboard");
+    expect(await picker.evaluate(button => {
+      const trapped: string[] = [];
+      for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+        if (parent.scrollTop && !["scroll", "auto"].includes(getComputedStyle(parent).overflowY)) trapped.push(parent.id || parent.tagName);
+      }
+      return trapped;
+    })).toEqual([]);
     for (const id of ["pair-name", "pair-submit", "pair-hosts"]) {
       const bounds = await page.getByTestId(id).evaluate(node => {
         const rect = node.getBoundingClientRect();
