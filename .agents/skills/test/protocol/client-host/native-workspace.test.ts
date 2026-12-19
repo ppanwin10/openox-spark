@@ -987,7 +987,9 @@ test("NXW-25a: closing Settings does not abandon verification of an uncertain ch
 }, 40_000);
 
 const switchShell = (platform: "ios" | "macos") => {
-  Reflect.set(window, "openoxNative", { platform, hostSwitch: true, showHosts() {}, previewWorkspace() {} });
+  const calls: number[] = [];
+  Reflect.set(window, "hostPickerCalls", calls);
+  Reflect.set(window, "openoxNative", { platform, hostSwitch: true, showHosts(...args: unknown[]) { calls.push(args.length); }, previewWorkspace() {} });
 };
 type SwitchAction = "inspect" | "leave" | "resume";
 const switchReview = (page: Page) => {
@@ -1084,6 +1086,130 @@ test("NXW-72–75: a saved Host switch rechecks its original page and never expo
     expect(model.requests).toHaveLength(0);
   }, settings, { name: "switch-native" });
 }, 50_000);
+
+for (const platform of ["ios", "macos"] as const) test(`NXW-75a: the ${platform} picker remains available after revocation without pairing`, async () => {
+  await fixture(async f => {
+    f.host.localWorkspaceOrigin = null;
+    const model = await useModel(f);
+    const touch = platform === "ios";
+    const page = await f.open(f.phone, touch ? 375 : 1200, { touch, language: touch ? "en" : "zh", dark: !touch });
+    page.setDefaultTimeout(10_000);
+    await page.addInitScript(switchShell, platform);
+    await page.reload();
+    const check = switchReview(page), picker = page.getByTestId("pair-hosts"), submit = page.getByTestId("pair-submit");
+    await page.getByTestId("composer-input").waitFor();
+    expect(await check("inspect")).toBe("ready");
+    const device = (await f.host.devices.list()).find(item => item.name === "QA phone")!;
+    const writes: string[] = [];
+    page.on("request", request => { if (request.method() === "POST") writes.push(new URL(request.url()).pathname); });
+    expect(await f.json(`/api/devices/${device.id}`, "DELETE")).toMatchObject({ revoked: true });
+    await submit.waitFor();
+    expect(await page.getByTestId("composer-input").count()).toBe(0);
+    expect(await check("leave")).toBe("pending");
+    expect(await check("inspect")).toBe("ready");
+    expect(await picker.innerText()).toBe(touch ? "Switch computer" : "切换电脑");
+    const primary = (await submit.boundingBox())!, secondary = (await picker.boundingBox())!;
+    expect(secondary.height).toBeGreaterThanOrEqual(44);
+    expect(secondary.width).toBe(primary.width);
+    expect(secondary.y).toBeGreaterThanOrEqual(primary.y + primary.height);
+    await shot(page, `pair-switch-${platform}`);
+    if (touch) await picker.tap(); else await picker.click();
+    expect(await page.evaluate(() => Reflect.get(window, "hostPickerCalls"))).toEqual([0]);
+    expect(await check("leave")).toBe("released");
+    expect(await check("resume")).toBe("resumed");
+    await page.reload();
+    await picker.waitFor();
+    expect(await check("inspect")).toBe("ready");
+    expect(writes).toEqual([]);
+    expect(model.requests).toHaveLength(0);
+    expect((await f.host.devices.list()).some(item => item.id === device.id)).toBeFalse();
+    const invitation = await f.json<{ code: string }>("/api/devices/pairing", "POST", {});
+    await page.getByTestId("pair-code").fill(invitation.code);
+    await submit.click();
+    await page.getByTestId("composer-input").waitFor();
+    expect(await picker.count()).toBe(0);
+    expect(writes.filter(path => path === "/api/pair")).toHaveLength(1);
+  }, settings, { name: "pair-return" });
+}, 45_000);
+
+test("NXW-75b: edited pairing fields require a fresh review and a pending connection cannot be left", async () => {
+  await fixture(async f => {
+    f.host.localWorkspaceOrigin = null;
+    const page = await f.open(f.phone, 320, { touch: true });
+    page.setDefaultTimeout(6_000);
+    await page.context().clearCookies();
+    await page.addInitScript(switchShell, "ios" as const);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.reload();
+    const check = switchReview(page), picker = page.getByTestId("pair-hosts");
+    const code = page.getByTestId("pair-code"), name = page.getByTestId("pair-name");
+    const suggested = await name.inputValue();
+    await name.fill("Travel phone");
+    expect(await check("inspect")).toBe("draft");
+    await picker.tap();
+    expect(await name.inputValue()).toBe("Travel phone");
+    expect(await page.evaluate(() => Reflect.get(window, "hostPickerCalls"))).toEqual([0]);
+    await name.fill("Another name");
+    expect(await check("leave")).toBe("pending");
+    await name.fill(suggested);
+    expect(await check("inspect")).toBe("ready");
+    await code.fill("TEST-ONLY");
+    expect(await check("inspect")).toBe("draft");
+    const held = Promise.withResolvers<void>();
+    let attempts = 0;
+    await page.route(`${f.origin}/api/pair`, async route => {
+      attempts++;
+      await held.promise;
+      await route.fulfill({ status: 400, json: { error: "Use another invitation" } });
+    });
+    try {
+      await page.getByTestId("pair-submit").tap();
+      expect(await f.until(async () => attempts, count => count > 0)).toBe(1);
+      expect(await picker.isDisabled()).toBeTrue();
+      expect(await check("leave")).toBe("pending");
+      expect(await check("inspect")).toBe("pending");
+    } finally { held.resolve(); }
+    await page.getByTestId("pair-error").waitFor();
+    expect(await picker.isEnabled()).toBeTrue();
+    expect(await code.inputValue()).toBe("TEST-ONLY");
+    expect(await check("inspect")).toBe("draft");
+    expect(await check("leave")).toBe("released");
+    expect(await check("resume")).toBe("resumed");
+    expect(attempts).toBe(1);
+  }, settings, { name: "pair-switch-held" });
+}, 35_000);
+
+test("NXW-75c: browser, earlier shell, local entry, linked invitation and Host opt-out keep the original form", async () => {
+  for (const enabled of [true, false]) await fixture(async f => {
+    let page = await f.open(f.phone, 390, { touch: true });
+    page.setDefaultTimeout(6_000);
+    await page.context().clearCookies();
+    const originalForm = async () => {
+      await page.reload();
+      await page.getByTestId("pair-submit").waitFor();
+      expect(await page.getByTestId("pair-hosts").count()).toBe(0);
+    };
+    f.host.localWorkspaceOrigin = null;
+    await originalForm();
+    await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "ios", showHosts() {}, previewWorkspace() {} }));
+    await originalForm();
+    await page.context().close();
+    page = await f.open(f.phone, 390, { touch: true });
+    page.setDefaultTimeout(6_000);
+    await page.context().clearCookies();
+    await page.addInitScript(switchShell, "ios" as const);
+    if (!enabled) { await originalForm(); return; }
+    f.host.localWorkspaceOrigin = f.origin;
+    await originalForm();
+    expect(await page.getByTestId("pair-local-open").isVisible()).toBeTrue();
+    f.host.localWorkspaceOrigin = null;
+    await page.goto("about:blank");
+    await page.goto(`${f.origin}/#/pair/TEST-ONLY`);
+    await page.getByTestId("pair-submit").waitFor();
+    expect(await page.getByTestId("pair-code").inputValue()).toBe("TEST-ONLY");
+    expect(await page.getByTestId("pair-hosts").count()).toBe(0);
+  }, { ...settings, OPENOX_NATIVE_APPS: enabled ? "1" : "0" }, { name: "pair-switch-control" });
+}, 45_000);
 
 test("NXW-74: a pending upload or an uncertain send cannot be discarded by a Host switch", async () => {
   await fixture(async f => {
