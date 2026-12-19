@@ -131,7 +131,9 @@ struct WorkspaceSideSheet: View {
         .defaultFocus($focused, editor.renaming)
         #else
         .background {
-            if !editor.renaming || editor.mode != .edit { WorkspaceDismissKeys(cancel: cancel) }
+            if !busy && (!editor.renaming || editor.mode != .edit) {
+                WorkspaceDismissKeys(cancel: cancel).id(editor.mode)
+            }
         }
         .presentationDetents(typeSize >= .xxLarge || editor.original.title.count > 80
                              ? [.large] : [.height(editor.problem == nil ? 248 : 340)])
@@ -181,7 +183,13 @@ struct WorkspaceSideSheet: View {
             Spacer(minLength: 0)
             Button(action: cancel) {
                 Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
-            }.keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.side-cancel")
+            }
+            #if os(iOS)
+            .keyboardShortcut(editor.renaming && editor.mode == .edit ? .cancelAction : nil)
+            #else
+            .keyboardShortcut(.cancelAction)
+            #endif
+            .accessibilityIdentifier("workspace.side-cancel")
             if editor.mode == .conflict {
                 if editor.renaming, let latest {
                     Button {

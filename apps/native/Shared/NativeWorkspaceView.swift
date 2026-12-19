@@ -107,6 +107,7 @@ private struct WorkspaceScreen: View {
                                 #endif
                         } else {
                             WorkspaceChatList(session: session, index: index, modal: true, search: item == .search)
+                                .interactiveDismissDisabled(session.sideEditor != nil)
                                 #if os(macOS)
                                 .frame(width: 390, height: 464)
                                 #endif
