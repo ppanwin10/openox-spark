@@ -95,7 +95,7 @@ import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, run
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineForkOf, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
 import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
-import { closeDiscoveryView, refreshDiscovery, renderDiscovery } from "./discovery";
+import { closeDiscoveryView, forgetFeedGeneration, pendingFeedGeneration, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, desktopRail, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
 import { mountConnectors } from "./connectors";
 import { closePressMenu, pressMessages } from "./message-press";
@@ -3271,6 +3271,8 @@ function renderWorkbench(element: HTMLElement, route: WorkbenchRoute) {
       startDiscussion({ name: route.name, id: item?.id ?? route.id }, text);
     },
     openGeneration: id => startDiscussion(route, "", id),
+    generationModel: ({ scope, model }) => state.paired && state.settings?.profile.id === scope.connection &&
+      state.deviceID === scope.device && state.settings.contentEpoch === scope.epoch ? modelDetail(model) : undefined,
     draftChat: text => pageHost.draftChat(text),
   });
 }
@@ -5645,7 +5647,7 @@ function refreshBusy(general?: HTMLDialogElement, switchingHost = false) {
   const modal = [...document.querySelectorAll("dialog[open]")].some(dialog => dialog !== general)
     || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
   const root = document.documentElement;
-  return (!switchingHost && composing) || temporary || written || modal || transferring()
+  return (!switchingHost && composing) || temporary || written || modal || transferring() || pendingFeedGeneration()
     || dictating() || !!state.editBackup || root.hasAttribute("data-control-view")
     // A phone's keyboard is up: the person is typing.
     || root.hasAttribute("data-keyboard");
@@ -6437,7 +6439,7 @@ const settingsHost: SettingsHost = {
     syncAutomaticAgentPanel();
   },
   openHost: async (address, live = () => true) => {
-    const pending = () => transferring() || changingModels.size > 0;
+    const pending = () => transferring() || changingModels.size > 0 || pendingFeedGeneration();
     if (!live()) return;
     if (pending()) { failed(new Error(t("hostSwitchPending"))); return; }
     if (unsentWork() && await ask({ title: t("hostSwitchDraftTitle"), message: t("hostSwitchDraftBody"), confirm: t("hostSwitchLeave"),
@@ -6626,6 +6628,7 @@ if (window.top === window && nativeShell()?.previewWorkspace) {
 }
 
 onUnauthorized(() => { if (state.paired) {
+  forgetFeedGeneration();
   closeTalk();
   document.title = originalTitle;
   // Decision 0081: a device the Host no longer knows keeps nothing of it.

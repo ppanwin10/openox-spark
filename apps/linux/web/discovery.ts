@@ -4,6 +4,7 @@ import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialog
 import { copyPreview, offlineStart } from "./offline-copy";
 import { isNetworkError } from "./connection";
 import type { PageHost } from "./capabilities";
+import type { ModelChoice } from "./settings";
 import { h, icon, itemIcon, pagePreview } from "./dom";
 import { fileURL } from "./file-viewer";
 import { zoomable } from "./mermaid";
@@ -12,8 +13,17 @@ import { markdown } from "./markdown";
 import { appShellOn } from "./overlay-kit";
 
 type Prompt = { text: string; revision: number };
-type Listing = { available: boolean; items: DiscoveryItem[]; prompt: Prompt | { revision: number }; total: number; nextCursor: string | null; generation: GenerationView | null };
-export interface DiscoveryHost { discuss(item?: DiscoveryItem): void; openGeneration(id: number): void; draftChat?(text: string): void }
+type Review = { scope: { device: string; connection: string; epoch: number }; model: ModelChoice | null; previous: string | null };
+type Listing = { available: boolean; items: DiscoveryItem[]; prompt: Prompt | { revision: number }; total: number; nextCursor: string | null;
+  generation: GenerationView | null; generationReview?: Review };
+type Attempt = { key: string; body: { expectedRevision: number; replaceUnknown?: boolean; review?: Review };
+  text?: string; recovery?: "check" | "failed" | "missing" };
+export interface DiscoveryHost {
+  discuss(item?: DiscoveryItem): void;
+  openGeneration(id: number): void;
+  draftChat?(text: string): void;
+  generationModel(review: Review): string | undefined;
+}
 type RichItem = DiscoveryItem & { images?: string[]; actionKind?: "do" | "discuss"; why?: string; category?: string; reaction?: string };
 const reactions = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 /** Rich pages (decision 0041): Muse-style Feed posts and Ideas rows. */
@@ -43,7 +53,9 @@ function viewImage(url: string, label: string) {
 let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
 let active: { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
 const hidden = new Set<DiscoveryKind>();
-const attempts = new Map<DiscoveryKind, { key: string; body: { expectedRevision: number; replaceUnknown?: boolean } }>();
+const attempts = new Map<DiscoveryKind, Attempt>();
+export const pendingFeedGeneration = () => !!attempts.get("feed")?.body.review;
+export function forgetFeedGeneration() { attempts.delete("feed"); }
 const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
 const describe = (error: unknown) => richDescribe(error, legacyDescribe);
 export function closeDiscoveryView() {
@@ -179,6 +191,14 @@ async function editPrompt(prompt: Prompt, saved: (prompt: Prompt) => void) {
 const statusNames: Record<GenerationView["status"], StringKey> = { preparing: "discoveryPreparing", running: "discoveryRunning", completed: "discoveryCompleted",
   noUpdate: "discoveryNoUpdate", incomplete: "discoveryIncomplete", failed: "discoveryFailed", cancelled: "discoveryCancelled",
   unknown: "discoveryUnknown", unavailable: "discoveryGenerationUnavailable" };
+function validRun(run: GenerationView, attempt?: Attempt) {
+  return run?.kind === "feed" && typeof run.id === "string" && /^[0-9a-f-]{36}$/.test(run.id) && Object.hasOwn(statusNames, run.status) &&
+    (run.conversationId === null ? ["preparing", "failed", "unknown", "unavailable"].includes(run.status)
+      : Number.isSafeInteger(run.conversationId) && run.conversationId >= 0) &&
+    (run.status !== "completed" || !!run.publishedAt && Number.isSafeInteger(run.publicationCount) && (run.publicationCount ?? 0) > 0) &&
+    (run.status !== "noUpdate" || !!run.publishedAt && run.publicationCount === 0) &&
+    (!attempt || run.id === attempt.key && run.promptRevision === attempt.body.expectedRevision && run.prompt === attempt.text);
+}
 export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: string | null, host: DiscoveryHost) {
   closeDiscoveryView();
   const version = generation, here = () => version === generation && context.main.isConnected;
@@ -251,26 +271,62 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     }
     finally { saving = false; if (here()) { draw(); if (document.activeElement === document.body) returnFocus(focused); } }
   };
-  const generate = async (replaceUnknown = false, again = false) => {
-    if (kind !== "feed" || !state || saving || stale) return;
+  const checkedAttempt = () => {
+    const attempt = attempts.get(kind);
+    return attempt?.body.review ? attempt : undefined;
+  };
+  const allowed = (review: Review) => richPages() && !offlineStart() && !copyPreview() && host.generationModel(review) !== undefined;
+  const checkGeneration = async (attempt: Attempt) => {
+    const review = attempt.body.review;
+    if (!here() || !review || checkedAttempt() !== attempt || loading || saving) return;
+    saving = true; draw();
+    try {
+      if (!allowed(review)) throw new Error(t("museReadFailed"));
+      const run = await api<GenerationView>(`${prefix}/generations/${attempt.key}`, { live: true, cache: "no-store", signal: AbortSignal.timeout(12_000) });
+      if (!allowed(review) || !validRun(run, attempt)) throw new Error(t("personalDataInvalid"));
+      if (checkedAttempt() === attempt) attempts.delete(kind);
+      if (here()) await load();
+    } catch (failure) {
+      if (checkedAttempt() === attempt) attempt.recovery = failure instanceof APIError && failure.status === 404 ? "missing" : "failed";
+    } finally { saving = false; if (here()) draw(); }
+  };
+  const generate = async (replaceUnknown = false, again = false, retry?: Attempt) => {
+    if (kind !== "feed" || !state || saving || stale || loading || !here()) return;
+    if (checkedAttempt() && (retry !== checkedAttempt() || retry?.recovery !== "missing")) return;
+    const source = state, review = retry?.body.review ?? state.generationReview;
+    if (review && (!review.model || !allowed(review) || state.generation?.status === "unavailable")) {
+      readProblem(new Error(t("errChangedBody"))); draw(); return;
+    }
     clearInfoToasts();
     const previous = attempts.get(kind), current = state.generation;
-    const restart = replaceUnknown || current?.status === "unknown" || !!previous && (previous.body.expectedRevision !== state.prompt.revision
-      || !issue && !loading && !!current && !["preparing", "running"].includes(current.status));
+    const restart = !retry && (replaceUnknown || current?.status === "unknown" || !!previous && (previous.body.expectedRevision !== state.prompt.revision
+      || !issue && !loading && !!current && !["preparing", "running"].includes(current.status)));
     // "Try again" on a failed update is itself the confirmation.
     if (restart && !again && await ask({ title: t("discoveryStartAgain"), message: t("discoveryAgainBody"), confirm: t("discoveryGenerate") }) !== "confirm") return;
-    if (!here() || saving || stale || !state) return;
+    if (!here() || saving || stale || loading || state !== source || review && !allowed(review)) return;
     if (restart) attempts.delete(kind);
-    const attempt = attempts.get(kind) ?? { key: crypto.randomUUID(), body: { expectedRevision: state.prompt.revision, ...(restart ? { replaceUnknown: true } : {}) } };
+    const attempt: Attempt = attempts.get(kind) ?? { key: crypto.randomUUID(), text: "text" in state.prompt ? state.prompt.text : undefined,
+      body: { expectedRevision: state.prompt.revision, ...(restart ? { replaceUnknown: true } : {}), review } };
+    attempt.recovery = undefined;
     attempts.set(kind, attempt); saving = true; dispatching = true; draw();
     try {
       const result = await api<{ generation: GenerationView }>(`${prefix}/generate`, { method: "POST", headers: { "idempotency-key": attempt.key }, json: attempt.body });
+      if (review && (!allowed(review) || !validRun(result.generation, attempt))) throw new Error(t("personalDataInvalid"));
       if (attempts.get(kind) === attempt) attempts.delete(kind);
       if (!here()) return;
       issue = false; status.replaceChildren(); state.generation = result.generation;
       if (result.generation.conversationId !== null && !richPages()) host.openGeneration(result.generation.conversationId);
       else if (here()) await load();
     } catch (failure) {
+      if (review && attempts.get(kind) === attempt) {
+        if (!(failure instanceof APIError) || failure.status === 408 || failure.status >= 500) {
+          attempt.recovery = "check";
+          if (!here()) failed(failure, t("discoveryDispatchAwayUnknown", { page: t("museFeed") }));
+          return;
+        }
+        attempts.delete(kind);
+        if (here()) { readProblem(failure); return; }
+      }
       if (here()) error(failure instanceof TypeError ? new Error(t("discoveryDispatchUnknown")) : failure);
       else failed(failure, t("discoveryDispatchAwayUnknown", { page: t(kind === "feed" ? "museFeed" : "museIdeas") }));
     } finally { saving = false; dispatching = false; if (here()) draw(); }
@@ -282,7 +338,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       menu(menuButton, [
       ...(state && !stale ? [{ label: t(hidden.has(kind) ? "discoveryHideDismissed" : "discoveryShowDismissed"), icon: "eye" as const, testID: "discovery-show-hidden",
         run: () => { if (hidden.has(kind)) hidden.delete(kind); else hidden.add(kind); void load(); } }] : []),
-      ...(kind === "feed" && state && !stale && !saving && !loading && !running ? [{ label: t("discoveryGenerate"), icon: "spark" as const, testID: "discovery-generate-more", run: () => void generate() }] : []),
+      ...(kind === "feed" && state && !state.generationReview && !stale && !saving && !loading && !running ? [{ label: t("discoveryGenerate"), icon: "spark" as const, testID: "discovery-generate-more", run: () => void generate() }] : []),
       ...(!stale && last !== null && last !== undefined ? [{
         label: t("discoveryOpenGeneration"), icon: "chat" as const, testID: "discovery-open-last",
         run: () => host.openGeneration(last),
@@ -299,6 +355,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       for (const region of [toolbar, list, targetStatus, continuation]) region.replaceChildren();
       return;
     }
+    const review = state.generationReview, pending = checkedAttempt();
     const locked = saving || stale || loading && kind === "ideas" && richPages();
     dispatchProgress.hidden = !dispatching;
     const focused = page.contains(document.activeElement) ? document.activeElement : null;
@@ -306,10 +363,15 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     if (kind === "feed" && "text" in state.prompt) {
       const prompt = state.prompt;
       toolbar.replaceChildren(h("section", { className: "feed-prompt-card", "data-testid": "feed-prompt" }, h("h2", {}, t("feedYourPrompt")),
-        h("p", { "data-testid": "feed-prompt-text" }, prompt.text), h("div", { className: "feed-prompt-actions" },
-          h("button", { type: "button", className: "button secondary", "data-testid": "feed-prompt-edit", disabled: locked,
+        h("p", { "data-testid": "feed-prompt-text" }, prompt.text),
+        review ? h("small", { className: "feed-generation-model", "data-testid": "feed-generation-model" }, host.generationModel(review) ?? t("museReadFailed")) : null,
+        h("div", { className: "feed-prompt-actions" },
+          h("button", { type: "button", className: "button secondary", "data-testid": "feed-prompt-edit", disabled: locked || !!pending,
             onclick: () => void editPrompt(prompt, result => { if (state && here()) { request++; state.prompt = result; draw(); } }).catch(failed) }, icon("pencil", 16), t("edit")),
-          h("button", { type: "button", className: "button primary", "data-testid": "feed-generate", disabled: locked || loading || !!running,
+          review && !review.model && !pending && !running
+          ? h("button", { type: "button", className: "button primary", "data-testid": "feed-choose-model", onclick: () => runFix("models") }, t("discoveryChooseModel"))
+          : h("button", { type: "button", className: "button primary", "data-testid": "feed-generate", disabled: locked || loading || !!running || !!pending ||
+              !!review && (!allowed(review) || current?.status === "unavailable"),
             onclick: () => void generate() }, ...(richPages() && running ? [h("span", { className: "spinner", "aria-hidden": "true" }), t("discoveryGenerating")] : [t("discoveryGenerate")])))));
     } else toolbar.replaceChildren(h("p", { className: "ideas-intro" }, t(richPages() ? "ideasIntroMuse" : "ideasIntro")));
     const hide = (item: DiscoveryItem) => mutate(() => api(`${prefix}/items/${item.id}`, { method: "PATCH", json: { expectedRevision: item.revision, hidden: !item.hidden } }));
@@ -408,13 +470,27 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
         item.hidden ? h("small", { className: "muted" }, t("discoveryDismissed")) : null);
     }));
     if (!state.items.length && !stale) list.append(h("div", { className: "discovery-empty", "data-testid": "discovery-empty" },
-      h("p", { className: "muted" }, t(kind === "feed" ? richPages() ? "feedEmptyMuse" : "feedEmpty" : richPages() ? "ideasEmptyMuse" : "ideasEmpty"))));
+      h("p", { className: "muted" }, t(kind === "feed" ? review ? "feedNoPosts" : richPages() ? "feedEmptyMuse" : "feedEmpty" : richPages() ? "ideasEmptyMuse" : "ideasEmpty"))));
     targetStatus.replaceChildren(...(!stale && id && !state.items.some(item => item.id === id) ? [
       h("p", { className: "muted", "data-testid": "discovery-source-unavailable" }, t(state.nextCursor ? "discoverySourceNotLoaded" : "discoverySourceUnavailable")),
       h("a", { href: `#/${kind}`, className: "personal-back", "data-testid": "discovery-source-back" }, icon("back", 16), t(kind === "feed" ? "museFeed" : "museIdeas")),
     ] : []));
-    if (richPages() && current && ["preparing", "running"].includes(current.status)) { if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren(); clearTimeout(timer); timer = setTimeout(() => { if (here()) void load(); }, 3_000); }
-    else if (richPages() && current && current.status === "failed") {
+    if (richPages() && running && !pending && !issue && !saving) {
+      clearTimeout(timer); timer = setTimeout(() => { if (here() && !saving) void load(); }, 3_000);
+    }
+    if (pending?.recovery && !stale) {
+      const missing = pending.recovery === "missing", failed = pending.recovery === "failed";
+      status.replaceChildren(h("div", { className: "discovery-generation", "data-testid": "feed-generation-recovery" },
+        h("p", { "data-testid": failed ? "feed-check-failed" : null }, t(missing ? "feedRunMissing" : failed ? "feedRunCheckFailed" : "feedRunUnconfirmed")),
+        h("button", { type: "button", className: "button secondary", "data-testid": "feed-check-generation", disabled: saving || loading,
+          onclick: () => void checkGeneration(pending) }, t("feedCheckRun")),
+        missing ? h("button", { type: "button", className: "button primary", "data-testid": "feed-retry-generation", disabled: saving || loading,
+          onclick: () => void generate(false, false, pending) }, t("feedRetryRun")) : null,
+        missing ? h("button", { type: "button", className: "button secondary", disabled: saving || loading,
+          onclick: () => { if (checkedAttempt() === pending) { attempts.delete(kind); void load(); } } }, t("cancel")) : null));
+    } else if (richPages() && running && !review) {
+      if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren();
+    } else if (richPages() && current && current.status === "failed") {
       // Clear errors: what happened in plain words, Try again and Choose model; the internal reason only under Technical details.
       const explained = explain(new Error(current.error ?? ""));
       const failure = h("div", { className: "discovery-failure", role: "alert", "data-testid": "discovery-generation-failed" },
@@ -423,18 +499,21 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
         current.error ? h("details", { className: "toast-details" }, h("summary", { "data-testid": "discovery-failure-details-toggle" }, t("technicalDetails")),
           h("pre", { className: "request-detail" }, current.error)) : null,
         h("div", { className: "discovery-failure-actions" },
-          kind === "feed" ? h("button", { type: "button", className: "button primary small", "data-testid": "discovery-failure-retry", disabled: saving || stale,
+          kind === "feed" && (!review || review.model) ? h("button", { type: "button", className: "button primary small", "data-testid": "discovery-failure-retry", disabled: saving || stale || !!pending,
             onclick: () => void generate(false, true) }, t("museRetry")) : null,
           h("button", { type: "button", className: "button secondary small", "data-testid": "discovery-failure-models", onclick: () => runFix("models") }, t("discoveryChooseModel"))));
       if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren(failure);
     }
-    else if (current && current.status !== "completed" && !(richPages() && current.status === "noUpdate")) {
-      const stateLabel = h("div", { className: `discovery-generation ${current.status}`, "data-testid": "discovery-generation-status" }, h("span", {}, t(statusNames[current.status])),
+    else if (current && (review || current.status !== "completed" && !(richPages() && current.status === "noUpdate"))) {
+      const stateLabel = h("div", { className: `discovery-generation ${current.status}`, "data-testid": "discovery-generation-status" },
+        h("span", {}, t(current.awaitingDecision ? "feedRunDecision" : statusNames[current.status])),
         current.error ? h("p", { className: "form-error" }, hostText(current.error)) : null,
         current.conversationId !== null ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-generation-open",
           onclick: () => host.openGeneration(current.conversationId!) }, t("discoveryOpenGeneration")) : null,
         current.status === "running" ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-stop", disabled: saving,
           onclick: () => void mutate(() => api(`${prefix}/generations/${current.id}/stop`, { method: "POST" })) }, t("stop")) : null,
+        review && current.status === "unavailable" ? h("button", { type: "button", className: "button secondary", disabled: saving || loading,
+          onclick: () => void load() }, t("pageReload")) : null,
         kind === "feed" && current.status === "unknown" ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-start-again", disabled: saving,
           onclick: () => void generate(true) }, t("discoveryStartAgain")) : null);
       if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren(stateLabel);
@@ -456,12 +535,17 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     draw();
     try {
       const source = { path: `${prefix}?${params}`, epoch: getContentEpoch() };
-      const result = await api<Listing>(source.path);
+      const result = await api<Listing>(source.path, state?.generationReview || checkedAttempt() ? { live: true, cache: "no-store" } : {});
       if (preview) await preview.finish();
       if (!here() || current !== request) return;
       if (result.available === false) { state = undefined; throw new Error(t("pageUnavailable")); }
       if (result.available !== true || !Array.isArray(result.items) || kind === "feed" &&
         (richPages() ? !validPrompt(result.prompt) : !("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));
+      const review = result.generationReview;
+      if (review && (kind !== "feed" || !review.scope || host.generationModel(review) === undefined || review.previous !== (result.generation?.id ?? null)
+        || result.generation && !validRun(result.generation))) throw new Error(t("personalDataInvalid"));
+      const pending = checkedAttempt()?.body.review;
+      if (pending && (!review || host.generationModel(pending) === undefined)) attempts.delete(kind);
       if (kind === "ideas" && richPages()) for (const item of result.items) ideaPages.set(item, source);
       if (append && state) result.items = [...state.items, ...result.items];
       state = result; issue = false; stale = false; status.replaceChildren();

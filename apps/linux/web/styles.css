@@ -2156,6 +2156,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .feed-prompt-actions .button::before { content: ""; position: absolute; inset: -4px 0; }
 .feed-prompt-actions .button.secondary { background: light-dark(#D5D5D5, #4B4C4D); }
 .feed-prompt-actions .button.primary { color: #000; }
+.feed-generation-model { margin-bottom: 12px; overflow-wrap: anywhere; line-height: 18px; color: color-mix(in srgb, var(--text) 76%, var(--surface-secondary)); }
+.feed-generation-model + .feed-prompt-actions { flex-wrap: wrap; }
+.feed-generation-model + .feed-prompt-actions .button, .discovery-toolbar:has(.feed-generation-model) ~ .discovery-status .button { min-height: 44px; }
 :root[data-rich-pages] .dialog.feed-prompt-editor { --text-secondary: light-dark(#626262, #A8AAAD); background: var(--surface); }
 :root[data-rich-pages] .feed-prompt-editor .sheet-head { padding: 10px 12px 0 20px; }
 :root[data-rich-pages] .feed-prompt-editor .sheet-title { font: 600 18px/24px var(--font-rounded); }
