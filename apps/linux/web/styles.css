@@ -2173,6 +2173,13 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-rich-pages] .feed-prompt-editor :is(.sheet-body, .personal-form-actions) { padding-inline: 24px; }
   :root[data-rich-pages] .feed-prompt-editor .field { height: clamp(100px, 40dvh, 260px); font-size: 14px; line-height: 20px; }
 }
+@media (max-width: 899px) {
+  :root[data-keyboard][data-rich-pages] dialog.dialog.feed-prompt-editor[data-kit="sheet"] {
+    bottom: max(0px, 100% - var(--app-height, 100%)); max-height: calc(var(--app-height, 100dvh) - var(--safe-top) - 10px); padding-bottom: 0;
+  }
+  :root[data-keyboard][data-rich-pages] .feed-prompt-editor .sheet-body { display: flex; flex-direction: column; }
+  :root[data-keyboard][data-rich-pages] .feed-prompt-editor .field { min-height: 88px; resize: none; }
+}
 .discovery-list { display: grid; gap: 28px; margin-top: 44px; }
 .discovery-item { position: relative; min-width: 0; }
 .discovery-item-icon { position: absolute; top: -4px; left: -52px; display: grid; place-items: center; width: 40px; height: 44px; overflow: hidden; font-size: 30px; line-height: 44px; }
