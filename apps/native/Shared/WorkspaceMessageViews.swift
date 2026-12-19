@@ -278,6 +278,7 @@ struct WorkspaceDecisionCard: View {
     let chat: WorkspaceClient.Chat
     let prompt: WorkspaceClient.Chat.Prompt
     let block: WorkspaceClient.Block
+    var feed: WorkspaceClient.FeedPrompt? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var custom = ""
 
@@ -302,7 +303,7 @@ struct WorkspaceDecisionCard: View {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
                     let title = approval?.label(site: block.kind.persistentScope == "site") ?? option
-                    Button { Task { await session.respond(to: chat, option: option) } } label: {
+                    Button { Task { await session.respond(to: chat, option: option, feed: feed) } } label: {
                         Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                             .font(.body.weight(.medium)).padding(.vertical, 10).padding(.horizontal, 14)
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -322,7 +323,7 @@ struct WorkspaceDecisionCard: View {
                         .accessibilityIdentifier("workspace.custom-answer")
                     WorkspaceAction(title: String(localized: "Send answer"), icon: "arrow.up.circle.fill", id: "send-answer", size: 44, glyph: 26) {
                         let answer = custom
-                        Task { await session.respond(to: chat, option: answer) }
+                        Task { await session.respond(to: chat, option: answer, feed: feed) }
                     }
                     .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || custom.utf16.count > 2_000)
                 }

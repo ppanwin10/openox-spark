@@ -39,12 +39,16 @@ struct WorkspaceDiscoveryRows: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(String(localized: "Your feed prompt")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondaryText)
                     Text(verbatim: prompt.text).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) { promptActions(prompt) }
-                        VStack(alignment: .trailing, spacing: 8) { promptActions(prompt) }
+                    if prompt.review != nil || session.feedAttempt != nil {
+                        WorkspaceFeedControls(prompt: prompt, session: session, edit: edit)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 16) { promptActions(prompt) }
+                            VStack(alignment: .trailing, spacing: 8) { promptActions(prompt) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
                     }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
                 }
                 .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

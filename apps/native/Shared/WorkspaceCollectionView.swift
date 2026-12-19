@@ -147,6 +147,14 @@ struct WorkspaceCollectionView: View {
             .frame(maxWidth: 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
+            .task(id: records?.feedPrompt?.run?.id) {
+                while records?.feedPrompt?.run?.active == true && !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    guard records?.feedPrompt?.run?.active == true, session.uses(client), session.page == .feed else { return }
+                    if !loading && !session.loading && !session.saving && !session.sending && session.feedAttempt == nil &&
+                        session.editingFeed == nil && session.feedDecision == nil { await load(nil) }
+                }
+            }
             .sheet(isPresented: $creating) {
                 WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
             }

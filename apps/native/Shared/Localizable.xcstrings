@@ -2735,6 +2735,196 @@
         }
       }
     },
+    "Couldn’t confirm the update. Review the latest Feed before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能确认更新结果。请先查看最新动态，再决定是否重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t verify the default model.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能确认默认模型。"
+          }
+        }
+      }
+    },
+    "Generate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成"
+          }
+        }
+      }
+    },
+    "Generating…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成…"
+          }
+        }
+      }
+    },
+    "Review request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看请求"
+          }
+        }
+      }
+    },
+    "Open generation chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开生成对话"
+          }
+        }
+      }
+    },
+    "Start another Feed request?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要重新生成动态吗？"
+          }
+        }
+      }
+    },
+    "The previous request may have run. Starting again may use more of your model allowance.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次的请求可能已经执行。重新生成可能会消耗额外的模型额度。"
+          }
+        }
+      }
+    },
+    "Needs your decision": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你确认"
+          }
+        }
+      }
+    },
+    "Feed updated": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "动态已更新"
+          }
+        }
+      }
+    },
+    "No items published this time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次没有发布内容。"
+          }
+        }
+      }
+    },
+    "The request ended without publishing any posts.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求已结束，但没有发布动态。"
+          }
+        }
+      }
+    },
+    "Feed update failed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "动态更新失败。"
+          }
+        }
+      }
+    },
+    "Generation stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成已停止"
+          }
+        }
+      }
+    },
+    "The request wasn’t confirmed. Check the original chat before starting again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能确认请求是否已提交。请先查看原对话，再决定是否重新生成。"
+          }
+        }
+      }
+    },
+    "The generation chat is unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法打开生成对话。"
+          }
+        }
+      }
+    },
+    "The request may already be running. Checking won’t start another one.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求可能已经开始执行。查看结果不会重复提交。"
+          }
+        }
+      }
+    },
+    "Couldn’t check this request. Try checking again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时查不到这次请求的状态，请再查一次。"
+          }
+        }
+      }
+    },
+    "No receipt yet. You can check again or retry the same request.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有收到回执。可以再查一次，也可以重试原请求。"
+          }
+        }
+      }
+    },
     "Feed instructions": {
       "localizations": {
         "zh-Hans": {

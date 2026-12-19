@@ -148,6 +148,9 @@ private struct WorkspaceScreen: View {
         .sheet(item: $session.editingFeed) { prompt in
             WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
         }
+        .sheet(item: $session.feedDecision) { decision in
+            WorkspaceFeedDecision(session: session, decision: decision)
+        }
         .task(id: session.reload) { await session.connect() }
         .task(id: scenePhase == .active && session.index != nil && !session.offline ? session.streamRevision : -1) {
             if scenePhase == .active && session.index != nil && !session.offline { await session.followChanges() }

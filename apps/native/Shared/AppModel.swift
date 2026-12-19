@@ -280,7 +280,8 @@ final class AppModel {
     }
 
     private var canSwitchWorkspace: Bool {
-        sheet == nil && hostSwitch == nil && mainWorkspace?.editingFeed == nil && popup == nil && keptViewer == nil &&
+        sheet == nil && hostSwitch == nil && mainWorkspace?.editingFeed == nil && mainWorkspace?.feedAttempt == nil &&
+            mainWorkspace?.feedDecision == nil && popup == nil && keptViewer == nil &&
             filesInFlight == 0 && !fullControl && navigation == nil
     }
 

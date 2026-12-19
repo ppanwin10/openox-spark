@@ -39,6 +39,8 @@ final class WorkspaceSession {
     var searchSource: String?
     private(set) var page: WorkspaceClient.Page?
     var editingFeed: WorkspaceClient.FeedPrompt?
+    private(set) var feedAttempt: FeedAttempt?
+    var feedDecision: FeedDecision?
     private(set) var chat: WorkspaceClient.Chat?
     private(set) var sending = false
     private(set) var uploading: String?
@@ -156,7 +158,9 @@ final class WorkspaceSession {
     var hasDraft: Bool { drafts[selection] != nil }
     var hasIdeaRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
-    var holdsHostSwitch: Bool { sending || saving || editingFeed != nil || drafts.values.contains { $0.delivery != nil } }
+    var holdsHostSwitch: Bool {
+        sending || saving || editingFeed != nil || feedDecision != nil || feedAttempt != nil || drafts.values.contains { $0.delivery != nil }
+    }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
             (chatID == nil || chat != nil && chat?.busy == false && chat?.needsAttention == false)
@@ -466,6 +470,78 @@ final class WorkspaceSession {
         }
     }
 
+    struct FeedAttempt {
+        enum Recovery { case check, failed, missing }
+        let prompt: WorkspaceClient.FeedPrompt
+        let id = UUID()
+        var recovery = Recovery.check
+    }
+
+    struct FeedDecision: Identifiable {
+        let prompt: WorkspaceClient.FeedPrompt
+        let chat: WorkspaceClient.Chat
+        let id: String
+    }
+
+    enum FeedAction { case generate, retry, check, cancel, stop, review, open }
+
+    func updateFeed(_ action: FeedAction, from prompt: WorkspaceClient.FeedPrompt) async {
+        guard AppModel.nativeDiscovery, let client, uses(client), client.matchesAccessHost(host), client.chatScope == prompt.scope,
+              page == .feed, !saving, !sending, !loading, editingFeed == nil, feedDecision == nil else { return }
+        notice = nil
+        saving = true
+        defer { saving = false }
+        do {
+            switch action {
+            case .generate, .retry:
+                if action == .generate {
+                    guard feedAttempt == nil else { return }
+                    feedAttempt = FeedAttempt(prompt: prompt)
+                } else if feedAttempt?.recovery != .missing { return }
+                guard let attempt = feedAttempt else { return }
+                feedAttempt?.recovery = .check
+                _ = try await client.generateFeed(attempt.prompt, request: attempt.id)
+                feedAttempt = nil
+            case .check:
+                guard let attempt = feedAttempt else { return }
+                _ = try await client.checkFeed(attempt.prompt, request: attempt.id)
+                feedAttempt = nil
+            case .cancel:
+                guard feedAttempt?.recovery == .missing else { return }
+                feedAttempt = nil
+            case .stop:
+                guard feedAttempt == nil else { return }
+                _ = try await client.stopFeed(prompt)
+            case .review, .open:
+                guard feedAttempt == nil else { return }
+                let chat = try await client.generationChat(prompt)
+                guard uses(client), page == .feed, !Task.isCancelled else { return }
+                if action == .review, let pending = chat.pendingPrompt, prompt.run?.awaitingDecision == true {
+                    feedDecision = FeedDecision(prompt: prompt, chat: chat, id: pending.id)
+                } else if action == .open {
+                    saving = false
+                    openFull("discuss/c/\(chat.summary.id)?from=%23%2Ffeed")
+                }
+                return
+            }
+            if uses(client) { reload += 1 }
+        } catch {
+            guard uses(client) else { return }
+            let failure = error as? ComputerAPI.Failure
+            if failure?.status == 401 { fail(error); return }
+            if action == .check {
+                feedAttempt?.recovery = failure?.status == 404 ? .missing : .failed
+                return
+            }
+            if action == .generate || action == .retry {
+                if failure?.deliveryUncertain == true || error is DecodingError || error as? WorkspaceClient.Issue == .unconfirmed { return }
+                feedAttempt = nil
+            }
+            if page == .feed { notice = String(localized: "Couldn’t confirm the update. Review the latest Feed before trying again.") }
+            reload += 1
+        }
+    }
+
     func refreshAutomaticHelp() async {
         guard current, let client, index?.automaticHelp != nil, !saving else { return }
         do {
@@ -505,7 +581,25 @@ final class WorkspaceSession {
         }
     }
 
-    func respond(to value: WorkspaceClient.Chat, option: String? = nil) async {
+    func respond(to value: WorkspaceClient.Chat, option: String? = nil, feed: WorkspaceClient.FeedPrompt? = nil) async {
+        if let feed {
+            guard let client, uses(client), client.matchesAccessHost(host), page == .feed, !sending, !saving,
+                  let option, let prompt = value.pendingPrompt, feedDecision?.id == prompt.id,
+                  feedDecision?.prompt.run?.id == feed.run?.id, value.decision != nil else { return }
+            sending = true
+            defer { sending = false }
+            do {
+                try await client.answer(prompt, in: value.summary.id, option: option, feed: feed)
+                notice = nil
+            } catch {
+                guard uses(client) else { return }
+                if (error as? ComputerAPI.Failure)?.status == 401 { fail(error); return }
+                notice = String(localized: "Couldn’t confirm the update. Review the latest Feed before trying again.")
+            }
+            feedDecision = nil
+            if uses(client) { reload += 1 }
+            return
+        }
         guard current, let client, let id = chatID, id == value.summary.id, !sending else { return }
         sending = true
         defer { sending = false; chatRequest += 1 }
@@ -765,8 +859,10 @@ final class WorkspaceSession {
             expired = true
         default: expired = status == 401 || status == 403
         }
+        feedDecision = nil
         if expired {
             editingFeed = nil
+            feedAttempt = nil
             drafts.removeAll()
             updateCounts = nil
             readProblems.removeAll()

@@ -114,13 +114,62 @@ extension WorkspaceClient {
         let scope: HostRecord.ChatScope
         let text: String
         let revision: Int
+        let review: Review?
+        let run: Run?
         var id: Int { revision }
 
-        init(_ value: Value, scope: HostRecord.ChatScope) throws {
+        init(_ value: Value, scope: HostRecord.ChatScope, review: Review? = nil, run: Run? = nil) throws {
             guard let text = value.text, !text.isEmpty, (1...9_007_199_254_740_991).contains(value.revision) else { throw Issue.incompatible }
+            if let review {
+                guard review.previous == run?.id.uuidString.lowercased(), review.model?.pinned != false else { throw Issue.incompatible }
+                try run?.validate()
+            }
             self.scope = scope
             self.text = text
             revision = value.revision
+            self.review = review
+            self.run = review == nil ? nil : run
+        }
+
+        struct Review: Codable, Equatable, Sendable {
+            let scope: NativeScope
+            let model: Model?
+            let previous: String?
+
+            func encode(to encoder: Encoder) throws {
+                var data = encoder.container(keyedBy: CodingKeys.self)
+                try data.encode(scope, forKey: .scope)
+                try data.encode(model, forKey: .model)
+                try data.encode(previous, forKey: .previous)
+            }
+        }
+
+        struct Run: Decodable, Identifiable, Sendable {
+            enum Status: String, Decodable, Sendable {
+                case preparing, running, completed, noUpdate, incomplete, failed, cancelled, unknown, unavailable
+            }
+            let id: UUID
+            let kind, prompt: String
+            let promptRevision: Int
+            let status: Status
+            let conversationId, publicationCount: Int?
+            let publishedAt: String?
+            let awaitingDecision: Bool?
+            var active: Bool { status == .preparing || status == .running }
+            var path: String { "feed/generations/" + id.uuidString.lowercased() }
+
+            func validate() throws {
+                guard kind == "feed", (1...9_007_199_254_740_991).contains(promptRevision), !prompt.isEmpty,
+                      conversationId.map({ (0...9_007_199_254_740_991).contains($0) }) ?? [.preparing, .failed, .unknown, .unavailable].contains(status),
+                      awaitingDecision != true || status == .running,
+                      status != .completed || publishedAt != nil && (publicationCount ?? 0) > 0,
+                      status != .noUpdate || publishedAt != nil && publicationCount == 0 else { throw Issue.unconfirmed }
+            }
+
+            func verify(_ original: FeedPrompt, request: UUID) throws {
+                try validate()
+                guard id == request, promptRevision == original.revision, original.hasText(prompt) else { throw Issue.unconfirmed }
+            }
         }
 
         func hasText(_ candidate: String) -> Bool {
@@ -191,6 +240,8 @@ extension WorkspaceClient {
             let prompt: FeedPrompt.Value
             let items: [Discovery.Item]
             let nextCursor: String?
+            let generationReview: FeedPrompt.Review?
+            let generation: FeedPrompt.Run?
         }
         guard page == .feed || page == .ideas, let scope = chatScope else { throw Issue.incompatible }
         let query = "?limit=60&includeHidden=\(includeHidden)" + (cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? "")
@@ -207,7 +258,11 @@ extension WorkspaceClient {
             let entry = Discovery(item: item, scope: scope, cursor: cursor, includeHidden: includeHidden, created: created, rich: rich)
             return Collection.Row(id: item.id, title: item.name, body: item.body, path: entry.path, discovery: entry)
         }
-        let prompt = page == .feed ? try FeedPrompt(list.prompt, scope: scope) : nil
+        if let review = list.generationReview {
+            guard page == .feed, rich else { throw Issue.incompatible }
+            try checkScope(review.scope)
+        }
+        let prompt = page == .feed ? try FeedPrompt(list.prompt, scope: scope, review: list.generationReview, run: list.generation) : nil
         return Collection(rows: rows, cursor: list.nextCursor, feedPrompt: prompt)
     }
 
@@ -235,6 +290,54 @@ extension WorkspaceClient {
         let latest = try await feedPrompt()
         if latest.revision == original.revision && latest.hasText(original.text) { return .unchanged }
         return latest.revision == original.revision + 1 && latest.hasText(text) ? .matches : .changed
+    }
+
+    private nonisolated func feedReview(_ original: FeedPrompt) throws -> FeedPrompt.Review {
+        guard original.scope == chatScope else { throw Issue.replaced }
+        guard let review = original.review else { throw Issue.incompatible }
+        try checkScope(review.scope)
+        return review
+    }
+
+    nonisolated func generateFeed(_ original: FeedPrompt, request: UUID) async throws -> FeedPrompt.Run {
+        struct Generate: Encodable { let expectedRevision: Int; let review: FeedPrompt.Review; let replaceUnknown: Bool }
+        struct Receipt: Decodable { let generation: FeedPrompt.Run; let replayed: Bool }
+        let review = try feedReview(original)
+        guard review.model?.pinned == true, original.run?.active != true, original.run?.status != .unavailable else { throw Issue.incompatible }
+        let draft = Generate(expectedRevision: original.revision, review: review, replaceUnknown: original.run?.status == .unknown)
+        let result: Receipt = try await write("POST", "feed/generate", draft, request: request)
+        try result.generation.verify(original, request: request)
+        return result.generation
+    }
+
+    nonisolated func checkFeed(_ original: FeedPrompt, request: UUID) async throws -> FeedPrompt.Run {
+        _ = try feedReview(original)
+        let result: FeedPrompt.Run = try await get("feed/generations/" + request.uuidString.lowercased())
+        try result.verify(original, request: request)
+        return result
+    }
+
+    nonisolated func stopFeed(_ original: FeedPrompt) async throws -> FeedPrompt.Run {
+        _ = try feedReview(original)
+        guard let run = original.run, run.status == .running else { throw Issue.incompatible }
+        let result: FeedPrompt.Run = try await write("POST", run.path + "/stop", [String: Int]())
+        try result.validate()
+        guard result.id == run.id, result.conversationId == run.conversationId else { throw Issue.unconfirmed }
+        return result
+    }
+
+    nonisolated func generationChat(_ original: FeedPrompt) async throws -> Chat {
+        _ = try feedReview(original)
+        guard let run = original.run, let id = run.conversationId else { throw Issue.incompatible }
+        let current: FeedPrompt.Run = try await get(run.path)
+        try current.validate()
+        guard current.id == run.id, current.conversationId == id, current.promptRevision == run.promptRevision,
+              current.prompt.utf8.elementsEqual(run.prompt.utf8), current.awaitingDecision == run.awaitingDecision else { throw Issue.replaced }
+        let chat: Chat = try await get("conversations/\(id)")
+        guard chat.summary.id == id, chat.summary.background == true, chat.summary.mainChat != true,
+              chat.summary.temporary != true, chat.summary.archived != true,
+              current.awaitingDecision != true || chat.pendingPrompt != nil else { throw Issue.replaced }
+        return chat
     }
 
     nonisolated func checkDiscovery(_ original: Discovery) async throws {

@@ -435,14 +435,15 @@ nonisolated struct WorkspaceClient: Sendable {
         guard receipt.undone else { throw Issue.replaced }
     }
 
-    func answer(_ prompt: Chat.Prompt, in id: Int, option: String) async throws {
+    func answer(_ prompt: Chat.Prompt, in id: Int, option: String, feed: FeedPrompt? = nil) async throws {
         struct Reply: Decodable { let answered: Bool }
         let answer = option.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty, answer.utf16.count <= 2_000, prompt.options.contains(answer) || prompt.allowsCustomAnswer else {
             throw Issue.incompatible
         }
-        let current = try await chat(id)
-        guard current.pendingPrompt == prompt, current.decision != nil else { throw Issue.replaced }
+        let current = if let feed { try await generationChat(feed) } else { try await chat(id) }
+        guard current.summary.id == id, current.pendingPrompt == prompt, current.decision != nil,
+              feed == nil || feed?.run?.awaitingDecision == true else { throw Issue.replaced }
         let result: Reply = try await write("POST", "conversations/\(id)/respond", ["promptId": prompt.id, "answer": answer])
         guard result.answered else { throw Issue.replaced }
     }
