@@ -283,6 +283,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-129 | Open Create a space from the Mac rail or paired phone drawer, on a new page and over an existing workspace. | Same localized starter and workbench as web Create. No chat, model request, registration or send on open. |
 | NXW-130 | Edit, close, revisit, clear, revisit again, and compare a carried Space draft and an independent Main draft. | Keep existing work and deliberate blanks. Do not paste the starter into another draft. |
 | NXW-131 | Compare a continuing Space chat, discussion, unrelated workbench, unsupported bridge, plain browser and Host offer off. | Preserve original behavior. No new starter outside the new-Space handoff. |
+| NXW-131a | Open the new-Space link after the paired client loses contact, return to Main and revisit after reconnection. | No starter on a disconnected link. Prepare it only on a new live visit. No automatic message. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

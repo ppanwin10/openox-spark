@@ -947,6 +947,34 @@ test("NXW-131: Host opt-out and an earlier Apple bridge keep the original Create
   }, { ...settings, OPENOX_NATIVE_APPS: enabled ? "1" : "0" }, { name: "native-create-off" });
 }, 30_000);
 
+test("NXW-131a: an offline Space link is not a live handoff", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    const page = await f.open(f.phone, 390, { touch: true });
+    page.setDefaultTimeout(8_000);
+    await page.addInitScript(switchShell, "ios" as const);
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    const pill = page.getByTestId("connection-pill");
+    const side = page.getByTestId("space-context-chat"), editor = side.getByTestId("composer-input");
+    const open = () => page.evaluate(path => { location.hash = path; }, createSpacePath);
+    await page.context().setOffline(true);
+    await page.evaluate(() => dispatchEvent(new Event("offline")));
+    await pill.waitFor();
+    await open();
+    expect(await editor.inputValue()).toBe("");
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await side.waitFor({ state: "detached" });
+    await page.context().setOffline(false);
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    await pill.waitFor({ state: "hidden" });
+    await open();
+    expect(await editor.inputValue()).toBe("I want to make a space about ");
+    expect((await f.json("/api/conversations")).items).toHaveLength(0);
+    expect(model.requests).toHaveLength(0);
+  }, settings, { name: "native-create-offline" });
+}, 35_000);
+
 test("NXW-25: a local Mac can only release a clean chat or clean General settings", async () => {
   await fixture(async f => {
     const model = await useModel(f), side = await newChat(f);
