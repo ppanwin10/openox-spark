@@ -253,7 +253,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-112 | Compare prior Goal editor, richer UI off and an older Host. | Preserve original owners, client controls and independently gated offline behavior. No second sender. |
 | NXW-113 | Ask about public information in ordinary, private, recall-off, archived and temporary chats. Reopen the Host and re-enable one chat. | Compare the actual topic tool result and original source. No excluded request, invented interest or implicit execution. |
 | NXW-114 | Use identical model names on two connections and a scheduled turn in a regular chat. | Keep ordinary questions in scope, never infer authorship from prose or account identity from a model name. |
+| NXW-114a/b | Warm a chat excerpt, switch that chat to the other connection, restart and ask again. End a regular chat with a continuation. | Only the new account’s own turns can be used there. Neither the cached excerpt nor the continuation’s answer follows it. |
 | NXW-115 | Withdraw a topic’s source at approval time, then compare a separate eligible publication. | No stale publication or automatic retry. Inspect the actual saved item and original chat; preserve existing content. |
+| NXW-115a/b | Withdraw a chat or memory while an Idea using its price without a topic ID waits for approval. | Recheck current support. No new item or repeat dispatch of withdrawn context. Verify the positive control on both paired pages. |
 | NXW-116 | Compare J09/J10/J11, NXW-110 and personal-initiative checks across original interactions and restart. | Actual IDs, revisions, prompts, user decisions, committed Memory and non-effects. |
 | NXW-117 | Compare the LS-05/06 original Space conversation and its working artifact after an edit and return. | Preserve the original entry and unrelated inventories. A partial rendering is not an outcome. |
 
