@@ -181,6 +181,11 @@ test("FI-01b: an unrecorded change needs a new Save and a later match needs expl
     expect(await read()).toEqual({ text: proposed, revision: 2 });
     await f.json("/api/feed/prompt", "PATCH", { expectedRevision: 2, text: "Another plan" });
     await f.json("/api/feed/prompt", "PATCH", { expectedRevision: 3, text: proposed });
+    await page.route("**/api/feed?limit=1&*", route => route.fulfill({ status: 503, json: { error: "Unavailable" } }), { times: 1 });
+    await check.click();
+    await page.getByTestId("feed-prompt-error").filter({ hasText: "Couldn’t read" }).waitFor();
+    expect(await field.isEditable()).toBeFalse();
+    expect(await save.isVisible()).toBeFalse();
     await check.click();
     await reload.waitFor();
     expect(await field.isEditable()).toBeFalse();

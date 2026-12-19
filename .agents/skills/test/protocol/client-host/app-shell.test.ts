@@ -2160,6 +2160,39 @@ test.skipIf(process.env.OPENOX_APP_SHELL_CAPTURE !== "review" || !shots)("App sh
 const iphoneInsets = (page: Page) => page.evaluate(() => { document.documentElement.style.setProperty("--safe-top", "59px"); document.documentElement.style.setProperty("--safe-bottom", "34px"); });
 const box = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => { const rect = element.getBoundingClientRect(); return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: Math.round(rect.height) }; });
 
+test("FI-01d: Feed editor actions stay above the keyboard and inside the desktop workspace", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
+    for (const mac of [true, false]) {
+      const page = await open(mac ? 1200 : 375, { height: mac ? 800 : 812, hash: "#/feed", mac, native: !mac, dark: mac, reducedMotion: true });
+      try {
+        const text = mac ? "Museum news after work" : "Weekend gallery openings";
+        if (!mac) await iphoneInsets(page);
+        await page.getByTestId("feed-prompt-edit").click();
+        await page.getByTestId("feed-prompt-input").fill(text);
+        if (!mac) {
+          await page.evaluate(() => {
+            const view = window.visualViewport!;
+            Object.defineProperty(view, "height", { configurable: true, get: () => 400 });
+            view.dispatchEvent(new Event("resize"));
+          });
+          await page.waitForFunction(() => document.documentElement.hasAttribute("data-keyboard"));
+        }
+        await shot(page, mac ? "feed-mac-form" : "feed-keyboard");
+        expect((await box(page, '[data-testid="feed-prompt-editor"]')).top).toBeGreaterThanOrEqual(mac ? 40 : 59);
+        for (const id of ["cancel", "save"]) {
+          const action = await box(page, `[data-testid="feed-prompt-${id}"]`);
+          expect(action.height).toBeGreaterThanOrEqual(44);
+          expect(action.bottom).toBeLessThanOrEqual(mac ? 800 : 400);
+        }
+        const save = page.getByTestId("feed-prompt-save");
+        if (mac) await save.click(); else await save.tap();
+        await page.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
+        await page.getByTestId("feed-prompt-text").filter({ hasText: text }).waitFor();
+      } finally { await page.context().close(); }
+    }
+  }));
+}, 90_000);
+
 test("App shell AS-16 with an iPhone's safe areas, Settings, cards and bottom sheets keep their headers below the status bar and their ends above the home indicator", async () => {
   await fixture(true, async ({ ids, open }) => {
     const page = await open(390);
