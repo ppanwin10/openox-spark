@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { bulletin, discoverySettings } from "./fixtures/discovery-records";
 import { callTool, lastUser, useModel, view, type Model } from "./fixtures/held-model";
-import { fixture, type Fixture } from "./fixtures/model-browser";
+import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 
 const checked = { ...discoverySettings, OPENOX_NATIVE_APPS: "1", OPENOX_CHECKED_FEED: "1" };
@@ -117,3 +117,101 @@ test("NXW-97: Stop on an old generation cannot cancel a later message in its ori
   expect(await f.until(() => view(f, chat), v => !v.busy)).toMatchObject({ busy: false, error: null });
   expect(model.requests).toHaveLength(2);
 }, checked, { name: "feed-stop", browser: false }), 60_000);
+
+for (const phone of [false, true]) {
+  test(`NXW-98: ${phone ? "touch" : "desktop"} checks a lost Feed request before another Generate`, () => fixture(async f => {
+    const model = await useModel(f), width = phone ? 390 : 1200;
+    const page = await f.open(phone ? f.phone : f.mac, width, { hash: "#/feed", dark: phone, touch: phone, language: phone ? "zh" : "en" });
+    page.setDefaultTimeout(7_000);
+    const generate = page.getByTestId("feed-generate"), check = page.getByTestId("feed-check-generation");
+    const retry = page.getByTestId("feed-retry-generation"), status = page.getByTestId("discovery-generation-status");
+    const writes: { key: string; body: unknown }[] = [], checks: string[] = [];
+    try {
+      await generate.waitFor();
+      expect(await page.getByTestId("feed-generation-model").count()).toBe(1);
+      expect(await page.getByTestId("feed-generation-model").innerText()).toContain("DeepSeek");
+      await shot(page, `offer-${width}`);
+      expect(model.requests).toHaveLength(0);
+      await page.route("**/api/feed/generate", async route => {
+        const req = route.request(), key = req.headers()["idempotency-key"]!;
+        writes.push({ key, body: req.postDataJSON() });
+        if (phone && writes.length === 1) return route.fulfill({ status: 503, json: { error: "Not submitted" } });
+        publish(model, key, []);
+        const response = await route.fetch(), result = await response.json();
+        if (!phone) result.generation.id = crypto.randomUUID();
+        await route.fulfill({ response, json: result });
+      });
+      await page.route("**/api/feed/generations/*", async route => {
+        const req = route.request();
+        checks.push(`${req.method()} ${new URL(req.url()).pathname}`);
+        if (checks.length === 1) return route.fulfill({ status: 503, json: { error: "No answer" } });
+        await route.continue();
+      });
+      await generate.click();
+      await check.waitFor();
+      expect(await generate.isEnabled()).toBeFalse();
+      await shot(page, `uncertain-${width}`);
+      await check.click();
+      await page.getByTestId("feed-check-failed").waitFor();
+      expect(writes).toHaveLength(1);
+      expect(await retry.count()).toBe(0);
+      await page.goto(`${f.origin}/#/ideas`);
+      await page.getByTestId("discovery-page-ideas").waitFor();
+      await page.goto(`${f.origin}/#/feed`);
+      await check.click();
+      if (phone) {
+        await retry.waitFor();
+        await shot(page, "missing-390");
+        expect(model.requests).toHaveLength(0);
+        await retry.click();
+      }
+      await status.filter({ hasText: phone ? "这次没有发布内容" : "No items published" }).waitFor();
+      expect(checks).toEqual(Array(2).fill(`GET ${original(writes[0]!.key)}`));
+      expect(writes).toEqual(Array(phone ? 2 : 1).fill(writes[0]));
+      expect((await f.json(original(writes[0]!.key))).publicationCount).toBe(0);
+      expect((await f.json("/api/conversations")).items).toHaveLength(1);
+      expect((await f.json("/api/conversations/main")).id).toBeNull();
+      expect(model.requests).toHaveLength(2);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
+      await shot(page, `empty-${width}`);
+    } finally { await page.context().close(); }
+  }, checked, { name: "feed-lost" }), 60_000);
+}
+
+test("NXW-98: rich Feed can stop only the held run, and opens its original publication decision", () => fixture(async f => {
+  const model = await useModel(f);
+  const page = await f.open(f.phone, 390, { hash: "#/feed", touch: true });
+  page.setDefaultTimeout(8_000);
+  const generate = page.getByTestId("feed-generate"), stop = page.getByTestId("discovery-stop");
+  const status = page.getByTestId("discovery-generation-status");
+  try {
+    model.hold();
+    await generate.click();
+    await stop.waitFor();
+    const first = (await f.json(feed)).generation;
+    expect(first.status).toBe("running");
+    expect(await generate.isEnabled()).toBeFalse();
+    await shot(page, "working-390");
+    await stop.click();
+    await status.filter({ hasText: "Generation stopped" }).waitFor();
+    model.release();
+    expect((await f.json(original(first.id))).status).toBe("cancelled");
+    await shot(page, "stopped-390");
+    await f.json("/api/permissions", "PUT", { scope: "action", id: "ox.feed.publish", policy: "ask" });
+    await page.route("**/api/feed/generate", async route => {
+      publish(model, route.request().headers()["idempotency-key"]!, [bulletin]);
+      await route.continue();
+    });
+    await generate.click();
+    await status.filter({ hasText: "Needs your decision" }).waitFor();
+    const next = (await f.json(feed)).generation;
+    expect(next.id).not.toBe(first.id);
+    await shot(page, "decision-390");
+    await page.getByTestId("discovery-generation-open").click();
+    await page.waitForURL(`${f.origin}/#/discuss/c/${next.conversationId}?from=%23%2Ffeed`);
+    await page.getByTestId("space-context-chat").getByText(/gallery/i).first().waitFor();
+    expect((await f.json(feed)).items).toEqual([]);
+    await shot(page, "approval-390");
+    expect((await view(f, next.conversationId)).pendingPrompt).toBeTruthy();
+  } finally { model.release(); await page.context().close(); }
+}, checked, { name: "feed-stop-ui" }), 60_000);
