@@ -2184,6 +2184,10 @@ test("FI-01d: Feed editor actions stay above the keyboard and inside the desktop
           expect(action.height).toBeGreaterThanOrEqual(44);
           expect(action.bottom).toBeLessThanOrEqual(mac ? 800 : 400);
         }
+        const input = await box(page, '[data-testid="feed-prompt-input"]');
+        const visible = await box(page, '[data-testid="feed-prompt-editor"] .sheet-body');
+        expect(input.height).toBeGreaterThanOrEqual(88);
+        expect(input.bottom + 3).toBeLessThanOrEqual(visible.bottom);
         const save = page.getByTestId("feed-prompt-save");
         if (mac) await save.click(); else await save.tap();
         await page.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
