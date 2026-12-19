@@ -149,8 +149,8 @@ private struct WorkspaceScreen: View {
         .sheet(item: $session.editingFeed) { prompt in
             WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
         }
-        .sheet(item: $session.feedDecision) { decision in
-            WorkspaceFeedDecision(session: session, decision: decision)
+        .sheet(item: $session.generationDecision) { decision in
+            WorkspaceGenerationDecision(session: session, decision: decision)
         }
         .sheet(item: $session.goalReview, onDismiss: {
             if let goal = goalHandoff {

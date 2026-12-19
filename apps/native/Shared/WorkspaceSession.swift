@@ -45,7 +45,7 @@ final class WorkspaceSession {
     var goalIssue: WorkspaceClient.GoalIssue?
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
-    var feedDecision: FeedDecision?
+    var generationDecision: WorkspaceClient.Generation.Decision?
     private(set) var chat: WorkspaceClient.Chat?
     private(set) var sending = false
     private(set) var uploading: String?
@@ -164,7 +164,7 @@ final class WorkspaceSession {
     var hasMainRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
     var holdsHostSwitch: Bool {
-        sending || saving || editingFeed != nil || feedDecision != nil || feedAttempt != nil || goalReview != nil || drafts.values.contains { $0.delivery != nil }
+        sending || saving || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil || drafts.values.contains { $0.delivery != nil }
     }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
@@ -550,17 +550,12 @@ final class WorkspaceSession {
         var recovery = Recovery.check
     }
 
-    struct FeedDecision: Identifiable {
-        let prompt: WorkspaceClient.FeedPrompt
-        let chat: WorkspaceClient.Chat
-        let id: String
-    }
-
-    enum FeedAction { case generate, retry, check, cancel, stop, review, open }
+    enum FeedAction { case generate, retry, check, cancel }
+    enum GenerationAction { case stop, review, open }
 
     func updateFeed(_ action: FeedAction, from prompt: WorkspaceClient.FeedPrompt) async {
         guard AppModel.nativeDiscovery, let client, uses(client), client.matchesAccessHost(host), client.chatScope == prompt.scope,
-              page == .feed, !saving, !sending, !loading, editingFeed == nil, feedDecision == nil else { return }
+              page == .feed, !saving, !sending, !loading, editingFeed == nil, generationDecision == nil else { return }
         notice = nil
         saving = true
         defer { saving = false }
@@ -582,20 +577,6 @@ final class WorkspaceSession {
             case .cancel:
                 guard feedAttempt?.recovery == .missing else { return }
                 feedAttempt = nil
-            case .stop:
-                guard feedAttempt == nil else { return }
-                _ = try await client.stopFeed(prompt)
-            case .review, .open:
-                guard feedAttempt == nil else { return }
-                let chat = try await client.generationChat(prompt)
-                guard uses(client), page == .feed, !Task.isCancelled else { return }
-                if action == .review, let pending = chat.pendingPrompt, prompt.run?.awaitingDecision == true {
-                    feedDecision = FeedDecision(prompt: prompt, chat: chat, id: pending.id)
-                } else if action == .open {
-                    saving = false
-                    openFull("discuss/c/\(chat.summary.id)?from=%23%2Ffeed")
-                }
-                return
             }
             if uses(client) { reload += 1 }
         } catch {
@@ -611,6 +592,38 @@ final class WorkspaceSession {
                 feedAttempt = nil
             }
             if page == .feed { notice = String(localized: "Couldn’t confirm the update. Review the latest Feed before trying again.") }
+            reload += 1
+        }
+    }
+
+    func updateGeneration(_ action: GenerationAction, from source: WorkspaceClient.Generation) async {
+        guard AppModel.nativeDiscovery, let client, uses(client), client.matchesAccessHost(host), client.chatScope == source.scope,
+              page == source.run.kind, !saving, !sending, !loading, editingFeed == nil, generationDecision == nil,
+              page != .feed || feedAttempt == nil else { return }
+        let revision = pageRevision
+        notice = nil
+        saving = true
+        defer { saving = false }
+        do {
+            switch action {
+            case .stop:
+                _ = try await client.stopGeneration(source)
+                if uses(client), revision == pageRevision { reload += 1 }
+            case .review:
+                let decision = try await client.reviewGeneration(source)
+                guard uses(client), revision == pageRevision, !Task.isCancelled else { return }
+                generationDecision = decision
+            case .open:
+                let chat = try await client.generationChat(source)
+                guard uses(client), revision == pageRevision, !Task.isCancelled else { return }
+                saving = false
+                openFull("discuss/c/\(chat.summary.id)?from=%23%2F\(source.run.kind.path)")
+            }
+        } catch {
+            guard uses(client), !Task.isCancelled else { return }
+            if (error as? ComputerAPI.Failure)?.status == 401 { fail(error); return }
+            guard revision == pageRevision else { return }
+            notice = String(localized: "Couldn’t confirm this request. Check its latest status before trying again.")
             reload += 1
         }
     }
@@ -654,22 +667,22 @@ final class WorkspaceSession {
         }
     }
 
-    func respond(to value: WorkspaceClient.Chat, option: String? = nil, feed: WorkspaceClient.FeedPrompt? = nil) async {
-        if let feed {
-            guard let client, uses(client), client.matchesAccessHost(host), page == .feed, !sending, !saving,
-                  let option, let prompt = value.pendingPrompt, feedDecision?.id == prompt.id,
-                  feedDecision?.prompt.run?.id == feed.run?.id, value.decision != nil else { return }
+    func respond(to value: WorkspaceClient.Chat, option: String? = nil, review: WorkspaceClient.Generation.Decision? = nil) async {
+        if let review {
+            guard let client, uses(client), client.matchesAccessHost(host), page == review.source.run.kind, !sending, !saving,
+                  let option, let prompt = value.pendingPrompt, generationDecision?.id == prompt.id,
+                  generationDecision?.source.run.id == review.source.run.id, value.decision != nil else { return }
             sending = true
             defer { sending = false }
             do {
-                try await client.answer(prompt, in: value.summary.id, option: option, feed: feed)
+                try await client.answer(prompt, in: value.summary.id, option: option, review: review)
                 notice = nil
             } catch {
                 guard uses(client) else { return }
                 if (error as? ComputerAPI.Failure)?.status == 401 { fail(error); return }
-                notice = String(localized: "Couldn’t confirm the update. Review the latest Feed before trying again.")
+                notice = String(localized: "Couldn’t confirm this request. Check its latest status before trying again.")
             }
-            feedDecision = nil
+            generationDecision = nil
             if uses(client) { reload += 1 }
             return
         }
@@ -932,7 +945,7 @@ final class WorkspaceSession {
             expired = true
         default: expired = status == 401 || status == 403
         }
-        feedDecision = nil
+        generationDecision = nil
         if expired {
             goalReview = nil
             goalIssue = nil

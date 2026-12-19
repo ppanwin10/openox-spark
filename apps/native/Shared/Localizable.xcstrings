@@ -2775,6 +2775,36 @@
         }
       }
     },
+    "Couldn’t confirm this request. Check its latest status before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认这次请求的结果。请先查看最新状态，再决定是否重试。"
+          }
+        }
+      }
+    },
+    "The request ended without saving any ideas.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求已结束，没有保存新的灵感。"
+          }
+        }
+      }
+    },
+    "Couldn’t update Ideas.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能更新灵感。"
+          }
+        }
+      }
+    },
     "Review request": {
       "localizations": {
         "zh-Hans": {
@@ -2951,6 +2981,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "本次没有要发布的动态。"
+          }
+        }
+      }
+    },
+    "Save ideas": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存灵感"
+          }
+        }
+      }
+    },
+    "No ideas to save in this request.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次没有要保存的灵感。"
+          }
+        }
+      }
+    },
+    "Proposed ideas: %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备保存 %lld 条灵感"
           }
         }
       }

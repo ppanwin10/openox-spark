@@ -106,7 +106,7 @@ struct WorkspaceCollectionView: View {
                         if let records {
                             let items = matches
                             if discovery {
-                                WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, entries: items.compactMap(\.discovery),
+                                WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, generation: records.generation, entries: items.compactMap(\.discovery),
                                                        session: session) { session.editingFeed = $0 }
                                     .disabled(loading || session.saving || session.loading || problem != nil)
                             }
@@ -150,12 +150,23 @@ struct WorkspaceCollectionView: View {
             .frame(maxWidth: 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
-            .task(id: phase == .active ? records?.feedPrompt?.run?.id : nil) {
-                while phase == .active && records?.feedPrompt?.run?.active == true && !Task.isCancelled {
+            .task(id: phase == .active ? records?.generation?.run.id : nil) {
+                while phase == .active && records?.generation?.run.active == true && !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                    guard records?.feedPrompt?.run?.active == true, session.uses(client), session.page == .feed else { return }
-                    if !loading && !session.loading && !session.saving && !session.sending && session.feedAttempt == nil &&
-                        session.editingFeed == nil && session.feedDecision == nil { await load(nil) }
+                    guard let current = records?.generation, current.run.active, session.uses(client), session.page == page else { return }
+                    if loading || session.loading || session.saving || session.sending || session.editingFeed != nil ||
+                        session.generationDecision != nil || page == .feed && session.feedAttempt != nil { continue }
+                    if page == .feed { await load(nil); continue }
+                    do {
+                        let latest = try await client.generationStatus(current)
+                        if latest.status == current.run.status && latest.awaitingDecision == current.run.awaitingDecision { continue }
+                    } catch {
+                        if Task.isCancelled { return }
+                        if (error as? ComputerAPI.Failure)?.status == 401 { session.accessFailed(error, from: client); return }
+                    }
+                    guard !Task.isCancelled, session.uses(client), session.page == page, records?.generation?.run.id == current.run.id else { return }
+                    retry += 1
+                    return
                 }
             }
             .sheet(isPresented: $creating) {
@@ -197,7 +208,7 @@ struct WorkspaceCollectionView: View {
             guard request == loadID, !Task.isCancelled, session.page == page, !discovery || session.uses(client) else { return }
             let rows = cursor == nil ? next.rows : (records?.rows ?? []) + next.rows
             guard Set(rows.map(\.id)).count == rows.count else { throw WorkspaceClient.Issue.replaced }
-            records = .init(rows: rows, cursor: next.cursor, incomplete: next.incomplete, feedPrompt: next.feedPrompt)
+            records = .init(rows: rows, cursor: next.cursor, incomplete: next.incomplete, feedPrompt: next.feedPrompt, generation: next.generation)
         } catch {
             if request == loadID, !Task.isCancelled {
                 if cursor == nil { records = nil }

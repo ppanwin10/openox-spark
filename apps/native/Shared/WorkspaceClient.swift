@@ -106,15 +106,17 @@ nonisolated struct WorkspaceClient: Sendable {
                   let instructions = fields["instructions"], kind.title == "Create personal skill /\(name)" else { return nil }
             return (name, description, instructions)
         }
-        func feedTitles(for generation: UUID) -> [String]? {
+        func publicationTitles(for run: Generation.Run) -> [String]? {
             struct Publication: Decodable {
                 struct Item: Decodable { let name: String }
                 let generationId: UUID
                 let items: [Item]
             }
-            guard kind.promptKind == "approval", kind.title == "Publish Feed updates", let detail = kind.detail,
+            guard kind.promptKind == "approval", run.awaitingDecision == true,
+                  (run.kind == .feed && kind.title == "Publish Feed updates" || run.kind == .ideas && kind.title == "Save actionable Ideas"),
+                  let detail = kind.detail,
                   detail.utf8.count <= 32_768, let batch = try? JSONDecoder().decode(Publication.self, from: Data(detail.utf8)),
-                  batch.generationId == generation, batch.items.count <= 10 else { return nil }
+                  batch.generationId == run.id, batch.items.count <= 10 else { return nil }
             let names = batch.items.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
             return names.allSatisfy { !$0.isEmpty && $0.count <= 200 } ? names : nil
         }
@@ -460,15 +462,18 @@ nonisolated struct WorkspaceClient: Sendable {
         guard receipt.undone else { throw Issue.replaced }
     }
 
-    func answer(_ prompt: Chat.Prompt, in id: Int, option: String, feed: FeedPrompt? = nil) async throws {
+    func answer(_ prompt: Chat.Prompt, in id: Int, option: String, review: Generation.Decision? = nil) async throws {
         struct Reply: Decodable { let answered: Bool }
         let answer = option.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty, answer.utf16.count <= 2_000, prompt.options.contains(answer) || prompt.allowsCustomAnswer else {
             throw Issue.incompatible
         }
-        let current = if let feed { try await generationChat(feed) } else { try await chat(id) }
-        guard current.summary.id == id, current.pendingPrompt == prompt, current.decision != nil,
-              feed == nil || feed?.run?.awaitingDecision == true else { throw Issue.replaced }
+        let current = if let review { try await generationChat(review.source) } else { try await chat(id) }
+        guard current.summary.id == id, current.pendingPrompt == prompt, let decision = current.decision else { throw Issue.replaced }
+        if let review {
+            guard review.source.run.awaitingDecision == true, review.id == prompt.id, review.chat.pendingPrompt == prompt,
+                  review.chat.decision == decision else { throw Issue.replaced }
+        }
         let result: Reply = try await write("POST", "conversations/\(id)/respond", ["promptId": prompt.id, "answer": answer])
         guard result.answered else { throw Issue.replaced }
     }

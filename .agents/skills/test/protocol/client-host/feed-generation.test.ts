@@ -23,7 +23,8 @@ function publish(model: Model, id: string, items: typeof bulletin[]) {
   };
 }
 
-const evening = { ...proposal, name: "I can compare evening classes", body: "Find the right night for a pottery class." };
+const evening = { name: "I can compare evening classes", body: "Find the right night for a pottery class.",
+  category: "Learning", action: "Compare evening pottery classes near me." };
 async function waitingPublication(f: Fixture, model: Model, kind: "feed" | "ideas") {
   const action = kind === "feed" ? "ox.feed.publish" : "ox.idea.publish";
   await f.json("/api/permissions", "PUT", { scope: "action", id: action, policy: "ask" });
@@ -517,14 +518,17 @@ test.if(process.platform === "darwin")("NXW-99/NXW-120: paired Swift controls ch
       } finally { model.release(); }
       process.env.OPENOX_CHECKED_FEED = "0";
       await run("generation-off", crypto.randomUUID());
+      expect(await list("ideas")).toHaveLength(2);
       const pending = await waitingPublication(f, model, "ideas");
+      expect((await list("ideas")).map(row => row.id)).toEqual([other]);
       await run("review-ideas", pending.id);
       expect(await f.until(() => f.json(pending.path), value => value.status !== "running")).toMatchObject({ status: "completed", publicationCount: 1 });
       expect(admitted).toEqual([first, second]);
       expect(await f.json("/api/conversations/main")).toEqual(main);
       expect(await list("feed")).toHaveLength(1);
       const ideas = await list("ideas");
-      expect(ideas).toHaveLength(3);
+      expect(ideas).toHaveLength(2);
+      expect(ideas.find(item => item.id === other)).toMatchObject(proposal);
       expect(ideas.filter(item => item.name === evening.name)).toHaveLength(1);
       expect(f.opened).toEqual([]);
     }, checked, { name: "feed-native", browser: false });

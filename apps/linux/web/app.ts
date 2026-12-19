@@ -3117,7 +3117,7 @@ function updatePresence(view: View | null) {
     const running = view.blocks.flatMap(block => block.kind.type === "thinking" ? (block.kind.trace as Trace).entries.flatMap(entry => entry.invocation && "running" in entry.invocation.outcome ? [entry.invocation] : []) : []).at(-1);
     label = running ? (richPagesOn() ? shortStatus(running) : running.purpose || running.name) : t(richPagesOn() ? "statusThinking" : "museAgentWorking");
     // Decision 0074: a card waits for the person (decision 0076: one waiting on its own doesn't stop the agent working on something else).
-    if (clearStatus() && view.pendingPrompt && !view.pendingPrompt.handedOff) label = t("statusWaitingForYou");
+    if ((clearStatus() || richPagesOn() && view.summary.background) && view.pendingPrompt && !view.pendingPrompt.handedOff) label = t("statusWaitingForYou");
     // Decision 0099: how long the request has worked, from the first minute (nothing while a card waits for the person).
     else if (runSignals() && typeof view.runStartedAt === "number") {
       timed = view.runStartedAt;

@@ -132,17 +132,22 @@ function watchSummary(kind: PromptKind) {
       h("div", { className: "request-summary-body" }, `${t("watchSelector")}: ${typeof draft.selector === "string" && draft.selector ? draft.selector : t("watchWholePage")}`)));
 }
 
-function feedPublicationSummary(kind: PromptKind) {
-  const items = detailObject(kind.detail)?.items;
+function publicationSummary(kind: PromptKind) {
+  const ideas = kind.title === "Save actionable Ideas";
+  const detail = detailObject(kind.detail);
+  if (ideas && (!document.documentElement.hasAttribute("data-rich-pages") || typeof detail?.generationId !== "string")) return null;
+  const items = detail?.items;
   if (!Array.isArray(items) || items.length > 10) return null;
   const names: string[] = [];
   for (const item of items) {
     if (!item || typeof item.name !== "string" || !item.name.trim()) return null;
     names.push(item.name.trim());
   }
-  return h("div", { className: "request-summary", "data-testid": "feed-publication-summary" }, icon("feed", 18),
+  const heading = names.length ? t(ideas ? "ideasProposedCount" : "feedProposedCount", { count: names.length }) :
+    t(ideas ? "ideasProposedEmpty" : "feedProposedEmpty");
+  return h("div", { className: "request-summary publication-summary", "data-testid": ideas ? "ideas-publication-summary" : "feed-publication-summary" }, icon(ideas ? "bulb" : "feed", 18),
     h("div", { className: "request-summary-text" },
-      h("div", { className: "request-summary-title" }, names.length ? t("feedProposedCount", { count: names.length }) : t("feedProposedEmpty")),
+      h("div", { className: "request-summary-title" }, heading),
       names.length ? h("ul", { className: "feed-proposed-titles" }, ...names.slice(0, 2).map(name => h("li", {}, name))) : null,
       names.length > 2 ? h("div", { className: "request-summary-when" }, t("feedProposedMore", { count: names.length - 2 })) : null));
 }
@@ -179,7 +184,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" }, sourceLine(hostText(kind.title) || t("approve"))), info),
     ...promptView(kind),
-    watch ? watchSummary(kind) : kind.title === "Publish Feed updates" ? feedPublicationSummary(kind) : scheduleSummary(kind));
+    watch ? watchSummary(kind) : kind.title === "Publish Feed updates" || kind.title === "Save actionable Ideas" ? publicationSummary(kind) : scheduleSummary(kind));
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
     "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },

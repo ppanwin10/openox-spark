@@ -100,24 +100,29 @@ struct DiscoveryJourney {
                 let chats = try await client.chatList()
                 precondition(!chats.contains(where: { $0.id == run.conversationId }))
             case "review-generation":
-                guard prompt.run?.id == request, prompt.run?.awaitingDecision == true else { throw WorkspaceClient.Issue.incompatible }
-                let original = try await client.generationChat(prompt)
+                guard let source = feed.generation, source.run.kind == .feed, prompt.run?.id == request, source.run.id == request,
+                      prompt.run?.awaitingDecision == true else { throw WorkspaceClient.Issue.incompatible }
+                let review = try await client.reviewGeneration(source)
+                let original = review.chat
                 guard let pending = original.pendingPrompt, original.decision != nil, pending.options.contains("Approve"),
                       original.summary.background == true else { throw WorkspaceClient.Issue.incompatible }
                 guard let decision = original.decision else { throw WorkspaceClient.Issue.incompatible }
-                precondition(decision.feedTitles(for: request) == [])
-                precondition(decision.feedTitles(for: UUID()) == nil)
-                try await client.answer(pending, in: original.summary.id, option: "Approve", feed: prompt)
+                precondition(decision.publicationTitles(for: source.run) == [])
+                let other = try JSONDecoder().decode(WorkspaceClient.Generation.Run.self, from: Data("""
+                {"id":"\(UUID())","kind":"feed","prompt":"Another request","promptRevision":1,"status":"running","conversationId":2,"awaitingDecision":true}
+                """.utf8))
+                precondition(decision.publicationTitles(for: other) == nil)
+                try await client.answer(pending, in: original.summary.id, option: "Approve", review: review)
             case "stop-generation":
                 precondition(prompt.run?.status == .noUpdate)
                 let run = try await client.generateFeed(prompt, request: request)
                 let current = try await client.discovery(.feed)
-                guard let updated = current.feedPrompt, updated.run?.id == run.id, run.id == request else { throw WorkspaceClient.Issue.unconfirmed }
+                guard let updated = current.generation, updated.run.id == run.id, run.id == request else { throw WorkspaceClient.Issue.unconfirmed }
                 do {
-                    _ = try await peer.stopFeed(updated)
+                    _ = try await peer.stopGeneration(updated)
                     preconditionFailure("Stopped from a borrowed review")
                 } catch WorkspaceClient.Issue.replaced {}
-                _ = try await client.stopFeed(updated)
+                _ = try await client.stopGeneration(updated)
             default: throw WorkspaceClient.Issue.incompatible
             }
             print(input.action)

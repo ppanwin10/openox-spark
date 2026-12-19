@@ -278,16 +278,20 @@ struct WorkspaceDecisionCard: View {
     let chat: WorkspaceClient.Chat
     let prompt: WorkspaceClient.Chat.Prompt
     let block: WorkspaceClient.Block
-    var feed: WorkspaceClient.FeedPrompt? = nil
+    var review: WorkspaceClient.Generation.Decision?
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var custom = ""
     @State private var expanded = false
 
-    private func publication(_ names: [String], detail: String) -> some View {
+    private func publication(_ names: [String], detail: String, page: WorkspaceClient.Page) -> some View {
         let disclosure = "These semantic objects are shared with this model. Sources are not independently verified. Publication does not run an Idea, create a Goal, schedule work or modify MEMORY."
         let body = block.kind.prompt ?? prompt.prompt
+        let ideas = page == .ideas
+        let heading = ideas ? String(localized: "Save ideas") : String(localized: "Publish Feed updates")
+        let empty = ideas ? String(localized: "No ideas to save in this request.") : String(localized: "No Feed items to publish in this request.")
+        let count = ideas ? String(localized: "Proposed ideas: \(names.count)") : String(localized: "Proposed Feed items: \(names.count)")
         return VStack(alignment: .leading, spacing: 10) {
-            Label(String(localized: "Publish Feed updates"), systemImage: "shield").font(.headline)
+            Label(heading, systemImage: "shield").font(.headline)
             if body.hasSuffix(disclosure) {
                 let purpose = String(body.dropLast(disclosure.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !purpose.isEmpty { Text(verbatim: purpose).fontWeight(.medium) }
@@ -295,8 +299,7 @@ struct WorkspaceDecisionCard: View {
                     .font(.callout)
             } else { Text(verbatim: body) }
             VStack(alignment: .leading, spacing: 5) {
-                Text(names.isEmpty ? String(localized: "No Feed items to publish in this request.") : String(localized: "Proposed Feed items: \(names.count)"))
-                    .fontWeight(.medium)
+                Text(names.isEmpty ? empty : count).fontWeight(.medium)
                 ForEach(Array(names.prefix(2).enumerated()), id: \.offset) { _, name in
                     Text(verbatim: "• " + name)
                 }
@@ -304,16 +307,16 @@ struct WorkspaceDecisionCard: View {
             }
             .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
             .padding(12).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
-            .accessibilityElement(children: .combine).accessibilityIdentifier("workspace.feed-proposed")
+            .accessibilityElement(children: .combine).accessibilityIdentifier("workspace.\(page.id)-proposed")
             Button { expanded.toggle() } label: {
                 Label(expanded ? String(localized: "Hide details") : String(localized: "Full details"),
                       systemImage: expanded ? "chevron.up" : "chevron.down")
                     .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.feed-details")
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(page.id)-details")
             if expanded {
                 Text(verbatim: detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    .accessibilityIdentifier("workspace.feed-arguments")
+                    .accessibilityIdentifier("workspace.\(page.id)-arguments")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -321,9 +324,9 @@ struct WorkspaceDecisionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            let titles = feed?.run.flatMap { block.feedTitles(for: $0.id) }
-            if let titles, let detail = block.kind.detail {
-                publication(titles, detail: detail)
+            let titles = review.flatMap { block.publicationTitles(for: $0.source.run) }
+            if let titles, let detail = block.kind.detail, let page = review?.source.run.kind {
+                publication(titles, detail: detail, page: page)
             } else {
                 Text(verbatim: prompt.prompt).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
             }
@@ -345,7 +348,7 @@ struct WorkspaceDecisionCard: View {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
                     let title = approval?.label(site: block.kind.persistentScope == "site") ?? option
-                    Button { Task { await session.respond(to: chat, option: option, feed: feed) } } label: {
+                    Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {
                         Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                             .font(.body.weight(.medium)).padding(.vertical, 10).padding(.horizontal, 14)
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -365,7 +368,7 @@ struct WorkspaceDecisionCard: View {
                         .accessibilityIdentifier("workspace.custom-answer")
                     WorkspaceAction(title: String(localized: "Send answer"), icon: "arrow.up.circle.fill", id: "send-answer", size: 44, glyph: 26) {
                         let answer = custom
-                        Task { await session.respond(to: chat, option: answer, feed: feed) }
+                        Task { await session.respond(to: chat, option: answer, review: review) }
                     }
                     .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || custom.utf16.count > 2_000)
                 }

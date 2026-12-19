@@ -7,6 +7,7 @@ struct WorkspaceDiscoveryRows: View {
     typealias Entry = WorkspaceClient.Discovery
     let page: WorkspaceClient.Page
     let prompt: WorkspaceClient.FeedPrompt?
+    let generation: WorkspaceClient.Generation?
     let entries: [Entry]
     let session: WorkspaceSession
     let edit: (WorkspaceClient.FeedPrompt) -> Void
@@ -54,11 +55,13 @@ struct WorkspaceDiscoveryRows: View {
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .padding(.bottom, 18)
             }
+            if prompt?.review == nil && session.feedAttempt == nil { request }
             ForEach(sorted) { post in WorkspaceDiscoveryPost(entry: post, session: session) }
         } else {
             Text(String(localized: "Choose an idea to start a draft you can edit before sending."))
                 .font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 16)
+            request
             let groups = Dictionary(grouping: sorted.dropFirst(4)) { Category(rawValue: $0.item.category ?? "") ?? .other }
             ForEach(sorted.prefix(4)) { idea in WorkspaceDiscoveryPost(entry: idea, session: session) }
             ForEach(Category.allCases, id: \.self) { category in
@@ -68,6 +71,15 @@ struct WorkspaceDiscoveryRows: View {
                     ForEach(ideas) { idea in WorkspaceDiscoveryPost(entry: idea, session: session) }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var request: some View {
+        if let generation, ![.completed, .noUpdate].contains(generation.run.status) {
+            WorkspaceGenerationControls(source: generation, session: session)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.bottom, 16)
         }
     }
 
