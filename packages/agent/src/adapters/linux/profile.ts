@@ -451,7 +451,7 @@ export class LinuxProfile {
   /** Decision 0105 (step 3, 3d): when a person last changed each of a chat's title, pin, archive and recall, and what each change a device made to one did. */
   get chatEdits() { return this.chatEditsStore ??= new ChatEditsStore(this.runtime.harness); }
   get library() { return this.libraryStore ??= new LibraryStore(this.runtime.harness, this.readArtwork); }
-  get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness); }
+  get discovery() { return this.discoveryStore ??= new DiscoveryStore(this.runtime.harness, this.readArtwork); }
   get quietDiscovery() { return new QuietDiscoveryStore(this.runtime.harness, this.options.personalInitiative, this.options.onChange); }
   get identity() { return this.identityStore ??= new IdentityStore(this.runtime.harness, this.readArtwork); }
   get approvalHistory() { return this.approvalHistoryStore ??= new ApprovalHistoryStore(this.runtime.harness, this.options.onApprovalRecorded); }
@@ -867,7 +867,7 @@ export class LinuxProfile {
       if (memory.content !== "") throw new OxError("conflict", "MEMORY.md changed during confirmed Reset preparation.");
       const review = new ReviewStore(prepared.harness);
       const stores = [review, new TodoStore(prepared.harness), new InboxStore(prepared.harness), new WatchStore(prepared.harness),
-        new GoalStore(prepared.harness), new LibraryStore(prepared.harness, backend.read), new DiscoveryStore(prepared.harness), new QuietDiscoveryStore(prepared.harness),
+        new GoalStore(prepared.harness), new LibraryStore(prepared.harness, backend.read), new DiscoveryStore(prepared.harness, backend.read), new QuietDiscoveryStore(prepared.harness),
         new IdentityStore(prepared.harness, backend.read), new ApprovalHistoryStore(prepared.harness)];
       if ((await Promise.all(stores.map(store => store.contentEmpty()))).some(empty => !empty)) {
         throw new OxError("conflict", "Unexpected original-owner content appeared during confirmed Reset preparation. It was retained.");

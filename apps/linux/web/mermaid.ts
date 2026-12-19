@@ -422,7 +422,7 @@ export function mermaid(source: string, fallback: HTMLElement) {
 }
 
 export function zoomable(stage: HTMLElement, image: HTMLImageElement, width: number, height: number) {
-  let fit = 1, scale = 1, touched = 0;
+  let fit = 1, scale = 1, touched: number | undefined;
   const pointers = new Map<number, { x: number; y: number }>();
   let pinch: { distance: number; scale: number } | undefined;
   let tap: { time: number; x: number; y: number } | undefined;
@@ -489,7 +489,7 @@ export function zoomable(stage: HTMLElement, image: HTMLImageElement, width: num
   stage.addEventListener("pointercancel", release);
   stage.addEventListener("dblclick", event => {
     event.preventDefault();
-    if (event.timeStamp - touched > 500) toggle(event.clientX, event.clientY);
+    if (touched === undefined || event.timeStamp - touched > 500) toggle(event.clientX, event.clientY);
   });
   stage.addEventListener("wheel", event => {
     if (!event.ctrlKey && !event.metaKey) return;

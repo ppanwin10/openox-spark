@@ -131,6 +131,9 @@ private struct WorkspaceDiscoveryPost: View {
                     control(String(localized: "Restore item"), "arrow.uturn.backward", "restore") { perform(.feedback(.visibility)) }
                 } else {
                     sources
+                    if feed, entry.rich, AppModel.nativeRichContent, let ref = item.pictureRef {
+                        WorkspaceFeedPictures(entry: entry, session: session).id(ref)
+                    }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { feedback; discussion }
                         VStack(alignment: .leading, spacing: 8) { feedback; discussion }
@@ -203,7 +206,7 @@ private struct WorkspaceDiscoveryPost: View {
                             .accessibilityIdentifier("workspace.feed-reaction-cancel")
                         }
                         #if os(iOS)
-                        .background { FeedPickerKeys { reacting = nil } }
+                        .background { FeedDismissKeys { reacting = nil } }
                         #endif
                         .accessibilityAction(.escape) { reacting = nil }
                         .padding(8).presentationCompactAdaptation(.popover)
@@ -264,7 +267,7 @@ private struct WorkspaceDiscoveryPost: View {
 }
 
 #if os(iOS)
-private struct FeedPickerKeys: UIViewRepresentable {
+struct FeedDismissKeys: UIViewRepresentable {
     let cancel: () -> Void
 
     func makeUIView(context: Context) -> Receiver { Receiver() }

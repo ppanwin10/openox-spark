@@ -3272,6 +3272,7 @@ function renderWorkbench(element: HTMLElement, route: WorkbenchRoute) {
       startDiscussion({ name: route.name, id: item?.id ?? route.id }, text);
     },
     openGeneration: id => startDiscussion(route, "", id),
+    feedPictures: state.settings?.features?.feedPictures === true,
     generationModel: ({ scope, model }) => state.paired && state.settings?.profile.id === scope.connection &&
       state.deviceID === scope.device && state.settings.contentEpoch === scope.epoch ? modelDetail(model) : undefined,
     draftChat: text => pageHost.draftChat(text),

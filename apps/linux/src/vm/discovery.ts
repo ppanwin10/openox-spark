@@ -2,12 +2,13 @@ import { chatQuoteSchema, discoveryInput, discoveryPublication, discoveryPromptS
   type DiscoveryKind, type FunctionCall, type Generation, type GenerationView, type QuietScope } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { checkedFeedEnabled, evidenceOnlyEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
+import { checkedFeedEnabled, evidenceOnlyEnabled, feedPicturesEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { expectedModelSchema } from "../message-actions";
 import { queueID, queueRouteKey } from "../message-queue";
 import type { VMFactory, VMRoute } from "./context";
 import { metadataPage } from "./metadata-page";
+import { feedPicture, pictureViewer } from "./feed-pictures";
 import { FunctionApprovals } from "./skills-approval";
 import { Approvals } from "./approvals";
 import { isObject } from "./services/support";
@@ -233,12 +234,16 @@ export const discoveryModule: VMFactory = context => {
       if (!parts.length && request.method === "GET") {
         await context.profile().syncLibrary();
         const fields = query(url), current = await store().current(kind);
-        const items = await store().list(kind, fields.hidden), local = quiet() ? await scoped(async scope => quiet() ? context.profile().quietDiscovery.list(kind, fields.hidden, scope) : []) : [];
+        const viewer = kind === "feed" && feedPicturesEnabled() ? pictureViewer(context, request, owner) : undefined;
+        const items = await store().list(kind, fields.hidden, viewer), local = quiet() ? await scoped(async scope => quiet() ? context.profile().quietDiscovery.list(kind, fields.hidden, scope) : []) : [];
         const model = kind === "feed" && directFeed(request) ? context.defaultModel() : undefined;
         const generationReview = kind === "feed" && owner && directFeed(request)
           ? { scope: scope(owner), model: model?.connectionId ? model : null, previous: current?.id ?? null } : undefined;
         return json({ available: true, prompt: kind === "feed" ? await store().prompt() : { revision: 1 },
           ...metadataPage([...items, ...local], fields.page, `${kind}:${fields.hidden}`), generation: current ? await project(current) : null, generationReview });
+      }
+      if (kind === "feed" && feedPicturesEnabled() && parts.length === 4 && parts[0] === "items" && parts[2] === "pictures" && request.method === "GET") {
+        return await feedPicture(context, request, owner, parts[1]!, parts[3]!);
       }
       if (parts.length === 1 && parts[0] === "prompt" && kind === "feed" && request.method === "PATCH") {
         const result = await store().setPrompt(await payload(request)); changed(); return json(result);

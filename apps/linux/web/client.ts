@@ -385,6 +385,24 @@ function report(error: unknown, unverified?: string) {
   else toast(hostText(message), "error");
 }
 
+export async function feedPicture(post: string, slot: string, ref: string, signal: AbortSignal) {
+  const epoch = contentEpoch, proof = `${ref}.${slot}`, limit = 8 * 1024 * 1024;
+  if (epoch === undefined || copy?.offline() || copy?.previewing() || readOnlyNow) throw new HostAwayError();
+  const response = await fetch(`/api/feed/items/${encodeURIComponent(post)}/pictures/${encodeURIComponent(slot)}`, {
+    credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+    headers: { "x-openox-content-epoch": String(epoch), "x-openox-feed-picture": proof },
+  });
+  if (response.status === 401) unauthorized();
+  if (response.status !== 200 || response.headers.get("x-openox-feed-picture") !== proof ||
+    !/^image\/(png|jpeg)$/.test(response.headers.get("content-type") ?? "") || Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    throw new APIError(response.status, t("feedPictureUnavailable"));
+  }
+  const picture = await response.blob();
+  if (epoch !== contentEpoch || !picture.size || picture.size > limit) throw new Error(t("feedPictureUnavailable"));
+  return picture;
+}
+
 export async function download(path: string, fallback: string, init: RequestInit & { json?: unknown } = {}) {
   const { json, ...rest } = init;
   const response = await fetch(path, { ...rest, credentials: "same-origin",

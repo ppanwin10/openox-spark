@@ -197,6 +197,10 @@ extension WorkspaceClient {
             let sources: [Source]
             let provenance: Origin
             let originId, action, actionKind, why, category: String?
+            let imagePath: String?
+            let imageMissing: Bool?
+            let images: [String]?
+            var pictureRef: String?
             var revision: Int
             var loved, hidden: Bool
             var reaction: Reaction?
@@ -229,6 +233,26 @@ extension WorkspaceClient {
         var moreLikeThis: String? {
             guard rich, !item.hidden, item.kind == .ideas else { return nil }
             return String(localized: "Give me more ideas like this one: \(item.name)")
+        }
+
+        struct Picture: Identifiable, Sendable {
+            let id, title, source: String
+        }
+
+        var pictures: [Picture] {
+            guard rich, !item.hidden, item.kind == .feed, item.provenance == .modelProvided,
+                  let ref = item.pictureRef, ref.utf8.count == 64, ref.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  (item.images?.count ?? 0) <= 3 else { return [] }
+            var result: [Picture] = []
+            if let path = item.imagePath, item.imageMissing == false, Document.validPath(path) {
+                result.append(Picture(id: "file", title: String(localized: "Saved image"), source: (path as NSString).lastPathComponent))
+            }
+            for (index, value) in (item.images ?? []).enumerated() {
+                guard value.utf16.count <= 2_048, let url = URL(string: value), let origin = HostAddress.origin(of: url),
+                      let domain = origin.host() else { continue }
+                result.append(Picture(id: String(index), title: String(localized: "Image \(index + 1)"), source: domain))
+            }
+            return result
         }
     }
 
@@ -382,6 +406,7 @@ extension WorkspaceClient {
             expected.reaction = expected.reaction == choice ? nil : choice
         }
         expected.revision += 1
+        expected.pictureRef = nil
         let patch = Patch(original: original.item, updated: expected)
         let saved: Discovery.Item = try await write("PATCH", "\(expected.kind.path)/items/\(expected.id)", patch)
         guard saved == expected else { throw Issue.replaced }

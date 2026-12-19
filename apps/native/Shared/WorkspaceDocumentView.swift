@@ -273,9 +273,10 @@ struct WorkspaceDocumentView: View {
         }
     }
 
-    private struct WorkspacePictureView: View {
+    struct WorkspacePictureView: View {
         let image: CGImage
         let name: String
+        var doubleTap = false
         @State private var zoom: CGFloat = 1
         @GestureState private var pinch: CGFloat = 1
 
@@ -296,6 +297,7 @@ struct WorkspaceDocumentView: View {
                     }
                     .defaultScrollAnchor(.center)
                     .scrollDisabled(scale == 1)
+                    .simultaneousGesture(doubleTap ? TapGesture(count: 2).onEnded { zoom = zoom == 1 ? 3 : 1 } : nil)
                     .simultaneousGesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
                         .onEnded { value in zoom = min(6, max(1, zoom * value.magnification)) })
                 }

@@ -1,6 +1,6 @@
 import { explain, readFailure, richDescribe, runFix } from "./explain";
 import type { WorkspaceDiscoveryItem as DiscoveryItem, DiscoveryKind, GenerationView } from "@openox/agent/linux";
-import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, menu, relativeTime, returnFocus, sheet, toast } from "./client";
+import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, feedPicture, formDialog, getContentEpoch, menu, readOnly, relativeTime, returnFocus, sheet, toast } from "./client";
 import { copyPreview, offlineStart } from "./offline-copy";
 import { isNetworkError } from "./connection";
 import type { PageHost } from "./capabilities";
@@ -19,12 +19,13 @@ type Listing = { available: boolean; items: DiscoveryItem[]; prompt: Prompt | { 
 type Attempt = { key: string; body: { expectedRevision: number; replaceUnknown?: boolean; review?: Review };
   text?: string; recovery?: "check" | "failed" | "missing" };
 export interface DiscoveryHost {
+  feedPictures: boolean;
   discuss(item?: DiscoveryItem): void;
   openGeneration(id: number): void;
   draftChat?(text: string): void;
   generationModel(review: Review): string | undefined;
 }
-type RichItem = DiscoveryItem & { images?: string[]; actionKind?: "do" | "discuss"; why?: string; category?: string; reaction?: string };
+type RichItem = DiscoveryItem & { images?: string[]; pictureRef?: string | null; actionKind?: "do" | "discuss"; why?: string; category?: string; reaction?: string };
 const reactions = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 /** Rich pages (decision 0041): Muse-style Feed posts and Ideas rows. */
 const richPages = () => document.documentElement.hasAttribute("data-rich-pages");
@@ -32,23 +33,99 @@ const categoryKeys: Record<string, StringKey> = { "Shopping": "ideaCatShopping",
   "Health & Fitness": "ideaCatHealth", "Relationships": "ideaCatRelationships", "Travel": "ideaCatTravel", "Home": "ideaCatHome", "Learning": "ideaCatLearning", "Entertainment": "ideaCatEntertainment" };
 const categoryLabel = (name: string) => categoryKeys[name] ? t(categoryKeys[name]) : name;
 const ideaOrder = ["Shopping", "Productivity", "Financial Management", "Health & Fitness", "Relationships", "Travel", "Home", "Learning", "Entertainment"];
+function imageViewer(label: string) {
+  const stage = h("div", { className: "diagram-stage feed-image-stage", tabindex: "0", role: "group", "aria-label": label, "data-testid": "feed-image-stage" });
+  const viewer = h("dialog", { className: "dialog feed-image-viewer feed-image-full", "aria-label": label, "data-testid": "feed-image-viewer" }, stage,
+    h("button", { type: "button", className: "icon-button feed-image-close", "aria-label": t("close"), title: t("close"), "data-testid": "feed-image-close",
+      onclick: () => viewer.close() }, icon("close")));
+  viewer.addEventListener("close", () => viewer.remove());
+  document.body.append(viewer);
+  return { viewer, stage };
+}
 function viewImage(url: string, label: string) {
   // Decision 0062 (Z2): in the app shell the page doesn't zoom, so a photo opens full screen and zooms like a file (two fingers, or a double tap).
   if (document.documentElement.hasAttribute("data-app-shell")) {
     const image = h("img", { src: url, alt: label, referrerpolicy: "no-referrer", draggable: "false" });
-    const stage = h("div", { className: "diagram-stage feed-image-stage", tabindex: "0", role: "group", "aria-label": label, "data-testid": "feed-image-stage" }, image);
-    const viewer = h("dialog", { className: "dialog feed-image-viewer feed-image-full", "aria-label": label, "data-testid": "feed-image-viewer" }, stage,
-      h("button", { type: "button", className: "icon-button feed-image-close", "aria-label": t("close"), title: t("close"), "data-testid": "feed-image-close",
-        onclick: () => viewer.close() }, icon("close")));
-    viewer.addEventListener("close", () => viewer.remove());
+    const { viewer, stage } = imageViewer(label);
+    stage.append(image);
     image.addEventListener("load", () => zoomable(stage, image, image.naturalWidth || 1200, image.naturalHeight || 900), { once: true });
-    document.body.append(viewer); viewer.showModal();
+    viewer.showModal();
     return;
   }
   const dialog = h("dialog", { className: "dialog feed-image-viewer", "aria-label": label, "data-testid": "feed-image-viewer", onclick: () => dialog.close() },
     h("img", { src: url, alt: label, referrerpolicy: "no-referrer" }));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog); dialog.showModal();
+}
+
+function showPicture(opener: HTMLButtonElement, label: string, item: RichItem, slot: string, ref: string, lifetime: AbortSignal) {
+  if (!opener.isConnected || lifetime.aborted) return;
+  const { viewer, stage } = imageViewer(label), closed = new AbortController(), epoch = getContentEpoch();
+  viewer.classList.add("checked-picture");
+  const current = () => viewer.open && opener.isConnected && !lifetime.aborted && epoch === getContentEpoch();
+  let address: string | undefined;
+  const load = async () => {
+    if (!current()) { viewer.close(); return; }
+    stage.replaceChildren(h("span", { className: "spinner", role: "status", "aria-label": t("personalLoading") }));
+    stage.focus({ preventScroll: true });
+    try {
+      const data = await feedPicture(item.id, slot, ref, AbortSignal.any([closed.signal, lifetime, AbortSignal.timeout(15_000)]));
+      if (!current()) { viewer.close(); return; }
+      address = URL.createObjectURL(data);
+      const image = h("img", { src: address, alt: label, draggable: "false" });
+      await image.decode();
+      if (!current()) { viewer.close(); return; }
+      stage.replaceChildren(image);
+      zoomable(stage, image, image.naturalWidth, image.naturalHeight);
+      const thumb = h("canvas", { width: 208, height: 208, "aria-hidden": "true" });
+      const edge = Math.min(image.naturalWidth, image.naturalHeight), ctx = thumb.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(image, (image.naturalWidth - edge) / 2, (image.naturalHeight - edge) / 2, edge, edge, 0, 0, 208, 208);
+        if (slot === "file") opener.firstElementChild?.replaceWith(thumb);
+        else opener.replaceChildren(thumb);
+      }
+    } catch (error) {
+      if (address) { URL.revokeObjectURL(address); address = undefined; }
+      if (!current()) { viewer.close(); return; }
+      const retry = h("button", { type: "button", className: "button secondary", "data-testid": "feed-picture-retry", onclick: () => void load() }, t("museRetry"));
+      const changed = error instanceof APIError && [403, 404, 409, 413, 415].includes(error.status);
+      stage.replaceChildren(h("div", { className: "feed-picture-problem" }, h("p", { role: "alert" },
+        t(changed ? "feedPictureUnavailable" : "feedPictureFailed")), changed ? null : retry));
+      if (!changed) retry.focus({ preventScroll: true });
+    }
+  };
+  viewer.addEventListener("close", () => {
+    closed.abort();
+    if (address) URL.revokeObjectURL(address);
+    if (!lifetime.aborted && opener.isConnected) opener.focus({ preventScroll: true });
+  }, { once: true });
+  lifetime.addEventListener("abort", () => viewer.close(), { once: true, signal: closed.signal });
+  viewer.showModal();
+  void load();
+}
+
+function pictureButtons(item: RichItem, disabled: boolean, lifetime: AbortSignal) {
+  if (item.hidden || item.provenance !== "modelProvided") return null;
+  const ref = item.pictureRef;
+  const missing = () => h("p", { className: "muted small", "data-testid": "feed-picture-missing" }, t("feedPictureUnavailable"));
+  if (!ref || !/^[a-f0-9]{64}$/.test(ref)) return item.imagePath || item.imageMissing || item.images?.length ? missing() : null;
+  const button = (slot: string, title: string, source: string) => {
+    const label = `${t("feedViewImage")}: ${title} · ${source} · ${item.name}`;
+    const control: HTMLButtonElement = h("button", { type: "button", className: slot === "file" ? "feed-picture feed-picture-file" : "feed-picture", title: label, "aria-label": label,
+      disabled, "data-testid": `feed-picture-${item.id}-${slot}`, onclick: () => showPicture(control, label, item, slot, ref, lifetime) },
+      icon("image", 21), h("span", {}, slot === "file" ? source : title), h("small", {}, slot === "file" ? title : source));
+    return control;
+  };
+  const buttons: HTMLButtonElement[] = [];
+  for (const [index, url] of (item.images ?? []).slice(0, 3).entries()) {
+    const target = URL.parse(url);
+    if (target && /^https?:$/.test(target.protocol) && !target.username && !target.password) {
+      buttons.push(button(String(index), t("feedImageNumber", { number: index + 1 }), target.hostname));
+    }
+  }
+  const file = item.imagePath && !item.imageMissing ? button("file", t("feedSavedImage"), item.imagePath.split("/").pop()!) : null;
+  return h("div", { className: "feed-pictures" }, buttons.length ? h("div", { className: "feed-post-images" }, ...buttons) : null,
+    file, item.imageMissing || !file && !buttons.length ? missing() : null);
 }
 let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
 let active: { kind: DiscoveryKind; context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
@@ -218,7 +295,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
   page.append(h("button", { type: "button", className: "icon-button discovery-context-icon", "aria-label": t("discoveryOpenSide"),
     "data-testid": "discovery-context-open", onclick: () => host.discuss() }, icon("sidebar", 20)), content);
   context.main.replaceChildren(page);
-  active = { kind, context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
+  const lifetime = new AbortController();
+  active = { kind, context, lifetime, refresh: () => void load(), busy: () => saving || issue };
   const error = (failure: unknown) => {
     issue = true;
     const openMenu = document.querySelector(".discovery-actions-menu"), focusRetry = openMenu?.contains(document.activeElement);
@@ -386,6 +464,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
         "data-testid": `discovery-item-menu-${item.id}`, onclick: (event: Event) => { event.stopPropagation(); menu(options, entries, { className: "discovery-actions-menu discovery-row-menu" }); } }, icon("more", 18));
       return options;
     };
+    const pictures = (item: RichItem) => pictureButtons(item, locked || loading || offlineStart() || copyPreview() || !!readOnly(), lifetime.signal);
     const post = (item: RichItem) => {
       const body = h("div", { className: "markdown feed-post-body" }, markdown(item.body, target => /^https?:\/\//i.test(target) ? { href: target, file: false, image: false } : undefined, t("copyCode")));
       for (const link of body.querySelectorAll<HTMLAnchorElement>("a[href]")) { link.target = "_blank"; link.rel = "noopener noreferrer"; link.referrerPolicy = "no-referrer"; }
@@ -411,7 +490,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
         h("div", { className: "feed-post-main" },
           h("header", { className: "feed-post-heading" }, h("h2", {}, item.name), h("small", {}, relativeTime(Date.parse(item.createdAt ?? item.updatedAt))), options),
           body,
-          item.images?.length ? h("div", { className: "feed-post-images" }, ...item.images.map(url => h("button", { type: "button", className: "feed-post-image", "aria-label": t("feedViewImage"),
+          host.feedPictures || item.pictureRef !== undefined ? pictures(item) : item.images?.length ? h("div", { className: "feed-post-images" }, ...item.images.map(url => h("button", { type: "button", className: "feed-post-image", "aria-label": t("feedViewImage"),
             onclick: () => viewImage(`/api/product-image?u=${encodeURIComponent(url)}`, item.name) }, h("img", { src: `/api/product-image?u=${encodeURIComponent(url)}`, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })))) : null,
           h("div", { className: "feed-post-actions", hidden: stale || item.hidden },
             h("button", { type: "button", className: `icon-button discovery-love${item.loved ? " loved" : ""}`, "aria-pressed": String(item.loved), "aria-label": t("discoveryLove"),
@@ -466,7 +545,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
             { time: new Date(item.observedAt).toLocaleString(region(), { dateStyle: "short", timeStyle: "short" }) })) : null, body,
         sources.length ? h("div", { className: "discovery-sources" }, ...sources.map(source => h("a", { href: source.url, target: "_blank",
           rel: "noopener noreferrer", referrerpolicy: "no-referrer", title: local ? source.url : t("discoverySourceNote") }, source.name))) : null,
-        item.imagePath ? h("img", { src: fileURL(item.imagePath), alt: item.name, loading: "lazy", className: "discovery-image" }) : item.imageMissing ? h("p", { className: "muted small" }, t("discoveryImageMissing")) : null,
+        kind === "feed" && (host.feedPictures || "pictureRef" in item) ? pictures(item) :
+          item.imagePath ? h("img", { src: fileURL(item.imagePath), alt: item.name, loading: "lazy", className: "discovery-image" }) : item.imageMissing ? h("p", { className: "muted small" }, t("discoveryImageMissing")) : null,
         h("div", { className: "discovery-item-actions", hidden: stale },
           kind === "feed" ? h("button", { type: "button", className: `icon-button discovery-love${item.loved ? " loved" : ""}`, "aria-pressed": String(item.loved),
             "aria-label": t("discoveryLove"), "data-testid": `feed-love-${item.id}`, disabled: locked, onclick: () => void mutate(() => api(`${prefix}/items/${item.id}`,

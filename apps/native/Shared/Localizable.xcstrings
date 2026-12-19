@@ -3345,6 +3345,16 @@
         }
       }
     },
+    "Couldn’t load this image.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片加载失败。"
+          }
+        }
+      }
+    },
     "Couldn’t load this list.": {
       "localizations": {
         "zh-Hans": {
@@ -3941,6 +3951,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "如果在这里继续，下次发送消息时，本次对话的历史记录和草稿可能会一并发送给 %@。新建对话不会转移这些内容。"
+          }
+        }
+      }
+    },
+    "Image %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片 %lld"
           }
         }
       }
@@ -7385,6 +7405,16 @@
         }
       }
     },
+    "Saved image": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的图片"
+          }
+        }
+      }
+    },
     "Saved on this device. Waiting to send.": {
       "localizations": {
         "zh-Hans": {
@@ -9256,6 +9286,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "触控板：滑动手指移动指针，轻点即可单击。轻点一次，再按住拖动即可移动项目。\n\n触控：直接轻点目标，长按后松开相当于右键单击。长按并拖动即可移动项目。\n\n双指捏合或张开可缩放，双指滑动可滚动，双指轻点相当于右键单击。"
+          }
+        }
+      }
+    },
+    "This image is unavailable. Refresh Feed to check the post.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法查看这张图片，请刷新动态后再试。"
           }
         }
       }

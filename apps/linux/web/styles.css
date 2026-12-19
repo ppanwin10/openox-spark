@@ -2463,6 +2463,28 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .feed-post-images { display: flex; gap: 8px; margin-top: 12px; overflow-x: auto; }
 .feed-post-image { flex: none; width: 104px; height: 104px; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: var(--surface-secondary); cursor: zoom-in; }
 .feed-post-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.feed-pictures { display: grid; gap: 8px; margin-top: 12px; min-width: 0; }
+.feed-pictures .feed-post-images { flex-wrap: wrap; overflow: visible; margin: 0; }
+.feed-picture { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; padding: 0;
+  width: 104px; min-height: 104px; border-radius: 12px; background: var(--surface-secondary); color: var(--text); font-size: 14px; cursor: zoom-in; }
+.feed-picture small { max-width: calc(100% - 8px); color: color-mix(in srgb, var(--text-secondary) 70%, var(--text)); font-size: 12px;
+  line-height: 14px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.feed-picture canvas { width: 100%; border-radius: inherit; }
+.feed-picture.feed-picture-file { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 10px; row-gap: 0; width: fit-content;
+  max-width: 100%; min-height: 48px; padding: 6px 14px 6px 6px; text-align: start; }
+.feed-picture-file :is(svg, canvas) { grid-row: 1 / 3; justify-self: center; }
+.feed-picture-file canvas { width: 36px; height: 36px; border-radius: 8px; }
+.feed-picture-file span { overflow-wrap: anywhere; }
+.feed-picture-file small { max-width: none; }
+.feed-picture:enabled:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--border); }
+.feed-picture:enabled:active { opacity: .68; }
+.feed-picture-problem { max-width: min(360px, 85%); margin: auto; text-align: center; cursor: default; }
+.dialog .feed-picture-problem p { color: inherit; margin-bottom: 16px; text-wrap: balance; }
+.feed-picture-problem .button { min-height: 44px; }
+.checked-picture .feed-image-stage { color: #fff; }
+:root[data-app-shell][data-input="touch"] .checked-picture .feed-image-stage:focus-visible { box-shadow: none; }
+.checked-picture .feed-image-stage > .spinner { margin: auto; }
+:root[data-app-shell] .checked-picture .feed-image-close { width: 44px; height: 44px; background: rgb(34 34 34 / .85); }
 .feed-post-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 8px; margin-left: -2px; }
 .feed-post-act { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--text); font-size: 14px; line-height: 20px; cursor: pointer; }
 .feed-image-viewer { max-width: 92vw; max-height: 92vh; padding: 0; border: 0; background: transparent; }
@@ -2488,6 +2510,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .feed-post-heading small { order: 1; flex-basis: 100%; padding-top: 0; }
   .feed-post-body { font-size: 15px; line-height: 22px; }
   .feed-post-image { width: 88px; height: 88px; }
+  .feed-picture { width: 88px; min-height: 88px; }
   .idea-row-open { gap: 12px; }
   .idea-row-icon { width: 32px; height: 32px; font-size: 26px; line-height: 32px; }
 }

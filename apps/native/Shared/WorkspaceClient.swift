@@ -426,6 +426,17 @@ nonisolated struct WorkspaceClient: Sendable {
         return try Self.decodePicture(data)
     }
 
+    func feedPicture(_ entry: Discovery, slot: String) async throws -> CGImage {
+        guard chatScope == entry.scope else { throw Issue.replaced }
+        guard let post = UUID(uuidString: entry.id), let ref = entry.item.pictureRef,
+              entry.pictures.contains(where: { $0.id == slot }) else { throw Issue.preview }
+        try Task.checkCancellation()
+        let data = try await api.feedPicture(post, slot: slot, ref: ref, contentEpoch: epoch)
+        let picture = try Self.decodePicture(data)
+        try await verifyAccessScope(permissions: false)
+        return picture
+    }
+
     func uploadPortrait(_ local: LocalPortrait, for original: AgentProfile) async throws -> Portrait {
         guard try await currentAgent() == original else { throw Issue.replaced }
         try Task.checkCancellation()

@@ -229,8 +229,14 @@ nonisolated struct ComputerAPI: Sendable {
         return try await boundedRead("/api/product-image?u=" + Self.segment(url.absoluteString), limit: 2 * 1024 * 1024, contentEpoch: contentEpoch)
     }
 
-    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int) async throws -> Data {
+    func feedPicture(_ post: UUID, slot: String, ref: String, contentEpoch: Int) async throws -> Data {
+        let path = "/api/feed/items/\(post.uuidString.lowercased())/pictures/" + Self.segment(slot)
+        return try await boundedRead(path, limit: 8 * 1024 * 1024, contentEpoch: contentEpoch, picture: "\(ref).\(slot)")
+    }
+
+    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int, picture: String? = nil) async throws -> Data {
         var request = try authorized("GET", path)
+        if let picture { request.setValue(picture, forHTTPHeaderField: "X-OpenOx-Feed-Picture") }
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
         request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")
         let connection = session(timeout: 15, resource: 60)
@@ -238,6 +244,10 @@ nonisolated struct ComputerAPI: Sendable {
         let (bytes, response) = try await connection.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Failure(status: status, code: nil, message: "HTTP \(status)", reach: nil) }
+        if let picture {
+            guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-OpenOx-Feed-Picture") == picture,
+                  response.mimeType == "image/png" || response.mimeType == "image/jpeg" else { throw URLError(.badServerResponse) }
+        }
         guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
         var data = Data()
         data.reserveCapacity(max(0, Int(response.expectedContentLength)))

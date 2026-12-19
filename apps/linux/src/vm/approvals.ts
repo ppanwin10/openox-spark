@@ -300,6 +300,15 @@ export class Approvals {
   browserFallback(site: string, capability: string): Policy {
     return this.browserResolution(site || null, capability).policy;
   }
+  async allowsFeedPicture(url: string) {
+    await this.current();
+    const site = siteOf(url);
+    if (!site || this.defaults.web === "ask" || this.policy("ox.web.fetch", "allow") !== "allow") return false;
+    return ["visit", "read", "publicPages"].every(kind => {
+      const access = this.browserResolution(site, kind);
+      return access.policy === "allow" || access.scope === "fallback" && access.policy !== "block";
+    });
+  }
   async current() {
     await this.load();
     return this.serial.run(async () => { await this.verifyOwnerPolicy(); return { ...this.stored(), revision: this.revision, defaults: this.defaults }; });

@@ -4,6 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { canonical } from "../../core/file-paths";
 import { ProfileFileState, type ProfileFileRecord } from "../../profile/file-store";
+import type { ReadArtwork } from "./artwork";
 import { OxError } from "./functions";
 import { publicLibraryFile } from "./library";
 import { discoveryPatchSchema, discoveryPromptSchema, discoveryRecordSchema, feedPublishSchema, generationDraftSchema, generationSchema, ideaPublishSchema,
@@ -73,7 +74,8 @@ function generation(state: State, id: string) {
 }
 export class DiscoveryStore {
   private readonly harness: Harness;
-  constructor(harness: Harness) { this.harness = harness; }
+  private readonly readArtwork: ReadArtwork;
+  constructor(harness: Harness, readArtwork: ReadArtwork) { this.harness = harness; this.readArtwork = readArtwork; }
   private async state() { return validated(await this.harness.snapshot(Discovery, context) ?? initial()); }
   async contentEmpty() {
     const state = await this.state();
@@ -91,9 +93,24 @@ export class DiscoveryStore {
     const { dedupe: _dedupe, imageFileId, ...fields } = item, file = imageFileId ? files.get(imageFileId) : undefined;
     return { ...fields, imagePath: file?.path ?? null, imageMissing: imageFileId !== null && !file, provenance: "modelProvided", modified: Date.parse(item.updatedAt) };
   }
-  async list(kind: DiscoveryKind, hidden = false) {
+  private pictureRef(item: Record, file: ProfileFileRecord | undefined, viewer: string | null) {
+    if (!viewer || item.hidden || item.kind !== "feed" || !item.imageFileId && !item.images?.length) return null;
+    return hash(JSON.stringify([viewer, item.id, item.revision, item.images, item.imageFileId, file?.id, file?.path, file?.sha256, file?.size]));
+  }
+  async picture(id: string, viewer: string, ref: string) {
     const [state, files] = await Promise.all([this.state(), this.files()]);
-    return Object.values(state.items).filter(item => item.kind === kind && (hidden || !item.hidden)).map(item => this.view(item, files));
+    const item = Object.hasOwn(state.items, id) ? state.items[id] : undefined;
+    const file = item?.imageFileId ? files.get(item.imageFileId) : undefined;
+    if (!item || this.pictureRef(item, file, viewer) !== ref) throw conflict();
+    return { images: item.images ?? [], local: file && { path: file.path, size: file.size, read: () => this.readArtwork(file) } };
+  }
+  async list(kind: DiscoveryKind, hidden = false, viewer?: string | null) {
+    const [state, files] = await Promise.all([this.state(), this.files()]);
+    return Object.values(state.items).filter(item => item.kind === kind && (hidden || !item.hidden)).map(item => {
+      const result = this.view(item, files);
+      if (viewer === undefined || !item.imageFileId && !item.images?.length) return result;
+      return { ...result, pictureRef: this.pictureRef(item, item.imageFileId ? files.get(item.imageFileId) : undefined, viewer) };
+    });
   }
   async prompt() { return (await this.state()).prompt; }
   async setPrompt(value: unknown) {
