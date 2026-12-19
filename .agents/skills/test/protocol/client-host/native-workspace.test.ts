@@ -975,6 +975,74 @@ test("NXW-131a: an offline Space link is not a live handoff", async () => {
   }, settings, { name: "native-create-offline" });
 }, 35_000);
 
+test("NXW-132: a cleared Space topic does not spend a new chat's memory suggestion", async () => {
+  for (const polish of [false, true]) await fixture(async f => {
+    const model = await useModel(f);
+    const page = await f.open(f.phone, 390, { touch: true, hash: "#/side" });
+    page.setDefaultTimeout(6_000);
+    const suggestion = page.getByTestId("import-memory");
+    const visits = () => page.evaluate(() => Number(localStorage.getItem("ox.memoryIntent")));
+    await suggestion.waitFor();
+    const before = await visits();
+    await page.goto(`${f.origin}/#/library/spaces`);
+    const create = page.getByTestId("library-phone-create"), back = page.getByTestId("space-context-close");
+    const editor = page.getByTestId("space-context-chat").getByTestId("composer-input");
+    await create.tap();
+    expect(await editor.inputValue()).toBe("I want to make a space about ");
+    await editor.fill("");
+    await shot(page, `space-cleared-${polish ? "polish" : "control"}`);
+    expect(await suggestion.count()).toBe(polish ? 0 : 1);
+    await back.tap();
+    await create.tap();
+    expect(await editor.inputValue()).toBe("");
+    expect(await suggestion.count()).toBe(polish ? 0 : 1);
+    if (polish) {
+      expect(await visits()).toBe(before);
+      await page.goto(`${f.origin}/#/side`);
+      await suggestion.waitFor();
+      expect(await visits()).toBe(before + 1);
+    }
+    expect(model.requests).toHaveLength(0);
+    expect((await f.json("/api/conversations")).items).toHaveLength(0);
+  }, { ...settings, OPENOX_UI_POLISH: polish ? "1" : "0" }, { name: "space-clear" });
+}, 40_000);
+
+test("NXW-133: Back to workbench has full touch edges without enlarging the mouse button", async () => {
+  await fixture(async f => {
+    for (const width of [1200, 375, 1024]) {
+      const touch = width !== 1200;
+      const page = await f.open(touch ? f.phone : f.mac, width, { touch, dark: touch, language: touch ? "zh" : "en", hash: "#/library/spaces" });
+      page.setDefaultTimeout(6_000);
+      const create = page.locator('[data-testid="library-create-space"]:visible, [data-testid="library-phone-create"]:visible');
+      const back = page.getByTestId("space-context-close"), editor = page.getByTestId("space-context-chat").getByTestId("composer-input");
+      for (const top of [true, false]) {
+        if (touch) await create.tap(); else await create.click();
+        if (top) await editor.fill("Keep this topic");
+        expect(await editor.inputValue()).toBe("Keep this topic");
+        const bounds = await back.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          const edges = [[2, height / 2], [width - 2, height / 2], [width / 2, 2], [width / 2, height - 2]] as const;
+          const hits = edges.every(([dx, dy]) => button.contains(document.elementFromPoint(x + dx, y + dy)));
+          return { width, height, hits };
+        });
+        if (top) await shot(page, `space-back-${width}`);
+        expect(bounds.hits).toBeTrue();
+        if (touch) {
+          expect(Math.min(bounds.width, bounds.height)).toBeGreaterThanOrEqual(44);
+          await back.tap({ position: { x: bounds.width / 2, y: top ? 2 : bounds.height - 2 } });
+        } else {
+          expect(bounds).toMatchObject({ width: 36, height: 36 });
+          await back.click();
+        }
+        await editor.waitFor({ state: "detached" });
+        await create.waitFor();
+        expect(new URL(page.url()).hash).toBe("#/library/spaces");
+      }
+      await page.context().close();
+    }
+  }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "space-return" });
+}, 45_000);
+
 test("NXW-25: a local Mac can only release a clean chat or clean General settings", async () => {
   await fixture(async f => {
     const model = await useModel(f), side = await newChat(f);
