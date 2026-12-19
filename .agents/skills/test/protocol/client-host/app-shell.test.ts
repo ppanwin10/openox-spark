@@ -936,6 +936,59 @@ test("MW-03a dragging the blank desktop header never selects or scrolls the mess
   }));
 }, 60_000);
 
+test("MW-06a a short desktop rail exposes Create a space above the menu before the first click", async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ open, api, ids, origin }) => {
+    for (const id of Object.values(ids.spaces)) {
+      const { revision } = await (await api(`/api/spaces/${id}`)).json() as { revision: number };
+      expect((await api(`/api/spaces/${id}`, "PATCH", { expectedRevision: revision, placement: "hidden" })).status).toBe(200);
+    }
+    for (const mac of [true, false]) {
+      const page = await open(768, { height: 560, touch: false, mac, dark: mac, reducedMotion: !mac,
+        beforeOpen: async tab => {
+          if (mac) await tab.route(`${origin}/api/settings`, async route => {
+            const response = await route.fetch(), settings = await response.json() as { features: Record<string, boolean> };
+            settings.features.computerPage = settings.features.remoteControl = false;
+            await route.fulfill({ response, json: settings });
+          });
+        } });
+      const rail = page.getByTestId("desktop-rail"), create = rail.getByTestId("app-create-space");
+      const chat = rail.getByTestId("desktop-chat"), input = page.getByTestId("composer-input");
+      await input.fill("Keep the original draft");
+      expect(await rail.getByTestId("desktop-computer").count()).toBe(mac ? 0 : 1);
+      const check = async () => {
+        const target = await create.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          const hits = [2, height / 2, height - 2].map(dy => button.contains(document.elementFromPoint(x + width / 2, y + dy)));
+          return { x, y, width, height, hits };
+        });
+        expect(target).toMatchObject({ width: 44, height: 44, hits: [true, true, true] });
+        expect((await chat.boundingBox())!.y).toBeGreaterThanOrEqual(32);
+        expect(target.y + target.height).toBeLessThan((await rail.getByTestId("muse-menu").boundingBox())!.y);
+        return target;
+      };
+      await shot(page, `mw06a-${mac ? "mac" : "browser"}-560`);
+      const target = await check();
+      await page.mouse.click(target.x + target.width / 2, target.y + target.height - 2);
+      await page.getByTestId("space-context-chat").waitFor();
+      await page.getByTestId("space-context-close").click();
+      await rail.getByTestId("desktop-feed").click();
+      const portrait = (await rail.getByTestId("muse-agent-open").boundingBox())!;
+      expect((await chat.boundingBox())!.y).toBeGreaterThan(portrait.y + portrait.height);
+      if (mac) await check();
+      await chat.click();
+      expect(await input.inputValue()).toBe("Keep the original draft");
+      for (const height of mac ? [520, 600, 800] : [600, 800]) {
+        await page.setViewportSize({ width: height === 800 ? 1200 : 768, height });
+        await page.waitForFunction(expected => innerHeight === expected, height);
+        await check();
+      }
+      const first = (await chat.boundingBox())!, second = (await rail.getByTestId("muse-search-open").boundingBox())!;
+      expect(second.y - first.y).toBe(54);
+      await page.context().close();
+    }
+  }));
+}, 90_000);
+
 test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same draft across the two breakpoints", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open, ids, api }) => {
     const space = ids.spaces["Trip planner"];
@@ -990,6 +1043,18 @@ test("MW-04/05/06/07 the desktop rail respects saved tabs and keeps the same dra
     await shot(page, "mw04-feed");
     await rail.getByTestId("desktop-chat").click();
     expect(await input.inputValue()).toBe("Still editing the April plan");
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await page.waitForFunction(() => innerHeight === 520);
+    const create = rail.getByTestId("app-create-space"), more = rail.getByTestId("muse-menu");
+    const menuTop = () => more.evaluate(node => node.getBoundingClientRect().top);
+    const fixed = await menuTop();
+    expect(await create.evaluate(node => node.getBoundingClientRect().bottom)).toBeGreaterThan(fixed);
+    await create.focus();
+    await until(() => create.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button === document.activeElement && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2));
+    }), "the focused Create button to scroll fully into view");
+    expect(await menuTop()).toBe(fixed);
     await page.context().close();
     for (const width of [390, 1024]) {
       const touch = await open(width, { touch: true, language: "zh" });
