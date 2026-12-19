@@ -3312,6 +3312,13 @@ function renderMuseRail() {
 function prepareSpaceDraft() {
   if (!state.drafts.has("space-new")) state.drafts.set("space-new", t("spaceCreateDraft"));
 }
+function nativeSpaceHandoff() {
+  const features = state.settings?.features;
+  return window.top === window && !!nativeShell()?.previewWorkspace && !onPhone()
+    && appShell() && features?.nativeApps === true && features.spaces === true
+    && state.paired && !readOnly() && !offlineStart() && !hostUnreachable()
+    && location.hash === contextHash({ name: "library", section: "spaces" });
+}
 function startSpaceCreation() {
   if (state.settings?.features?.spaces !== true) return;
   if (state.sending || state.uploading) { toast(t("spaceCreationWait")); return; }
@@ -4019,15 +4026,12 @@ function composerMotion() {
 
 function renderComposer(id: number | null) {
   const key = draftKey();
-  if (key === "space-new" && appShell() && state.paired && state.settings?.features?.nativeApps && state.settings.features.spaces
-    && window.top === window && nativeShell()?.previewWorkspace && !onPhone() && !readOnly()
-    && location.hash === contextHash({ name: "library", section: "spaces" })
-    && !state.attachments.length && !state.attachmentDrafts.get(key)?.length && !state.replyDrafts.has(key)) prepareSpaceDraft();
+  takeCarriedFiles(key);
+  if (key === "space-new" && nativeSpaceHandoff() && !state.attachments.length && !state.replyDrafts.has(key)) prepareSpaceDraft();
   // Decision 0083 (part 2b): read-only, the box says so and takes nothing.
   const label = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
   const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: label, "aria-label": label, "data-testid": "composer-input", ...readOnly() ? { readOnly: true } : {} });
   textarea.value = state.drafts.get(key) ?? "";
-  takeCarriedFiles(key);
   textarea.addEventListener("input", () => { const motion = composerMotion(); state.drafts.set(draftKey(), textarea.value); resizeComposer(); updateComposer(); updatePicker(); motion?.(); });
   textarea.addEventListener("keyup", event => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)) updatePicker(); });
   textarea.addEventListener("click", () => updatePicker());
