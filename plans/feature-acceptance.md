@@ -207,6 +207,10 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-89a | Open a populated Feed editor on a Mac, phone and narrow browser. | Name the multiline field, preserve the original value and keep the actions reachable. Desktop Close and Cancel must protect the same draft. |
 | NXW-89b | Compare different Unicode representations of the same accent during an edit, acknowledgement and read-only check. | Only the literal instructions at the expected revision confirm the change. Preserve the stored sequence after restart. |
 | NXW-89c | Drop the Host while editing or checking a Feed save, try both kinds of switch, then reconnect or revoke. | Preserve the open form through a temporary disconnect, without offline writes, a move or blind retry. Expiry clears it. Typing and Escape work on entry. |
+| NXW-90 | React to an authored Feed post, change the selection and remove it. Compare Love and a second caller. | Preserve the original item's arrival, identity, Love and source. Remove only the selected reaction with an explicit null. |
+| NXW-91 | Use a stale, borrowed, hidden or unsupported record or lose the reply. | No hidden or local-source reaction, false success, blind repeat or authority from another caller. |
+| NXW-92 | Choose More like this with a free Main, text, a quote or an attachment. Reopen the original Idea action. | Stage only in a free Main. Preserve occupied drafts, pending work and separate discussions. No automatic message, reservation or Goal. |
+| NXW-93 | Review both native actions and browser menus in English and Chinese at compact and desktop widths. | Reachable named actions, correct selected feedback and no scheduling guidance for a retained Idea draft. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

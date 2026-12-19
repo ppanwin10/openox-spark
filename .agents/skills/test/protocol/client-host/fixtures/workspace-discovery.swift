@@ -99,6 +99,7 @@ struct DiscoveryJourney {
             precondition(feed.feedPrompt?.text.isEmpty == false && post.item.why == input.why)
             precondition(post.item.chat == nil && post.item.discussion.contains(input.citation))
             precondition(other.item.discussion == input.words && other.item.body != input.words)
+            precondition(other.moreLikeThis?.contains(other.item.name) == true && post.moreLikeThis == nil)
             let chat = try await client.originalChat(for: idea)
             precondition(chat == input.chat)
             do {
@@ -127,8 +128,35 @@ struct DiscoveryJourney {
             } catch WorkspaceClient.Issue.replaced {}
         case "restore":
             precondition(idea.item.hidden)
+            precondition(idea.moreLikeThis == nil)
             let saved = try await client.changeDiscovery(idea, .visibility)
             precondition(!saved.hidden && saved.revision == 3)
+        case "react":
+            do {
+                _ = try await client.changeDiscovery(other, .reaction(.like))
+                preconditionFailure("An Idea accepted a Feed reaction")
+            } catch WorkspaceClient.Issue.incompatible {}
+            do {
+                _ = try await peer.changeDiscovery(post, .reaction(.like))
+                preconditionFailure("Used another device’s review")
+            } catch WorkspaceClient.Issue.replaced {}
+            let first = try await client.changeDiscovery(post, .reaction(.like))
+            precondition(first.reaction == .like && first.loved)
+            do {
+                _ = try await client.changeDiscovery(post, .reaction(.sad))
+                preconditionFailure("Reused an old revision")
+            } catch WorkspaceClient.Issue.replaced {}
+            guard let current = try await peer.discovery(.feed).rows.first?.discovery else { throw WorkspaceClient.Issue.incompatible }
+            let second = try await peer.changeDiscovery(current, .reaction(.sad))
+            precondition(second.reaction == .sad && second.createdAt == post.item.createdAt)
+        case "remove":
+            precondition(post.item.reaction == .sad)
+            do {
+                _ = try await client.changeDiscovery(post, .reaction(.sad))
+                preconditionFailure("Missing reaction response was treated as success")
+            } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
+            guard let read = try await peer.discovery(.feed).rows.first?.discovery else { throw WorkspaceClient.Issue.incompatible }
+            precondition(read.item.reaction == nil && read.item.loved && read.item.revision == 5)
         default: throw WorkspaceClient.Issue.incompatible
         }
         print(input.action)

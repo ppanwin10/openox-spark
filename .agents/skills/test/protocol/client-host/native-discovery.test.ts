@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import { bulletin, discoveryConversation, discoverySettings, proposal } from "./fixtures/discovery-records";
+import { view } from "./fixtures/held-model";
 import { fixture, focused, shot } from "./fixtures/model-browser";
+import { completions } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 
 test("NXW-81/84: browser discussions use the actual chat results and stay unsent", () => fixture(async f => {
@@ -36,7 +38,56 @@ test("NXW-81/84: browser discussions use the actual chat results and stay unsent
   expect(f.opened).toEqual([]);
 }, discoverySettings, { name: "discovery-browser" }), 60_000);
 
-test.if(process.platform === "darwin")("NXW-81–85: native feedback, original chat and discussion use only the reviewed record", async () => {
+for (const touch of [false, true]) {
+  test(`NXW-92/93: more Ideas never borrow an unrelated Main ${touch ? "attachment" : "quote"}`, () => fixture(async f => {
+    const { model, other, list } = await discoveryConversation(f);
+    const main = (await f.json("/api/conversations/main", "POST", {})).id;
+    model.plan = () => completions("Keep the ticket handy.");
+    await f.json(`/api/conversations/${main}/messages`, "POST", { text: "What should I bring?" });
+    expect((await f.until(() => view(f, main), item => !item.busy)).busy).toBeFalse();
+    const count = model.requests.length, ideas = await list("ideas");
+    const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, { hash: "#/main", touch, dark: touch, language: touch ? "zh" : "en" });
+    try {
+      const field = page.getByTestId("composer-input"), held = page.getByTestId(touch ? "attachment-chip" : "reply-draft");
+      await page.getByText("Keep the ticket handy.", { exact: true }).first().waitFor();
+      if (touch) {
+        await page.getByTestId("attach-input").setInputFiles({ name: "gallery.txt", mimeType: "text/plain", buffer: Buffer.from("Private list") });
+      } else {
+        const part = page.locator(".message-part").first();
+        await part.hover();
+        await part.getByTestId("message-reply").click();
+      }
+      await held.waitFor();
+      expect(await field.inputValue()).toBe("");
+      const more = async () => {
+        await page.goto(`${f.origin}/#/ideas`);
+        await page.getByTestId(`discovery-item-menu-${other}`).click();
+        await page.getByTestId("idea-more").click();
+        await field.waitFor();
+      };
+      await more();
+      await held.waitFor();
+      await shot(page, touch ? "idea-file" : "idea-quote");
+      expect(await field.inputValue()).toBe("");
+      expect(await page.getByTestId("toast-info").innerText()).not.toMatch(/scheduled|安排的任务/);
+      if (!touch) {
+        await page.getByTestId("reply-cancel").click();
+        await more();
+        expect(await field.inputValue()).toBe(`Give me more ideas like this one: ${proposal.name}`);
+        await field.fill("My own question");
+        await more();
+        expect(await field.inputValue()).toBe("My own question");
+      }
+      expect(await list("ideas")).toEqual(ideas);
+      expect((await f.json("/api/conversations")).items).toHaveLength(2);
+      expect((await f.json("/api/goals")).goals).toHaveLength(0);
+      expect(model.requests).toHaveLength(count);
+    } finally { await page.context().close(); }
+  }, { ...discoverySettings, OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" },
+  { name: "more-ideas" }), 60_000);
+}
+
+test.if(process.platform === "darwin")("NXW-81–85 / NXW-90–91: native feedback, original chat and discussion use only the reviewed record", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-discovery-"));
   try {
     const app = await workspaceCaller(work, "workspace-discovery");
@@ -51,13 +102,14 @@ test.if(process.platform === "darwin")("NXW-81–85: native feedback, original c
         expect(await process.exited).toBe(0);
         expect(output.trim()).toBe(action);
       };
-      const patch: string[] = [];
+      const patch: string[] = [], edits: unknown[] = [];
       let interrupt = false;
       const original = f.host.withContentRequest.bind(f.host);
       f.host.withContentRequest = async <T>(request: Request, mutation: boolean, perform: () => Promise<T>) => {
         const path = new URL(request.url).pathname;
         if (request.method !== "PATCH" || !/\/(feed|ideas)\/items\//.test(path)) return original(request, mutation, perform);
         patch.push(path);
+        edits.push(await request.clone().json());
         const result = await original(request, mutation, perform);
         if (interrupt) throw new HTTPError(503, "Interrupted after storing the preference");
         return result;
@@ -75,6 +127,15 @@ test.if(process.platform === "darwin")("NXW-81–85: native feedback, original c
       await run("restore");
       expect((await list("ideas")).find(row => row.id === idea)).toMatchObject({ revision: 3, hidden: false });
       expect(patch).toEqual([`/api/feed/items/${post}`, `/api/ideas/items/${idea}`, `/api/ideas/items/${idea}`]);
+      await run("react");
+      expect((await list("feed"))[0]).toMatchObject({ id: post, loved: true, revision: 4, reaction: "😢" });
+      interrupt = true;
+      await run("remove");
+      interrupt = false;
+      expect(edits.slice(3)).toEqual([{ expectedRevision: 2, reaction: "👍" }, { expectedRevision: 3, reaction: "😢" },
+        { expectedRevision: 4, reaction: null }]);
+      expect((await list("feed"))[0]).not.toHaveProperty("reaction");
+      expect((await list("feed"))[0]).toMatchObject({ id: post, revision: 5, loved: true, sources: bulletin.sources });
       await f.json("/api/settings/quiet-discovery", "PUT", { enabled: false });
       await run("paused");
       expect(await list("ideas", true)).toHaveLength(1);
@@ -85,7 +146,10 @@ test.if(process.platform === "darwin")("NXW-81–85: native feedback, original c
       expect(peer).toBeDefined();
       expect((await f.api(`/api/devices/${peer!.id}`, "DELETE")).ok).toBeTrue();
       await run("unpaired");
-      expect(patch).toHaveLength(3);
+      expect(patch).toHaveLength(6);
+      await f.restart();
+      expect((await list("feed"))[0]).toMatchObject({ id: post, revision: 5, loved: true });
+      expect((await list("feed"))[0]).not.toHaveProperty("reaction");
       expect(model.requests).toHaveLength(requests);
       expect((await f.json("/api/conversations")).items).toHaveLength(1);
       expect((await f.json("/api/goals")).goals).toHaveLength(0);
