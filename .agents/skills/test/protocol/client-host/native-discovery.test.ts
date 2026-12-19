@@ -75,6 +75,12 @@ for (const touch of [false, true]) {
       expect(await notice.innerText()).not.toMatch(/scheduled|安排的任务/);
       const message = await notice.boundingBox(), composer = await page.getByTestId("composer").boundingBox();
       expect(message!.y + message!.height).toBeLessThanOrEqual(composer!.y - 4);
+      expect(await notice.evaluate(element => {
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.fillStyle = getComputedStyle(element).backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1).data[3];
+      })).toBe(255);
       if (!touch) {
         await page.getByTestId("reply-cancel").click();
         await more();
