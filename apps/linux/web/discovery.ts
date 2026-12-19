@@ -598,8 +598,6 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
           onclick: () => void generate(false, false, pending) }, t("feedRetryRun")) : null,
         missing ? h("button", { type: "button", className: "button secondary", disabled: saving || loading,
           onclick: () => { if (checkedAttempt() === pending) { attempts.delete(kind); void load(); } } }, t("cancel")) : null));
-    } else if (richPages() && running && kind === "feed" && !review && !current.awaitingDecision) {
-      if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren();
     } else if (richPages() && current && current.status === "failed") {
       // Clear errors: what happened in plain words, Try again and Choose model; the internal reason only under Technical details.
       const explained = explain(new Error(current.error ?? ""));
@@ -616,7 +614,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     }
     else if (current && (review || current.status !== "completed" && !(richPages() && current.status === "noUpdate"))) {
       const stateLabel = h("div", { className: `discovery-generation ${current.status}`, "data-testid": "discovery-generation-status" },
-        review && running && !current.awaitingDecision ? null : h("span", {}, t(current.awaitingDecision ? "feedRunDecision" :
+        kind === "feed" && richPages() && running && !current.awaitingDecision ? null : h("span", {}, t(current.awaitingDecision ? "feedRunDecision" :
           review && current.status === "unknown" && current.conversationId === null ? "feedNoRunChat" : statusNames[current.status])),
         current.error ? h("p", { className: "form-error" }, hostText(current.error)) : null,
         current.conversationId !== null ? h("button", { type: "button", className: current.awaitingDecision ? "button primary" : "button secondary",
@@ -654,7 +652,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       if (result.available !== true || !Array.isArray(result.items) || kind === "feed" &&
         (richPages() ? !validPrompt(result.prompt) : !("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));
       const review = result.generationReview;
-      if (result.generation?.awaitingDecision && !validRun(result.generation, undefined, kind)) throw new Error(t("personalDataInvalid"));
+      if (richPages() && result.generation?.status === "running" && !validRun(result.generation, undefined, kind)) throw new Error(t("personalDataInvalid"));
       if (review && (kind !== "feed" || !review.scope || host.generationModel(review) === undefined || review.previous !== (result.generation?.id ?? null)
         || result.generation && !validRun(result.generation))) throw new Error(t("personalDataInvalid"));
       const pending = checkedAttempt()?.body.review;
