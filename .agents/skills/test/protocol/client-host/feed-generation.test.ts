@@ -65,6 +65,27 @@ test("NXW-118: hidden generations stay out of Side chats without hiding a real c
   }
 }, discoverySettings, { name: "hidden-generation" }), 45_000);
 
+test("NXW-119a: an active rich Feed still has its original Stop without a checked creation offer", () => fixture(async f => {
+  const model = await useModel(f);
+  model.hold();
+  const page = await f.open(f.phone, 390, { hash: "#/feed", touch: true });
+  try {
+    const generate = page.getByTestId("feed-generate"), stop = page.getByTestId("discovery-stop");
+    await generate.click();
+    await generate.locator(".spinner").waitFor();
+    const running = await f.until(() => f.json(feed), value => value.generation?.status === "running");
+    expect(running.generationReview).toBeUndefined();
+    expect(running.generation).toMatchObject({ status: "running" });
+    await shot(page, "held-unchecked");
+    expect(await stop.isVisible()).toBeTrue();
+    expect(await page.getByTestId("discovery-generation-status").innerText()).not.toContain("Generating");
+    await stop.click();
+    expect(await f.until(() => f.json(original(running.generation.id)), value => value.status !== "running"))
+      .toMatchObject({ status: "cancelled", publicationCount: null });
+    expect(model.requests).toHaveLength(1);
+  } finally { model.release(); await page.context().close(); }
+}, discoverySettings, { name: "active-feed" }), 45_000);
+
 for (const [kind, width] of [["ideas", 1200], ["ideas", 375], ["feed", 390]] as const) {
   test(`NXW-119/122: ${kind} surfaces its original decision at ${width} without a checked Feed offer`, () => fixture(async f => {
     const model = await useModel(f), current = await waitingPublication(f, model, kind);
@@ -84,11 +105,20 @@ for (const [kind, width] of [["ideas", 1200], ["ideas", 375], ["feed", 390]] as 
       if (kind === "ideas") expect(await page.getByTestId("feed-generate").count()).toBe(0);
       if (width === 375) {
         await page.emulateMedia({ reducedMotion: "reduce" });
-        await page.setViewportSize({ width: 812, height: 375 });
-        await open.waitFor();
-        await shot(page, "ideas-landscape");
-        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
-        await page.setViewportSize({ width, height: 844 });
+        for (const viewport of [{ width: 812, height: 375 }, { width, height: 844 }]) {
+          await page.setViewportSize(viewport);
+          await page.waitForFunction(w => innerWidth === w, viewport.width);
+          await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+          const alignment = await page.evaluate(() => {
+            const selected = document.querySelector('.app-tab[aria-current="page"]')!, highlight = document.querySelector(".app-tab-indicator")!;
+            const tab = selected.getBoundingClientRect(), pill = highlight.getBoundingClientRect();
+            return { page: selected.getAttribute("data-testid"), delta: Math.abs(pill.x - tab.x), width: Math.abs(pill.width - tab.width) };
+          });
+          if (viewport.width > width) await shot(page, "ideas-landscape");
+          expect(alignment.page).toBe("app-tab-ideas");
+          expect(Math.max(alignment.delta, alignment.width)).toBeLessThan(2);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
+        }
       }
       for (const button of [open, stop]) {
         const rect = await button.boundingBox();
