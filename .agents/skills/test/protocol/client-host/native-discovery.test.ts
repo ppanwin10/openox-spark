@@ -101,6 +101,9 @@ test("NXW-93b: the complete Feed picker fits, cancels and changes only its own p
     try {
       const entry = page.getByTestId(`feed-post-${post}`), picker = page.locator(".feed-reactions");
       const react = entry.getByRole("button", { name: "React", exact: true });
+      const heading = await entry.locator("h2").boundingBox(), more = await page.getByTestId(`discovery-item-menu-${post}`).boundingBox();
+      expect(more!.y).toBeLessThan(heading!.y + heading!.height);
+      expect(more!.x).toBeGreaterThanOrEqual(heading!.x + heading!.width);
       if (touch) await entry.locator("h2").tap(); else await entry.hover();
       await react.click();
       await picker.waitFor();
