@@ -8364,20 +8364,21 @@ test("App shell OC-11d (decision 0081) a device the Host no longer knows keeps n
 }, 150_000);
 
 test("App shell OC-11e (decision 0081) an offline start of a device revoked meanwhile: its stream is refused, the app's check reaches the Host, and the live page finds out and keeps nothing", async () => {
-  await offlineFixture(true, async ({ open, ids, stopHost, startHost }) => {
-    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true });
+  await offlineFixture(true, async ({ host, open, ids, stopHost, startHost }) => {
+    const page = await open(1280, { hash: `#/c/${ids.main}`, serviceWorkers: true, phone: true });
     await page.getByTestId("app-sidebar-title").waitFor();
+    const device = (await host.devices.list()).find(item => item.name === "QA phone")!;
     await until(async () => await page.evaluate(async () => !!(await (await caches.open("ox-offline")).match("/offline.html"))).catch(() => false), "the worker keeps the page");
     await until(async () => { await background(page); return !!(await storedCopy(page)); }, "a copy");
     stopHost();
     await page.reload();
     await until(async () => await offlinePage(page), "the offline start");
-    // Revoked meanwhile: the stream is refused (no "ready"), and the session says so.
-    await page.route("**/api/events*", route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "Device revoked" }) }));
-    await page.route("**/api/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paired: false, device: null }) }));
+    expect(await host.devices.revoke(device.id)).toBeTrue();
     await startHost();
-    for (const end = Date.now() + 30_000; Date.now() < end && await offlinePage(page); await Bun.sleep(300)) {}
+    await page.getByTestId("pair-submit").waitFor({ timeout: 30_000 });
     expect(await offlinePage(page)).toBe(false);
+    expect(await page.getByTestId("composer-input").count()).toBe(0);
+    expect(await page.evaluate(async () => (await (await fetch("/api/session")).json()).paired)).toBeFalse();
     await until(async () => await storedCopy(page) === null && await page.evaluate(() => localStorage.getItem("ox.offlineCopy")) === null, "the copy gone on the live page", 20_000);
   });
 }, 150_000);
