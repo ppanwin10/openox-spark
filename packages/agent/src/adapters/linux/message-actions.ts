@@ -224,7 +224,7 @@ export class ProfileMessageActions {
       return { requestId, status: existing.status, replayed: true, inputApplied: false };
     });
   }
-  async admit(conversation: Conversation, id: number, text: string, files: string[], requestId: string, submission: MessageSubmission, turnState: JsonObject, localAnswer?: LocalAnswer): Promise<Admission> {
+  async admit(conversation: Conversation, id: number, text: string, files: string[], requestId: string, submission: MessageSubmission, turnState: JsonObject, localAnswer?: LocalAnswer, contextOwner?: string): Promise<Admission> {
     return this.commit(async tx => {
       const target = await this.current(tx, id), existing = await tx.submissionByRequest(id as ConversationId, requestId);
       const proof = submissionDigest(text, files, submission.reply, submission.afterMessage);
@@ -252,7 +252,7 @@ export class ProfileMessageActions {
       const admitted = await conversation.submit(tx, local ? { type: "write", requestId, entry: { ...local, data: { ...local.data, openoxInput } } } : { type: "input", requestId, whenBusy: "reject",
         content: quote ? [{ type: "text", text: content }, { type: "text", text: quote }] : content,
         entry: { kind: quote ? "ox.user.reply" : "ox.user.input",
-          data: { openoxInput } } });
+          data: { openoxInput, ...contextOwner ? { contextOwner } : {} } } });
       submission.verifyModel?.(agent?.model, agent?.thinkingLevel);
       target.metadata.fields.turnState = turnState;
       if (!target.presentation.title) target.presentation.title = Array.from(text.split("\n")[0] ?? "").slice(0, 60).join("");

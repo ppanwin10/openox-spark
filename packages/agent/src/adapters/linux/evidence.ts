@@ -257,6 +257,12 @@ const evidenceSearch = evidenceReadNames.get("ox.web.search")!;
 const context = BACKGROUND_CONTEXT;
 const sourceKind = "ox.evidence.source";
 const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+export const chatContextOwner = (scope: string, id: number) => hash(JSON.stringify([scope, id]));
+export function ownsChatContext(entry: EntryRecord | undefined, scope: string, id: number) {
+  const data = entry?.data;
+  return entry?.conversationId === id && entry.kind === "ox.user.input" && data && typeof data === "object" && !Array.isArray(data)
+    && data.contextOwner === chatContextOwner(scope, id);
+}
 const unavailable = () => new OxError("unavailable", "The original source evidence is unavailable or invalid. No factual reply was finalized.");
 const invalid = (message: string) => new OxError("invalid_argument", message, "Read the current owned evidence references and select complete available passages.");
 /** Decision 0077: with one-pass checks a draft's problems are collected and refused together, each saying where it is; otherwise the first is refused at once, as before. */
@@ -1135,13 +1141,6 @@ export class PublicEvidence {
     const path = `research/${built.toISOString().slice(0, 10)}-${slug}-${id}.html`;
     return { title, path, html: page };
   }
-  async topicOrigin(id: number, route: EvidenceRoute) {
-    const scope = await this.topicScope?.(id);
-    if (!scope) return;
-    const { entry, message } = await this.user(id);
-    if (message.timestamp !== route.userAt || isSteerMessage(message) || entry.kind === "ox.user.reply") return;
-    return hash(JSON.stringify([scope, id, entry.id, route.userAt]));
-  }
   async topics(id: number) {
     const topics: { id: string; text: string }[] = [];
     const coverage = "bounded recent public requests, not a preference profile";
@@ -1151,13 +1150,14 @@ export class PublicEvidence {
     const partial = { topics, coverage: `${coverage}; the newest chats only (read budget reached)` };
     // Feed and Ideas generation runs aren't the person's requests.
     const generations = await this.discovery.generationConversations();
+    const deleted = new Set((await this.runtime.files.state()).deletedConversations);
     let cursor: Cursor | undefined, bytes = 0, count = 0;
     do {
       const catalog = await this.runtime.harness.commit(tx => tx.scanConversations({ order: "descending" }, 64, cursor), context);
       count += catalog.items.length;
       if (count > 10_000) return partial;
       for (const conversation of catalog.items) {
-        if (conversation.id === id) continue;
+        if (conversation.id === id || generations.has(conversation.id) || deleted.has(conversation.id)) continue;
         const [presentation, metadata] = await Promise.all([
           this.runtime.harness.snapshot(ConversationPresentation, conversation.id, context),
           this.runtime.harness.snapshot(ConversationApplicationMetadata, conversation.id, context),
@@ -1165,22 +1165,18 @@ export class PublicEvidence {
         const fields = metadata?.fields;
         if (!presentation?.visible || fields?.temporary === true || fields?.recallOff === true || fields?.quietDiscoveryExcluded === true ||
             fields?.discoveryRun === true || fields?.backgroundGoal || scope && (fields?.parent !== undefined || fields?.archived === true)) continue;
-        if (generations.has(conversation.id)) continue;
-        if (scope && await this.topicScope!(conversation.id) !== scope) continue;
+        if (scope && await this.topicScope?.(conversation.id) !== scope) continue;
         if (bytes >= 4_194_304) return partial;
         const entries = await this.recent(conversation.id);
         bytes += Buffer.byteLength(JSON.stringify(entries));
-        const users = new Set(entries.flatMap(entry => entry.model ?? []).flatMap(message => {
+        let publicAt: number | undefined;
+        for (const entry of entries) for (const message of [...entry.model ?? []].reverse()) {
           const route = evidenceRoute(message);
-          if (route?.kind !== "public" || route.goal || message.role !== "toolResult") return [];
-          if (!scope) return [String(route.userAt)];
-          const details = message.details;
-          return details && typeof details === "object" && "topicOrigin" in details && typeof details.topicOrigin === "string" ? [details.topicOrigin] : [];
-        }));
-        for (const entry of entries) for (const message of entry.model ?? []) {
-          if (message.role !== "user" || isSteerMessage(message) || entry.kind === "ox.user.reply") continue;
-          const key = scope ? hash(JSON.stringify([scope, conversation.id, entry.id, message.timestamp])) : String(message.timestamp);
-          if (!users.has(key)) continue;
+          if (route) publicAt = route.kind === "public" && !route.goal ? route.userAt : undefined;
+          if (message.role !== "user" || isSteerMessage(message)) continue;
+          const routed = publicAt === message.timestamp;
+          publicAt = undefined;
+          if (!routed || entry.kind === "ox.user.reply" || scope && !ownsChatContext(entry, scope, conversation.id)) continue;
           const text = typeof message.content === "string" ? message.content : message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
           if (text.includes("[Attachment:") || text.includes("Quoted message (user-selected data")) continue;
           for (const passage of passages(text)) {

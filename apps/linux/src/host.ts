@@ -394,8 +394,8 @@ export class Host {
         && !host.relayChats.has(id) && !requestsChatOnly(text) && !/\b(?:keep (?:it|this) private|private (?:request|chat)|(?:do not|don['’]t|never) learn)\b|(?:不要|别)(?:学习|记下)|仅限本聊天/iu.test(text) } : {}),
       ...(researchPagesEnabled() ? { onResearchPage: (page: { spaceId: string; title: string }) => host.researchPageReady(page) } : {}),
       personalInitiative: personalInitiativeEnabled(),
-      ...(evidenceOnlyEnabled() && (personalInitiativeEnabled() || modelRoutePinEnabled()) ? {
-        topicRequest: (id: number) => Approvals.for(context.paths.state).personalRequest(id),
+      ...((evidenceOnlyEnabled() || richAnswersEnabled()) && (personalInitiativeEnabled() || modelRoutePinEnabled() || personalLearningEnabled()) ? {
+        contextRequest: (id: number, text: string) => Approvals.for(context.paths.state).personalRequest(id) && !requestsChatOnly(text),
       } : {}),
       ...(proactiveAgentEnabled() ? { planning: { defaultReminderTime: () => host.settings.defaultReminderTime ?? null, quietDiscovery: () => !evidenceOnlyEnabled() && quietDiscoveryEnabled(host.settings) } } : {}),
       ...(museParityEnabled() ? { messageActionsEpoch: () => host.contentEpoch } : {}),
