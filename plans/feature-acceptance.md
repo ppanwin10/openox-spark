@@ -206,6 +206,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-89 | Use a borrowed review, blank or long instructions, disabled client controls, English and Chinese, keyboard and large text. | Reject an invalid scope or value. Preserve the original full workspace and complete, reachable actions on both Apple clients. |
 | NXW-89a | Open a populated Feed editor on a Mac, phone and narrow browser. | Name the multiline field, preserve the original value and keep the actions reachable. Desktop Close and Cancel must protect the same draft. |
 | NXW-89b | Compare different Unicode representations of the same accent during an edit, acknowledgement and read-only check. | Only the literal instructions at the expected revision confirm the change. Preserve the stored sequence after restart. |
+| NXW-89c | Drop the Host while editing or checking a Feed save, try both kinds of switch, then reconnect or revoke. | Preserve the open form through a temporary disconnect, without offline writes, a move or blind retry. Expiry clears it. Typing and Escape work on entry. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

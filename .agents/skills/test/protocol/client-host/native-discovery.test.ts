@@ -116,6 +116,16 @@ test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a
         await phone.getByTestId("feed-prompt-edit").click();
         expect(await phone.getByRole("textbox", { name: "动态提示词", exact: true }).inputValue()).toBe(text);
         await shot(phone, "feed-instructions-zh");
+        const field = phone.getByTestId("feed-prompt-input");
+        await field.fill(proposed);
+        await phone.context().setOffline(true);
+        await phone.getByTestId("feed-prompt-save").click();
+        await phone.getByTestId("feed-prompt-error").waitFor();
+        expect(await field.inputValue()).toBe(proposed);
+        await shot(phone, "feed-instructions-offline");
+        await phone.context().setOffline(false);
+        expect(await read()).toEqual(initial);
+        await field.fill(text);
         await phone.getByTestId("feed-prompt-cancel").click();
         await phone.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
         expect(await read()).toEqual(initial);

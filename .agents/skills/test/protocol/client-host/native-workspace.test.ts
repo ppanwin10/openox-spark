@@ -1357,7 +1357,7 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
   await build(...(name === "workspace-main" ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
     "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
   const info = join(work, "Info.plist");
-  const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string>" : "";
+  const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string><key>OXNativeDiscovery</key><string>YES</string>" : "";
   await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
     <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}</dict></plist>`);
   const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);
@@ -1367,7 +1367,7 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
   return app;
 }
 
-test.if(process.platform === "darwin")("NXW-74b: switching saved Hosts checks a Mac draft after handoff to the full workspace", async () => {
+test.if(process.platform === "darwin")("NXW-74b/89c: switching checks the open Feed form and a Mac draft after handoff to the full workspace", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-selection-"));
   try {
     const app = await macWorkspaceCaller(work, "workspace-selection");

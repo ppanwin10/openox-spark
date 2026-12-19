@@ -23,7 +23,7 @@ struct SelectionJourney {
         defer { defaults.removeObject(forKey: "selectedHost") }
         let model = AppModel.shared
         let store = model.store
-        guard AppModel.macNativeMain, AppModel.nativeHostSwitch, store.hosts.isEmpty,
+        guard AppModel.macNativeMain, AppModel.nativeHostSwitch, AppModel.nativeDiscovery, store.hosts.isEmpty,
               model.localHost.home.resolvingSymlinksInPath().path == folder.path else { throw Failure.isolation }
         let local = model.localHost.record(in: store)
         let remote = store.upsert(origin: URL(string: "http://127.0.0.1:13218")!, name: "Desk", kind: .remote, connectionID: UUID().uuidString)
@@ -31,6 +31,17 @@ struct SelectionJourney {
         try store.rememberNativeMain("fixture", for: local.id)
         model.prepareMainWorkspace(for: local)
         guard let session = model.mainWorkspace, model.usesNativeMain else { throw Failure.setup }
+        session.navigate("feed")
+        session.editingFeed = try WorkspaceClient.FeedPrompt(.init(text: "Evening shows", revision: 4),
+                                                          scope: .init(profile: "fixture", device: "sample", epoch: 0))
+        model.selectSavedHost(remote)
+        try await settled()
+        guard model.hostSwitch?.warning == .pending, store.selectedID == local.id else { throw Failure.openEditor }
+        model.hostSwitch = nil
+        await model.chooseNativeMain(false, remember: false)
+        model.showFullWorkspace()
+        guard model.usesNativeMain, session.editingFeed?.revision == 4 else { throw Failure.openEditor }
+        session.editingFeed = nil
         session.select(.side(17))
         session.text = "Local notes"
         session.select(.main)
@@ -79,5 +90,5 @@ struct SelectionJourney {
         print("reviewed")
     }
 
-    enum Failure: Error { case isolation, setup, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped }
+    enum Failure: Error { case isolation, setup, openEditor, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped }
 }
