@@ -68,12 +68,13 @@ for (const [kind, width] of [["ideas", 1200], ["ideas", 375], ["feed", 390]] as 
   test(`NXW-119/122: ${kind} surfaces its original decision at ${width} without a checked Feed offer`, () => fixture(async f => {
     const model = await useModel(f), current = await waitingPublication(f, model, kind);
     const count = model.requests.length, initial = await f.json("/api/permissions");
-    const touch = width < 600, page = await f.open(touch ? f.phone : f.mac, width, {
-      hash: `#/${kind}`, touch, dark: touch, language: width === 375 ? "zh" : "en",
-    });
+    const touch = width < 600, page = await f.open(touch ? f.phone : f.mac, width, { touch, dark: touch, language: width === 375 ? "zh" : "en" });
     page.setDefaultTimeout(8_000);
     const open = page.getByTestId("discovery-generation-open"), stop = page.getByTestId("discovery-stop");
     try {
+      const draft = "My unsent itinerary";
+      await page.getByTestId("composer-input").fill(draft);
+      await page.goto(`${f.origin}/#/${kind}`);
       await page.getByTestId("discovery-empty").waitFor();
       await shot(page, `${kind}-waiting-${width}`);
       expect(await f.json(current.path)).toMatchObject({ kind, status: "running", awaitingDecision: true });
@@ -103,6 +104,19 @@ for (const [kind, width] of [["ideas", 1200], ["ideas", 375], ["feed", 390]] as 
       expect(model.requests).toHaveLength(count);
       expect((await f.json(`/api/${kind}`)).items).toEqual([]);
       await shot(page, `${kind}-decision-${width}`);
+      const small = await side.locator('[data-testid="space-context-close"], [data-testid="approval-details"], .request-options button')
+        .evaluateAll(nodes => nodes.filter(node => {
+          const rect = node.getBoundingClientRect();
+          return rect.width < 44 || rect.height < 44;
+        }).map(node => node.getAttribute("data-testid")));
+      expect({ titles: await approval.locator(".feed-proposed-titles li").allTextContents(),
+        waiting: await page.getByTestId("agent-presence-status").innerText(), small: touch ? small : [] })
+        .toEqual({ titles: [kind === "feed" ? bulletin.name : evening.name], waiting: width === 375 ? "等你操作" : "Waiting for you", small: [] });
+      await approval.getByTestId("approval-details").click();
+      const details = page.getByTestId("arguments-dialog");
+      expect(await details.innerText()).toContain(kind === "feed" ? bulletin.sources[0]!.url : evening.action);
+      await shot(page, `${kind}-details-${width}`);
+      await details.getByTestId("dialog-confirm").click();
       await side.getByTestId("space-context-close").click();
       await page.waitForURL(`${f.origin}/#/${kind}`);
       expect((await view(f, current.chat)).pendingPrompt.id).toBe(current.prompt);
@@ -116,8 +130,14 @@ for (const [kind, width] of [["ideas", 1200], ["ideas", 375], ["feed", 390]] as 
       const items = (await f.json(`/api/${kind}`)).items;
       expect(items).toHaveLength(approve ? 1 : 0);
       if (approve) await page.getByTestId(`${kind === "ideas" ? "idea-row" : "feed-post"}-${items[0].id}`).waitFor();
-      else await page.getByTestId("discovery-empty").waitFor();
+      else {
+        await page.getByTestId("discovery-empty").waitFor();
+        await page.getByTestId("discovery-generation-status").filter({ hasText: "没有发布" }).waitFor();
+      }
       await shot(page, `${kind}-result-${width}`);
+      await page.goto(`${f.origin}/#/main`);
+      await page.getByTestId("composer-input").waitFor();
+      expect(await page.getByTestId("composer-input").inputValue()).toBe(draft);
       expect(await f.json("/api/permissions")).toEqual(initial);
       expect((await f.json("/api/goals")).goals).toEqual([]);
       expect((await f.json("/api/schedules")).schedules).toEqual([]);

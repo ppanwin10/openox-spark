@@ -264,6 +264,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-120 | Open an existing Idea request on paired Apple clients, then change the caller or let a peer answer. | Check original scope, page, generation, conversation, prompt and details. A stale answer never changes the other request. |
 | NXW-121 | Interrupt review, leave during the read, retry or stop the original. | No stale navigation or automatic retry. Keep unsent Main text and original permission settings. |
 | NXW-122 | Compare browser, Mac and paired phone controls at wide and compact sizes, Chinese, dark, reduced motion and large text. | Readable state and proposal, full details, reachable actions and same-page return. No duplicate spinner or permission choice. |
+| NXW-122a | Open the same decision with clear status off. Inspect the header, proposed titles, full details, Close and touch options. | Waiting, not thinking. Show actual names; 44 px touch controls and a clear settled result. Keep Main drafts. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
