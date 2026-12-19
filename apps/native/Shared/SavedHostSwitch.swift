@@ -4,7 +4,7 @@ import WebKit
 extension AppModel {
     var switchingSession: WorkspaceSession? {
         #if os(macOS)
-        if usesNativeMain { return mainWorkspace }
+        if let mainWorkspace, nativeMainHost?.id == mainWorkspace.host.id { return mainWorkspace }
         #endif
         return preview
     }
