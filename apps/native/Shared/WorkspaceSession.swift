@@ -38,6 +38,7 @@ final class WorkspaceSession {
     private(set) var selection = Selection.main
     var searchSource: String?
     private(set) var page: WorkspaceClient.Page?
+    var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var chat: WorkspaceClient.Chat?
     private(set) var sending = false
     private(set) var uploading: String?
@@ -154,7 +155,7 @@ final class WorkspaceSession {
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
-    var holdsHostSwitch: Bool { sending || saving || drafts.values.contains { $0.delivery != nil } }
+    var holdsHostSwitch: Bool { sending || saving || editingFeed != nil || drafts.values.contains { $0.delivery != nil } }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
             (chatID == nil || chat != nil && chat?.busy == false && chat?.needsAttention == false)
@@ -748,6 +749,7 @@ final class WorkspaceSession {
         default: expired = status == 401 || status == 403
         }
         if expired {
+            editingFeed = nil
             drafts.removeAll()
             updateCounts = nil
             readProblems.removeAll()

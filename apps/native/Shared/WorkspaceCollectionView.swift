@@ -19,7 +19,6 @@ struct WorkspaceCollectionView: View {
     @State private var access: WorkspaceAccessView.Page?
     @State private var creating = false
     @State private var includeHidden = false
-    @State private var editingPrompt: WorkspaceClient.FeedPrompt?
     @State private var loadID = 0
     @FocusState private var filtering: Bool
 
@@ -105,7 +104,7 @@ struct WorkspaceCollectionView: View {
                             let items = matches
                             if discovery {
                                 WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, entries: items.compactMap(\.discovery),
-                                                       session: session) { editingPrompt = $0 }
+                                                       session: session) { session.editingFeed = $0 }
                                     .disabled(loading || session.saving || session.loading || problem != nil)
                             }
                             if items.isEmpty {
@@ -146,9 +145,6 @@ struct WorkspaceCollectionView: View {
             .frame(maxWidth: 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
-            .sheet(item: $editingPrompt) { prompt in
-                WorkspaceFeedEditor(prompt: prompt, session: session) { retry += 1 }
-            }
             .sheet(isPresented: $creating) {
                 WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
             }

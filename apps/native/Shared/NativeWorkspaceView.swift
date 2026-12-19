@@ -37,7 +37,7 @@ private struct WorkspaceScreen: View {
         var id: String { rawValue }
     }
 
-    let session: WorkspaceSession
+    @Bindable var session: WorkspaceSession
     var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
     @State private var panel = false
@@ -48,7 +48,7 @@ private struct WorkspaceScreen: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        Group {
+        ZStack {
             if session.offline, let chat = session.chat {
                 WorkspaceOfflineChat(session: session, chat: chat)
             } else if let index = session.index, let client = session.client {
@@ -144,6 +144,9 @@ private struct WorkspaceScreen: View {
                         }
                     }
             }
+        }
+        .sheet(item: $session.editingFeed) { prompt in
+            WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
         }
         .task(id: session.reload) { await session.connect() }
         .task(id: scenePhase == .active && session.index != nil && !session.offline ? session.streamRevision : -1) {

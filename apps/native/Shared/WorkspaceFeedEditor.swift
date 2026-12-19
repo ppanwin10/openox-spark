@@ -22,9 +22,12 @@ struct WorkspaceFeedEditor: View {
     }
 
     private var dirty: Bool { !original.hasText(text) }
-    private var canApply: Bool { mode != .edit || original.canSave(text) }
+    private var disconnected: Bool { session.index == nil && session.problem != nil }
+    private var busy: Bool { working || (disconnected && session.loading) }
+    private var canApply: Bool { disconnected || mode != .edit || original.canSave(text) }
     private var action: String {
-        switch mode {
+        if disconnected { return String(localized: "Reconnect") }
+        return switch mode {
         case .edit: String(localized: "Save")
         case .check: String(localized: "Check result")
         case .conflict: String(localized: "Reload")
@@ -34,7 +37,7 @@ struct WorkspaceFeedEditor: View {
     var body: some View {
         form
             .foregroundStyle(Theme.text)
-            .disabled(working).interactiveDismissDisabled(working || dirty)
+            .disabled(busy).interactiveDismissDisabled(busy || dirty)
             .alert(confirm == .reload ? String(localized: "Discard changes and reload?") : String(localized: "Discard changes?"),
                    isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { choice in
                 if choice == .reload {
@@ -66,10 +69,11 @@ struct WorkspaceFeedEditor: View {
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.feed-cancel")
             #if os(iOS)
             Spacer(minLength: 0)
-            if working { ProgressView().controlSize(.small) }
+            if busy { ProgressView().controlSize(.small) }
             #endif
             Button {
-                if mode == .conflict { confirm = .reload }
+                if disconnected { session.reload += 1 }
+                else if mode == .conflict { confirm = .reload }
                 else { perform(mode) }
             } label: {
                 Text(verbatim: action).fontWeight(.semibold)
@@ -81,7 +85,7 @@ struct WorkspaceFeedEditor: View {
             .disabled(!canApply)
             #if os(macOS)
             .buttonStyle(PillButtonStyle())
-            .keyboardShortcut(mode == .edit ? KeyboardShortcut("s", modifiers: .command) : nil)
+            .keyboardShortcut(mode == .edit && !disconnected ? KeyboardShortcut("s", modifiers: .command) : nil)
             #else
             .opacity(canApply ? 1 : 0.45)
             #endif
@@ -90,18 +94,21 @@ struct WorkspaceFeedEditor: View {
         .buttonStyle(WorkspacePress()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
-    private var guidance: some View {
+    @ViewBuilder private var guidance: some View {
+        if dirty && !original.canSave(text) {
+            Text(String(localized: "Enter up to 2,000 characters. The prompt can’t be blank."))
+        }
         Text(String(localized: "Saving updates your Feed instructions only. It doesn’t generate posts."))
             .foregroundStyle(Theme.secondaryText)
     }
 
     @ViewBuilder private var feedback: some View {
-        if let problem {
+        if disconnected {
+            Text(String(localized: "Connection lost. Your edits are still here. Reconnect to continue."))
+                .font(.callout).accessibilityIdentifier("workspace.feed-disconnected")
+        } else if let problem {
             Text(verbatim: problem).font(.callout).textSelection(.enabled)
                 .accessibilityIdentifier("workspace.feed-problem")
-        }
-        if dirty && !original.canSave(text) {
-            Text(String(localized: "Enter up to 2,000 characters. The prompt can’t be blank.")).font(.callout)
         }
     }
 
@@ -111,7 +118,7 @@ struct WorkspaceFeedEditor: View {
             HStack {
                 Text(String(localized: "Feed instructions")).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if working { ProgressView().controlSize(.small) }
+                if busy { ProgressView().controlSize(.small) }
                 WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "feed-close", size: 44, glyph: 13, action: cancel)
                     .background(Theme.text.opacity(0.1).frame(width: 28, height: 28).clipShape(Circle()))
             }
@@ -120,7 +127,7 @@ struct WorkspaceFeedEditor: View {
             feedback.padding(.top, 10)
             TextEditor(text: $text)
                 .font(.system(size: 14)).scrollContentBackground(.hidden)
-                .focused($focused).disabled(mode != .edit)
+                .focused($focused).disabled(disconnected || mode != .edit)
                 .accessibilityLabel(String(localized: "Your feed prompt"))
                 .accessibilityIdentifier("workspace.feed-text")
                 .padding(.horizontal, 8).padding(.vertical, 12)
@@ -145,10 +152,10 @@ struct WorkspaceFeedEditor: View {
                     Text(String(localized: "Feed instructions")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     feedback
                     TextField(String(localized: "Your feed prompt"), text: $text, axis: .vertical)
-                        .textFieldStyle(.plain).lineLimit(6...12).focused($focused).disabled(mode != .edit)
+                        .textFieldStyle(.plain).lineLimit(6...12).focused($focused).disabled(disconnected || mode != .edit)
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .contentShape(Rectangle()).onTapGesture { if mode == .edit { focused = true } }
+                        .contentShape(Rectangle()).onTapGesture { if !disconnected && mode == .edit { focused = true } }
                         .accessibilityLabel(String(localized: "Your feed prompt"))
                         .accessibilityIdentifier("workspace.feed-text")
                     guidance.font(.callout)
@@ -159,11 +166,12 @@ struct WorkspaceFeedEditor: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .background(Color.workspaceBackground)
+        .onAppear { focused = !disconnected && mode == .edit }
         #endif
     }
 
     private func perform(_ request: Mode) {
-        guard !working, mode == request, let client = session.client, session.uses(client),
+        guard !busy, mode == request, session.index != nil, let client = session.client, session.uses(client),
               client.matchesAccessHost(session.host), client.chatScope == original.scope else {
             problem = WorkspaceClient.Issue.replaced.localizedDescription
             return
@@ -203,6 +211,7 @@ struct WorkspaceFeedEditor: View {
                 changed()
                 dismiss()
             } catch {
+                session.accessFailed(error, from: client)
                 let failure = error as? ComputerAPI.Failure
                 if request == .edit && failure?.status == 409 { conflict() }
                 else if request == .edit && (failure?.deliveryUncertain == true ||

@@ -2805,6 +2805,26 @@
         }
       }
     },
+    "Reconnect": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新连接"
+          }
+        }
+      }
+    },
+    "Connection lost. Your edits are still here. Reconnect to continue.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接已断开。你的修改还在，重新连接后即可继续。"
+          }
+        }
+      }
+    },
     "Your feed prompt": {
       "localizations": {
         "zh-Hans": {
