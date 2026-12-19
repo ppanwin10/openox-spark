@@ -40,7 +40,7 @@ export const generationSchema = Type.Object({ id, kind: discoveryKindSchema, pro
   error: Type.Union([Type.String({ maxLength: 2_000 }), Type.Null()]) }, strict);
 export type Generation = Static<typeof generationSchema>;
 export type GenerationStatus = "preparing" | "running" | "completed" | "noUpdate" | "incomplete" | "failed" | "cancelled" | "unknown" | "unavailable";
-export type GenerationView = Generation & { status: GenerationStatus };
+export type GenerationView = Generation & { status: GenerationStatus; awaitingDecision?: true };
 const purpose = Type.String({ minLength: 1, maxLength: 240 });
 const paging = { q: Type.Optional(Type.String({ maxLength: 200 })), sort: Type.Optional(Type.Union([Type.Literal("name"), Type.Literal("modified")])),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 30 })), cursor: Type.Optional(Type.String({ maxLength: 512 })) };

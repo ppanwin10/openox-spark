@@ -1,7 +1,11 @@
 import { chatQuoteSchema, discoveryInput, discoveryPublication, discoveryPromptSchema, discoverySourceURL, generationDraftSchema, OxError,
   type DiscoveryKind, type FunctionCall, type Generation, type GenerationView, type QuietScope } from "@openox/agent/linux";
-import { evidenceOnlyEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
+import { Type, type Static } from "typebox";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
+import { checkedFeedEnabled, evidenceOnlyEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
+import { expectedModelSchema } from "../message-actions";
+import { queueID, queueRouteKey } from "../message-queue";
 import type { VMFactory, VMRoute } from "./context";
 import { metadataPage } from "./metadata-page";
 import { FunctionApprovals } from "./skills-approval";
@@ -10,6 +14,12 @@ import { isObject } from "./services/support";
 
 const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavailable: 503, limit_exceeded: 409 };
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
+const reviewSchema = Type.Object({
+  scope: Type.Object({ device: Type.String(), connection: Type.String(), epoch: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+  model: expectedModelSchema, previous: Type.Union([Type.Null(), Type.String({ format: "uuid" })]),
+}, { additionalProperties: false });
+type FeedReview = Static<typeof reviewSchema>;
+const directFeed = (request: Request) => checkedFeedEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
 type InspectedPage = { sentences: string[]; revision: number; selected?: string; previousQuote?: { url: string; revision: number } };
 export function discoveryLinks(text: string) {
   const links = new Set<string>();
@@ -71,7 +81,9 @@ export const discoveryModule: VMFactory = context => {
     try {
       const [view, receipt] = await Promise.all([context.profile().view(request.conversationId), context.profile().submissionStatus(request.conversationId, request.id)]);
       if (receipt === "done") return { ...request, status: request.publishedAt ? request.publicationCount === 0 ? "noUpdate" : "completed" : "incomplete" };
-      if (view.busy) return { ...request, status: "running" };
+      if (view.busy && policy.requestOf({ conversationId: request.conversationId }) === request.id) {
+        return { ...request, status: "running", ...checkedFeedEnabled() && request.kind === "feed" && view.pendingPrompt ? { awaitingDecision: true as const } : {} };
+      }
       if (request.cancelRequestedAt) return { ...request, status: "cancelled", error: null };
       if (receipt === null) return { ...request, status: request.error && !request.dispatchAttemptedAt ? "failed" : "unknown" };
       if (view.error) return { ...request, status: "failed", error: view.error };
@@ -84,26 +96,55 @@ export const discoveryModule: VMFactory = context => {
   };
   // Rich answers (decision 0041): generation chats are hidden and Feed/Ideas refresh on their own after new chat activity.
   const auto = richAnswersEnabled() && !initiative;
-  const generate = async (kind: DiscoveryKind, request: Request) => {
-    const input = discoveryInput(generationDraftSchema, await payload(request)), key = request.headers.get("idempotency-key") ?? "";
-    const result = await dispatch(kind, input, key, "web");
+  const scope = (device: string) => ({ device, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 });
+  const generate = async (kind: DiscoveryKind, request: Request, owner?: string) => {
+    const body = await payload<unknown>(request), key = request.headers.get("idempotency-key") ?? "";
+    if (!isObject(body)) throw new HTTPError(400, "Review the Feed request.");
+    const { review, ...draft } = body;
+    const input = discoveryInput(generationDraftSchema, draft);
+    let checked;
+    if (review !== undefined) {
+      if (kind !== "feed" || !directFeed(request) || !owner) throw new HTTPError(403, "Use the original paired workspace to update Feed.");
+      if (!queueID(key)) throw new HTTPError(400, "Choose a new request UUID.");
+      checked = { review: discoveryInput(reviewSchema, review), request, owner };
+    }
+    const result = await dispatch(kind, input, key, "web", checked);
     return result.replayed ? json(result) : json(result, { status: 202, headers: { location: `/api/${kind}/generations/${result.generation.id}` } });
   };
-  const dispatch = (kind: DiscoveryKind, input: { expectedRevision: number; replaceUnknown?: boolean }, key: string, by: "web" | "auto") => serial(async () => {
-    const previous = await store().replay(kind, key, input);
+  const dispatch = (kind: DiscoveryKind, input: { expectedRevision: number; replaceUnknown?: boolean }, key: string, by: "web" | "auto",
+    checked?: { review: FeedReview; request: Request; owner: string }) => serial(async () => {
+    const review = checked?.review;
+    if (checked) {
+      const { owner, request, review: { scope: original } } = checked;
+      if (!await context.ownerActive?.(owner) || !directFeed(request)) throw new HTTPError(403, "Reopen the paired workspace.");
+      const current = scope(owner);
+      if (original.connection !== current.connection || original.device !== owner || original.epoch !== current.epoch ||
+        request.signal.aborted || context.contentBlocked?.()) throw new HTTPError(409, "The original workspace changed.");
+    }
+    const binding = review && JSON.stringify([review.scope.connection, review.scope.epoch, review.scope.device, review.previous, queueRouteKey(review.model)]);
+    const previous = await store().replay(kind, key, input, binding);
     if (previous) return { generation: await project(previous), replayed: true };
     const current = await store().current(kind), status = current ? await project(current) : null;
+    if (review && (review.previous !== (current?.id ?? null) || status?.status === "unavailable" ||
+      !!input.replaceUnknown !== (status?.status === "unknown"))) throw new HTTPError(409, "Review the latest Feed request before continuing.");
     if (status && ["preparing", "running"].includes(status.status)) throw new HTTPError(409, "A generation is already active. Open its conversation or stop it first.");
     if (status?.status === "unknown" && !input.replaceUnknown) throw new HTTPError(409, "The previous dispatch was not confirmed. Inspect its conversation and explicitly confirm before starting again.");
     const choice = context.defaultModel();
+    if (review && (!choice?.connectionId || queueRouteKey(choice) !== queueRouteKey(review.model))) {
+      throw new HTTPError(409, "The default model changed. Review it before generating.", "model_route_changed");
+    }
     if (!choice || !context.providers.modelFor(choice)) throw new HTTPError(503, "Configure an available default model before generating.", "model_missing");
-    const allocated = await store().prepare(kind, key, input);
+    const allocated = await store().prepare(kind, key, input, binding);
     preparing.add(allocated.id);
     try {
       const profile = context.profile(), id = await profile.create(choice, richAnswersEnabled() || initiative ? { discoveryRun: true } : {});
       await profile.rename(id, kind === "feed" ? "Feed generation" : "Ideas generation");
       await store().bind(allocated.id, id);
-      await profile.ready(id);
+      await profile.ready(id, review ? (model, thinkingLevel) => {
+        const source = model && context.providers.profileConnections?.source(model.provider);
+        if (!model || !source?.connectionId || queueRouteKey({ ...source, modelId: model.modelId, thinkingLevel }) !== queueRouteKey(review.model))
+          throw new HTTPError(409, "The generation model changed.");
+      } : undefined);
       const namespace = kind === "feed" ? "ox.feed.publish" : "ox.idea.publish";
       const prompt = `[OpenOx ${kind} generation ${allocated.id}]\n${allocated.prompt}\n\nUse only context the user has chosen to share. `
         + `Create bounded ${kind === "feed" ? "source-labelled updates with safe source URLs" : "actionable proposals, not new tasks or Goals"}. `
@@ -160,7 +201,7 @@ export const discoveryModule: VMFactory = context => {
     if (hidden !== null && !["true", "false"].includes(hidden)) throw new HTTPError(400, "Invalid hidden-items filter.");
     return { hidden: hidden === "true", page: Object.fromEntries([...url.searchParams].filter(([key]) => key !== "includeHidden")) };
   };
-  const route = (kind: DiscoveryKind): VMRoute => async (request, url, parts) => {
+  const route = (kind: DiscoveryKind): VMRoute => async (request, url, parts, owner) => {
     if (!enabled) { if (!parts.length && request.method === "GET") return json({ available: false }); throw new HTTPError(503, "Feed and Ideas are disabled on this Host."); }
     try {
       if (kind === "ideas" && parts.length === 2 && parts[0] === "chat-source" && request.method === "GET") {
@@ -177,13 +218,16 @@ export const discoveryModule: VMFactory = context => {
         await context.profile().syncLibrary();
         const fields = query(url), current = await store().current(kind);
         const items = await store().list(kind, fields.hidden), local = quiet() ? await scoped(async scope => quiet() ? context.profile().quietDiscovery.list(kind, fields.hidden, scope) : []) : [];
+        const model = kind === "feed" && directFeed(request) ? context.defaultModel() : undefined;
+        const generationReview = kind === "feed" && owner && directFeed(request)
+          ? { scope: scope(owner), model: model?.connectionId ? model : null, previous: current?.id ?? null } : undefined;
         return json({ available: true, prompt: kind === "feed" ? await store().prompt() : { revision: 1 },
-          ...metadataPage([...items, ...local], fields.page, `${kind}:${fields.hidden}`), generation: current ? await project(current) : null });
+          ...metadataPage([...items, ...local], fields.page, `${kind}:${fields.hidden}`), generation: current ? await project(current) : null, generationReview });
       }
       if (parts.length === 1 && parts[0] === "prompt" && kind === "feed" && request.method === "PATCH") {
         const result = await store().setPrompt(await payload(request)); changed(); return json(result);
       }
-      if (parts.length === 1 && parts[0] === "generate" && request.method === "POST") return await generate(kind, request);
+      if (parts.length === 1 && parts[0] === "generate" && request.method === "POST") return await generate(kind, request, owner);
       if (parts.length === 2 && parts[0] === "items" && request.method === "PATCH") {
         const value = await payload(request), id = parts[1]!;
         const local = quiet() ? await scoped(async scope => quiet() ? context.profile().quietDiscovery.update(kind, id, value, scope) : null) : null;
@@ -194,7 +238,9 @@ export const discoveryModule: VMFactory = context => {
         if (item.kind !== kind) throw new HTTPError(404, "Generation not found");
         if (parts.length === 2 && request.method === "GET") return json(await project(item));
         if (parts.length === 3 && parts[2] === "stop" && request.method === "POST") {
-          if (item.conversationId !== null && await context.profile().stop(item.conversationId)) await store().cancelRequested(item.id);
+          if (item.conversationId === null || policy.requestOf({ conversationId: item.conversationId }) !== item.id)
+            throw new HTTPError(409, "The original generation is no longer running.");
+          if (await context.profile().stop(item.conversationId)) await store().cancelRequested(item.id);
           changed(); return json(await project(await store().getGeneration(item.id)));
         }
       }

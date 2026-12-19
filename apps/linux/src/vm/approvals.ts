@@ -487,7 +487,7 @@ export class Approvals {
   }
   scheduled(call: FunctionCall) { return this.tasks.get(call.conversationId)?.schedule; }
   /** Decision 0103: the request the chat is working on, the one the Host started it with (a call's own `requestID` names the call, not the request). */
-  requestOf(call: FunctionCall) { return this.tasks.get(call.conversationId)?.id; }
+  requestOf(call: Pick<FunctionCall, "conversationId">) { return this.tasks.get(call.conversationId)?.id; }
   /** Decision 0073: the turn is one the person sent (not a check, a follow-through's step, a continuation, a scheduled or Feed run, or a chat the agent started). */
   byPerson(call: FunctionCall) { return this.tasks.get(call.conversationId)?.person === true; }
   personalRequest(id: number) {

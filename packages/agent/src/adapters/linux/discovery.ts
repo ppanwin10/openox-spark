@@ -40,8 +40,8 @@ function requestKey(key: string) {
   if (!/^[A-Za-z0-9._:-]{1,160}$/.test(key)) throw invalid("Provide a stable Idempotency-Key of 1-160 ASCII letters, numbers, dots, colons, underscores or hyphens.");
   return hash(key);
 }
-const generationIntent = (kind: DiscoveryKind, input: { expectedRevision: number; replaceUnknown?: boolean }) =>
-  hash(JSON.stringify([kind, { expectedRevision: input.expectedRevision, replaceUnknown: input.replaceUnknown ?? false }]));
+const generationIntent = (kind: DiscoveryKind, input: { expectedRevision: number; replaceUnknown?: boolean }, review?: string) =>
+  hash(JSON.stringify([kind, { expectedRevision: input.expectedRevision, replaceUnknown: input.replaceUnknown ?? false, review }]));
 function sourceURL(value: string) {
   let url: URL;
   try { url = new URL(value); } catch { throw invalid("Use an absolute http(s) source URL."); }
@@ -163,14 +163,14 @@ export class DiscoveryStore {
     const [state, files] = await Promise.all([this.state(), this.files()]);
     return { items: saved.ids.map(id => this.view(state.items[id]!, files)), created: saved.created, updated: saved.updated, replayed: saved.replayed };
   }
-  async replay(kind: DiscoveryKind, key: string, value: unknown) {
+  async replay(kind: DiscoveryKind, key: string, value: unknown, review?: string) {
     const input = discoveryInput(generationDraftSchema, value), state = await this.state(), previous = state.requests[requestKey(key)];
     if (!previous) return null;
-    if (previous.fingerprint !== generationIntent(kind, input)) throw conflict();
+    if (previous.fingerprint !== generationIntent(kind, input, review)) throw conflict();
     return { ...generation(state, previous.id) };
   }
-  async prepare(kind: DiscoveryKind, key: string, value: unknown) {
-    const input = discoveryInput(generationDraftSchema, value), request = requestKey(key), fingerprint = generationIntent(kind, input);
+  async prepare(kind: DiscoveryKind, key: string, value: unknown, review?: string) {
+    const input = discoveryInput(generationDraftSchema, value), request = requestKey(key), fingerprint = generationIntent(kind, input, review);
     return this.harness.commit(async tx => {
       const state = validated(await tx.doc(Discovery)), previous = state.requests[request];
       if (previous) {
@@ -179,7 +179,8 @@ export class DiscoveryStore {
       }
       if (input.expectedRevision !== (kind === "feed" ? state.prompt.revision : 1)) throw conflict();
       if (Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "The generation receipt limit was reached.");
-      const id = crypto.randomUUID();
+      const id = review === undefined ? crypto.randomUUID() : discoveryInput(generationSchema.properties.id, key);
+      if (Object.hasOwn(state.generations, id)) throw conflict();
       const item: Generation = { id, kind, prompt: kind === "feed" ? state.prompt.text : "Suggest useful new ways to help using only context the user has chosen to share.",
         promptRevision: input.expectedRevision, conversationId: null, createdAt: new Date().toISOString(), dispatchAttemptedAt: null, submittedAt: null,
         cancelRequestedAt: null, publishedAt: null, publicationCount: null, error: null };
