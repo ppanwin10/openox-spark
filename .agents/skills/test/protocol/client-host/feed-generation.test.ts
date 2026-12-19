@@ -76,6 +76,31 @@ test("NXW-94/95: Generate is bound to a reviewed default, caller, revision, prev
   expect((await start(f, key, body)).status).toBe(403);
 }, checked, { name: "feed-review", browser: false }), 60_000);
 
+test("NXW-99c: a generation cannot take a replacement model between readiness and admission", () => fixture(async f => {
+  const model = await useModel(f), profile = f.host.profile, ready = profile.ready.bind(profile);
+  const { generationReview: review, prompt } = await f.json(feed), key = crypto.randomUUID();
+  const other = (await f.json("/api/settings")).providers.find((p: { id: string }) => p.id === review.model.provider)
+    .models.find((m: { id: string }) => m.id !== review.model.modelId);
+  expect(other).toBeDefined();
+  let swapped = false;
+  profile.ready = async (...args) => {
+    await ready(...args);
+    await profile.setModel(args[0], { ...review.model, modelId: other.id });
+    swapped = true;
+  };
+  const body = { review, expectedRevision: prompt.revision };
+  try {
+    const response = await start(f, key, body);
+    const result = await f.until(() => f.json(original(key)), g => g.status !== "running" && g.status !== "preparing");
+    expect(swapped).toBeTrue();
+    expect({ accepted: response.ok, calls: model.requests.length, submitted: result.submittedAt }).toEqual({ accepted: false, calls: 0, submitted: null });
+    expect(await profile.submissionStatus(result.conversationId, key)).toBeNull();
+    expect((await view(f, result.conversationId)).messages).toEqual([]);
+    expect((await start(f, key, body)).status).toBe(200);
+    expect(model.requests).toHaveLength(0);
+  } finally { profile.ready = ready; }
+}, checked, { name: "feed-route-race", browser: false }), 30_000);
+
 test("NXW-96: the original Feed decision distinguishes approved publication from a blocked request and no updates", () => fixture(async f => {
   const model = await useModel(f);
   for (const [policy, expected] of [["ask", "completed"], ["block", "incomplete"], ["allow", "noUpdate"]] as const) {
