@@ -122,8 +122,10 @@ struct WorkspaceModelPicker: View {
                             Text(String(localized: "Reasoning"))
                             Spacer()
                             Text(WorkspaceClient.modelLevelName(choice?.thinkingLevel ?? "off", levels: selected.levels))
-                            Image(systemName: "chevron.up.chevron.down").font(.caption)
-                        }.frame(minHeight: 44).contentShape(Rectangle())
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
                     }
                     .workspaceValueMenu()
                     .disabled(!canChange || selected.unavailable)

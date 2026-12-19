@@ -38,6 +38,7 @@ struct ModelUsageView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50)
                     .padding(.horizontal, 16).padding(.vertical, 4).contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
                 }
                 .workspaceValueMenu()
                 .listRowInsets(EdgeInsets())
