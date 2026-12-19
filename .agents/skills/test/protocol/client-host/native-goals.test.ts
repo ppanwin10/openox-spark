@@ -157,6 +157,59 @@ test("NXW-108/111: conversation choices, occupied Main and touch controls stay d
   } finally { await page.context().close(); }
 }, settings, { name: "goal-touch" }), 65_000);
 
+test("NXW-106a: the Goal does not hide a failed schedule read behind a real reminder", () => fixture(async f => {
+  const { goal, reminder, schedule } = await goalConversation(f);
+  const page = await f.open(f.phone, 390, { hash: "#/main", touch: true });
+  try {
+    await page.getByTestId("composer-input").waitFor();
+    await page.route("**/api/schedules", route => route.fulfill({ status: 503 }));
+    await page.goto(`${f.origin}/#/goals`);
+    const open = page.getByTestId(`goal-open-${goal.id}`);
+    await open.tap();
+    const detail = page.getByTestId("goal-dialog");
+    await detail.getByTestId(`goal-active-${reminder}`).waitFor();
+    expect(await detail.getByTestId(`goal-active-${schedule}`).count()).toBe(0);
+    await shot(page, "schedule-failed");
+    expect(await detail.getByTestId("goal-tasks-error").isVisible()).toBeTrue();
+    await page.unroute("**/api/schedules");
+    await detail.getByTestId("goal-reload-tasks").tap();
+    await detail.getByTestId(`goal-active-${schedule}`).waitFor();
+    expect(await detail.getByTestId("goal-tasks-error").count()).toBe(0);
+    expect(await goalList(f)).toEqual([goal]);
+  } finally { await page.context().close(); }
+}, settings, { name: "goal-tasks" }), 50_000);
+
+test("NXW-109a: a Goal moved between lists offers the operation for the current revision", () => fixture(async f => {
+  const goal = await addGoal(f, "Gallery visit");
+  const page = await f.open(f.phone, 390, { hash: "#/goals", touch: true });
+  try {
+    const box = page.getByTestId(`goal-complete-${goal.id}`);
+    await box.waitFor();
+    let count = 0;
+    await page.route(`**/api/goals/${goal.id}`, async route => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      const response = await route.fetch();
+      count++;
+      await route.fulfill(count === 1 ? { status: 503 } : { response });
+    });
+    await box.tap();
+    await page.getByTestId("goal-action-reload").click();
+    await box.waitFor({ state: "detached" });
+    await page.getByTestId("goals-menu").tap();
+    await page.getByTestId("goal-show-completed").tap();
+    await box.waitFor();
+    expect(await box.isChecked()).toBeTrue();
+    expect(await box.getAttribute("aria-label")).toBe("Reopen goal");
+    await page.getByTestId(`goal-row-menu-${goal.id}`).tap();
+    expect(await page.getByTestId("goal-complete-menu").innerText()).toBe("Reopen");
+    await page.getByTestId("goal-complete-menu").tap();
+    await page.waitForFunction(id => document.querySelector(`[data-testid="goal-complete-${id}"]`)?.getAttribute("aria-label") === "Mark goal complete", goal.id);
+    expect(await box.isChecked()).toBeFalse();
+    expect(await goalList(f)).toMatchObject([{ id: goal.id, completed: false, revision: 3 }]);
+    expect(count).toBe(2);
+  } finally { await page.context().close(); }
+}, settings, { name: "goal-moves" }), 55_000);
+
 test.if(process.platform === "darwin")("NXW-105/106/109: paired Apple Goals preserve the original work, owner and revision through a lost reply", async () => {
   const work = await mkdtemp(join(tmpdir(), "paired-goals-"));
   try {
