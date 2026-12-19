@@ -219,6 +219,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-93f | Launch the phone and open the Feed picker before touching any field. Compare after filtering. | The first Escape dismisses the picker without a write or an edit to the underlying filter. Confirm the original post and all seven controls, not just the button label. |
 | NXW-93g | Show the retained-draft notice over actual messages and a file or quote in both themes. | The previous reply cannot show through the notice, even when background blur is unavailable. Keep the composer and draft accessible. |
 | NXW-93h | Change feedback on a scrolled post, including at maximum type. Hold and fail a follow-up read. | Keep the same caller’s disabled rows and scroll position through a refresh. No blank frame or duplicate row. Clear inaccessible content on failure, and recover by reading, not writing. |
+| NXW-93i | While testing steady post refreshes, withdraw a chat Idea from another caller with its native menu open. | No obsolete actions remain over the neighbouring row, even disabled. Reopen the original only if the source becomes available again. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
