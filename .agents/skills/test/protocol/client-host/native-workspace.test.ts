@@ -1106,7 +1106,7 @@ for (const platform of ["ios", "macos"] as const) test(`NXW-75a: the ${platform}
     await submit.waitFor();
     expect(await page.getByTestId("composer-input").count()).toBe(0);
     expect(await check("leave")).toBe("pending");
-    expect(await check("inspect")).toBe("ready");
+    expect(await f.until(() => check("inspect"), result => result !== "pending")).toBe("ready");
     expect(await picker.innerText()).toBe(touch ? "Switch computer" : "切换电脑");
     const primary = (await submit.boundingBox())!, secondary = (await picker.boundingBox())!;
     expect(secondary.height).toBeGreaterThanOrEqual(44);

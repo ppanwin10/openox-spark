@@ -2114,6 +2114,7 @@ async function sweepKept() {
   // The app's say when each was kept (build 14 and later; without it a file counts as old).
   for (const file of await native?.kept?.().catch(() => []) ?? []) if (!named.has(file.id) && now - (file.at ?? 0) > 10 * 60_000) void native?.discard?.(file.id);
 }
+let pendingCopyRemovals = 0;
 /** Decision 0081: this device signed out or no longer known: the copy, the messages waiting and what's held for them go (in this page's memory too). */
 function forgetHost() {
   forgetFeedGeneration();
@@ -2121,7 +2122,10 @@ function forgetHost() {
   state.draftModels.clear();
   state.attachments = state.attachments.filter(file => !keptPath.test(file.path));
   for (const [key, files] of state.attachmentDrafts) state.attachmentDrafts.set(key, files.filter(file => !keptPath.test(file.path)));
-  return wipeCopy({ stop: true });
+  const removal = wipeCopy({ stop: true });
+  if (nativeShell()?.hostSwitch !== true) return removal;
+  pendingCopyRemovals++;
+  return removal.finally(() => { pendingCopyRemovals--; });
 }
 /** A kept file no message will send. */
 function dropKept(path: string) {
@@ -2803,7 +2807,7 @@ function renderPairing() {
     h("label", { className: "stack" }, h("span", { className: "label" }, t("pairCode")), code),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("deviceName")), name),
     message, button, hosts, appHint);
-  app.replaceChildren(h("main", { className: "pair-page" }, form));
+  app.replaceChildren(h("main", { className: hosts ? "pair-page pair-recovery" : "pair-page" }, form));
   (linkedCode ? button : localEntry ? form.querySelector<HTMLElement>('[data-testid="pair-local-open"]')! : code).focus();
 }
 
@@ -5763,7 +5767,8 @@ function releaseForHostSwitch() {
       ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
     const picker = state.paired ? null : app.querySelector<HTMLButtonElement>('[data-testid="pair-hosts"]');
     const form = picker?.form ?? undefined;
-    if (held || document.documentElement.inert || dialog?.inert || picker?.disabled || writingToHost() || leavingForLive || refreshBusy(dialog ?? form, true)
+    if (held || document.documentElement.inert || dialog?.inert || picker?.disabled || pendingCopyRemovals
+      || writingToHost() || leavingForLive || refreshBusy(dialog ?? form, true)
       || state.editing || state.optimistic || state.unconfirmedSends.size || changingModels.size || flushing || sendingQueued
       || [...replySends.values()].some(reply => reply.phase !== "failed" || reply.admitted)
       || document.querySelector(".talk-strip") || state.settings && pendingSettingsVerification(state.settings)) return "pending";
