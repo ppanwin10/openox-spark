@@ -115,13 +115,14 @@ test("NXW-93b: the complete Feed picker fits, cancels and changes only its own p
       await picker.waitFor();
       const choices = picker.locator("button");
       expect(await choices.allInnerTexts()).toEqual(["👍", "❤️", "😂", "😮", "😢", "🙏"]);
-      await shot(page, `reactions-${width}`);
+      await picker.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished)); });
       const bounds = await choices.evaluateAll(items => items.map(item => {
         const box = item.getBoundingClientRect();
         return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
           box.height >= 44 && box.width >= 44 && item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       }));
       expect(bounds).toEqual(Array(6).fill(true));
+      await shot(page, `reactions-${width}`);
       const current = (await list("feed"))[0]!.revision;
       await page.keyboard.press("Escape");
       await picker.waitFor({ state: "detached", timeout: 2_000 });
