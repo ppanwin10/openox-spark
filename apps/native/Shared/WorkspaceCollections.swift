@@ -102,7 +102,30 @@ extension WorkspaceClient {
         let rows: [Row]
         var cursor: String?
         var incomplete = false
-        var feedPrompt: String?
+        var feedPrompt: FeedPrompt?
+    }
+
+    nonisolated struct FeedPrompt: Identifiable, Equatable, Sendable {
+        struct Value: Decodable {
+            let text: String?
+            let revision: Int
+        }
+        enum Check { case matches, unchanged, changed }
+        let scope: HostRecord.ChatScope
+        let text: String
+        let revision: Int
+        var id: Int { revision }
+
+        init(_ value: Value, scope: HostRecord.ChatScope) throws {
+            guard let text = value.text, !text.isEmpty, (1...9_007_199_254_740_991).contains(value.revision) else { throw Issue.incompatible }
+            self.scope = scope
+            self.text = text
+            revision = value.revision
+        }
+
+        func canSave(_ draft: String) -> Bool {
+            text != draft && draft.utf16.count <= 2_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     nonisolated struct Discovery: Identifiable, Sendable {
@@ -146,9 +169,8 @@ extension WorkspaceClient {
 
     nonisolated func discovery(_ page: Page, cursor: String? = nil, includeHidden: Bool = false) async throws -> Collection {
         struct Listing: Decodable {
-            struct Prompt: Decodable { let text: String? }
             let available: Bool
-            let prompt: Prompt
+            let prompt: FeedPrompt.Value
             let items: [Discovery.Item]
             let nextCursor: String?
         }
@@ -156,7 +178,7 @@ extension WorkspaceClient {
         let query = "?limit=60&includeHidden=\(includeHidden)" + (cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? "")
         let list: Listing = try await get(page.path + query)
         try await verifyAccessScope(permissions: false)
-        guard list.available, page != .feed || list.prompt.text?.isEmpty == false, list.items.count <= 60,
+        guard list.available, list.items.count <= 60,
               Set(list.items.map(\.id)).count == list.items.count else { throw Issue.incompatible }
         let rows = try list.items.map { item in
             guard item.kind == page, UUID(uuidString: item.id) != nil, includeHidden || !item.hidden,
@@ -167,7 +189,34 @@ extension WorkspaceClient {
             let entry = Discovery(item: item, scope: scope, cursor: cursor, includeHidden: includeHidden, created: created)
             return Collection.Row(id: item.id, title: item.name, body: item.body, path: entry.path, discovery: entry)
         }
-        return Collection(rows: rows, cursor: list.nextCursor, feedPrompt: list.prompt.text)
+        let prompt = page == .feed ? try FeedPrompt(list.prompt, scope: scope) : nil
+        return Collection(rows: rows, cursor: list.nextCursor, feedPrompt: prompt)
+    }
+
+    nonisolated func feedPrompt() async throws -> FeedPrompt {
+        struct Listing: Decodable { let available: Bool; let prompt: FeedPrompt.Value }
+        let list: Listing = try await get("feed?limit=1&includeHidden=false")
+        try await verifyAccessScope(permissions: false)
+        guard list.available, let scope = chatScope else { throw Issue.incompatible }
+        return try FeedPrompt(list.prompt, scope: scope)
+    }
+
+    nonisolated func saveFeedPrompt(_ original: FeedPrompt, text: String) async throws -> FeedPrompt {
+        struct Change: Encodable { let expectedRevision: Int; let text: String }
+        guard original.scope == chatScope else { throw Issue.replaced }
+        guard original.canSave(text) else { throw Issue.incompatible }
+        try await verifyAccessScope(permissions: false)
+        let result: FeedPrompt.Value = try await write("PATCH", "feed/prompt", Change(expectedRevision: original.revision, text: text))
+        guard result.revision == original.revision + 1, result.text == text else { throw Issue.unconfirmed }
+        return try FeedPrompt(result, scope: original.scope)
+    }
+
+    nonisolated func checkFeedPrompt(_ original: FeedPrompt, text: String) async throws -> FeedPrompt.Check {
+        guard original.scope == chatScope else { throw Issue.replaced }
+        guard original.canSave(text) else { throw Issue.incompatible }
+        let latest = try await feedPrompt()
+        if latest == original { return .unchanged }
+        return latest.revision == original.revision + 1 && latest.text == text ? .matches : .changed
     }
 
     nonisolated func checkDiscovery(_ original: Discovery) async throws {

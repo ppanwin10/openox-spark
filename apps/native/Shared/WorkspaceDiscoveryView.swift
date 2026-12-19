@@ -3,9 +3,10 @@ import SwiftUI
 struct WorkspaceDiscoveryRows: View {
     typealias Entry = WorkspaceClient.Discovery
     let page: WorkspaceClient.Page
-    let prompt: String?
+    let prompt: WorkspaceClient.FeedPrompt?
     let entries: [Entry]
     let session: WorkspaceSession
+    let edit: (WorkspaceClient.FeedPrompt) -> Void
 
     private enum Category: String, CaseIterable {
         case shopping = "Shopping", productivity = "Productivity", finance = "Financial Management", health = "Health & Fitness"
@@ -34,13 +35,13 @@ struct WorkspaceDiscoveryRows: View {
             if let prompt {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(String(localized: "Your feed prompt")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondaryText)
-                    Text(verbatim: prompt).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                    Button { session.openFull(page.path) } label: {
-                        Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
-                            .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                    Text(verbatim: prompt.text).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) { promptActions(prompt) }
+                        VStack(alignment: .trailing, spacing: 8) { promptActions(prompt) }
                     }
-                    .buttonStyle(WorkspacePress()).frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityIdentifier("workspace.feed-prompt")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
                 }
                 .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -61,6 +62,19 @@ struct WorkspaceDiscoveryRows: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func promptActions(_ current: WorkspaceClient.FeedPrompt) -> some View {
+        Button { edit(current) } label: {
+            Label(String(localized: "Edit"), systemImage: "pencil")
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("workspace.feed-edit")
+        Button { session.openFull(page.path) } label: {
+            Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+                .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("workspace.feed-prompt")
     }
 }
 

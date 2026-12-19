@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-private extension ComputerAPI.Failure {
+extension ComputerAPI.Failure {
     nonisolated var deliveryUncertain: Bool { status == 0 || status == 408 || status >= 500 }
 }
 

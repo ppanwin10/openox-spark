@@ -2735,6 +2735,76 @@
         }
       }
     },
+    "Feed instructions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "动态偏好设置"
+          }
+        }
+      }
+    },
+    "Enter up to 2,000 characters. The prompt can’t be blank.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入你的偏好，最多 2,000 个字符。"
+          }
+        }
+      }
+    },
+    "Saving updates your Feed instructions only. It doesn’t generate posts.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存只会更新你的偏好，不会生成新动态。"
+          }
+        }
+      }
+    },
+    "The saved instructions are unchanged. Your edits are still here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的偏好没有变化。你的修改还在这里。"
+          }
+        }
+      }
+    },
+    "Save not confirmed. Check the result before making another change.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认是否已保存。请先核对结果，再继续修改。"
+          }
+        }
+      }
+    },
+    "Couldn’t read the latest instructions. Your edits are still here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时读不到最新偏好。你的修改还在这里。"
+          }
+        }
+      }
+    },
+    "The Feed instructions changed elsewhere. Reload to see the latest version.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他设备已修改动态偏好。重新加载即可查看最新内容。"
+          }
+        }
+      }
+    },
     "Your feed prompt": {
       "localizations": {
         "zh-Hans": {
