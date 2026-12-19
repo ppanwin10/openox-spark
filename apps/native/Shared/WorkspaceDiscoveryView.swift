@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct WorkspaceDiscoveryRows: View {
     typealias Entry = WorkspaceClient.Discovery
@@ -166,7 +169,7 @@ private struct WorkspaceDiscoveryPost: View {
                     .accessibilityValue(item.reaction?.rawValue ?? "")
                     .accessibilityIdentifier("workspace.feed-react.\(item.id)")
                     .popover(item: $reacting, arrowEdge: .bottom) { reviewed in
-                        HStack(spacing: 8) {
+                        HStack(spacing: 4) {
                             ForEach(WorkspaceClient.Discovery.Reaction.allCases, id: \.self) { choice in
                                 let selected = reviewed.item.reaction == choice
                                 Button {
@@ -176,6 +179,7 @@ private struct WorkspaceDiscoveryPost: View {
                                     Text(verbatim: choice.rawValue).font(.system(size: 23))
                                         .frame(width: 44, height: 44)
                                         .background(selected ? Theme.surface : Color.clear, in: Circle())
+                                        .overlay { if selected { Circle().strokeBorder(Theme.accent, lineWidth: 2) } }
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(WorkspacePress())
@@ -183,7 +187,18 @@ private struct WorkspaceDiscoveryPost: View {
                                 .accessibilityLabel(selected ? String(localized: "Remove \(choice.rawValue)") : choice.rawValue)
                                 .accessibilityIdentifier("workspace.feed-reaction.\(choice.rawValue)")
                             }
+                            Button(role: .cancel) { reacting = nil } label: {
+                                Image(systemName: "xmark").font(.system(size: 15, weight: .medium))
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction)
+                            .accessibilityLabel(String(localized: "Cancel"))
+                            .accessibilityIdentifier("workspace.feed-reaction-cancel")
                         }
+                        #if os(iOS)
+                        .background { FeedPickerKeys { reacting = nil } }
+                        #endif
+                        .accessibilityAction(.escape) { reacting = nil }
                         .padding(8).presentationCompactAdaptation(.popover)
                     }
                 }
@@ -240,3 +255,35 @@ private struct WorkspaceDiscoveryPost: View {
         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(key).\(item.id)")
     }
 }
+
+#if os(iOS)
+private struct FeedPickerKeys: UIViewRepresentable {
+    let cancel: () -> Void
+
+    func makeUIView(context: Context) -> Receiver { Receiver() }
+    func updateUIView(_ view: Receiver, context: Context) { view.cancel = cancel }
+    static func dismantleUIView(_ view: Receiver, coordinator: ()) {
+        view.cancel = nil
+        view.resignFirstResponder()
+    }
+
+    final class Receiver: UIView {
+        var cancel: (() -> Void)?
+        override var canBecomeFirstResponder: Bool { true }
+        override var keyCommands: [UIKeyCommand]? {
+            [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(dismissPicker))]
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window?.isKeyWindow == true, cancel != nil else { return }
+                becomeFirstResponder()
+            }
+        }
+
+        @objc private func dismissPicker() { cancel?() }
+    }
+}
+#endif
