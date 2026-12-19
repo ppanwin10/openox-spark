@@ -8,6 +8,7 @@ import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures
 import { fixture, latestRelease, shot, shots } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
+import { HTTPError } from "../../../../../apps/linux/src/http";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
@@ -1201,6 +1202,76 @@ test("NXW-74a: an explicitly rejected quoted reply is a draft, not a pending sen
     expect([attempts, model.requests.length]).toEqual([1, 1]);
   }, settings, { name: "switch-refusal" });
 }, 45_000);
+
+test.if(process.platform === "darwin")("NXW-77–79: a paired native sender checks the original admission separately from retry and task outcome", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-delivery-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-delivery");
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f);
+      const original = (await view(f, chat)).summary.model;
+      const path = `/api/conversations/${chat}`;
+      const originalRequest = f.host.withContentRequest.bind(f.host);
+      let fault: "before" | "after" | "missing" | "unavailable" | undefined, writes = 0, checks = 0;
+      f.host.withContentRequest = async <T>(request: Request, mutation: boolean, perform: () => Promise<T>) => {
+        const url = new URL(request.url).pathname;
+        if (url === `${path}/messages` && request.method === "POST") {
+          writes++;
+          if (fault === "before") throw new HTTPError(503, "Unavailable");
+          const result = await originalRequest(request, mutation, perform);
+          if (fault === "after") throw new HTTPError(503, "Lost reply");
+          return result;
+        }
+        if (url.startsWith(`${path}/submissions/`)) {
+          checks++;
+          if (fault === "missing") throw new HTTPError(404, "Missing");
+          if (fault === "unavailable") throw new HTTPError(503, "Unavailable");
+        }
+        return originalRequest(request, mutation, perform);
+      };
+      const run = async (action: "check" | "send", request: string, cookie = f.mac) => {
+        const input = { origin: f.origin, cookie, connection: f.host.settings.profile.id, chat, request, model: original, action };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 20_000 });
+        const output = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        return output.trim();
+      };
+      const first = crypto.randomUUID();
+      fault = "before";
+      expect(await run("send", first)).toBe("HTTP 503");
+      fault = undefined;
+      expect(await run("check", first)).toBe("HTTP 404");
+      expect([writes, checks, model.requests.length]).toEqual([1, 1, 0]);
+      fault = "after";
+      expect(await run("send", first)).toBe("HTTP 503");
+      expect((await f.until(() => view(f, chat), v => !v.busy)).busy).toBeFalse();
+      fault = "missing";
+      expect(await run("check", first)).toBe("HTTP 404");
+      fault = "unavailable";
+      expect(await run("check", first)).toBe("HTTP 503");
+      fault = undefined;
+      expect(await run("check", first, f.phone)).toBe("HTTP 404");
+      const catalog = await f.json("/api/settings/providers/openrouter/key", "PUT", { key: crypto.randomUUID() });
+      const connectionId = catalog.providers.find((p: { id: string }) => p.id === "openrouter").connectionId;
+      await f.json(path, "PATCH", { model: { provider: "openrouter", modelId: "openai/gpt-5.2", connectionId } });
+      expect(await run("check", first)).toBe("recorded");
+      expect([writes, checks, model.requests.length]).toEqual([2, 5, 1]);
+      await f.json(path, "PATCH", { model: original });
+      const stopped = crypto.randomUUID();
+      model.hold();
+      try {
+        expect(await run("send", stopped)).toBe("accepted");
+        expect(await f.until(async () => model.active, n => n > 0)).toBe(1);
+        await f.json(`${path}/stop`, "POST", {});
+        expect((await f.until(() => view(f, chat), v => !v.busy)).busy).toBeFalse();
+      } finally { model.release(); }
+      expect(await f.host.profile.submissionStatus(chat, stopped)).toBe("unanswered");
+      expect(await run("check", stopped)).toBe("unanswered");
+      expect(await run("send", stopped)).toBe("unanswered");
+      expect([writes, checks, model.requests.length]).toEqual([4, 6, 2]);
+    }, settings, { browser: false, name: "native-delivery" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 90_000);
 
 test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "attended")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-main-"));
