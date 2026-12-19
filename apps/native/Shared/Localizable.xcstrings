@@ -2745,6 +2745,16 @@
         }
       }
     },
+    "Couldn’t check delivery. Your message wasn’t sent again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时查不到送达状态，消息没有重发。"
+          }
+        }
+      }
+    },
     "Couldn’t check the result. Try again. The change hasn’t been sent again.": {
       "localizations": {
         "zh-Hans": {

@@ -1,9 +1,13 @@
 import CoreGraphics
 import Foundation
 
+private extension ComputerAPI.Failure {
+    nonisolated var deliveryUncertain: Bool { status == 0 || status == 408 || status >= 500 }
+}
+
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
-        case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, unanswered, attachment, reaction, preview
+        case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, checkUnavailable, unanswered, attachment, reaction, preview
 
         var errorDescription: String? {
             switch self {
@@ -14,6 +18,7 @@ nonisolated struct WorkspaceClient: Sendable {
             case .route: String(localized: "Check the model and account in the full workspace before sending.")
             case .orderChanged: String(localized: "The order changed on another device. Refresh before moving items.")
             case .unconfirmed: String(localized: "Delivery is unconfirmed. Check the original message before sending again.")
+            case .checkUnavailable: String(localized: "Couldn’t check delivery. Your message wasn’t sent again.")
             case .unanswered: String(localized: "Your message was received, but the task ended without a reply.")
             case .attachment: String(localized: "Choose up to 10 files from this chat, each no larger than 1 GiB.")
             case .reaction: String(localized: "Couldn’t confirm the reaction. Refresh the chat to check it.")
@@ -520,12 +525,18 @@ nonisolated struct WorkspaceClient: Sendable {
         }
         let value = Submission(text: text, expectedModel: model, requestId: requestID.uuidString.lowercased(),
                                attachments: attachments.map(\.path), reply: reply, afterMessage: afterMessage)
-        let proof: Proof = try await write("POST", "conversations/\(id)/messages", value)
+        let proof: Proof
+        do { proof = try await write("POST", "conversations/\(id)/messages", value) }
+        catch let error as ComputerAPI.Failure where error.deliveryUncertain { throw Issue.unconfirmed }
+        catch is DecodingError { throw Issue.unconfirmed }
         try proof.verify(requestID, checking: false)
     }
 
     func receipt(for requestID: UUID, in id: Int) async throws {
-        let proof: Proof = try await get("conversations/\(id)/submissions/\(requestID.uuidString.lowercased())")
+        let proof: Proof
+        do { proof = try await get("conversations/\(id)/submissions/\(requestID.uuidString.lowercased())") }
+        catch let error as ComputerAPI.Failure where error.deliveryUncertain { throw Issue.checkUnavailable }
+        catch is DecodingError { throw Issue.checkUnavailable }
         try proof.verify(requestID, checking: true)
     }
 

@@ -743,7 +743,15 @@ private struct WorkspaceChat: View {
         let sendLabel = session.delivery != nil ? String(localized: "Check delivery") :
             target == nil ? String(localized: "Send") : String(localized: "Send to task")
         return VStack(spacing: 8) {
-            if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
+            if let notice = session.notice, session.delivery != nil {
+                Text(verbatim: notice).font(.callout).textSelection(.enabled)
+                    .multilineTextAlignment(.center)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("workspace.composer-notice")
+            } else if let notice = session.notice {
+                Text(verbatim: notice).font(.callout).textSelection(.enabled)
+            }
             if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
             if let state = session.outbox {
                 WorkspaceOutboxStatus(session: session, state: state)
