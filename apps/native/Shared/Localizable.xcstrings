@@ -7085,6 +7085,186 @@
         }
       }
     },
+    "Rename chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名对话"
+          }
+        }
+      }
+    },
+    "Pin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶"
+          }
+        }
+      }
+    },
+    "Unpin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消置顶"
+          }
+        }
+      }
+    },
+    "Archive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档"
+          }
+        }
+      }
+    },
+    "Archive this chat?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要归档这个对话吗？"
+          }
+        }
+      }
+    },
+    "Any recurring tasks will move to Main chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其中的定期任务会移到主对话。"
+          }
+        }
+      }
+    },
+    "Delete this side chat?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要删除这个分支对话吗？"
+          }
+        }
+      }
+    },
+    "This permanently deletes the chat, its messages and its files. This can’t be undone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话及其中的消息和文件都会被永久删除，无法恢复。"
+          }
+        }
+      }
+    },
+    "Side chat renamed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支对话已重命名"
+          }
+        }
+      }
+    },
+    "Side chat pinned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支对话已置顶"
+          }
+        }
+      }
+    },
+    "Side chat unpinned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支对话已取消置顶"
+          }
+        }
+      }
+    },
+    "Side chat archived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支对话已归档"
+          }
+        }
+      }
+    },
+    "Side chat deleted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支对话已删除"
+          }
+        }
+      }
+    },
+    "This chat changed or has work in progress. Review it again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话有更新，或仍有任务在进行。请重新确认。"
+          }
+        }
+      }
+    },
+    "Current title: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前标题：%@"
+          }
+        }
+      }
+    },
+    "Review again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新确认"
+          }
+        }
+      }
+    },
+    "This chat is no longer available.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个对话已无法打开。"
+          }
+        }
+      }
+    },
+    "Check this chat for drafts and waiting messages in both workspaces first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在此处和完整工作台中检查这个对话，处理草稿和待发消息。"
+          }
+        }
+      }
+    },
     "Side chats": {
       "localizations": {
         "zh-Hans": {

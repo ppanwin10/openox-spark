@@ -159,6 +159,9 @@ final class AppModel {
         if let presentation, presentation.host == host.id { return presentation.mode != .full }
         return host.nativeMainConnection != nil
     }
+    var releasedFullWorkspace: Bool {
+        usesNativeMain && webView == nil && presentation?.host == nativeMainHost?.id && presentation?.mode != .full
+    }
     var workspaceTheme: (host: UUID, scheme: ColorScheme?)?
     var desktopWorkspace: UUID?
     var compactTitle: Bool {
@@ -281,7 +284,7 @@ final class AppModel {
     }
 
     private var canSwitchWorkspace: Bool {
-        sheet == nil && hostSwitch == nil && mainWorkspace?.editingFeed == nil && mainWorkspace?.feedAttempt == nil &&
+        sheet == nil && hostSwitch == nil && mainWorkspace?.editingFeed == nil && mainWorkspace?.feedAttempt == nil && mainWorkspace?.sideEditor == nil &&
             mainWorkspace?.generationDecision == nil && mainWorkspace?.goalReview == nil && popup == nil && keptViewer == nil &&
             filesInFlight == 0 && !fullControl && navigation == nil
     }

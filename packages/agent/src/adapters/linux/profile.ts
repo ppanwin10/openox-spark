@@ -2902,15 +2902,21 @@ export class LinuxProfile {
     return !!(this.options.browserJobs && this.options.assistantVoice && this.options.richAnswers && this.live(id).evidenceMode === "act" && this.live(id).searchJob);
   }
 
-  remove(id: number) { return this.serialized(() => this.removeHeld(id)); }
-
-  private async removeHeld(id: number) {
-    this.held.add(id);
-    try { await this.removeHolding(id); } finally { this.held.delete(id); }
+  remove(id: number, admit?: () => Promise<void>) {
+    return this.serialized(async () => {
+      if (admit && this.busy(id)) throw new OxError("conflict", "This conversation is still working.");
+      this.held.add(id);
+      try {
+        if (admit) {
+          await admit();
+          if (this.running(id)) throw new OxError("conflict", "This conversation is still working.");
+        } else if (this.running(id)) await this.stop(id);
+        await this.removeHolding(id);
+      } finally { this.held.delete(id); }
+    });
   }
 
   private async removeHolding(id: number) {
-    if (this.running(id)) await this.stop(id);
     const catalog = await this.catalog();
     const gone = new Set<number>();
     const needed = (target: number) => catalog.some(row => row.id !== target && !gone.has(row.id) && lineageOf(row.fields).includes(target));

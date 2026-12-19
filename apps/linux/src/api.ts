@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
-import type { Host } from "./host";
+import type { Host, SideChange, SideReview } from "./host";
 import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
@@ -16,7 +16,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { chatSettingsEnabled, nativeModelSettingsEnabled, remoteAccessEnabled } from "./config";
+import { chatSettingsEnabled, nativeModelSettingsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -328,6 +328,7 @@ async function settingsBody(host: Host) {
       ...(voiceSteerEnabled() ? { voiceSteer: true } : {}),
       ...(checkedTalkEnabled() ? { checkedTalk: true } : {}),
       ...(feedPicturesEnabled() ? { feedPictures: true } : {}),
+      ...(nativeSideChatsEnabled() ? { nativeSideChats: true } : {}),
       ...(localSpeechEnabled() ? { localSpeech: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
@@ -348,6 +349,36 @@ async function settingsBody(host: Host) {
 
 /** The text the respond route gives a card as the person's answer, as the card reads it (`Profile.respond` trims it). A number or a list becomes text here, so the relay's refusals compare this and not the raw value in the request (decision 0119). */
 const answerText = (answer: unknown) => String(answer ?? "").trim();
+
+const directSideChats = (request: Request) => nativeSideChatsEnabled() && !requestChannels.has(request) &&
+  sameOrigin(request) && encryptedTransport(request);
+
+async function changeSideChat(host: Host, request: Request, url: URL, id: number, owner: string) {
+  if (!nativeSideChatsEnabled() || !["PATCH", "DELETE"].includes(request.method)) throw new HTTPError(404, "Not found");
+  if (!directSideChats(request)) throw new HTTPError(403, "Use a direct paired workspace to edit a Side chat.");
+  const invalid = () => new HTTPError(400, "Choose one change to the reviewed Side chat.");
+  const body = await payload<{ review?: SideReview; title?: unknown; favorite?: unknown; archived?: unknown; confirm?: unknown }>(request, 4096);
+  const review = body?.review, scope = review?.scope;
+  if (url.search || !Number.isSafeInteger(id) || !scope || Object.keys(body).length !== 2 || Object.keys(review).length !== 3 ||
+    Object.keys(scope).length !== 3 || typeof scope.device !== "string" || typeof scope.connection !== "string" || !Number.isSafeInteger(scope.epoch) ||
+    !Number.isSafeInteger(review.id) || typeof review.revision !== "string" || !/^[a-f0-9]{64}$/.test(review.revision)) throw invalid();
+  let change: SideChange;
+  if (request.method === "DELETE") {
+    if (body.confirm !== true) throw invalid();
+    change = { deleted: true };
+  } else if (typeof body.title === "string" && body.title.trim() && body.title.length <= 200 && body.title.isWellFormed()) {
+    change = { title: body.title.trim() };
+  } else if (typeof body.favorite === "boolean") change = { favorite: body.favorite };
+  else if (body.archived === true) change = { archived: true };
+  else throw invalid();
+  return json(await host.changeSideChat(id, review, change, async () => {
+    const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
+    if (request.signal.aborted || !directSideChats(request) || device?.id !== owner || scope.device !== owner ||
+      scope.connection !== host.profile.id || scope.epoch !== host.contentEpoch) {
+      throw new HTTPError(409, "This Side chat belongs to a different workspace. Review it again.");
+    }
+  }));
+}
 
 async function conversations(host: Host, request: Request, url: URL, parts: string[], owner: string) {
   const method = request.method;
@@ -376,6 +407,9 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       const items = [];
       let cursor;
       do { const page = await host.profile.list(100, cursor); items.push(...page.items); cursor = page.next; } while (cursor && items.length < 500);
+      if (url.searchParams.get("native") === "1" && directSideChats(request)) {
+        return json({ items: items.map(row => ({ ...row, sideActions: host.sideReview(row, owner) })) });
+      }
       return json({ items });
     }
     if (method === "POST") {
@@ -406,6 +440,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   const id = conversationID(parts[0]!);
   const action = parts[1];
+  if (action === "side" && parts.length === 2) return changeSideChat(host, request, url, id, owner);
   const relayed = requestChannels.has(request);
   // Decisions 0118 and 0119: "Approve for this chat" and "Always approve" are given at home or at the computer, as a permission is changed (the relay refuses that too), and not through the relay. They are refused before the chat is marked as
   // relay work, as nothing was answered: the card goes on waiting for an answer at home. What is compared is what the card will read, as the respond route below gives it to the card, so a list or a space around the text does not get past.
@@ -539,7 +574,10 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   if (!action) {
     if (method === "GET") {
       const original = await conversationView(host, id, relayed);
-      const view = url.searchParams.get("native") === "1" && canSendNativeReply(request) ? { ...original, nativeReplies: true } : original;
+      const native = url.searchParams.get("native") === "1";
+      const side = (native || url.searchParams.get("side") === "1") && directSideChats(request);
+      const view = { ...original, ...native && canSendNativeReply(request) ? { nativeReplies: true } : {},
+        ...side ? { summary: { ...original.summary, sideActions: host.sideReview(original.summary, owner) } } : {} };
       // Decision 0105: the page asks for its view without the messages list it never reads; every other caller gets the whole view.
       if (fastOpenEnabled() && request.headers.get("x-openox-view") === "page") { const { messages: _, ...page } = view; return json(page); }
       return json(view);
@@ -1229,11 +1267,20 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       catch (error) { if (error instanceof OxError) throw messageActionError(error); throw error; }
     }
     if (group === "conversations") {
-      try { return await conversations(host, request, url, rest, device.id); }
+      try {
+        const run = () => conversations(host, request, url, rest, device.id);
+        if (nativeSideChatsEnabled() && request.method !== "GET" && rest[1] !== "side" && rest[1] !== "read" && /^\d+$/.test(rest[0] ?? "")) {
+          return await host.withChatWrite(conversationID(rest[0]!), rest[1] === "attachments", run);
+        }
+        return await run();
+      }
       catch (error) { if (museParityEnabled() && error instanceof OxError) throw messageActionError(error); throw error; }
     }
     if (group === "search") return await host.globalSearch.route(request, url, rest, device.id);
-    if (group === "files") return await files(host, request, url, rest, device);
+    if (group === "files") {
+      const run = () => files(host, request, url, rest, device);
+      return nativeSideChatsEnabled() && request.method !== "GET" && !reading ? host.withChatWrite(null, false, run) : run();
+    }
     if (group === "canvas") return await canvas(host, request, rest, device);
     if (group === "settings") return await settingsRoute(host, request, rest, device.id);
     if (group === "devices") return await devices(host, request, rest, device);

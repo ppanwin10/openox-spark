@@ -85,7 +85,7 @@ import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./co
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
 import { copyHolds, onCopyWiped, readWaiting, savedChatTime, waitingStore, writeWaiting } from "./offline-copy";
-import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
+import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatEditsClear, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
   editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
@@ -5667,6 +5667,22 @@ function holdWorkspace(dialog?: HTMLDialogElement) {
   };
 }
 
+async function sideChatReady(input: NativeScope & { chat: number }) {
+  if (!input || !Number.isSafeInteger(input.chat) || input.chat <= 0) return false;
+  const { chat } = input, key = String(chat);
+  const clear = () => state.settings?.features?.nativeSideChats === true && state.paired && !onPhone() && !readOnly() &&
+    !!input.device && input.device === state.deviceID && input.profile === state.settings.profile.id && input.epoch === state.settings.contentEpoch &&
+    !hostAway() && !offlineStart() && !leavingForLive && !document.documentElement.inert && !transferring() && !changingModels.has(chat) &&
+    !state.drafts.get(key) && !state.draftModels.has(key) && !state.replyDrafts.has(key) && !state.attachmentDrafts.get(key)?.length &&
+    !state.unconfirmedSends.has(key) && !replySends.has(key) && state.editing?.conversation !== chat && state.editBackup?.conversation !== chat &&
+    (shownKey() !== key || !composerRefs?.textarea.value && !state.attachments.length && !state.pendingServices.length && !state.optimistic);
+  if (!clear()) return false;
+  const store = waitingStore();
+  if (state.settings?.features?.offlineCopy && (!copyOn() || !store)) return false;
+  if (store && (localStorage.getItem(store) || protectedQueue?.items.length)) await changeWaiting();
+  return await chatEditsClear(chat) && clear() && store === waitingStore() && !readQueue().some(item => item.chat === chat);
+}
+
 function releaseForNative() {
   const root = document.documentElement, edited = new WeakSet<Element>();
   document.addEventListener("input", event => { if (event.target instanceof Element) edited.add(event.target); }, true);
@@ -5685,7 +5701,7 @@ function releaseForNative() {
       || state.view?.pendingPrompt || state.view?.queued?.length || state.conversations.some(chat => chat.busy) || isBusy()
       || state.pendingServices.length || state.unconfirmedSends.size || replySends.size || changingModels.size
       || state.draftModels.size || flushing || sendingQueued || readQueue().length || document.querySelector(".talk-strip")) return false;
-    if (unsentWork()) return false;
+    if (unsentWork() || state.settings.features?.nativeSideChats && (editsWaiting() || editsAsking())) return false;
     const general = settingsOpen() && settingsTab() === "general" ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
     if (settingsOpen() && (!general || general.inert || !general.querySelector(".muse-mode-picker")
       || general.querySelector('textarea, [contenteditable], [aria-busy="true"], input:disabled, input:focus')
@@ -6619,6 +6635,7 @@ function route() {
 Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), writable: false, configurable: false });
 if (window.top === window && nativeShell()?.previewWorkspace) {
   Object.defineProperty(window, "openoxKeepMessage", { value: keepNativeMessage, writable: false, configurable: false });
+  Object.defineProperty(window, "openoxSideChatReady", { value: sideChatReady, writable: false, configurable: false });
   if (nativeShell()?.savedChat === true && offlineShell()) {
     Object.defineProperty(window, "openoxSavedChat", { value: savedNativeChat, writable: false, configurable: false });
   }

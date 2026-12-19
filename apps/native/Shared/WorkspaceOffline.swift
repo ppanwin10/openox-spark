@@ -23,14 +23,33 @@ enum WorkspaceOutbox {
         let model: WorkspaceClient.Model?
     }
 
-    private static func workspace(_ host: HostRecord, scope: HostRecord.ChatScope) -> WKWebView? {
+    private static func workspace(_ host: HostRecord, scope: HostRecord.ChatScope, allowLocal: Bool = false) -> WKWebView? {
         let app = AppModel.shared
-        guard let page = app.webView, host.kind == .remote, let selected = app.previewHost,
+        guard let page = app.webView, let selected = app.previewHost,
+              host.kind == .remote && host.connectionID == scope.profile || allowLocal && host.kind == .thisMac && HostAddress.isLoopback(host.origin),
               let url = page.url, host.owns(url), ["/", "/index.html"].contains(url.path), url.query == nil,
-              host.connectionID == scope.profile, selected.id == host.id, selected.origin == host.origin,
+              selected.id == host.id, selected.origin == host.origin,
               selected.connectionID == host.connectionID, selected.caFingerprint == host.caFingerprint,
               page.configuration.websiteDataStore === WebsiteData.store(for: host.id) else { return nil }
         return page
+    }
+
+    static func sideChatReady(in session: WorkspaceSession, client: WorkspaceClient, chat: Int) async throws -> Bool {
+        let app = AppModel.shared
+        guard session.uses(client), let scope = client.chatScope, app.filesInFlight == 0, app.navigation == nil,
+              app.popup == nil, app.keptViewer == nil, app.download == nil, app.hostSwitch == nil else { return false }
+        #if os(macOS)
+        if app.mainWorkspace === session, app.webView == nil {
+            return !app.switchingWorkspace && (!client.offlineCopy || app.releasedFullWorkspace)
+        }
+        #endif
+        guard let page = workspace(session.host, scope: scope, allowLocal: true), let url = page.url, !page.isLoading,
+              page.microphoneCaptureState == .none, page.cameraCaptureState == .none else { return false }
+        let input: [String: Any] = ["profile": scope.profile, "device": scope.device, "epoch": scope.epoch, "chat": chat]
+        let clear = try await page.callAsyncJavaScript("return window.openoxSideChatReady ? await window.openoxSideChatReady(input) : false",
+                                                      arguments: ["input": input], in: nil, contentWorld: .page)
+        return clear as? Bool == true && session.uses(client) && page === workspace(session.host, scope: scope, allowLocal: true) &&
+            !page.isLoading && page.url == url && app.navigation == nil && app.filesInFlight == 0 && app.hostSwitch == nil
     }
 
     static func savedChat(for host: HostRecord) async throws -> Snapshot? {

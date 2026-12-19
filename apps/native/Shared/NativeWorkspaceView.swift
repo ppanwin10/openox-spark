@@ -252,7 +252,7 @@ private struct WorkspaceScreen: View {
     }
 }
 
-private struct WorkspaceChatList: View {
+struct WorkspaceChatList: View {
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     var modal = false
@@ -321,6 +321,22 @@ private struct WorkspaceChatList: View {
         .onAppear { focused = search }
         .background(Color.workspaceBackground)
         .disabled(session.sending)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let message = session.sideNotice {
+                Text(verbatim: message).font(.callout.weight(.medium)).multilineTextAlignment(.center)
+                    .padding(12).frame(maxWidth: .infinity).background(Color.workspaceBackground)
+                    .accessibilityIdentifier("workspace.side-notice")
+                    .task(id: message) {
+                        try? await Task.sleep(for: .seconds(5))
+                        if !Task.isCancelled, session.sideNotice == message { session.sideNotice = nil }
+                    }
+            }
+        }
+        .sheet(item: Binding(get: { session.sideEditor?.modal == modal ? session.sideEditor : nil }, set: { next in
+            if session.sideEditor?.modal == modal && !session.sending { session.sideEditor = next }
+        })) { editor in
+            WorkspaceSideSheet(editor: editor, session: session)
+        }
     }
 
     @ViewBuilder private var sideChats: some View {
@@ -334,7 +350,13 @@ private struct WorkspaceChatList: View {
                 .font(.callout).foregroundStyle(Theme.secondaryText).padding(12)
         }
         ForEach(items) { chat in
-            row(.side(chat.id), chat.title.isEmpty ? String(localized: "New chat") : chat.title, id: "side.\(chat.id)", summary: chat)
+            let title = chat.title.isEmpty ? String(localized: "New chat") : chat.title
+            let button = row(.side(chat.id), title, id: "side.\(chat.id)", summary: chat)
+            if let review = chat.sideActions, review.id == chat.id, chat.visible, chat.mainChat != true, !chat.busy {
+                WorkspaceSideRow(chat: chat, title: title, session: session, modal: modal, button: button)
+                    .id(review.revision)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+            } else { button }
         }
     }
 

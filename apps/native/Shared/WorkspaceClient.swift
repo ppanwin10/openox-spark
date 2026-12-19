@@ -47,6 +47,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let temporary: Bool?
         let background: Bool?
         let mainChat: Bool?
+        let sideActions: SideReview?
 
         var visible: Bool { archived != true && temporary != true && background != true }
     }
@@ -211,6 +212,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let appShell: Bool?
             let permissions: Bool?
             let deviceContinuity: Bool?
+            let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
             let feed: Bool?
             let ideas: Bool?
@@ -292,6 +294,7 @@ nonisolated struct WorkspaceClient: Sendable {
     let connection: String
     let device: String?
     let epoch: Int
+    let nativeSideChats, offlineCopy: Bool
 
     var chatScope: HostRecord.ChatScope? {
         guard let device, !device.isEmpty else { return nil }
@@ -318,7 +321,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let settings = try JSONDecoder().decode(Settings.self, from: await api.request("GET", "/api/settings"))
         guard settings.profile.id == session.host.connectionId, !settings.profile.id.isEmpty else { throw HostProbeError.wrongHost }
         guard settings.features?.appShell == true, settings.contentEpoch >= 0 else { throw Issue.incompatible }
-        return Self(api: api, connection: settings.profile.id, device: session.device?.id, epoch: settings.contentEpoch)
+        return Self(api: api, connection: settings.profile.id, device: session.device?.id, epoch: settings.contentEpoch,
+                    nativeSideChats: settings.features?.nativeSideChats == true, offlineCopy: settings.features?.offlineCopy == true)
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T {
@@ -362,7 +366,7 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     func chatList() async throws -> [Summary] {
-        let list: Conversations = try await get("conversations")
+        let list: Conversations = try await get(nativeSideChats ? "conversations?native=1" : "conversations")
         return list.items.filter(\.visible)
     }
 
@@ -496,7 +500,8 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     func chat(_ id: Int, nativeReplies: Bool = false) async throws -> Chat {
-        let view: Chat = try await get("conversations/\(id)" + (nativeReplies ? "?native=1" : ""))
+        let query = nativeReplies ? "?native=1" : nativeSideChats ? "?side=1" : ""
+        let view: Chat = try await get("conversations/\(id)" + query)
         guard view.summary.id == id, view.summary.visible else { throw Issue.replaced }
         return view
     }

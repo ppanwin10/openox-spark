@@ -1,6 +1,67 @@
 import Foundation
 
 extension WorkspaceClient {
+    nonisolated struct SideReview: Codable, Equatable, Sendable {
+        let scope: NativeScope
+        let id: Int
+        let revision: String
+    }
+
+    nonisolated enum SideChange: Equatable, Sendable {
+        case rename(String), pin(Bool), archive, delete
+
+        var removesRow: Bool { self == .archive || self == .delete }
+
+        func matches(_ row: Summary) -> Bool {
+            switch self {
+            case .rename(let name): row.visible && name.utf8.elementsEqual(row.title.utf8)
+            case .pin(let pin): row.visible && row.favorite == pin
+            case .archive: row.archived == true
+            case .delete: false
+            }
+        }
+    }
+
+    nonisolated func changeSideChat(_ original: Summary, _ change: SideChange) async throws {
+        struct Edit: Codable {
+            let review: SideReview
+            var title: String?
+            var favorite, archived, confirm, deleted: Bool?
+        }
+        guard nativeSideChats, original.visible, original.mainChat != true, !original.busy,
+              let review = original.sideActions, review.id == original.id, review.revision.utf8.count == 64 else { throw Issue.incompatible }
+        try checkScope(review.scope)
+        var edit = Edit(review: review)
+        switch change {
+        case .rename(let name):
+            guard !name.isEmpty, name.utf16.count <= 200, name == name.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                throw Issue.incompatible
+            }
+            edit.title = name
+        case .pin(let pin): edit.favorite = pin
+        case .archive: edit.archived = true
+        case .delete: edit.confirm = true
+        }
+        let receipt: Edit = try await write(change == .delete ? "DELETE" : "PATCH", "conversations/\(original.id)/side", edit)
+        guard receipt.review == review, receipt.favorite == edit.favorite, receipt.archived == edit.archived,
+              receipt.deleted == edit.confirm, receipt.confirm == nil, receipt.title == edit.title,
+              receipt.title?.utf8.elementsEqual((edit.title ?? "").utf8) != false else { throw Issue.unconfirmed }
+    }
+
+    nonisolated func sideChatAfterChange(_ original: Summary) async throws -> Summary? {
+        struct Detail: Decodable { let summary: Summary }
+        guard let review = original.sideActions, review.id == original.id else { throw Issue.incompatible }
+        try checkScope(review.scope)
+        try await verifyAccessScope(permissions: false)
+        do {
+            let detail: Detail = try await get("conversations/\(original.id)?side=1")
+            guard detail.summary.id == original.id, detail.summary.mainChat != true else { throw Issue.replaced }
+            return detail.summary
+        } catch let error as ComputerAPI.Failure where error.status == 404 {
+            return nil
+        }
+    }
+
     nonisolated struct Goal: Decodable, Equatable, Sendable {
         struct Fields: Codable, Equatable, Sendable {
             var title, outcome, notes: String

@@ -1,4 +1,6 @@
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import type { ConversationSummary } from "@openox/agent/linux";
 import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type ChatField, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
@@ -66,6 +68,9 @@ const describe = (error: unknown) => error instanceof Error ? error.stack ?? err
 
 /** Decision 0062 (and 0105, step 3, 3d): a chat's title, pin, archive and recall, as the chat menus change them. */
 export type ChatChange = { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean };
+export type SideChange = { title: string } | { favorite: boolean } | { archived: true } | { deleted: true };
+export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
+const sideConflict = () => new HTTPError(409, "This chat changed or has work in progress. Review it again.");
 /** Decision 0062: what of a chat's pin, archive and recall this Host doesn't offer, as the chat menu's route says it (undefined: it offers them). */
 export const chatChangeUnavailable = (change: { favorite?: unknown; archived?: unknown; recall?: unknown }) =>
   (change.favorite !== undefined || change.archived !== undefined) && !appShellEnabled() ? "Pinning and archiving chats aren't available on this Host."
@@ -568,29 +573,91 @@ export class Host {
     this.chatTurns = next.catch(() => {});
     return next;
   }
+  private readonly chatWriters = new Map<number | null, number>();
+  private readonly attachmentVersions = new Map<number, string>();
+  private fileVersion = crypto.randomUUID();
+  private editingSide?: number;
+
+  async withChatWrite(id: number | null, attachments: boolean, work: () => Promise<Response>) {
+    if (this.editingSide !== undefined && (id === null || id === this.editingSide)) throw sideConflict();
+    this.chatWriters.set(id, (this.chatWriters.get(id) ?? 0) + 1);
+    try {
+      const result = await work();
+      if (result.ok && id === null) this.fileVersion = crypto.randomUUID();
+      else if (result.ok && attachments && id !== null) {
+        this.attachmentVersions.set(id, crypto.randomUUID());
+        this.changed(id);
+      }
+      return result;
+    } finally {
+      const count = this.chatWriters.get(id)! - 1;
+      if (count) this.chatWriters.set(id, count); else this.chatWriters.delete(id);
+    }
+  }
+
+  sideReview(row: ConversationSummary, device: string): SideReview | undefined {
+    const { id } = row;
+    if (row.mainChat || row.temporary || row.archived || row.background || row.busy || row.review || this.queue.damaged ||
+      this.draining.has(id) || this.queue.list(id).length || this.profile.pendingPrompt(id) || this.profile.waitingOnPerson(id)) return;
+    const scope = { device, connection: this.profile.id, epoch: this.contentEpoch };
+    const revision = createHash("sha256").update(JSON.stringify([this.fileVersion, this.attachmentVersions.get(id), scope,
+      id, row.createdAt, row.lastActivity, row.model, row.parent, chatValues(row)])).digest("hex");
+    return { scope, id, revision };
+  }
+
+  changeSideChat(id: number, review: SideReview, change: SideChange, verifyCaller: () => Promise<void>) {
+    return this.chatTurn(async () => {
+      if (this.chatWriters.has(id) || this.chatWriters.has(null)) throw sideConflict();
+      this.editingSide = id;
+      const admit = async () => {
+        if (await this.profile.workingChildren(id).then(children => children.length)) throw sideConflict();
+        const row = await this.profile.summary(id);
+        await verifyCaller();
+        const current = this.sideReview({ ...row, busy: false }, review.scope.device);
+        if (!current || current.id !== review.id || current.revision !== review.revision) throw sideConflict();
+      };
+      try {
+        if ("deleted" in change) await this.deleteChat(id, admit);
+        else {
+          const result = await this.profile.holdIfFree(id, async () => {
+            await admit();
+            return this.writeChat(id, change);
+          });
+          if (!result) throw sideConflict();
+          const saved = result.value;
+          if ("title" in change ? saved.title !== change.title : "favorite" in change ? saved.favorite !== change.favorite : !saved.archived) {
+            throw new HTTPError(503, "Check the original chat to confirm this change.");
+          }
+        }
+        return { review, ...change };
+      } finally { this.editingSide = undefined; }
+    });
+  }
+
   /** Decision 0062: a chat's title, model, pin, archive and recall from the chat menus. Decision 0105 (step 3, 3d): with OPENOX_OFFLINE_EDITS, each of its
    * title, pin, archive and recall that changes is dated now (in ox.chats.edits), as a person's change; a time that can't be kept leaves the change as made.
    * Step 4 (4b): and with OPENOX_COMBINE_DIFFERENCE, so This iPhone's core sends them with its chats, and a computer's latest change wins over an earlier
    * one from a device's own agent. */
   updateChat(id: number, change: ChatChange & { model?: unknown }) {
-    return this.chatTurn(async () => {
-      const before = offlineEditsEnabled() || combineDifferenceEnabled() ? chatValues(await this.profile.summary(id)) : undefined;
-      try {
-        if (change.recall !== undefined) await this.profile.setRecall(id, change.recall);
-        if (change.title !== undefined) await this.profile.rename(id, change.title);
-        if (change.model) await this.profile.setModel(id, this.providers.choose(change.model, (await this.profile.summary(id)).model));
-        if (change.favorite !== undefined) await this.profile.setFavorite(id, change.favorite);
-        if (change.archived !== undefined) await this.archiveConversation(id, change.archived);
-      } finally {
-        if (before) await this.profile.summary(id).then(after => {
-          const fields = chatChanged(before, chatValues(after));
-          if (editOrderEnabled() && change.title?.trim() === after.title && !fields.includes("title")) fields.push("title");
-          return this.profile.chatEdits.record(id, fields, Date.now());
-        })
-          .catch(error => this.logs.warning("conversation", `change times not kept conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
-      }
-      return await this.profile.summary(id);
-    });
+    return this.chatTurn(() => this.writeChat(id, change));
+  }
+  private async writeChat(id: number, change: ChatChange & { model?: unknown }) {
+    const before = offlineEditsEnabled() || combineDifferenceEnabled() ? chatValues(await this.profile.summary(id)) : undefined;
+    try {
+      if (change.recall !== undefined) await this.profile.setRecall(id, change.recall);
+      if (change.title !== undefined) await this.profile.rename(id, change.title);
+      if (change.model) await this.profile.setModel(id, this.providers.choose(change.model, (await this.profile.summary(id)).model));
+      if (change.favorite !== undefined) await this.profile.setFavorite(id, change.favorite);
+      if (change.archived !== undefined) await this.archiveConversation(id, change.archived);
+    } finally {
+      if (before) await this.profile.summary(id).then(after => {
+        const fields = chatChanged(before, chatValues(after));
+        if (editOrderEnabled() && change.title?.trim() === after.title && !fields.includes("title")) fields.push("title");
+        return this.profile.chatEdits.record(id, fields, Date.now());
+      })
+        .catch(error => this.logs.warning("conversation", `change times not kept conversation=${id}: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    return this.profile.summary(id);
   }
   /** Decision 0105 (step 3, 3d): a change a device made to a chat's title, pin, archive or recall without the Host, at its time `at` (on the Host's clock).
    * Each field applies only where `at` is later than a person's last change to it (a field nobody changed since the gate takes it), through the chat menus'
@@ -631,8 +698,9 @@ export class Host {
   }
   /** Decision 0062: a side chat deleted from its menu, with its messages and files, the messages waiting for it and its run card (decision 0105, step 3, 3e:
    * or on a device without the Host). */
-  async deleteChat(id: number) {
-    await this.profile.remove(id);
+  async deleteChat(id: number, admit?: () => Promise<void>) {
+    await this.profile.remove(id, admit);
+    this.attachmentVersions.delete(id);
     this.relayChats.delete(id); this.queue.drop(id); this.commands?.forget(id);
   }
   /** Decision 0105 (step 3, 3e): a chat deleted on a device without the Host. Deleted as its menu deletes it if nothing happened in it after what the device saw
