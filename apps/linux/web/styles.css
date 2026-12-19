@@ -3524,6 +3524,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   box-shadow: var(--app-glass-shadow), var(--app-glass-shine); }
 :root[data-app-shell] .shell.app-shell .muse-chat-header > .topbar-actions:empty { display: none; }
 :root[data-app-shell] .shell.app-shell .muse-chat-header .icon-button { width: 36px; height: 36px; border-radius: 50%; }
+@media (pointer: coarse), (hover: none) {
+  :root[data-app-shell] .shell.app-shell:has(.feed-generation-model) .muse-context-chat .muse-chat-header [data-testid="space-context-close"],
+  :root[data-app-shell] .request-card:has(.feed-proposed-titles, [data-testid="feed-publication-summary"]) .request-info { min-width: 44px; min-height: 44px; }
+  :root[data-app-shell] .request-card:has([data-testid="feed-publication-summary"]) .request-options .button { min-height: 44px; }
+}
 :root[data-app-shell] .shell.app-shell .muse-chat-header .model-chip { max-width: 120px; background: none; }
 :root[data-app-shell] .shell.app-shell .conversation-header > :not(.muse-chat-header) { margin-top: var(--app-top); }
 :root[data-app-shell] .shell.app-shell .chat-stage .transcript { padding-top: calc(var(--app-top) + 6px); }

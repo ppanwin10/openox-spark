@@ -307,7 +307,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     const restart = !retry && (replaceUnknown || current?.status === "unknown" || !!previous && (previous.body.expectedRevision !== state.prompt.revision
       || !issue && !loading && !!current && !["preparing", "running"].includes(current.status)));
     // "Try again" on a failed update is itself the confirmation.
-    if (restart && !again && await ask({ title: t("discoveryStartAgain"), message: t("discoveryAgainBody"), confirm: t("discoveryGenerate") }) !== "confirm") return;
+    if (restart && !again && await ask({ title: t("discoveryStartAgain"), message: t(review && current?.conversationId === null ? "feedRunAgain" : "discoveryAgainBody"),
+      confirm: t("discoveryGenerate") }) !== "confirm") return;
     if (!here() || saving || stale || loading || state !== source || review && !allowed(review)) return;
     if (restart) attempts.delete(kind);
     const attempt: Attempt = attempts.get(kind) ?? { key: crypto.randomUUID(), text: "text" in state.prompt ? state.prompt.text : undefined,
@@ -511,7 +512,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     }
     else if (current && (review || current.status !== "completed" && !(richPages() && current.status === "noUpdate"))) {
       const stateLabel = h("div", { className: `discovery-generation ${current.status}`, "data-testid": "discovery-generation-status" },
-        review && running && !current.awaitingDecision ? null : h("span", {}, t(current.awaitingDecision ? "feedRunDecision" : statusNames[current.status])),
+        review && running && !current.awaitingDecision ? null : h("span", {}, t(current.awaitingDecision ? "feedRunDecision" :
+          review && current.status === "unknown" && current.conversationId === null ? "feedNoRunChat" : statusNames[current.status])),
         current.error ? h("p", { className: "form-error" }, hostText(current.error)) : null,
         current.conversationId !== null ? h("button", { type: "button", className: current.awaitingDecision ? "button primary" : "button secondary",
           "data-testid": "discovery-generation-open", onclick: () => host.openGeneration(current.conversationId!) },

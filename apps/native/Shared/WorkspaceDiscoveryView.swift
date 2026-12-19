@@ -114,8 +114,11 @@ private struct WorkspaceDiscoveryPost: View {
                         Text(verbatim: item.name).font(.headline).fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.isHeader)
                         if feed {
-                            Text(verbatim: entry.created.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
-                                .font(.caption).foregroundStyle(Theme.secondaryText)
+                            TimelineView(.everyMinute) { clock in
+                                Text(verbatim: abs(entry.created.timeIntervalSince(clock.date)) < 60 ? String(localized: "Just now") :
+                                    entry.created.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
+                                    .font(.caption).foregroundStyle(Theme.secondaryText)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

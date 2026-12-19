@@ -106,6 +106,18 @@ nonisolated struct WorkspaceClient: Sendable {
                   let instructions = fields["instructions"], kind.title == "Create personal skill /\(name)" else { return nil }
             return (name, description, instructions)
         }
+        func feedTitles(for generation: UUID) -> [String]? {
+            struct Publication: Decodable {
+                struct Item: Decodable { let name: String }
+                let generationId: UUID
+                let items: [Item]
+            }
+            guard kind.promptKind == "approval", kind.title == "Publish Feed updates", let detail = kind.detail,
+                  detail.utf8.count <= 32_768, let batch = try? JSONDecoder().decode(Publication.self, from: Data(detail.utf8)),
+                  batch.generationId == generation, batch.items.count <= 10 else { return nil }
+            let names = batch.items.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return names.allSatisfy { !$0.isEmpty && $0.count <= 200 } ? names : nil
+        }
         var fromPerson: Bool { kind.type == "userText" && kind.schedule == nil && kind.generationRequest == nil }
         var message: String? {
             if fromPerson {

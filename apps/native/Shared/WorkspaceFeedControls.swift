@@ -105,7 +105,8 @@ struct WorkspaceFeedControls: View {
         case .incomplete: String(localized: "The request ended without publishing any posts.")
         case .failed: String(localized: "Feed update failed.")
         case .cancelled: String(localized: "Generation stopped")
-        case .unknown: String(localized: "The request wasn’t confirmed. Check the original chat before starting again.")
+        case .unknown: run.conversationId == nil ? String(localized: "The request wasn’t confirmed. There’s no linked chat.") :
+            String(localized: "The request wasn’t confirmed. Check the original chat before starting again.")
         case .unavailable: String(localized: "The generation chat is unavailable.")
         }
     }
@@ -122,7 +123,7 @@ struct WorkspaceFeedControls: View {
             controls {
                 button("check", String(localized: "Check result"), primary: true) { perform(.check) }
                 if attempt.recovery == .missing {
-                    button("retry", String(localized: "Retry original")) { perform(.retry) }
+                    button("retry", String(localized: "Retry request")) { perform(.retry) }
                     button("cancel-request", String(localized: "Cancel")) { perform(.cancel) }
                 }
             }

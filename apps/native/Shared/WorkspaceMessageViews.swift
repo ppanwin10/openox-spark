@@ -281,10 +281,52 @@ struct WorkspaceDecisionCard: View {
     var feed: WorkspaceClient.FeedPrompt? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var custom = ""
+    @State private var expanded = false
+
+    private func publication(_ names: [String], detail: String) -> some View {
+        let disclosure = "These semantic objects are shared with this model. Sources are not independently verified. Publication does not run an Idea, create a Goal, schedule work or modify MEMORY."
+        let body = block.kind.prompt ?? prompt.prompt
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(String(localized: "Publish Feed updates"), systemImage: "shield").font(.headline)
+            if body.hasSuffix(disclosure) {
+                let purpose = String(body.dropLast(disclosure.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !purpose.isEmpty { Text(verbatim: purpose).fontWeight(.medium) }
+                Text(String(localized: "These items are shared with this model. Sources aren’t independently verified. Publishing won’t start a task, create a goal, schedule work or change memory."))
+                    .font(.callout)
+            } else { Text(verbatim: body) }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(names.isEmpty ? String(localized: "No Feed items to publish in this request.") : String(localized: "Proposed Feed items: \(names.count)"))
+                    .fontWeight(.medium)
+                ForEach(Array(names.prefix(2).enumerated()), id: \.offset) { _, name in
+                    Text(verbatim: "• " + name)
+                }
+                if names.count > 2 { Text(String(localized: "See the full details for the remaining \(names.count - 2).")).font(.footnote) }
+            }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityElement(children: .combine).accessibilityIdentifier("workspace.feed-proposed")
+            Button { expanded.toggle() } label: {
+                Label(expanded ? String(localized: "Hide details") : String(localized: "Full details"),
+                      systemImage: expanded ? "chevron.up" : "chevron.down")
+                    .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.feed-details")
+            if expanded {
+                Text(verbatim: detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .accessibilityIdentifier("workspace.feed-arguments")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(verbatim: prompt.prompt).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            let titles = feed?.run.flatMap { block.feedTitles(for: $0.id) }
+            if let titles, let detail = block.kind.detail {
+                publication(titles, detail: detail)
+            } else {
+                Text(verbatim: prompt.prompt).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            }
             if let procedure = block.procedure {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(procedure.name, systemImage: "wrench.and.screwdriver").font(.headline)
@@ -294,7 +336,7 @@ struct WorkspaceDecisionCard: View {
                 }
                 .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
                 .textSelection(.enabled)
-            } else if let detail = block.kind.detail {
+            } else if titles == nil, let detail = block.kind.detail {
                 Text(verbatim: detail).font(.callout).textSelection(.enabled)
             }
             let simple = block.kind.promptKind == "approval" && prompt.options == ["Approve", "Deny"]

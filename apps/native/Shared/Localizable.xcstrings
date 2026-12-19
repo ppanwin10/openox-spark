@@ -2925,6 +2925,106 @@
         }
       }
     },
+    "Publish Feed updates": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布动态"
+          }
+        }
+      }
+    },
+    "These items are shared with this model. Sources aren’t independently verified. Publishing won’t start a task, create a goal, schedule work or change memory.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些内容会提供给当前模型，来源未经独立核实。发布不会启动任务、创建目标、安排定时任务或修改记忆。"
+          }
+        }
+      }
+    },
+    "No Feed items to publish in this request.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次没有要发布的动态。"
+          }
+        }
+      }
+    },
+    "Proposed Feed items: %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备发布 %lld 条动态"
+          }
+        }
+      }
+    },
+    "See the full details for the remaining %lld.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 条，可在详情中查看。"
+          }
+        }
+      }
+    },
+    "Full details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看完整详情"
+          }
+        }
+      }
+    },
+    "Hide details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起详情"
+          }
+        }
+      }
+    },
+    "Just now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚刚"
+          }
+        }
+      }
+    },
+    "Retry request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试原请求"
+          }
+        }
+      }
+    },
+    "The request wasn’t confirmed. There’s no linked chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能确认请求是否已提交，目前没有关联的对话。"
+          }
+        }
+      }
+    },
     "Feed instructions": {
       "localizations": {
         "zh-Hans": {
