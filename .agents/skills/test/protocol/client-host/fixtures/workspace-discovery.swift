@@ -62,6 +62,9 @@ struct DiscoveryJourney {
                 let original = try await client.generationChat(prompt)
                 guard let pending = original.pendingPrompt, original.decision != nil, pending.options.contains("Approve"),
                       original.summary.background == true else { throw WorkspaceClient.Issue.incompatible }
+                guard let decision = original.decision else { throw WorkspaceClient.Issue.incompatible }
+                precondition(decision.feedTitles(for: request) == [])
+                precondition(decision.feedTitles(for: UUID()) == nil)
                 try await client.answer(pending, in: original.summary.id, option: "Approve", feed: prompt)
             case "stop-generation":
                 precondition(prompt.run?.status == .noUpdate)

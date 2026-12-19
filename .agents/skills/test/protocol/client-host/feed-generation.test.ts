@@ -222,6 +222,13 @@ test("NXW-98: rich Feed can stop only the held run, and opens its original publi
     await page.getByTestId("space-context-chat").getByText(/gallery/i).first().waitFor();
     expect((await f.json(feed)).items).toEqual([]);
     await shot(page, "approval-390");
+    const actions = page.locator('[data-testid="space-context-chat"] :is([data-testid="space-context-close"], [data-testid="approval-details"], .request-options button)');
+    const targets = await actions.evaluateAll(rows => rows.map(row => {
+      const box = row.getBoundingClientRect();
+      return { action: row.getAttribute("data-testid"), width: box.width, height: box.height };
+    }));
+    expect(targets.length).toBeGreaterThanOrEqual(4);
+    expect(targets.filter(v => v.width < 44 || v.height < 44)).toEqual([]);
     expect((await view(f, next.conversationId)).pendingPrompt).toBeTruthy();
   } finally { model.release(); await page.context().close(); }
 }, checked, { name: "feed-stop-ui" }), 60_000);
@@ -260,6 +267,23 @@ test("NXW-98b: returning before the response fails keeps the original check and 
     expect(model.requests).toHaveLength(0);
   } finally { release.resolve(); await page.context().close(); }
 }, checked, { name: "return-feed" }), 60_000);
+
+test("NXW-99b: a stranded request without a generation chat never suggests opening one", () => fixture(async f => {
+  const model = await useModel(f), { prompt } = await f.json(feed);
+  await f.host.profile.discovery.prepare("feed", crypto.randomUUID(), { expectedRevision: prompt.revision });
+  const page = await f.open(f.phone, 390, { touch: true, hash: "#/feed" });
+  try {
+    const status = page.getByTestId("discovery-generation-status");
+    await status.waitFor();
+    expect(await status.innerText()).not.toMatch(/inspect/i);
+    expect(await page.getByTestId("discovery-generation-open").count()).toBe(0);
+    await page.getByTestId("feed-generate").click();
+    await page.getByTestId("dialog").waitFor();
+    await shot(page, "restart-390");
+    await page.keyboard.press("Escape");
+    expect(model.requests).toEqual([]);
+  } finally { await page.context().close(); }
+}, checked, { name: "feed-unknown" }), 45_000);
 
 test.if(process.platform === "darwin")("NXW-99: paired Swift Feed control checks a lost result, the original decision and a separate Stop", async () => {
   const work = await mkdtemp(join(tmpdir(), "feed-client-"));

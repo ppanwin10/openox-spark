@@ -228,6 +228,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-98a | Inspect a working generation and an actual pending decision on a 390 px phone. | No duplicate progress label or spinner while waiting for a decision. Keep Review and Stop together. |
 | NXW-98b | Return to Feed before its first POST loses its response. | Show the check on the current page, hold Host switching and release only after resolving the original request. |
 | NXW-99 | Check both gates, English and Chinese, phone and desktop at ordinary and large type. | Visible model and distinct status, reachable named actions; disabled trial preserves prior behavior. |
+| NXW-99a | Compare the Feed proposal with its actual publication request and full detail. | Show checked item count and first titles for the original run. No summary for unrelated or invalid data. Do not alter any approval options. |
+| NXW-99b | Publish, interrupt before submission or encounter an unknown request with no linked chat. Inspect web touch controls. | No future age for a new item, no impossible handoff, no chat-message retry copy. Touch targets on the original web decision and return path are at least 44 px. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
