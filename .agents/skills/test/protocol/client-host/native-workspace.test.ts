@@ -984,6 +984,125 @@ test("NXW-25a: closing Settings does not abandon verification of an uncertain ch
   }, settings, { name: "workspace-confirmation" });
 }, 40_000);
 
+const switchShell = (platform: "ios" | "macos") => {
+  Reflect.set(window, "openoxNative", { platform, hostSwitch: true, showHosts() {}, previewWorkspace() {} });
+};
+const switchPage = ({ action, id }: { action: "inspect" | "leave" | "resume"; id: string }) =>
+  (window as Window & { openoxHostSwitch?(action: string, id: string): string }).openoxHostSwitch?.(action, id);
+
+test("NXW-73: browser switching warns for a quote or file left in a different chat", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), side = await newChat(f);
+    await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Which trail?" });
+    expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+    for (const touch of [false, true]) {
+      const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, { touch, hash: `#/c/${side}` });
+      page.setDefaultTimeout(6_000);
+      await page.route("https://other.invalid/", route => route.fulfill({ contentType: "text/html", body: "Other workspace" }));
+      await page.getByText("Answer 1", { exact: true }).first().waitFor();
+      if (touch) {
+        await page.getByTestId("attach-input").setInputFiles({ name: "trail.txt", mimeType: "text/plain", buffer: Buffer.from("North") });
+        await page.getByTestId("attachment-chip").waitFor();
+      } else {
+        const part = page.locator(".message-part").first();
+        await part.hover();
+        await part.getByTestId("message-reply").click();
+        await page.getByTestId("reply-draft").waitFor();
+      }
+      await page.goto(`${f.origin}/#/side`);
+      await page.getByTestId("conversation-new-side").waitFor({ state: "attached" });
+      expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+      await page.goto(`${f.origin}/#/settings/connections`);
+      await page.getByTestId("host-switch").click();
+      await page.getByTestId("host-switch-address").fill("https://other.invalid");
+      await page.getByTestId("host-switch-dialog").getByTestId("dialog-confirm").click();
+      const stay = page.getByRole("button", { name: "Stay here", exact: true });
+      expect(await f.until(async () => await stay.isVisible() || !page.url().startsWith(f.origin), Boolean)).toBeTrue();
+      expect(new URL(page.url()).origin).toBe(f.origin);
+      await shot(page, touch ? "switch-file" : "switch-quote");
+      await stay.click();
+      await page.goto(`${f.origin}/#/c/${side}`);
+      await page.getByTestId(touch ? "attachment-chip" : "reply-draft").waitFor();
+      expect(await page.evaluate(() => "openoxHostSwitch" in window)).toBeFalse();
+    }
+    expect(model.requests).toHaveLength(1);
+  }, settings, { name: "switch-browser" });
+}, 60_000);
+
+test("NXW-72–75: a saved Host switch rechecks its original page and never exports draft text", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const platform of ["ios", "macos"] as const) {
+      const phone = platform === "ios";
+      const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1200, { touch: phone });
+      page.setDefaultTimeout(6_000);
+      const box = page.getByTestId("composer-input");
+      await box.waitFor();
+      const id = crypto.randomUUID();
+      const check = (action: "inspect" | "leave" | "resume", ticket: string = id) => page.evaluate(switchPage, { action, id: ticket });
+      expect(await check("inspect")).toBeUndefined();
+      await page.addInitScript(switchShell, platform);
+      await page.reload();
+      await box.waitFor();
+      expect(await check("inspect")).toBe("ready");
+      await box.fill("Private draft for this Host");
+      expect(await check("leave")).toBe("pending");
+      await page.goto(`${f.origin}/#/settings/connections`);
+      const picker = page.getByTestId("native-hosts");
+      await picker.click();
+      expect(await check("inspect")).toBe("draft");
+      expect(await check("leave", crypto.randomUUID())).toBe("pending");
+      expect(await check("inspect")).toBe("draft");
+      expect(await check("leave")).toBe("released");
+      const held = () => page.evaluate(() => [document.documentElement.inert, document.querySelector<HTMLDialogElement>("dialog.settings-dialog")?.inert]);
+      expect(await held()).toEqual([true, true]);
+      await check("resume");
+      expect(await held()).toEqual([false, false]);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("settings").waitFor({ state: "detached" });
+      expect(await box.inputValue()).toBe("Private draft for this Host");
+      await box.fill("");
+      expect(await check("inspect")).toBe("ready");
+    }
+    expect(model.requests).toHaveLength(0);
+  }, settings, { name: "switch-native" });
+}, 50_000);
+
+test("NXW-74: a pending upload or an uncertain send cannot be discarded by a Host switch", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), side = await newChat(f);
+    const page = await f.open(f.phone, 390, { touch: true, hash: `#/c/${side}` });
+    page.setDefaultTimeout(6_000);
+    await page.addInitScript(switchShell, "ios");
+    await page.reload();
+    const box = page.getByTestId("composer-input");
+    await box.fill("Original draft");
+    const id = crypto.randomUUID();
+    expect(await page.evaluate(switchPage, { action: "inspect", id })).toBe("draft");
+    const upload = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+    await page.route(`**/api/conversations/${side}/attachments?*`, async route => {
+      started.resolve();
+      await upload.promise;
+      await route.continue();
+    });
+    try {
+      await page.getByTestId("attach-input").setInputFiles({ name: "map.txt", mimeType: "text/plain", buffer: Buffer.from("Park") });
+      await started.promise;
+      expect(await page.evaluate(switchPage, { action: "leave", id })).toBe("pending");
+      expect(await page.evaluate(switchPage, { action: "inspect", id })).toBe("pending");
+    } finally { upload.resolve(); }
+    await page.getByTestId("attachment-chip").waitFor();
+    expect(await page.evaluate(switchPage, { action: "inspect", id })).toBe("draft");
+    await page.route(`**/api/conversations/${side}/messages`, route => route.fulfill({ status: 500, json: { error: "Delivery uncertain" } }));
+    await page.getByTestId("send").click();
+    await page.getByText("Delivery uncertain", { exact: false }).first().waitFor();
+    expect(await page.evaluate(switchPage, { action: "leave", id })).toBe("pending");
+    expect(await page.evaluate(switchPage, { action: "inspect", id })).toBe("pending");
+    expect(await page.evaluate(() => document.documentElement.inert)).toBeFalse();
+    expect(model.requests).toHaveLength(0);
+  }, settings, { name: "switch-pending" });
+}, 45_000);
+
 test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "attended")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-main-"));
   try {
