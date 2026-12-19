@@ -280,6 +280,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-128b | At the bottom of Side chats compare Pin, a long title and the notice. Open each web action by touch. | The final row stays clear, titles can wrap at large type and authored touch choices measure at least 44 px. |
 | NXW-128c | Remove a Side chat also open in the paired full workspace. Cancel or interrupt a second review and compare a real peer deletion. | Only the matching page hold can settle. Confirmed departure opens Main without a stale failure; real peer loss is not suppressed. |
 | NXW-128d | From a focused Main draft open a Side review. Let a peer start work or rename the chat, then confirm and press Escape after the refusal. | The drawer and original Side row remain. Close the drawer separately and compare the exact unsent Main draft. |
+| NXW-129 | Open Create a space from the Mac rail or paired phone drawer, on a new page and over an existing workspace. | Same localized starter and workbench as web Create. No chat, model request, registration or send on open. |
+| NXW-130 | Edit, close, revisit, clear, revisit again, and compare a carried Space draft and an independent Main draft. | Keep existing work and deliberate blanks. Do not paste the starter into another draft. |
+| NXW-131 | Compare a continuing Space chat, discussion, unrelated workbench, unsupported bridge, plain browser and Host offer off. | Preserve original behavior. No new starter outside the new-Space handoff. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

@@ -850,6 +850,91 @@ const mainShell = () => {
 const releaseWorkspace = (on: boolean) =>
   (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on);
 
+const createSpacePath = "#/create-space?from=%23%2Flibrary%2Fspaces";
+
+for (const touch of [false, true]) test(`NXW-129/130: ${touch ? "paired phone" : "Mac"} Create opens the original Space draft without sending`, async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    await f.json("/api/conversations/main", "POST", {});
+    const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, {
+      hash: touch ? "#/main" : createSpacePath, touch, language: touch ? "en" : "zh", dark: touch,
+    });
+    page.setDefaultTimeout(6_000);
+    if (touch) await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "ios", showHosts() {}, previewWorkspace() {} }));
+    else await page.addInitScript(mainShell);
+    const writes: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() !== "GET" && !path.endsWith("/read")) writes.push(path);
+    });
+    await page.reload();
+    const main = page.getByTestId("composer-input");
+    const side = page.getByTestId("space-context-chat"), editor = side.getByTestId("composer-input");
+    if (touch) {
+      await main.fill("Keep this in Main");
+      await page.goto(f.origin + "/" + createSpacePath);
+    }
+    await editor.waitFor();
+    const name = touch ? "phone" : "mac";
+    await shot(page, `space-handoff-${name}`);
+    const starter = touch ? "I want to make a space about " : "我想创建一个空间，主题是";
+    expect(await editor.inputValue()).toBe(starter);
+    expect(await side.getByTestId("import-memory").count()).toBe(0);
+    for (const text of [starter + "Gallery hours", ""]) {
+      await editor.fill(text);
+      await side.getByTestId("space-context-close").click();
+      await page.getByTestId("library-create-space").waitFor();
+      await page.goto(f.origin + "/" + createSpacePath);
+      expect(await editor.inputValue()).toBe(text);
+    }
+    await page.goto(f.origin + "/#/main");
+    await side.waitFor({ state: "detached" });
+    expect(await main.inputValue()).toBe(touch ? "Keep this in Main" : "");
+    expect(writes).toEqual([]);
+    expect((await f.json("/api/conversations")).items).toHaveLength(1);
+    expect((await f.json("/api/spaces")).spaces).toHaveLength(0);
+    expect(model.requests).toHaveLength(0);
+  }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "native-create" });
+}, 40_000);
+
+test("NXW-130/131: a saved topic wins and other links do not become a new Space request", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const { profile, contentEpoch } = await f.json("/api/settings");
+    const page = await f.open(f.mac, 1200, { hash: createSpacePath });
+    page.setDefaultTimeout(6_000);
+    const editor = page.getByTestId("space-context-chat").getByTestId("composer-input");
+    expect(await editor.inputValue()).toBe("");
+    await page.addInitScript(mainShell);
+    await page.evaluate(carry => sessionStorage.setItem("ox.refresh-carry", JSON.stringify(carry)), {
+      profile: profile.id, epoch: contentEpoch ?? null, drafts: [["space-new", "Existing plans"]],
+    });
+    await page.reload();
+    expect(await editor.inputValue()).toBe("Existing plans");
+    for (const path of [`#/create-space/c/${chat}?from=%23%2Flibrary%2Fspaces`, "#/discuss?from=%23%2Flibrary%2Fspaces", "#/create-space?from=%23%2Ffeed"]) {
+      await page.goto(f.origin + "/" + path);
+      await page.reload();
+      expect(await editor.inputValue()).toBe("");
+    }
+    await page.goto(f.origin + "/" + createSpacePath + "&text=ignored");
+    await page.getByTestId("library-create-space").waitFor();
+    expect(await editor.count()).toBe(0);
+    expect(model.requests).toHaveLength(0);
+  }, settings, { name: "native-create-links" });
+}, 40_000);
+
+test("NXW-131: Host opt-out and an earlier Apple bridge keep the original Create link", async () => {
+  for (const enabled of [true, false]) await fixture(async f => {
+    const page = await f.open(f.phone, 390, { touch: true, hash: createSpacePath });
+    page.setDefaultTimeout(6_000);
+    if (enabled) await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "ios", showHosts() {} }));
+    else await page.addInitScript(mainShell);
+    await page.reload();
+    expect(await page.getByTestId("space-context-chat").getByTestId("composer-input").inputValue()).toBe("");
+    expect((await f.json("/api/conversations")).items).toHaveLength(0);
+  }, { ...settings, OPENOX_NATIVE_APPS: enabled ? "1" : "0" }, { name: "native-create-off" });
+}, 30_000);
+
 test("NXW-25: a local Mac can only release a clean chat or clean General settings", async () => {
   await fixture(async f => {
     const model = await useModel(f), side = await newChat(f);
