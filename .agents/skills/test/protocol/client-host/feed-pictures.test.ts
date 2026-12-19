@@ -17,7 +17,6 @@ const route = (post: string, slot: string) => `/api/feed/items/${post}/pictures/
 
 async function pictures(work: (f: Fixture, data: Awaited<ReturnType<typeof discoveryConversation>>, reads: string[]) => Promise<void>,
   browser = false, enabled = true) {
-  allowTestOrigins([site, otherSite]);
   try {
     await fixture(async f => {
       const reads: string[] = [];
@@ -33,7 +32,7 @@ async function pictures(work: (f: Fixture, data: Awaited<ReturnType<typeof disco
       expect(data.model.requests).toHaveLength(turns);
       expect((await f.json("/api/conversations")).items).toHaveLength(1);
       expect(f.opened).toEqual([]);
-    }, { ...discoverySettings, OPENOX_FEED_PICTURES: enabled ? "1" : "0" }, { name: "feed-pictures", browser });
+    }, { ...discoverySettings, OX_HOST_TEST_ORIGINS: `${site},${otherSite}`, OPENOX_FEED_PICTURES: enabled ? "1" : "0" }, { name: "feed-pictures", browser });
   } finally { allowTestOrigins([]); }
 }
 
@@ -125,6 +124,16 @@ test("NXW-103: browser scroll is quiet, one picture opens, retries deliberately 
         await button.click();
         await viewer.getByTestId("feed-picture-retry").waitFor();
         expect(reads).toHaveLength(before);
+        const contrast = await viewer.evaluate(dialog => {
+          const luminance = (element: Element, background: boolean) => {
+            const style = getComputedStyle(element);
+            const rgb = (background ? style.backgroundColor : style.color).match(/\d+/g)!.slice(0, 3).map(Number);
+            return rgb.reduce((sum, value, index) => sum + [0.2126, 0.7152, 0.0722][index]! *
+              (value <= 10 ? value / 3294.6 : ((value / 255 + .055) / 1.055) ** 2.4), 0);
+          };
+          const text = luminance(dialog.querySelector("[role=alert]")!, false), surface = luminance(dialog, true);
+          return (Math.max(text, surface) + .05) / (Math.min(text, surface) + .05);
+        });
         await shot(page, `failure-${width}`);
         await viewer.getByTestId("feed-picture-retry").click();
         await stage.locator("img").waitFor();
@@ -134,10 +143,16 @@ test("NXW-103: browser scroll is quiet, one picture opens, retries deliberately 
         expect((await viewer.getByTestId("feed-image-close").boundingBox())!.width).toBeGreaterThanOrEqual(44);
         await shot(page, `viewer-${width}`);
         if (!touch) {
+          await page.waitForSelector('[data-testid="feed-image-stage"][data-zoomed=false]');
+          await stage.evaluate(element => element.addEventListener("dblclick", event => element.setAttribute("data-first", String(event.timeStamp)), { once: true }));
           await stage.dblclick();
-          await page.waitForSelector('[data-testid="feed-image-stage"][data-zoomed=true]');
+          const first = await stage.getAttribute("data-first");
+          expect({ first, zoom: await stage.getAttribute("data-zoomed"), contrast }).toMatchObject({ zoom: "true", contrast: expect.any(Number) });
+          await stage.press("0");
+          expect(await stage.getAttribute("data-zoomed")).toBe("false");
           await page.keyboard.press("Escape");
         } else await viewer.getByTestId("feed-image-close").click();
+        expect(contrast).toBeGreaterThanOrEqual(4.5);
         await viewer.waitFor({ state: "detached" });
         if (!touch) expect(await button.evaluate(element => element === document.activeElement)).toBeTrue();
         await row.getByTestId(`feed-picture-${post}-file`).click();
