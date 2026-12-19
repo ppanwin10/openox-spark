@@ -239,6 +239,14 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-103a | Check the actual failed-read text contrast and the first mouse double-click on a freshly opened picture. | Readable against the viewer in either theme, including at least 4.5:1 for text. No ignored first zoom or duplicate touch zoom. |
 | NXW-103b | Measure the saved file and three source pictures before and after return. | Stable square sources, separate filename, legible normal domains, no shift or touch-only focus outline. |
 | NXW-104 | Compare older and gate-off Hosts, native controls off, hidden and unavailable records, Ideas and saved copies. | No checked action without a matching live offer. Keep the previous viewer and do not reinterpret a source link as a picture. |
+| NXW-105 | Twelve tracking Goals, a completed one, filter, expand and persist subtitles and ordering across visits. | Latest nonblank note or outcome, original order by default, ten plus the remainder, independent display preferences on each Host. |
+| NXW-106 | Open a Goal with append-only activity, pending and completed reminders, a paused schedule and unrelated records. | The original outcome and dated events, only its linked work, actual state and separate task detail. No inference or scheduling on read. |
+| NXW-107 | Change a Goal while its row menu or dialog is visible. Leave during a delayed Discussion or Add subgoal read. | No action on a replaced row or stale dialog. Only the reviewed revision and words may become an unsent Main draft. |
+| NXW-108 | Review creation from all seven areas; cancel and confirm with empty and occupied Main. | Editable request only. Preserve existing drafts, replies, attachments and model. No implicit creation, schedule or send. |
+| NXW-109 | Rename, finish, reopen and delete with explicit confirmation; repeat after a competing change or lost response. | Revision-checked writes. No unconfirmed success or blind retry. Keep linked tasks and activity. |
+| NXW-110 | Create and update from a scripted chat; approve and deny separate proposals. | Original receipts and actual latest status and history on both callers. No durable change after denial. |
+| NXW-111 | Inspect menus, sheets, recovery and keyboard at desktop and phone widths with both languages, themes and large type. | Readable controls, reachable independent touch targets and original page on return. |
+| NXW-112 | Compare prior Goal editor, richer UI off and an older Host. | Preserve original owners, client controls and independently gated offline behavior. No second sender. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
