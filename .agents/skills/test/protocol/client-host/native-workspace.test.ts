@@ -1273,29 +1273,48 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
 
+async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection") {
+  const build = async (...args: string[]) => {
+    const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
+      "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
+      "-parse-as-library", ...args], { cwd: work, stderr: "inherit" });
+    expect(await compile.exited).toBe(0);
+  };
+  const sources: string[] = [];
+  for (const directory of ["Shared", "macOS"]) {
+    const base = join(ROOT, "apps/native", directory);
+    for (const file of await readdir(base)) if (file.endsWith(".swift")) sources.push(join(base, file));
+  }
+  await build(...(name === "workspace-main" ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
+    "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
+  const info = join(work, "Info.plist");
+  const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string>" : "";
+  await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
+    <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}</dict></plist>`);
+  const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);
+  await build("-I", work, "-L", work, "-lWorkspaceApp", "-Xlinker", "-rpath", "-Xlinker", work,
+    "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", info,
+    join(import.meta.dir, `fixtures/${name}.swift`), "-o", app);
+  return app;
+}
+
+test.if(process.platform === "darwin")("NXW-74b: switching saved Hosts checks a Mac draft after handoff to the full workspace", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-selection-"));
+  try {
+    const app = await macWorkspaceCaller(work, "workspace-selection");
+    await writeFile(join(work, "launch.json"), JSON.stringify({ name: "This Mac", dataDirectory: join(work, "data"), port: 13217, environment: {} }));
+    const run = Bun.spawn([app, "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
+      { cwd: work, stdin: "ignore", stdout: "pipe", stderr: "inherit", timeout: 12_000 });
+    const output = await new Response(run.stdout).text();
+    expect(await run.exited).toBe(0);
+    expect(output.trim()).toBe("reviewed");
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 180_000);
+
 test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "attended")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-main-"));
   try {
-    const build = async (...args: string[]) => {
-      const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
-        "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
-        "-parse-as-library", ...args], { cwd: work, stderr: "inherit" });
-      expect(await compile.exited).toBe(0);
-    };
-    const sources: string[] = [];
-    for (const directory of ["Shared", "macOS"]) {
-      const base = join(ROOT, "apps/native", directory);
-      for (const file of await readdir(base)) if (file.endsWith(".swift")) sources.push(join(base, file));
-    }
-    await build("-D", "DEBUG", "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
-      "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
-    const info = join(work, "Info.plist");
-    await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
-      <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string></dict></plist>`);
-    const app = join(work, "workspace");
-    await build("-I", work, "-L", work, "-lWorkspaceApp", "-Xlinker", "-rpath", "-Xlinker", work,
-      "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", info,
-      join(import.meta.dir, "fixtures/workspace-main.swift"), "-o", app);
+    const app = await macWorkspaceCaller(work, "workspace-main");
     await fixture(async f => {
       const model = await useModel(f), side = await newChat(f);
       await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Sunday by the lake" });
