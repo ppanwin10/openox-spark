@@ -3741,6 +3741,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] body > .toasts { position: fixed; z-index: 70; left: 12px; right: 12px; bottom: var(--kit-toast-bottom, calc(var(--app-bottom, 0px) + 8px));
   max-width: 560px; margin: 0 auto; padding: 0; pointer-events: none; }
 :root[data-app-shell] body > .toasts > * { pointer-events: auto; }
+:root[data-app-shell][data-rich-pages] body:has(.composer-wrap > .composer) > .toasts:not([data-over-sidebar]) > .toast.info { background: var(--menu-bg); }
 /* Decision 0062: with a phone's sidebar open, toasts sit on its bottom bar as short pills centred in the sidebar (Muse's "Side chat archived") */
 :root[data-app-shell] body > .toasts[data-over-sidebar] { left: var(--kit-toast-left); right: auto; width: var(--kit-toast-width); max-width: none; margin: 0; padding: 0 16px;
   justify-items: center; transform: translateY(50%); }
