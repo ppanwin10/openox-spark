@@ -1203,7 +1203,7 @@ test("NXW-74a: an explicitly rejected quoted reply is a draft, not a pending sen
   }, settings, { name: "switch-refusal" });
 }, 45_000);
 
-test.if(process.platform === "darwin")("NXW-77–79: a paired native sender checks the original admission separately from retry and task outcome", async () => {
+test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender checks the original admission separately from retry and task outcome", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-delivery-"));
   try {
     const executable = await workspaceCaller(work, "workspace-delivery");
@@ -1238,17 +1238,17 @@ test.if(process.platform === "darwin")("NXW-77–79: a paired native sender chec
       };
       const first = crypto.randomUUID();
       fault = "before";
-      expect(await run("send", first)).toBe("HTTP 503");
+      expect(await run("send", first)).toBe("unconfirmed");
       fault = undefined;
       expect(await run("check", first)).toBe("HTTP 404");
       expect([writes, checks, model.requests.length]).toEqual([1, 1, 0]);
       fault = "after";
-      expect(await run("send", first)).toBe("HTTP 503");
+      expect(await run("send", first)).toBe("unconfirmed");
       expect((await f.until(() => view(f, chat), v => !v.busy)).busy).toBeFalse();
       fault = "missing";
       expect(await run("check", first)).toBe("HTTP 404");
       fault = "unavailable";
-      expect(await run("check", first)).toBe("HTTP 503");
+      expect(await run("check", first)).toBe("checkUnavailable");
       fault = undefined;
       expect(await run("check", first, f.phone)).toBe("HTTP 404");
       const catalog = await f.json("/api/settings/providers/openrouter/key", "PUT", { key: crypto.randomUUID() });

@@ -187,6 +187,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-78 | Interrupt before admission, check twice, fail a lookup, then retry deliberately. | Checking, including by keyboard, cannot write. Offer a separate retry only after a miss on a still-eligible route, with the same request, text, files and reply. |
 | NXW-79 | Compare a recorded message, a stopped task, an unavailable proof and a different paired caller. | Do not show a terminal unanswered task as an answer or a failed check as a missing receipt. Do not silently resend. |
 | NXW-80 | Reopen the chat and compare the original editor on Mac and paired iPhone in English and Chinese at normal and maximum type. | Show separate, reachable controls. Keep an unresolved delivery on its Host. Preserve the existing browser, outbox and checked task behavior. |
+| NXW-80a | Interrupt submission, then separately interrupt the original receipt check. Compare a different caller and a missing proof. | The Apple clients distinguish an unknown send from an unavailable check in the app language. Only a missing receipt can offer the separate retry. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
