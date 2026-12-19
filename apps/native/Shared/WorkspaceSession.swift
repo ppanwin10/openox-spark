@@ -154,6 +154,7 @@ final class WorkspaceSession {
     }
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil }
+    var hasIdeaRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
     var holdsHostSwitch: Bool { sending || saving || editingFeed != nil || drafts.values.contains { $0.delivery != nil } }
     var canChooseModel: Bool {
@@ -439,7 +440,7 @@ final class WorkspaceSession {
                 if drafts[.main] != nil {
                     notice = String(localized: "Your Main chat draft is unchanged. Nothing was added.")
                 } else {
-                    drafts[.main] = Draft(text: words, model: model)
+                    drafts[.main] = Draft(text: words, model: model, subject: entry.item.name)
                 }
             case .discuss:
                 guard !entry.item.hidden else { throw WorkspaceClient.Issue.incompatible }

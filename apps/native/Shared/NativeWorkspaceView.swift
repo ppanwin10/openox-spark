@@ -798,9 +798,10 @@ private struct WorkspaceChat: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
-            let layout = narrow || reviewingDiscussion || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
+            let review = reviewingDiscussion || session.hasIdeaRequest
+            let layout = narrow || review || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
                 AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
-            let visibleLines = reviewingDiscussion && !editing && typeSize < .xxLarge ? 10 : 6
+            let visibleLines = review && !editing && typeSize < .xxLarge ? 10 : 6
             layout {
                 TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -809,7 +810,7 @@ private struct WorkspaceChat: View {
                     .focused($editing)
                     .disabled(session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
                     .padding(.leading, 13).padding(.vertical, 10)
-                    .padding(.trailing, reviewingDiscussion ? 13 : 0)
+                    .padding(.trailing, review ? 13 : 0)
                     .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                     .contentShape(Rectangle())
                     .onTapGesture { editing = true }

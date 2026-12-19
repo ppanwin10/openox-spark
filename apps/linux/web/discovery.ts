@@ -192,6 +192,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
   const list = h("div", { className: "discovery-list" }), continuation = h("div", { className: "discovery-continuation" });
   const title = h("header", { className: "muse-goals-title discovery-heading" }, h("h1", { "data-testid": "discovery-title" }, t(kind === "feed" ? "museFeed" : "museIdeas")));
   const prefix = kind === "feed" ? "/api/feed" : "/api/ideas";
+  const ideaPages = new WeakMap<DiscoveryItem, { path: string; epoch: number | undefined }>();
   const toolbar = h("div", { className: "discovery-toolbar" });
   content.append(title, toolbar, dispatchProgress, status, targetStatus, list, continuation);
   page.append(h("button", { type: "button", className: "icon-button discovery-context-icon", "aria-label": t("discoveryOpenSide"),
@@ -206,6 +207,37 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     status.replaceChildren(h("p", { className: "form-error", role: "alert", "data-testid": "discovery-read-error" },
       stale ? `${t("consoleStale")} ${describe(failure)}` : state ? describe(failure) : readFailure(failure, describe)), retry);
     if (focusRetry) retry.focus({ preventScroll: true });
+  };
+  const readProblem = (failure: unknown) => {
+    if (failure instanceof APIError && [401, 403, 404].includes(failure.status)) state = undefined;
+    stale = !!state;
+    // Decision 0064: in the app shell a lost connection stays one, so the page says it'll be there when the Host is back.
+    error(!appShellOn() && failure instanceof Error && (failure.message === "Failed to fetch" || failure.message === "Load failed") ? new Error(t("museReadFailed")) : failure);
+  };
+  const openIdea = async (item: DiscoveryItem, destination: "main" | "discussion") => {
+    if (!here() || saving || stale || loading) return;
+    const source = ideaPages.get(item), route = location.hash, current = ++request;
+    const reviewing = () => here() && current === request && location.hash === route;
+    loading = true; draw();
+    try {
+      if (!source || source.epoch !== getContentEpoch() || !richPages() || offlineStart() || copyPreview()) throw new Error(t("museReadFailed"));
+      const result = await api<Listing>(source.path, { live: true, cache: "no-store", signal: AbortSignal.timeout(12_000) });
+      if (!reviewing()) return;
+      if (result?.available === false) { state = undefined; throw new Error(t("pageUnavailable")); }
+      const matches = result?.available === true && Array.isArray(result.items) ? result.items.filter(row => row.id === item.id) : [];
+      const fresh = matches[0];
+      if (!richPages() || source.epoch !== getContentEpoch() || offlineStart() || copyPreview() || !state?.items.includes(item) ||
+          !fresh || matches.length !== 1 || fresh.kind !== "ideas" || fresh.hidden !== false || fresh.revision !== item.revision ||
+          fresh.provenance !== item.provenance || fresh.name !== item.name || fresh.action !== item.action || fresh.body !== item.body) {
+        throw new Error(t("errChangedBody"));
+      }
+      if (destination === "main") host.draftChat?.(t("ideaMoreLikeDraft", { title: fresh.name }));
+      else host.discuss(fresh);
+    } catch (failure) {
+      if (reviewing()) readProblem(failure);
+    } finally {
+      if (here() && current === request) { loading = false; draw(); }
+    }
   };
   const mutate = async (work: () => Promise<unknown>) => {
     if (saving || stale) return;
@@ -259,7 +291,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     ], { className: "discovery-actions-menu" }); } }, icon("more"));
   title.append(menuButton);
   const draw = () => {
-    if (document.querySelector(".feed-reactions")) closeMenu();
+    if (document.querySelector(".feed-reactions, .discovery-row-menu")) closeMenu();
     page.setAttribute("aria-busy", String(saving || loading));
     const retry = status.querySelector<HTMLButtonElement>('[data-testid="discovery-retry"]');
     if (retry) { retry.disabled = loading; retry.textContent = t(loading ? "personalLoading" : "museRetry"); }
@@ -267,7 +299,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       for (const region of [toolbar, list, targetStatus, continuation]) region.replaceChildren();
       return;
     }
-    const locked = saving || stale;
+    const locked = saving || stale || loading && kind === "ideas" && richPages();
     dispatchProgress.hidden = !dispatching;
     const focused = page.contains(document.activeElement) ? document.activeElement : null;
     const scroll = page.scrollTop, current = state.generation, running = current && ["preparing", "running"].includes(current.status);
@@ -283,7 +315,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     const hide = (item: DiscoveryItem) => mutate(() => api(`${prefix}/items/${item.id}`, { method: "PATCH", json: { expectedRevision: item.revision, hidden: !item.hidden } }));
     const richOptions = (item: RichItem, entries: Parameters<typeof menu>[1]) => {
       const options: HTMLButtonElement = h("button", { type: "button", className: "icon-button discovery-item-more", hidden: stale, disabled: locked, "aria-label": `${t("moreOptions")}: ${item.name}`,
-        "data-testid": `discovery-item-menu-${item.id}`, onclick: (event: Event) => { event.stopPropagation(); menu(options, entries, { className: "discovery-actions-menu" }); } }, icon("more", 18));
+        "data-testid": `discovery-item-menu-${item.id}`, onclick: (event: Event) => { event.stopPropagation(); menu(options, entries, { className: "discovery-actions-menu discovery-row-menu" }); } }, icon("more", 18));
       return options;
     };
     const post = (item: RichItem) => {
@@ -324,12 +356,12 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       const options = richOptions(item, item.hidden ? [
         { label: t("discoveryRestore"), icon: "reload", testID: "discovery-restore", run: () => void hide(item) },
       ] : [
-        { label: t("feedLetsDo"), icon: "spark", testID: "idea-do", run: () => host.discuss(item) },
-        { label: t("ideaMoreLike"), icon: "plus", testID: "idea-more", run: () => host.draftChat?.(t("ideaMoreLikeDraft", { title: item.name })) },
+        { label: t("feedLetsDo"), icon: "spark", testID: "idea-do", run: () => void openIdea(item, "discussion") },
+        { label: t("ideaMoreLike"), icon: "plus", testID: "idea-more", run: () => void openIdea(item, "main") },
         { label: t("ideaNotInterested"), icon: "close", testID: "idea-hide", run: () => void hide(item) },
       ]);
       return h("div", { className: `idea-row${item.hidden ? " hidden-item" : ""}`, "data-testid": `idea-row-${item.id}` },
-        h("button", { type: "button", className: "idea-row-open", disabled: stale || item.hidden, onclick: () => host.discuss(item) },
+        h("button", { type: "button", className: "idea-row-open", disabled: locked || item.hidden, onclick: () => void openIdea(item, "discussion") },
           h("span", { className: "idea-row-icon", "aria-hidden": "true" }, item.icon), h("span", { className: "idea-row-text" }, h("h3", {}, item.name), h("span", {}, item.body))), options);
     };
     if (richPages() && kind === "ideas") {
@@ -423,21 +455,18 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     if (!state && !issue) status.replaceChildren(preview?.element ?? h("div", { className: "page-loading", role: "status" }, h("span", { className: "spinner" })));
     draw();
     try {
-      const result = await api<Listing>(`${prefix}?${params}`);
+      const source = { path: `${prefix}?${params}`, epoch: getContentEpoch() };
+      const result = await api<Listing>(source.path);
       if (preview) await preview.finish();
       if (!here() || current !== request) return;
       if (result.available === false) { state = undefined; throw new Error(t("pageUnavailable")); }
       if (result.available !== true || !Array.isArray(result.items) || kind === "feed" &&
         (richPages() ? !validPrompt(result.prompt) : !("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));
+      if (kind === "ideas" && richPages()) for (const item of result.items) ideaPages.set(item, source);
       if (append && state) result.items = [...state.items, ...result.items];
       state = result; issue = false; stale = false; status.replaceChildren();
     } catch (failure) {
-      if (here() && current === request) {
-        if (failure instanceof APIError && [401, 403, 404].includes(failure.status)) state = undefined;
-        stale = !!state;
-        // Decision 0064: in the app shell a lost connection stays one, so the page says it'll be there when the Host is back.
-        error(!appShellOn() && failure instanceof Error && (failure.message === "Failed to fetch" || failure.message === "Load failed") ? new Error(t("museReadFailed")) : failure);
-      }
+      if (here() && current === request) readProblem(failure);
     }
     finally {
       if (here() && current === request) {
