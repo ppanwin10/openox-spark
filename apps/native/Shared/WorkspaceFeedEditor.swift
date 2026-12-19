@@ -21,7 +21,8 @@ struct WorkspaceFeedEditor: View {
         _text = State(initialValue: prompt.text)
     }
 
-    private var dirty: Bool { text != original.text }
+    private var dirty: Bool { !original.hasText(text) }
+    private var canApply: Bool { mode != .edit || original.canSave(text) }
     private var action: String {
         switch mode {
         case .edit: String(localized: "Save")
@@ -31,66 +32,133 @@ struct WorkspaceFeedEditor: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button { if dirty { confirm = .discard } else { dismiss() } } label: {
-                    Text(String(localized: "Cancel")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        form
+            .foregroundStyle(Theme.text)
+            .disabled(working).interactiveDismissDisabled(working || dirty)
+            .alert(confirm == .reload ? String(localized: "Discard changes and reload?") : String(localized: "Discard changes?"),
+                   isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { choice in
+                if choice == .reload {
+                    Button(String(localized: "Reload"), role: .destructive) { perform(.conflict) }
+                        .accessibilityIdentifier("workspace.feed-reload")
+                } else {
+                    Button(String(localized: "Discard"), role: .destructive) { dismiss() }
+                        .accessibilityIdentifier("workspace.feed-discard")
                 }
-                .accessibilityIdentifier("workspace.feed-cancel")
+                Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.feed-keep")
+            }
+    }
+
+    private func cancel() {
+        if dirty { confirm = .discard } else { dismiss() }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button(action: cancel) {
+                Text(String(localized: "Cancel"))
+                    .frame(minWidth: 44, minHeight: 44)
+                    #if os(macOS)
+                    .frame(maxWidth: .infinity).font(.system(size: 14, weight: .medium))
+                    .background(Theme.text.opacity(0.12), in: Capsule())
+                    #endif
+                    .contentShape(Rectangle())
+            }
+            .keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.feed-cancel")
+            #if os(iOS)
+            Spacer(minLength: 0)
+            if working { ProgressView().controlSize(.small) }
+            #endif
+            Button {
+                if mode == .conflict { confirm = .reload }
+                else { perform(mode) }
+            } label: {
+                Text(verbatim: action).fontWeight(.semibold)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    #if os(macOS)
+                    .foregroundStyle(.black)
+                    #endif
+            }
+            .disabled(!canApply)
+            #if os(macOS)
+            .buttonStyle(PillButtonStyle())
+            .keyboardShortcut(mode == .edit ? KeyboardShortcut("s", modifiers: .command) : nil)
+            #else
+            .opacity(canApply ? 1 : 0.45)
+            #endif
+            .accessibilityIdentifier("workspace.feed-apply")
+        }
+        .buttonStyle(WorkspacePress()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private var guidance: some View {
+        Text(String(localized: "Saving updates your Feed instructions only. It doesn’t generate posts."))
+            .foregroundStyle(Theme.secondaryText)
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if let problem {
+            Text(verbatim: problem).font(.callout).textSelection(.enabled)
+                .accessibilityIdentifier("workspace.feed-problem")
+        }
+        if dirty && !original.canSave(text) {
+            Text(String(localized: "Enter up to 2,000 characters. The prompt can’t be blank.")).font(.callout)
+        }
+    }
+
+    private var form: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(String(localized: "Feed instructions")).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if working { ProgressView().controlSize(.small) }
-                Button {
-                    if mode == .conflict { confirm = .reload }
-                    else { perform(mode) }
-                } label: {
-                    Text(verbatim: action).fontWeight(.semibold)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .disabled(mode == .edit && !original.canSave(text))
-                .opacity(mode == .edit && !original.canSave(text) ? 0.45 : 1)
-                .accessibilityIdentifier("workspace.feed-apply")
+                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "feed-close", size: 44, glyph: 13, action: cancel)
+                    .background(Theme.text.opacity(0.1).frame(width: 28, height: 28).clipShape(Circle()))
             }
-            .buttonStyle(WorkspacePress()).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .padding(.horizontal, 20).padding(.top, 10)
+            .padding(.trailing, -8)
+            guidance.font(.system(size: 16)).fixedSize(horizontal: false, vertical: true)
+            feedback.padding(.top, 10)
+            TextEditor(text: $text)
+                .font(.system(size: 14)).scrollContentBackground(.hidden)
+                .focused($focused).disabled(mode != .edit)
+                .accessibilityLabel(String(localized: "Your feed prompt"))
+                .accessibilityIdentifier("workspace.feed-text")
+                .padding(.horizontal, 8).padding(.vertical, 12)
+                .background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(focused ? Theme.accent : Theme.outline, lineWidth: focused ? 2 : 1).allowsHitTesting(false)
+                }
+                .padding(.vertical, 16)
+            actions
+        }
+        .defaultFocus($focused, true)
+        .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 20)
+        .frame(width: 512, height: 460)
+        .background(Theme.surface)
+        .accessibilityElement(children: .contain)
+        #else
+        VStack(spacing: 0) {
+            actions.padding(.horizontal, 20).padding(.top, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(String(localized: "Feed instructions")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    if let problem {
-                        Text(verbatim: problem).font(.callout).textSelection(.enabled)
-                            .accessibilityIdentifier("workspace.feed-problem")
-                    }
+                    feedback
                     TextField(String(localized: "Your feed prompt"), text: $text, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(6...12).focused($focused).disabled(mode != .edit)
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .contentShape(Rectangle()).onTapGesture { if mode == .edit { focused = true } }
+                        .accessibilityLabel(String(localized: "Your feed prompt"))
                         .accessibilityIdentifier("workspace.feed-text")
-                    if dirty && !original.canSave(text) {
-                        Text(String(localized: "Enter up to 2,000 characters. The prompt can’t be blank.")).font(.callout)
-                    }
-                    Text(String(localized: "Saving updates your Feed instructions only. It doesn’t generate posts."))
-                        .font(.callout).foregroundStyle(Theme.secondaryText)
+                    guidance.font(.callout)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 20).padding(.vertical, 16)
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .foregroundStyle(Theme.text).background(Color.workspaceBackground)
-        .disabled(working).interactiveDismissDisabled(working || dirty)
-        .alert(confirm == .reload ? String(localized: "Discard changes and reload?") : String(localized: "Discard changes?"),
-               isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { choice in
-            if choice == .reload {
-                Button(String(localized: "Reload"), role: .destructive) { perform(.conflict) }
-                    .accessibilityIdentifier("workspace.feed-reload")
-            } else {
-                Button(String(localized: "Discard"), role: .destructive) { dismiss() }
-                    .accessibilityIdentifier("workspace.feed-discard")
-            }
-            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.feed-keep")
-        }
-        #if os(macOS)
-        .frame(width: 520, height: 410)
+        .background(Color.workspaceBackground)
         #endif
     }
 

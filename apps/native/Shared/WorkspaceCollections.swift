@@ -105,7 +105,7 @@ extension WorkspaceClient {
         var feedPrompt: FeedPrompt?
     }
 
-    nonisolated struct FeedPrompt: Identifiable, Equatable, Sendable {
+    nonisolated struct FeedPrompt: Identifiable, Sendable {
         struct Value: Decodable {
             let text: String?
             let revision: Int
@@ -123,8 +123,12 @@ extension WorkspaceClient {
             revision = value.revision
         }
 
+        func hasText(_ candidate: String) -> Bool {
+            text.utf8.elementsEqual(candidate.utf8)
+        }
+
         func canSave(_ draft: String) -> Bool {
-            text != draft && draft.utf16.count <= 2_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            !hasText(draft) && draft.utf16.count <= 2_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -207,7 +211,7 @@ extension WorkspaceClient {
         guard original.canSave(text) else { throw Issue.incompatible }
         try await verifyAccessScope(permissions: false)
         let result: FeedPrompt.Value = try await write("PATCH", "feed/prompt", Change(expectedRevision: original.revision, text: text))
-        guard result.revision == original.revision + 1, result.text == text else { throw Issue.unconfirmed }
+        guard result.revision == original.revision + 1, result.text?.utf8.elementsEqual(text.utf8) == true else { throw Issue.unconfirmed }
         return try FeedPrompt(result, scope: original.scope)
     }
 
@@ -215,8 +219,8 @@ extension WorkspaceClient {
         guard original.scope == chatScope else { throw Issue.replaced }
         guard original.canSave(text) else { throw Issue.incompatible }
         let latest = try await feedPrompt()
-        if latest == original { return .unchanged }
-        return latest.revision == original.revision + 1 && latest.text == text ? .matches : .changed
+        if latest.revision == original.revision && latest.hasText(original.text) { return .unchanged }
+        return latest.revision == original.revision + 1 && latest.hasText(text) ? .matches : .changed
     }
 
     nonisolated func checkDiscovery(_ original: Discovery) async throws {
