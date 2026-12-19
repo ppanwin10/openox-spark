@@ -200,6 +200,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var automaticHelp: Bool?
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
         let finishedLine, runLimits, permissions: Bool
+        var richGoals = false
     }
 
     private struct Settings: Decodable {
@@ -381,7 +382,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      talk: settings.features?.voiceSteer == true, checkedTalk: settings.features?.checkedTalk == true,
                      chatSettings: settings.features?.chatSettings == true,
                      finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true,
-                     permissions: settings.features?.permissions == true)
+                     permissions: settings.features?.permissions == true,
+                     richGoals: settings.features?.richPages == true && settings.features?.goals == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {

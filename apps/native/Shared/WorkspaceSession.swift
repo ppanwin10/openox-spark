@@ -37,7 +37,12 @@ final class WorkspaceSession {
     private(set) var portraitProblem: String?
     private(set) var selection = Selection.main
     var searchSource: String?
-    private(set) var page: WorkspaceClient.Page?
+    private(set) var page: WorkspaceClient.Page? {
+        didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
+    }
+    private var pageRevision = 0
+    var goalReview: GoalReview?
+    var goalIssue: WorkspaceClient.GoalIssue?
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
     var feedDecision: FeedDecision?
@@ -156,10 +161,10 @@ final class WorkspaceSession {
     }
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil }
-    var hasIdeaRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
+    var hasMainRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
     var holdsHostSwitch: Bool {
-        sending || saving || editingFeed != nil || feedDecision != nil || feedAttempt != nil || drafts.values.contains { $0.delivery != nil }
+        sending || saving || editingFeed != nil || feedDecision != nil || feedAttempt != nil || goalReview != nil || drafts.values.contains { $0.delivery != nil }
     }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
@@ -431,21 +436,8 @@ final class WorkspaceSession {
                 guard uses(client), page == entry.item.kind, !Task.isCancelled else { return }
                 select(id == index?.main ? .main : .side(id))
             case .similar:
-                guard let words = entry.moreLikeThis, let index else { throw WorkspaceClient.Issue.incompatible }
-                try await client.checkDiscovery(entry)
-                let model: WorkspaceClient.Model?
-                if let id = index.main, drafts[.main] == nil {
-                    let main = try await client.chat(id)
-                    guard main.summary.mainChat == true else { throw WorkspaceClient.Issue.replaced }
-                    model = main.summary.model
-                } else { model = chosenModels[.main] ?? index.defaultModel }
-                guard uses(client), page == .ideas, !Task.isCancelled, self.index?.main == index.main else { return }
-                select(.main)
-                if drafts[.main] != nil {
-                    notice = String(localized: "Your Main chat draft is unchanged. Nothing was added.")
-                } else {
-                    drafts[.main] = Draft(text: words, model: model, subject: entry.item.name)
-                }
+                guard let words = entry.moreLikeThis else { throw WorkspaceClient.Issue.incompatible }
+                try await prepareMain(words, subject: entry.item.name, using: client) { try await client.checkDiscovery(entry) }
             case .discuss:
                 guard !entry.item.hidden else { throw WorkspaceClient.Issue.incompatible }
                 try await client.checkDiscovery(entry)
@@ -468,6 +460,87 @@ final class WorkspaceSession {
             }
             reload += 1
         }
+    }
+
+    private func prepareMain(_ words: String, subject: String, using client: WorkspaceClient,
+                             verify: () async throws -> Void) async throws {
+        guard let index else { throw WorkspaceClient.Issue.incompatible }
+        let revision = pageRevision, review = goalReview?.id
+        let model: WorkspaceClient.Model?
+        if let id = index.main, drafts[.main] == nil {
+            let main = try await client.chat(id)
+            guard main.summary.mainChat == true else { throw WorkspaceClient.Issue.replaced }
+            model = main.summary.model
+        } else { model = chosenModels[.main] ?? index.defaultModel }
+        try await verify()
+        guard uses(client), revision == pageRevision, !Task.isCancelled, self.index?.main == index.main,
+              goalReview?.id == review, !sending else { return }
+        goalReview = nil
+        select(.main)
+        if drafts[.main] != nil {
+            notice = String(localized: "Your Main chat draft is unchanged. Nothing was added.")
+        } else {
+            drafts[.main] = Draft(text: words, model: model, subject: subject)
+        }
+    }
+
+    enum GoalReview: Identifiable {
+        case detail(WorkspaceClient.TrackedGoal), rename(WorkspaceClient.TrackedGoal), area(GoalArea)
+        var id: String {
+            switch self {
+            case .detail(let goal): "detail." + goal.id
+            case .rename(let goal): "rename." + goal.id
+            case .area(let area): "area." + area.rawValue
+            }
+        }
+    }
+
+    func draftGoal(_ words: String, subject: String, original: WorkspaceClient.TrackedGoal? = nil) async {
+        guard AppModel.nativeGoals, let client, uses(client), client.matchesAccessHost(host), page == .goals,
+              goalIssue == nil, !loading, !saving, !sending else { return }
+        saving = true
+        let revision = pageRevision
+        defer { saving = false }
+        do {
+            try await prepareMain(words, subject: subject, using: client) {
+                if let original { try await client.checkedGoal(original) }
+                else if try await !client.richDiscovery(.goals) { throw WorkspaceClient.Issue.incompatible }
+            }
+        } catch {
+            guard revision == pageRevision, uses(client), !Task.isCancelled else { return }
+            accessFailed(error, from: client)
+            goalIssue = error as? WorkspaceClient.GoalIssue ?? .unavailable
+        }
+    }
+
+    func changeGoal(_ change: WorkspaceClient.GoalChange, on original: WorkspaceClient.TrackedGoal,
+                    saved: (WorkspaceClient.TrackedGoal?) -> Void = { _ in }) async {
+        guard AppModel.nativeGoals, let client, uses(client), client.matchesAccessHost(host), page == .goals,
+              client.chatScope == original.scope, goalIssue == nil, !loading, !saving, !sending else { return }
+        saving = true
+        let revision = pageRevision
+        defer { saving = false }
+        do {
+            let result = try await client.changeGoal(original, change)
+            guard uses(client) else { return }
+            if pageRevision == revision { saved(result) }
+            reload += 1
+        } catch {
+            guard uses(client) else { return }
+            let status = (error as? ComputerAPI.Failure)?.status
+            if status == 401 { fail(error); return }
+            guard pageRevision == revision else { operationFailed(WorkspaceClient.GoalIssue.unconfirmed); return }
+            if let issue = error as? WorkspaceClient.GoalIssue { goalIssue = issue }
+            else if status == 409 || status == 404 { goalIssue = .changed }
+            else if let status, [400, 403, 422].contains(status) { goalIssue = .refused }
+            else { goalIssue = .unconfirmed }
+        }
+    }
+
+    func reloadGoals() {
+        goalIssue = nil
+        goalReview = nil
+        reload += 1
     }
 
     struct FeedAttempt {
@@ -861,6 +934,8 @@ final class WorkspaceSession {
         }
         feedDecision = nil
         if expired {
+            goalReview = nil
+            goalIssue = nil
             editingFeed = nil
             feedAttempt = nil
             drafts.removeAll()

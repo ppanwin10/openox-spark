@@ -9,11 +9,13 @@ import { openTaskDialog, taskNext, type ReminderTodo, type ScheduledTask } from 
 import { markdown } from "./markdown";
 import { jumpBehavior } from "./overlay-kit";
 import { answerDelete, deleteAsks, deleteAsksLine, editsLater, editsOn, waitingToSync } from "./offline-edits";
+import { copyPreview, offlineStart } from "./offline-copy";
 
 let generation = 0, showCompleted = false, expandedGoals = false;
 let activeView: { context: PageHost; id: string | null; busy(): boolean } | undefined;
+const goalMenu = '[data-testid="goals-menu"][aria-expanded="true"], .goal-row-more[aria-expanded="true"]';
 export function closeGoalsView() {
-  if (activeView?.context.main.querySelector('[data-testid="goals-menu"][aria-expanded="true"]')) closeMenu();
+  if (activeView?.context.main.querySelector(goalMenu)) closeMenu();
   generation++; activeView = undefined;
 }
 export function refreshGoals() {
@@ -119,7 +121,7 @@ function editGoal(todos: Todo[], goal: Goal) {
 export async function renderGoals(context: PageHost, id: string | null) {
   const retained = activeView?.context === context && activeView.id === id
     ? context.main.querySelector<HTMLElement>('[data-testid="goals-page"][data-loaded="true"]') : null;
-  if (retained?.querySelector('[data-testid="goals-menu"][aria-expanded="true"]')) closeMenu();
+  if (retained?.querySelector(goalMenu)) closeMenu();
   const focused = context.main.contains(document.activeElement) ? document.activeElement : null;
   const scroll = retained?.scrollTop ?? 0;
   const version = ++generation;
@@ -287,20 +289,57 @@ export async function renderGoals(context: PageHost, id: string | null) {
           } },
         ]) }, icon("more"));
       const status = (goal: Goal) => goal.notes.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? goal.outcome;
-      const goalActions = (goal: Goal, before: () => void = () => {}, fromDialog = false): MenuItem[] => [
-            { label: t("discoveryDiscuss"), icon: "chat", testID: "goal-discuss", run: () => { before(); context.draftChat(t("goalDelegateDraft", { id: goal.id, title: goal.title, outcome: goal.outcome })); } },
+      const epoch = getContentEpoch();
+      const draft = async (goal: Goal, subgoal: boolean, detail?: ReturnType<typeof sheet>) => {
+        const route = location.hash;
+        const current = () => here() && location.hash === route && (!detail || detail.open() && detail.dialog.isConnected);
+        if (opening || busy || !current()) return;
+        const container = detail?.dialog ?? content, header = container.querySelector("header")!;
+        const progress = h("p", { className: "dialog-progress", role: "status" }, h("span", { className: "spinner" }), t("personalLoading"));
+        const live = () => epoch !== undefined && epoch === getContentEpoch() && !offlineStart() && !copyPreview();
+        opening = true;
+        container.querySelector(".goal-draft-feedback")?.remove();
+        header.after(progress);
+        lock(true);
+        try {
+          if (!live()) throw new APIError(409, t("goalDraftChanged"));
+          const fresh = await api<Goal>(`/api/goals/${encodeURIComponent(goal.id)}`, { live: true, cache: "no-store", signal: AbortSignal.timeout(12_000) });
+          if (!current()) return;
+          if (!live() || !fresh || fresh.id !== goal.id || fresh.revision !== goal.revision || fresh.title !== goal.title ||
+            fresh.outcome !== goal.outcome || fresh.completed !== goal.completed) throw new APIError(409, t("goalDraftChanged"));
+          detail?.retire();
+          context.draftChat(subgoal ? t("goalSubgoalDraft", { title: fresh.title }) :
+            t("goalDelegateDraft", { id: fresh.id, title: fresh.title, outcome: fresh.outcome }));
+        } catch (failure) {
+          if (!current()) return;
+          const message = failure instanceof APIError && failure.status === 404 ? t("goalGone") :
+            failure instanceof APIError && failure.status === 409 ? t("goalDraftChanged") : t("goalDraftFailed");
+          const refresh = h("button", { type: "button", className: "button secondary", "data-testid": "goal-draft-refresh",
+            onclick: () => { detail?.close(); if (!id) rerender(); } }, t("todoReload"));
+          header.after(h("div", { className: "goal-draft-feedback" },
+            h("p", { role: "alert", "data-testid": "goal-draft-error" }, message), refresh));
+          refresh.focus();
+          refresh.scrollIntoView({ block: "center" });
+        } finally {
+          opening = false;
+          progress.remove();
+          if (here()) lock(false);
+        }
+      };
+      const goalActions = (goal: Goal, detail?: ReturnType<typeof sheet>): MenuItem[] => [
+            { label: t("discoveryDiscuss"), icon: "chat", testID: "goal-discuss", run: () => void draft(goal, false, detail) },
             { label: t("rename"), icon: "pencil", testID: "goal-rename", run: async () => {
               const title = await ask({ title: t("goalRename"), input: { value: goal.title, label: t("goalTitle") }, confirm: t("save") });
               // From the goal dialog, the dialog reopens with the new title (it used to close).
               if (title?.trim() && title.trim() !== goal.title) await mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, title: title.trim() }, waits: true }),
-                fromDialog ? () => { before(); void renderGoals(context, goal.id); } : undefined);
+                detail ? () => { detail.close(); void renderGoals(context, goal.id); } : undefined);
             } },
-            { label: t("goalAddSubgoal"), icon: "plus", testID: "goal-subgoal", run: () => { before(); context.draftChat(t("goalSubgoalDraft", { title: goal.title })); } },
+            { label: t("goalAddSubgoal"), icon: "plus", testID: "goal-subgoal", run: () => void draft(goal, true, detail) },
             { label: t(goal.completed ? "goalReopenShort" : "goalCompleteShort"), icon: "check", testID: "goal-complete-menu",
-              run: () => { before(); void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed }, waits: true })); } },
+              run: () => { detail?.close(); void mutate(() => api(`/api/goals/${goal.id}`, { method: "PATCH", json: { expectedRevision: goal.revision, completed: !goal.completed }, waits: true })); } },
             { label: t("delete"), icon: "trash", destructive: true, testID: "goal-delete-menu", run: async () => {
               if (await ask({ title: t("goalDelete"), message: t("goalDeleteBody", { title: goal.title }), confirm: t("delete"), destructive: true }) !== "confirm") return;
-              before(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision }, waits: true }));
+              detail?.close(); await mutate(() => api(`/api/goals/${goal.id}`, { method: "DELETE", json: { expectedRevision: goal.revision }, waits: true }));
             } },
           ];
       const rowMenu = (goal: Goal) => {
@@ -324,7 +363,7 @@ export async function renderGoals(context: PageHost, id: string | null) {
         const view = sheet({ testID: "goal-dialog", className: "goal-dialog", label: goal.title, onClose: leaveGoalLink });
         view.dialog.setAttribute("role", "dialog");
         const actions: HTMLButtonElement = h("button", { type: "button", className: "icon-button goal-dialog-tool", "aria-label": t("goalActions"), title: t("goalActions"), "data-testid": "goal-dialog-menu",
-          onclick: () => menu(actions, goalActions(goal, () => view.close(), true)) }, icon("more", 18));
+          onclick: () => { if (!opening && !busy) menu(actions, goalActions(goal, view)); } }, icon("more", 18));
         const tasks = activeTasks(goal);
         const days = new Map<string, { label: string; entries: ReturnType<typeof activityOf> }>();
         for (const entry of activityOf(goal)) {
@@ -337,12 +376,18 @@ export async function renderGoals(context: PageHost, id: string | null) {
             h("div", { className: "goal-dialog-tools" }, actions,
               h("button", { type: "button", className: "icon-button goal-dialog-tool", "aria-label": t("close"), title: t("close"), "data-testid": "goal-dialog-close", onclick: () => view.close() }, icon("close", 18)))),
           h("p", { className: "goal-description", "data-testid": "goal-description" }, goal.outcome));
-        if (tasks.length) view.dialog.append(h("section", { className: "goal-active", "data-testid": "goal-active" }, h("div", { className: "goal-active-label" }, t("goalActive")),
+        if (!schedules) view.dialog.append(h("div", { className: "goal-draft-feedback" },
+          h("p", { role: "alert", "data-testid": "goal-tasks-error" }, t("goalSchedulesFailed")),
+          h("button", { type: "button", className: "button secondary", "data-testid": "goal-reload-tasks",
+            onclick: () => { if (here() && view.open()) { view.retire(); void renderGoals(context, goal.id); } } }, t("museRetry"))));
+        if (tasks.length) view.dialog.append(h("section", { className: "goal-active", "data-testid": "goal-active" },
+            h("div", { className: "goal-active-label" }, t(tasks.some(task => task.kind === "schedule" && task.schedule.state === "paused") ? "goalLinkedTasks" : "goalActive")),
             ...tasks.map(task => {
               const key = task.kind === "reminder" ? task.todo.id : task.schedule.id;
               return h("button", { type: "button", className: "goal-active-row", "data-testid": `goal-active-${key}`, onclick: () => openTaskDialog(task, () => { view.close(); void renderGoals(context, null); }) },
                 h("span", { className: "goal-active-icon", "aria-hidden": "true" }, icon("clock", 20)),
-                h("span", {}, h("strong", {}, task.kind === "reminder" ? task.todo.title : task.schedule.name), h("small", {}, `${t(task.kind === "reminder" ? "taskReminderKind" : "taskScheduleKind")} · ${taskNext(task)}`)));
+                h("span", {}, h("strong", {}, task.kind === "reminder" ? task.todo.title : task.schedule.name),
+                  h("small", {}, `${t(task.kind === "reminder" ? "taskReminderKind" : "taskScheduleKind")} · ${task.kind === "schedule" && task.schedule.state === "paused" ? t("taskPaused") : taskNext(task)}`)));
             })));
         view.dialog.append(
           h("section", { className: "goal-activity", "data-testid": "goal-activity" }, h("h2", {}, t("goalActivity")),
@@ -376,12 +421,12 @@ export async function renderGoals(context: PageHost, id: string | null) {
         h("section", { className: "goal-create", "data-testid": "goal-create" }, h("h2", {}, t("goalCreate")),
           ...areas.map(([key, name, label]) => { const area = t(label); return h("button", { type: "button", className: "goal-create-row", "data-testid": `goal-create-${key}`, onclick: async () => {
             const go = await formDialog({ title: key === "else" ? t("goalCreateAny") : t("goalCreateTitle", { area: area.toLocaleLowerCase() }), message: t("goalCreateBody"), confirm: t("feedLetsDo"), testID: "goal-create-dialog", submit: async () => {} });
-            if (go) context.draftChat(key === "else" ? t("goalCreateDraftAny") : t("goalCreateDraft", { area: area.toLocaleLowerCase() }));
+            if (go && here() && epoch === getContentEpoch()) context.draftChat(key === "else" ? t("goalCreateDraftAny") : t("goalCreateDraft", { area: area.toLocaleLowerCase() }));
           } }, icon(name, 22), h("span", {}, area), icon("chevron", 18)); })),
         progressNotice, error, reload);
       const linked = id ? state.goals.find(item => item.id === id) : undefined;
       if (id && !linked) { leaveGoalLink(); toast(t("goalGone")); }
-      if (linked) queueMicrotask(() => { if (here() && !document.querySelector('[data-testid="goal-dialog"]')) openGoal(linked); });
+      if (linked) queueMicrotask(() => { if (here() && !document.querySelector('dialog[open][data-testid="goal-dialog"]')) openGoal(linked); });
     } else {
       const more = h("button", { type: "button", className: "icon-button muse-goals-menu", "aria-label": t("moreOptions"), "data-testid": "goals-menu",
         onclick: () => menu(more, [

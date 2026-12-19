@@ -93,6 +93,11 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
         let epoch: Int
     }
 
+    struct GoalDisplay: Codable, Hashable, Sendable {
+        var subtitles = true
+        var automatic = false
+    }
+
     let id: UUID
     var name: String
     var origin: URL
@@ -100,6 +105,7 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
     var connectionID: String?
     var permissionCheck: PermissionCheck?
     var savedChatScope: ChatScope?
+    var goalDisplay: GoalDisplay?
     #if os(macOS)
     var nativeMainConnection: String?
     #endif

@@ -166,7 +166,7 @@ test("NXW-106a: the Goal does not hide a failed schedule read behind a real remi
     await page.goto(`${f.origin}/#/goals`);
     const open = page.getByTestId(`goal-open-${goal.id}`);
     await open.tap();
-    const detail = page.getByTestId("goal-dialog");
+    const detail = page.locator('dialog[open][data-testid="goal-dialog"]');
     await detail.getByTestId(`goal-active-${reminder}`).waitFor();
     expect(await detail.getByTestId(`goal-active-${schedule}`).count()).toBe(0);
     await shot(page, "schedule-failed");

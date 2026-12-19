@@ -79,6 +79,7 @@ final class AppModel {
     static let nativeChatUpdates = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeChatUpdates") as? String)?.uppercased() == "YES"
     static let nativeHostSwitch = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeHostSwitch") as? String)?.uppercased() == "YES"
     static let nativeDiscovery = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeDiscovery") as? String)?.uppercased() == "YES"
+    static let nativeGoals = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeGoals") as? String)?.uppercased() == "YES"
     var hostSwitch: SavedHostSwitch?
     var preview: WorkspaceSession?
     #if os(iOS)
@@ -281,7 +282,7 @@ final class AppModel {
 
     private var canSwitchWorkspace: Bool {
         sheet == nil && hostSwitch == nil && mainWorkspace?.editingFeed == nil && mainWorkspace?.feedAttempt == nil &&
-            mainWorkspace?.feedDecision == nil && popup == nil && keptViewer == nil &&
+            mainWorkspace?.feedDecision == nil && mainWorkspace?.goalReview == nil && popup == nil && keptViewer == nil &&
             filesInFlight == 0 && !fullControl && navigation == nil
     }
 

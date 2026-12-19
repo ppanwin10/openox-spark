@@ -2519,6 +2519,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .rich-goal-row .goal-open { gap: 2px; }
 .goal-row-status { font-size: 14px; line-height: 21px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .goal-row-more { flex: none; width: 32px; height: 32px; margin-top: 8px; opacity: 0; }
+.goal-draft-feedback { display: flex; align-items: center; gap: 12px; margin: 12px 0 16px; }
+.goal-draft-feedback p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.goal-draft-feedback .button { min-height: 44px; }
+@media (pointer: coarse) {
+  :root[data-rich-pages] .muse-goals-content .muse-goals-menu, .rich-goal-row .goal-row-more { width: 44px; height: 44px; margin-top: 0; }
+}
 .rich-goal-row:hover .goal-row-more, .rich-goal-row:focus-within .goal-row-more, .goal-row-more[aria-expanded="true"] { opacity: 1; }
 @media (hover: none) { .goal-row-more { opacity: 1; } }
 .goals-show-more { display: flex; align-items: center; gap: 16px; min-height: 44px; padding: 0 0 0 4px; border: 0; background: transparent; color: var(--text-secondary); font-size: 16px; cursor: pointer; }

@@ -54,7 +54,10 @@ final class HostStore {
     func upsert(origin: URL, name: String, kind: HostRecord.Kind, connectionID: String? = nil, caFingerprint: String? = nil) -> HostRecord {
         if let index = hosts.firstIndex(where: { $0.origin == origin }) {
             if kind != hosts[index].kind || connectionID.map({ $0 != hosts[index].connectionID }) == true ||
-                caFingerprint.map({ $0 != hosts[index].caFingerprint }) == true { hosts[index].savedChatScope = nil }
+                caFingerprint.map({ $0 != hosts[index].caFingerprint }) == true {
+                hosts[index].savedChatScope = nil
+                hosts[index].goalDisplay = nil
+            }
             hosts[index].name = name
             hosts[index].kind = kind
             if let connectionID { hosts[index].connectionID = connectionID }
@@ -97,6 +100,16 @@ final class HostStore {
               hosts[index].caFingerprint == host.caFingerprint, hosts[index].permissionCheck == previous else { throw HostProbeError.wrongHost }
         var next = hosts
         next[index].permissionCheck = check
+        try write(next)
+        hosts = next
+    }
+
+    func rememberGoalDisplay(_ display: HostRecord.GoalDisplay, for host: HostRecord) throws {
+        guard selected?.id == host.id, let index = hosts.firstIndex(where: { $0.id == host.id }),
+              hosts[index].kind == host.kind, hosts[index].origin == host.origin, hosts[index].connectionID == host.connectionID,
+              hosts[index].caFingerprint == host.caFingerprint else { throw HostProbeError.wrongHost }
+        var next = hosts
+        next[index].goalDisplay = display
         try write(next)
         hosts = next
     }

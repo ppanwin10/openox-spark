@@ -36,6 +36,8 @@ struct WorkspaceCollectionView: View {
     var body: some View {
         if page == .computer {
             WorkspaceComputerView(client: client, session: session)
+        } else if page == .goals, AppModel.nativeGoals, index.richGoals, client.chatScope != nil, client.matchesAccessHost(session.host) {
+            WorkspaceGoalsView(client: client, session: session)
         } else if page == .settings {
             settings
                 .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }

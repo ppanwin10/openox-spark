@@ -3705,6 +3705,436 @@
         }
       }
     },
+    "This change wasn’t accepted. Reload the goal before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次修改未获接受，请重新加载目标后再试。"
+          }
+        }
+      }
+    },
+    "Every %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每隔%@"
+          }
+        }
+      }
+    },
+    "Daily at %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每天 %@ · %@"
+          }
+        }
+      }
+    },
+    "Every %@ at %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个%@ %@ · %@"
+          }
+        }
+      }
+    },
+    "This goal changed. Review the latest version before continuing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标已更新，请先核对最新内容再继续。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the change. Reload Goals to check. Nothing was sent again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认是否已更改。请重新加载目标核对结果，系统没有重复提交。"
+          }
+        }
+      }
+    },
+    "Couldn’t check this goal. Your draft hasn’t changed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法核对目标，草稿未更改。"
+          }
+        }
+      }
+    },
+    "Help me work toward this goal: %@\nCompletion criteria: %@\nGoal ID: %@\nRead its current state before proposing a plan or updating progress. Keep evidence separate from assumptions; I will mark completion.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮我推进这个目标：%@\n完成标准：%@\n目标 ID：%@\n请先读取当前状态，再提出计划或更新进展。区分已有依据与推测，是否完成由我确认。"
+          }
+        }
+      }
+    },
+    "Add a subgoal to my goal \"%@\". Ask me what it should be.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "给我的目标“%@”加一个子目标，先问问我想加什么。"
+          }
+        }
+      }
+    },
+    "Health": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "健康"
+          }
+        }
+      }
+    },
+    "Finance": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "财务"
+          }
+        }
+      }
+    },
+    "Career": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "事业"
+          }
+        }
+      }
+    },
+    "Interests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "兴趣"
+          }
+        }
+      }
+    },
+    "Something else": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他"
+          }
+        }
+      }
+    },
+    "Create a goal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建目标"
+          }
+        }
+      }
+    },
+    "Create a %@ goal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建%@目标"
+          }
+        }
+      }
+    },
+    "Help me set a goal. Ask me a few questions first, then track it on my Goals page.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮我定一个目标。先问我几个问题，定好后在目标页帮我跟进。"
+          }
+        }
+      }
+    },
+    "Help me set a %@ goal. Ask me a few questions first, then track it on my Goals page.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮我定一个%@方面的目标。先问我几个问题，定好后在目标页帮我跟进。"
+          }
+        }
+      }
+    },
+    "Couldn’t save this view. Reload Goals to try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存显示设置。请重新加载目标后再试。"
+          }
+        }
+      }
+    },
+    "Show subtitles": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示副标题"
+          }
+        }
+      }
+    },
+    "Sort automatically": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动排序"
+          }
+        }
+      }
+    },
+    "Completed goals": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成的目标"
+          }
+        }
+      }
+    },
+    "Goal actions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标操作"
+          }
+        }
+      }
+    },
+    "Tracking": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟进中"
+          }
+        }
+      }
+    },
+    "No goals being tracked yet. Tell your assistant what you’re working toward in chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有正在跟进的目标。你可以在聊天时告诉助理，你想实现什么。"
+          }
+        }
+      }
+    },
+    "Show %lld more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再显示 %lld 个"
+          }
+        }
+      }
+    },
+    "Reopen %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新开启“%@”"
+          }
+        }
+      }
+    },
+    "Complete %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将“%@”标记为已完成"
+          }
+        }
+      }
+    },
+    "Rename": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名"
+          }
+        }
+      }
+    },
+    "Add subgoal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加子目标"
+          }
+        }
+      }
+    },
+    "Reopen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新打开"
+          }
+        }
+      }
+    },
+    "Complete": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
+      }
+    },
+    "Linked tasks, reminders and scheduled work won’t be deleted or stopped.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只会删除这个目标，不会删除或停止关联的任务、提醒和定时工作。"
+          }
+        }
+      }
+    },
+    "First, we’ll refine the goal together in chat. I’ll ask a few questions to understand what you want. Once it’s set, I’ll track your progress here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我们先在聊天里一起把目标想清楚。我会问你几个问题，弄明白你想要什么；定下来以后，我会在这里跟进进度。"
+          }
+        }
+      }
+    },
+    "Rename goal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名目标"
+          }
+        }
+      }
+    },
+    "Couldn’t load the linked tasks.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载关联的任务。"
+          }
+        }
+      }
+    },
+    "Run history": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行记录"
+          }
+        }
+      }
+    },
+    "No runs yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有运行记录。"
+          }
+        }
+      }
+    },
+    "Manage this task in the full workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以在完整工作区中管理这项任务。"
+          }
+        }
+      }
+    },
+    "Scheduled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安排"
+          }
+        }
+      }
+    },
+    "Scheduled task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务"
+          }
+        }
+      }
+    },
+    "Added %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已添加「%@」"
+          }
+        }
+      }
+    },
+    "Linked tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关联任务"
+          }
+        }
+      }
+    },
     "Goal progress": {
       "localizations": {
         "zh-Hans": {

@@ -59,6 +59,8 @@
 	<string>$(OX_NATIVE_HOST_SWITCH)</string>
 	<key>OXNativeDiscovery</key>
 	<string>$(OX_NATIVE_DISCOVERY)</string>
+	<key>OXNativeGoals</key>
+	<string>$(OX_NATIVE_GOALS)</string>
 	<key>OXPhoneFallback</key>
 	<string>$(OX_PHONE_FALLBACK)</string>
 	<key>OXCombineDifference</key>

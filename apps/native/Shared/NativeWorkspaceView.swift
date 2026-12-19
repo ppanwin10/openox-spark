@@ -38,6 +38,7 @@ private struct WorkspaceScreen: View {
     }
 
     @Bindable var session: WorkspaceSession
+    @State private var goalHandoff: WorkspaceClient.TrackedGoal?
     var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
     @State private var panel = false
@@ -150,6 +151,16 @@ private struct WorkspaceScreen: View {
         }
         .sheet(item: $session.feedDecision) { decision in
             WorkspaceFeedDecision(session: session, decision: decision)
+        }
+        .sheet(item: $session.goalReview, onDismiss: {
+            if let goal = goalHandoff {
+                goalHandoff = nil
+                if let client = session.client, session.uses(client), client.chatScope == goal.scope, session.page == .goals {
+                    session.openFull(goal.path)
+                }
+            }
+        }) { review in
+            WorkspaceGoalSheet(review: review, session: session) { goalHandoff = $0; session.goalReview = nil }
         }
         .task(id: session.reload) { await session.connect() }
         .task(id: scenePhase == .active && session.index != nil && !session.offline ? session.streamRevision : -1) {
@@ -801,7 +812,7 @@ private struct WorkspaceChat: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
-            let review = reviewingDiscussion || session.hasIdeaRequest
+            let review = reviewingDiscussion || session.hasMainRequest
             let layout = narrow || review || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
                 AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
             let visibleLines = review && !editing && typeSize < .xxLarge ? 10 : 6

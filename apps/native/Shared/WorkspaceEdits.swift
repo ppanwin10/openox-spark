@@ -1,13 +1,16 @@
 import Foundation
 
 extension WorkspaceClient {
-    nonisolated struct Goal: Decodable, Sendable {
+    nonisolated struct Goal: Decodable, Equatable, Sendable {
         struct Fields: Codable, Equatable, Sendable {
             var title, outcome, notes: String
         }
         let id, title, outcome, notes: String
         let completed: Bool
         let revision: Int
+        let createdAt, updatedAt: String?
+        let activity: [GoalEvent]?
+        let todoIds, scheduleIds: [String]?
         var fields: Fields { Fields(title: title, outcome: outcome, notes: notes) }
     }
 

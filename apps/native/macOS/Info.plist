@@ -60,6 +60,8 @@
 	<string>$(OX_NATIVE_HOST_SWITCH)</string>
 	<key>OXNativeDiscovery</key>
 	<string>$(OX_NATIVE_DISCOVERY)</string>
+	<key>OXNativeGoals</key>
+	<string>$(OX_NATIVE_GOALS)</string>
 	<key>OXMacWorkspaceChrome</key>
 	<string>$(OX_MAC_WORKSPACE_CHROME)</string>
 	<key>OXMacNativeMain</key>
