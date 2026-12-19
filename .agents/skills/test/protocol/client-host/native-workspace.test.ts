@@ -1203,6 +1203,60 @@ test("NXW-74a: an explicitly rejected quoted reply is a draft, not a pending sen
   }, settings, { name: "switch-refusal" });
 }, 45_000);
 
+for (const touch of [false, true]) test(`NXW-79a: contradictory reply results keep the ${touch ? "phone" : "desktop"} draft until a confirmed check`, async () => {
+  await fixture(async f => {
+    const model = await useModel(f), side = await newChat(f);
+    const path = `/api/conversations/${side}`;
+    await f.json(`${path}/messages`, "POST", { text: "Which path?" });
+    expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+    const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, { touch, dark: touch, language: touch ? "zh" : "en", hash: `#/c/${side}` });
+    page.setDefaultTimeout(8_000);
+    const part = page.locator(".message-part").first(), box = page.getByTestId("composer-input");
+    if (touch) await part.tap(); else await part.hover();
+    await part.getByTestId("message-reply").click();
+    const quote = page.getByTestId("reply-source"), check = page.getByTestId("reply-send-check");
+    await quote.waitFor();
+    const text = "Keep the river path";
+    await box.fill(text);
+    let request = "", writes = 0, reads = 0;
+    await page.route(`**${path}/messages`, async route => {
+      writes++;
+      request = route.request().postDataJSON().requestId;
+      const response = await route.fetch();
+      expect(response.status()).toBe(202);
+      await route.fulfill({ response, json: { ...await response.json(), accepted: false } });
+    });
+    await page.route(`**${path}/submissions/*`, async route => {
+      expect(route.request().method()).toBe("GET");
+      expect(new URL(route.request().url()).pathname).toBe(`${path}/submissions/${request}`);
+      const response = await route.fetch();
+      const corrupt = [{ requestId: crypto.randomUUID() }, { status: "unknown" }, { inputApplied: true }, { accepted: false }];
+      const change = corrupt[reads++];
+      await route.fulfill({ response, json: { ...await response.json(), ...change } });
+    });
+    await page.getByTestId("send").click();
+    expect(await f.until(async () => await check.isVisible() || !await box.inputValue(), Boolean)).toBeTrue();
+    expect(await box.inputValue()).toBe(text);
+    expect(await check.isVisible()).toBeTrue();
+    for (let i = 0; i < 4; i++) {
+      const failed = page.getByTestId("toast-error").last();
+      await check.click();
+      expect(await f.until(async () => reads === i + 1 && (await failed.isVisible() || !await check.isVisible()), Boolean)).toBeTrue();
+      expect(await box.inputValue()).toBe(text);
+      expect(await quote.isVisible()).toBeTrue();
+    }
+    await shot(page, `receipt-${touch ? "phone" : "desktop"}`);
+    if (touch) await box.fill("Newer draft");
+    await check.click();
+    await check.waitFor({ state: "detached" });
+    expect(await box.inputValue()).toBe(touch ? "Newer draft" : "");
+    expect(await quote.isVisible()).toBe(touch);
+    expect([writes, reads, model.requests.length]).toEqual([1, 5, 2]);
+    expect((await view(f, side)).blocks.filter((block: { kind: { type: string } }) => block.kind.type === "userText")).toHaveLength(2);
+    await page.context().close();
+  }, settings, { name: "reply-outcomes" });
+}, 45_000);
+
 test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender checks the original admission separately from retry and task outcome", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-delivery-"));
   try {
@@ -1256,6 +1310,18 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
       await f.json(path, "PATCH", { model: { provider: "openrouter", modelId: "openai/gpt-5.2", connectionId } });
       expect(await run("check", first)).toBe("recorded");
       expect([writes, checks, model.requests.length]).toEqual([2, 5, 1]);
+      const owner = f.host.profile.messageActionsOwner();
+      const status = owner.submissionStatus.bind(owner);
+      const originalOwner = f.host.profile.messageActionsOwner;
+      f.host.profile.messageActionsOwner = () => owner;
+      try {
+        for (const change of [{ requestId: crypto.randomUUID() }, { status: "queued" }, { replayed: false }, { inputApplied: true }, { accepted: false }]) {
+          owner.submissionStatus = async (...args) => ({ ...await status(...args), ...change });
+          expect(await run("check", first)).toBe("checkUnavailable");
+        }
+      } finally { f.host.profile.messageActionsOwner = originalOwner; }
+      expect(await run("check", first)).toBe("recorded");
+      expect([writes, checks, model.requests.length]).toEqual([2, 11, 1]);
       await f.json(path, "PATCH", { model: original });
       const stopped = crypto.randomUUID();
       model.hold();
@@ -1268,7 +1334,7 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
       expect(await f.host.profile.submissionStatus(chat, stopped)).toBe("unanswered");
       expect(await run("check", stopped)).toBe("unanswered");
       expect(await run("send", stopped)).toBe("unanswered");
-      expect([writes, checks, model.requests.length]).toEqual([4, 6, 2]);
+      expect([writes, checks, model.requests.length]).toEqual([4, 12, 2]);
     }, settings, { browser: false, name: "native-delivery" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);

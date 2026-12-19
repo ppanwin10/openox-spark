@@ -12672,6 +12672,61 @@ test("NXW-15 an offline native message uses the paired page's sealed queue and t
   }));
 }, 120_000);
 
+test("NXW-79b a contradictory sealed outbox result is held across reload and recovered by a read, not another send", async () => {
+  await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, host, api, stopHost, startHost }) => {
+    const chat = ids.sides[0]!, text = "Keep the blue notebook", path = `/api/conversations/${chat}`;
+    const page = await open(390, { hash: `#/c/${chat}`, phone: true, native: true, nativePreview: true });
+    page.setDefaultTimeout(10_000);
+    await page.getByTestId("user-message").first().waitFor();
+    const scope = await nativeChatScope(page);
+    const item = { ...scope, chat, id: crypto.randomUUID(), model: (await host.profile.summary(chat)).model, text, files: [] };
+    await until(async () => { await background(page); return keeps(await storedCopy(page), path); }, "chat saved", 20_000);
+    stopHost();
+    await until(() => hostAwayNow(page), "Host away", 20_000);
+    expect(await page.evaluate(value => Reflect.get(window, "openoxKeepMessage")(value), item)).toBe("stored");
+    const bubble = page.getByTestId("queued-message"), check = page.getByTestId("queued-check");
+    await bubble.waitFor();
+    let writes = 0, reads = 0;
+    await page.route(`**${path}/messages`, async route => {
+      writes++;
+      expect(route.request().postDataJSON().requestId).toBe(item.id);
+      const response = await route.fetch();
+      expect(response.status()).toBe(202);
+      await route.fulfill({ response, json: { ...await response.json(), replayed: true } });
+    });
+    await page.route(`**${path}/submissions/${item.id}`, async route => {
+      reads++;
+      expect(route.request().method()).toBe("GET");
+      if (reads === 1) return route.fulfill({ status: 503, json: { error: "Unavailable" } });
+      await route.continue();
+    });
+    await startHost();
+    await page.reload();
+    await until(async () => writes > 0 && (await check.isVisible() || !await bubble.count()), "receipt disposition", 30_000);
+    expect(await bubble.count()).toBe(1);
+    expect(await check.isVisible()).toBeTrue();
+    await page.reload();
+    await check.waitFor();
+    expect(await page.getByTestId("queued-retry").count()).toBe(0);
+    expect((await storedPlainly(page)).stored.some(entry => entry.includes(text))).toBeFalse();
+    expect(await check.evaluate(button => button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    await shot(page, "receipt-queue");
+    await check.tap();
+    await page.getByTestId("toast-error").last().waitFor();
+    expect([reads, writes, await bubble.count()]).toEqual([1, 1, 1]);
+    await page.getByTestId("queued-cancel").tap();
+    await page.getByTestId("queued-review-confirm").getByRole("button", { name: "Cancel" }).click();
+    expect(await bubble.count()).toBe(1);
+    await page.getByTestId("composer-input").fill("A different note");
+    await check.tap();
+    await bubble.waitFor({ state: "detached" });
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("A different note");
+    expect([reads, writes]).toEqual([2, 1]);
+    expect((await userTexts(api, chat)).filter(value => value === text)).toHaveLength(1);
+    await page.context().close();
+  }));
+}, 120_000);
+
 test("PUX-14a encrypted offline text waits for the original model through reload, with a different phone choice and a route change", async () => {
   await gatesOn(continuityGates, () => editsFixture(async ({ host, origin, open, ids, api, modelBase, stopHost, startHost }) => {
     const one = host.defaultModel()!;
