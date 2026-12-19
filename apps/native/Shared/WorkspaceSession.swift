@@ -960,76 +960,86 @@ final class WorkspaceSession {
         sideNotice = message
     }
 
+    private func sideClear(_ id: Int) -> Bool {
+        drafts[.side(id)] == nil && chosenModels[.side(id)] == nil && (chatID != id || outbox == nil)
+    }
+
+    private func submitSideChange(_ editor: WorkspaceSideEditor, using client: WorkspaceClient) async throws -> String? {
+        let original = editor.original, change = editor.proposed
+        guard uses(client), !Task.isCancelled, sideEditor === editor || editor.pinning && sideEditor == nil else { return nil }
+        if editor.mode == .edit {
+            guard let review = original.sideActions, index?.chats.first(where: { $0.id == original.id })?.sideActions == review,
+                  !change.removesRow || sideClear(original.id) else { return nil }
+            do {
+                try await client.changeSideChat(original, change)
+                return editor.result
+            } catch {
+                guard (error as? ComputerAPI.Failure)?.deliveryUncertain == true || error is DecodingError ||
+                    error as? WorkspaceClient.Issue == .unconfirmed else { throw error }
+                editor.mode = .check
+            }
+        }
+        let latest = try await client.sideChatAfterChange(original)
+        if let latest, change.matches(latest) { return editor.result }
+        if latest == nil && change == .delete { return String(localized: "This chat is no longer available.") }
+        return nil
+    }
+
     func applySideChat(_ editor: WorkspaceSideEditor) async {
         guard let client, uses(client), client.matchesAccessHost(host), !sending, !saving, !loading,
               editor.canApply, sideEditor === editor || editor.pinning && sideEditor == nil else { return }
-        let original = editor.original, id = original.id, change = editor.proposed
-        let target = Selection.side(id)
-        let changed = String(localized: "This chat changed or has work in progress. Review it again.")
-        let current = { self.uses(client) && !Task.isCancelled && (editor.pinning || self.sideEditor === editor) }
-        let unchanged = { self.index?.chats.first(where: { $0.id == id })?.sideActions == original.sideActions }
-        let clear = { self.drafts[target] == nil && self.chosenModels[target] == nil && (self.chatID != id || self.outbox == nil) }
         sending = true
         sideRevision += 1
         chatRequest += 1
         defer { sending = false; sideRevision += 1; chatRequest += 1 }
         editor.problem = nil
-        if editor.mode == .edit && change.removesRow {
+        var hold: WorkspaceOutbox.SideHold?
+        if editor.mode == .edit && editor.change.removesRow {
             do {
-                guard clear(), try await WorkspaceOutbox.sideChatReady(in: self, client: client, chat: id), clear() else {
+                let id = editor.original.id
+                guard sideClear(id), let checked = try await WorkspaceOutbox.holdSideChat(in: self, client: client, chat: id) else {
                     editor.problem = String(localized: "Check this chat for drafts and waiting messages in both workspaces first.")
+                    editor.mode = .conflict
                     return
                 }
+                hold = checked
             } catch {
                 editor.problem = String(localized: "Couldn’t check this page. Keep using the full workspace.")
                 return
             }
         }
-        guard current() else { return }
-        if editor.mode == .edit {
-            do {
-                guard unchanged(), original.sideActions != nil else { throw WorkspaceClient.Issue.orderChanged }
-                try await client.changeSideChat(original, change)
-                guard current() else { return }
-                finishSideChange(editor, message: editor.result)
-            } catch {
-                guard current() else { return }
-                accessFailed(error, from: client)
-                guard current() else { return }
-                if (error as? ComputerAPI.Failure)?.deliveryUncertain == true || error is DecodingError ||
-                    error as? WorkspaceClient.Issue == .unconfirmed {
-                    editor.mode = .check
-                } else {
-                    editor.mode = .conflict
-                    editor.problem = changed
-                }
+        var message: String?
+        do { message = try await submitSideChange(editor, using: client) }
+        catch {
+            accessFailed(error, from: client)
+            if editor.mode == .check {
+                editor.problem = String(localized: "Couldn’t check the result. Try again. The change hasn’t been sent again.")
+            } else if (error as? ComputerAPI.Failure)?.status != 409 {
+                editor.problem = error.localizedDescription
             }
         }
-        do {
-            if editor.mode == .check {
-                let latest = try await client.sideChatAfterChange(original)
-                guard current() else { return }
-                if let latest, change.matches(latest) {
-                    finishSideChange(editor, message: editor.result)
-                } else if latest == nil && change == .delete {
-                    finishSideChange(editor, message: String(localized: "This chat is no longer available."))
-                } else {
-                    editor.mode = .conflict
-                    editor.problem = changed
-                }
+        var releaseProblem: String?
+        do { try await hold?.finish(changed: message != nil) }
+        catch { releaseProblem = String(localized: "Couldn’t check this page. Keep using the full workspace.") }
+        guard uses(client), !Task.isCancelled else { return }
+        if let message {
+            finishSideChange(editor, message: message)
+        } else {
+            if editor.problem == nil {
+                editor.mode = .conflict
+                editor.problem = String(localized: "This chat changed or has work in progress. Review it again.")
             }
+            if editor.pinning { sideNotice = editor.problem }
+        }
+        if let releaseProblem { sideNotice = releaseProblem }
+        do {
             let rows = try await client.chatList()
             guard uses(client) else { return }
             try replaceChats(rows)
         } catch {
-            guard uses(client) else { return }
             accessFailed(error, from: client)
-            guard uses(client) else { return }
-            if editor.mode == .check, sideEditor === editor || editor.pinning {
-                editor.problem = String(localized: "Couldn’t check the result. Try again. The change hasn’t been sent again.")
-            } else { sideNotice = String(localized: "Couldn’t load this list.") }
+            if uses(client) { sideNotice = String(localized: "Couldn’t load this list.") }
         }
-        if editor.pinning, let problem = editor.problem { sideNotice = problem }
     }
 
     func undoSkill(_ entry: Int, in id: Int) async {

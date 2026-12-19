@@ -218,7 +218,7 @@ private struct WorkspaceDiscoveryPost: View {
                             .accessibilityIdentifier("workspace.feed-reaction-cancel")
                         }
                         #if os(iOS)
-                        .background { FeedDismissKeys { reacting = nil } }
+                        .background { WorkspaceDismissKeys { reacting = nil } }
                         #endif
                         .accessibilityAction(.escape) { reacting = nil }
                         .padding(8).presentationCompactAdaptation(.popover)
@@ -279,7 +279,7 @@ private struct WorkspaceDiscoveryPost: View {
 }
 
 #if os(iOS)
-struct FeedDismissKeys: UIViewRepresentable {
+struct WorkspaceDismissKeys: UIViewRepresentable {
     let cancel: () -> Void
 
     func makeUIView(context: Context) -> Receiver { Receiver() }

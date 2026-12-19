@@ -831,6 +831,7 @@ async function loadSettings() {
   document.documentElement.toggleAttribute("data-rich-pages", museMode() && state.settings?.features?.richPages === true);
   document.documentElement.toggleAttribute("data-clear-status", clearStatus());
   document.documentElement.toggleAttribute("data-ui-polish", uiPolish());
+  document.documentElement.toggleAttribute("data-native-side-chats", state.settings.features?.nativeSideChats === true);
   document.documentElement.toggleAttribute("data-safe-space", safeSpace());
   document.documentElement.toggleAttribute("data-voice-steer", appShell() && !offlineStart() && !readOnly() && state.settings.features?.voiceSteer === true);
   document.documentElement.toggleAttribute("data-local-speech", state.settings.features?.localSpeech === true);
@@ -1254,6 +1255,7 @@ async function loadView() {
       if (rendered && root) await readRenderedNotices(id, ids, view, root, epoch, proactiveIds);
       if (state.view === view && shownId() === id) syncAutomaticAgentPanel();
     } catch (error) {
+      if (error instanceof APIError && error.status === 404 && sideHold?.chat === id && sideHold.current()) return;
       if (searchAnchor?.id === id) {
         searchAnchor.failed = true; clearSearchHighlight(); state.view = null;
         transcriptRoot?.replaceChildren(h("p", { className: "form-error", role: "alert", "data-testid": "search-target-error" },
@@ -5667,12 +5669,28 @@ function holdWorkspace(dialog?: HTMLDialogElement) {
   };
 }
 
-async function sideChatReady(input: NativeScope & { chat: number }) {
+let sideHold: { request: string; chat: number; current: () => boolean; release: () => void } | undefined;
+
+function finishSideChat(request: string, changed: boolean) {
+  const held = sideHold;
+  if (!held || held.request !== request || typeof changed !== "boolean") return false;
+  sideHold = undefined;
+  held.release();
+  if (!held.current()) return false;
+  if (changed) {
+    viewCache.delete(held.chat);
+    leftChat(held.chat);
+  } else if (shownId() === held.chat) scheduleView(0);
+  return true;
+}
+
+async function sideChatReady(input: NativeScope & { chat: number; request?: string }) {
   if (!input || !Number.isSafeInteger(input.chat) || input.chat <= 0) return false;
-  const { chat } = input, key = String(chat);
-  const clear = () => state.settings?.features?.nativeSideChats === true && state.paired && !onPhone() && !readOnly() &&
-    !!input.device && input.device === state.deviceID && input.profile === state.settings.profile.id && input.epoch === state.settings.contentEpoch &&
-    !hostAway() && !offlineStart() && !leavingForLive && !document.documentElement.inert && !transferring() && !changingModels.has(chat) &&
+  const { chat, request, device, profile, epoch } = input, key = String(chat);
+  const current = () => state.settings?.features?.nativeSideChats === true && state.paired && !onPhone() && !readOnly() &&
+    !!device && device === state.deviceID && profile === state.settings.profile.id && epoch === state.settings.contentEpoch;
+  const clear = () => current() && !sideHold && !hostAway() && !offlineStart() && !leavingForLive &&
+    !document.documentElement.inert && !transferring() && !changingModels.has(chat) &&
     !state.drafts.get(key) && !state.draftModels.has(key) && !state.replyDrafts.has(key) && !state.attachmentDrafts.get(key)?.length &&
     !state.unconfirmedSends.has(key) && !replySends.has(key) && state.editing?.conversation !== chat && state.editBackup?.conversation !== chat &&
     (shownKey() !== key || !composerRefs?.textarea.value && !state.attachments.length && !state.pendingServices.length && !state.optimistic);
@@ -5680,7 +5698,13 @@ async function sideChatReady(input: NativeScope & { chat: number }) {
   const store = waitingStore();
   if (state.settings?.features?.offlineCopy && (!copyOn() || !store)) return false;
   if (store && (localStorage.getItem(store) || protectedQueue?.items.length)) await changeWaiting();
-  return await chatEditsClear(chat) && clear() && store === waitingStore() && !readQueue().some(item => item.chat === chat);
+  if (!await chatEditsClear(chat) || !clear() || store !== waitingStore() || readQueue().some(item => item.chat === chat)) return false;
+  if (request === undefined) return true;
+  if (typeof request !== "string" || !/^[a-f0-9-]{36}$/.test(request)) return false;
+  const resume = holdWorkspace(document.querySelector<HTMLDialogElement>("dialog[open]") ?? undefined);
+  const timeout = setTimeout(() => finishSideChat(request, false), 180_000);
+  sideHold = { request, chat, current, release: () => { clearTimeout(timeout); resume(); } };
+  return true;
 }
 
 function releaseForNative() {
@@ -6636,6 +6660,7 @@ Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), wr
 if (window.top === window && nativeShell()?.previewWorkspace) {
   Object.defineProperty(window, "openoxKeepMessage", { value: keepNativeMessage, writable: false, configurable: false });
   Object.defineProperty(window, "openoxSideChatReady", { value: sideChatReady, writable: false, configurable: false });
+  Object.defineProperty(window, "openoxFinishSideChat", { value: finishSideChat, writable: false, configurable: false });
   if (nativeShell()?.savedChat === true && offlineShell()) {
     Object.defineProperty(window, "openoxSavedChat", { value: savedNativeChat, writable: false, configurable: false });
   }

@@ -142,7 +142,7 @@ private struct FeedPictureViewer: View {
         #if os(macOS)
         .frame(width: 640, height: 500)
         #else
-        .background { FeedDismissKeys { dismiss() } }
+        .background { WorkspaceDismissKeys { dismiss() } }
         #endif
         .accessibilityAction(.escape) { dismiss() }
         .onChange(of: session.client?.chatScope) { _, scope in if scope != entry.scope { dismiss() } }

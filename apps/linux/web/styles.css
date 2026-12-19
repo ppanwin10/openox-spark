@@ -3872,7 +3872,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-ui-polish] .transcript:focus-visible { outline: none; }
 :root[data-ui-polish] :is(.press-menu, .settings-body, .muse-agent-body, .muse-search-results, .menu) { overscroll-behavior: contain; }
 @media (pointer: coarse) {
-  :root[data-ui-polish] .press-menu .press-item { min-height: 44px; }
+  :root[data-ui-polish] .press-menu .press-item, :root[data-native-side-chats] .press-menu.row-menu .press-item { min-height: 44px; }
 }
 @media (prefers-reduced-transparency: reduce) {
   :root[data-ui-polish] { --app-glass-filter: none; --app-glass-bg: var(--surface); --app-glass-strong: var(--surface); }

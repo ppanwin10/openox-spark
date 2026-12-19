@@ -125,15 +125,23 @@ struct WorkspaceSideSheet: View {
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 22).padding(.vertical, 20)
         .disabled(busy).interactiveDismissDisabled(busy || editor.dirty)
+        .accessibilityAction(.escape, cancel)
         #if os(macOS)
         .frame(width: 420)
         .defaultFocus($focused, editor.renaming)
         #else
-        .presentationDetents(typeSize >= .xxLarge || editor.problem != nil || editor.original.title.count > 80
-                             ? [.large] : [.height(260), .large])
+        .background {
+            if !editor.renaming || editor.mode != .edit { WorkspaceDismissKeys(cancel: cancel) }
+        }
+        .presentationDetents(typeSize >= .xxLarge || editor.original.title.count > 80
+                             ? [.large] : [.height(editor.problem == nil ? 248 : 340)])
         .presentationBackground(Color.workspaceBackground)
-        .onAppear { focused = editor.renaming && editor.mode == .edit }
         #endif
+        .task(id: editor.mode) {
+            guard editor.renaming, editor.mode == .edit else { return }
+            await Task.yield()
+            if !Task.isCancelled { focused = true }
+        }
     }
 
     private var fields: some View {
@@ -171,7 +179,7 @@ struct WorkspaceSideSheet: View {
     private var buttons: some View {
         HStack(spacing: 12) {
             Spacer(minLength: 0)
-            Button { session.sideEditor = nil } label: {
+            Button(action: cancel) {
                 Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
             }.keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.side-cancel")
             if editor.mode == .conflict {
@@ -180,13 +188,13 @@ struct WorkspaceSideSheet: View {
                         editor.original = latest
                         editor.mode = .edit
                         editor.problem = nil
-                        focused = true
                     } label: { primary(String(localized: "Review again")) }
                     .accessibilityIdentifier("workspace.side-review")
                 }
             } else {
                 Button(role: deleting && editor.mode == .edit ? .destructive : nil, action: apply) { primary(applyLabel) }
                     .disabled(!editor.canApply).opacity(editor.canApply ? 1 : 0.48)
+                    .keyboardShortcut(editor.renaming && editor.mode == .edit ? .defaultAction : nil)
                     .accessibilityIdentifier("workspace.side-confirm")
             }
         }
@@ -204,5 +212,9 @@ struct WorkspaceSideSheet: View {
         guard !busy, editor.canApply else { return }
         focused = false
         Task { await session.applySideChat(editor) }
+    }
+
+    private func cancel() {
+        if !session.sending, session.sideEditor === editor { session.sideEditor = nil }
     }
 }

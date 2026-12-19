@@ -261,6 +261,8 @@ struct WorkspaceChatList: View {
     @State private var query = ""
     @FocusState private var focused: Bool
     @State private var searching = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .callout) private var noticeHeight: CGFloat = 46
 
     private var matches: [WorkspaceClient.Summary] {
         index.chats.filter { $0.id != index.main }
@@ -324,12 +326,14 @@ struct WorkspaceChatList: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let message = session.sideNotice {
                 Text(verbatim: message).font(.callout.weight(.medium)).multilineTextAlignment(.center)
-                    .padding(12).frame(maxWidth: .infinity).background(Color.workspaceBackground)
+                    .padding(12).frame(maxWidth: .infinity, minHeight: noticeHeight).background(Color.workspaceBackground)
                     .accessibilityIdentifier("workspace.side-notice")
                     .task(id: message) {
                         try? await Task.sleep(for: .seconds(5))
                         if !Task.isCancelled, session.sideNotice == message { session.sideNotice = nil }
                     }
+            } else if session.client?.nativeSideChats == true, query.isEmpty, !matches.isEmpty {
+                Color.clear.frame(height: noticeHeight).allowsHitTesting(false)
             }
         }
         .sheet(item: Binding(get: { session.sideEditor?.modal == modal ? session.sideEditor : nil }, set: { next in
@@ -365,7 +369,7 @@ struct WorkspaceChatList: View {
         return Button { choose(target) } label: {
             HStack(spacing: 8) {
                 if summary?.favorite == true { Image(systemName: "pin.fill").font(.caption) }
-                Text(verbatim: label).lineLimit(1)
+                Text(verbatim: label).lineLimit(typeSize.isAccessibilitySize && summary?.sideActions != nil ? 3 : 1)
                     #if os(macOS)
                     .font(.system(size: 14))
                     #endif
