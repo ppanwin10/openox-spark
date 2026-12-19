@@ -877,12 +877,14 @@ test("App shell AS-05b on a touch screen a swipe from the left edge opens the si
 }, 120_000);
 
 const desktopGates = { OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" };
-test("MW-03 the Mac bridge knows when the desktop rail can reserve the window controls and Hosts remains accessible", async () => {
+test("MW-03 MW-03c the Mac bridge reports the rail without requesting the phone’s edge-to-edge layout", async () => {
   await gatesOn(desktopGates, () => fixture(true, async ({ open }) => {
     const page = await open(1280, { mac: true });
     await page.getByTestId("desktop-rail").waitFor();
     const rail = () => page.evaluate(() => Reflect.get(window, "__native").rails.at(-1));
     expect(await rail()).toBe(true);
+    expect((await calls(page)).edge).toEqual([]);
+    await page.getByTestId("composer-input").fill("Keep this on the original Host");
     await page.getByTestId("desktop-switch-host").click();
     await page.getByTestId("muse-menu").click();
     await page.getByTestId("desktop-hosts").click();
@@ -890,6 +892,8 @@ test("MW-03 the Mac bridge knows when the desktop rail can reserve the window co
     await page.setViewportSize({ width: 767, height: 660 });
     await page.getByTestId("app-tabbar").waitFor();
     expect(await rail()).toBe(false);
+    expect((await calls(page)).edge).toEqual([]);
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("Keep this on the original Host");
     await page.context().close();
   }));
 }, 90_000);
