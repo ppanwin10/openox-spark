@@ -5637,7 +5637,8 @@ function releaseForHostSwitch() {
     const dialog = settingsOpen() && (!tab || tab === "connections" || tab === "general")
       ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
     if (held || document.documentElement.inert || dialog?.inert || writingToHost() || leavingForLive || refreshBusy(dialog, true)
-      || state.editing || state.optimistic || state.unconfirmedSends.size || replySends.size || changingModels.size || flushing || sendingQueued
+      || state.editing || state.optimistic || state.unconfirmedSends.size || changingModels.size || flushing || sendingQueued
+      || [...replySends.values()].some(reply => reply.phase !== "failed" || reply.admitted)
       || document.querySelector(".talk-strip") || state.settings && pendingSettingsVerification(state.settings)) return "pending";
     const draft = unsentWork() || state.draftModels.size > 0 || state.pendingServices.length > 0;
     const device = state.deviceID, profile = state.settings?.profile.id, epoch = state.settings?.contentEpoch;
@@ -6364,12 +6365,13 @@ const settingsHost: SettingsHost = {
     syncAutomaticAgentPanel();
   },
   openHost: async (address, live = () => true) => {
+    const pending = () => transferring() || changingModels.size > 0;
     if (!live()) return;
-    if (transferring()) { failed(new Error(t("hostSwitchPending"))); return; }
+    if (pending()) { failed(new Error(t("hostSwitchPending"))); return; }
     if (unsentWork() && await ask({ title: t("hostSwitchDraftTitle"), message: t("hostSwitchDraftBody"), confirm: t("hostSwitchLeave"),
       cancel: t("hostSwitchStay") }) !== "confirm") return;
     if (!live()) return;
-    if (transferring()) { failed(new Error(t("hostSwitchPending"))); return; }
+    if (pending()) { failed(new Error(t("hostSwitchPending"))); return; }
     location.assign(address);
   },
   openPage: id => leaveSettings(() => openViewer(id)),
