@@ -100,7 +100,7 @@ test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a
     await fixture(async f => {
       const { chat, model, post, idea, other, list } = await discoveryConversation(f);
       const requests = model.requests.length, feed = await list("feed"), ideas = await list("ideas");
-      const text = "Evening openings only.\n保留原始链接。", proposed = "After work: west wing.\nKeep it brief.";
+      const text = "Evening openings only.\n保留原始链接。", proposed = "After work: café.\nKeep it brief.";
       const page = await f.open(f.mac, 1200, { hash: "#/feed" });
       await page.getByTestId("feed-prompt-edit").click();
       await page.getByTestId("feed-prompt-input").fill(text);
@@ -111,6 +111,15 @@ test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a
       const initial = await read();
       expect(initial).toEqual({ text, revision: 2 });
       await page.context().close();
+      const phone = await f.open(f.phone, 390, { hash: "#/feed", touch: true, language: "zh", dark: true });
+      try {
+        await phone.getByTestId("feed-prompt-edit").click();
+        expect(await phone.getByRole("textbox", { name: "动态提示词", exact: true }).inputValue()).toBe(text);
+        await shot(phone, "feed-instructions-zh");
+        await phone.getByTestId("feed-prompt-cancel").click();
+        await phone.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
+        expect(await read()).toEqual(initial);
+      } finally { await phone.context().close(); }
       const app = await workspaceCaller(work, "workspace-discovery");
       const route = f.host.route.bind(f.host), original = route("feed");
       if (!original) throw Error("Missing Feed owner");
@@ -122,6 +131,11 @@ test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a
           if (writes === 1) return lost();
           const result = await original(request, url, parts, owner);
           if (writes === 2) { interruptions = 1; return lost(); }
+          if (writes === 3 && result.ok) {
+            const saved = await read();
+            expect(saved).toEqual({ revision: 4, text: proposed.normalize("NFD") });
+            return Response.json({ ...saved, text: proposed });
+          }
           return result;
         }
         if (request.method === "GET" && interruptions === 1) { interruptions++; return lost(); }
@@ -134,10 +148,10 @@ test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a
       const output = await new Response(child.stdout).text();
       expect(await child.exited).toBe(0);
       expect(output.trim()).toBe("prompt");
-      expect([writes, interruptions]).toEqual([5, 2]);
-      expect(await read()).toEqual({ text: proposed, revision: 5 });
+      expect([writes, interruptions]).toEqual([6, 2]);
+      expect(await read()).toEqual({ text: proposed, revision: 6 });
       await f.restart();
-      expect(await read()).toEqual({ text: proposed, revision: 5 });
+      expect(await read()).toEqual({ text: proposed, revision: 6 });
       expect(await list("feed")).toEqual(feed);
       expect(await list("ideas")).toEqual(ideas);
       expect((await f.json("/api/feed")).generation).toBeNull();

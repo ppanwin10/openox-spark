@@ -60,9 +60,21 @@ struct DiscoveryJourney {
             } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
             let verified = try await client.checkFeedPrompt(prompt, text: proposed)
             precondition(verified == .matches)
+            let alternate = proposed.decomposedStringWithCanonicalMapping
+            guard try await client.checkFeedPrompt(prompt, text: alternate) == .changed else {
+                print("Confirmed different instructions after readback")
+                return
+            }
             let current = try await peer.feedPrompt()
             precondition(current.text == proposed && current.revision == 3)
-            _ = try await peer.saveFeedPrompt(current, text: "Weekend only")
+            do {
+                _ = try await peer.saveFeedPrompt(current, text: alternate)
+                print("Confirmed a different instruction sequence in the response")
+                return
+            } catch WorkspaceClient.Issue.unconfirmed {}
+            let exact = try await peer.checkFeedPrompt(current, text: alternate)
+            precondition(exact == .matches)
+            _ = try await peer.saveFeedPrompt(peer.feedPrompt(), text: "Weekend only")
             do {
                 _ = try await client.saveFeedPrompt(prompt, text: "Old proposal")
                 preconditionFailure("Overwrote the current prompt")
