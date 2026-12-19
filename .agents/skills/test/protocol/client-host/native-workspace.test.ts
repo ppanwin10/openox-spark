@@ -855,7 +855,10 @@ const createSpacePath = "#/create-space?from=%23%2Flibrary%2Fspaces";
 for (const touch of [false, true]) test(`NXW-129/130: ${touch ? "paired phone" : "Mac"} Create opens the original Space draft without sending`, async () => {
   await fixture(async f => {
     const model = await useModel(f);
-    await f.json("/api/conversations/main", "POST", {});
+    const { id } = await f.json<{ id: number }>("/api/conversations/main", "POST", {});
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "When does the gallery open?" });
+    const before = await f.until(() => view(f, id), chat => !chat.busy);
+    expect(before).toMatchObject({ busy: false, error: null });
     const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, {
       hash: touch ? "#/main" : createSpacePath, touch, language: touch ? "en" : "zh", dark: touch,
     });
@@ -865,6 +868,7 @@ for (const touch of [false, true]) test(`NXW-129/130: ${touch ? "paired phone" :
     const writes: string[] = [];
     page.on("request", request => {
       const path = new URL(request.url()).pathname;
+      if (request.method() === "PUT" && path === "/api/presence") return;
       if (request.method() !== "GET" && !path.endsWith("/read")) writes.push(path);
     });
     await page.reload();
@@ -883,17 +887,19 @@ for (const touch of [false, true]) test(`NXW-129/130: ${touch ? "paired phone" :
     for (const text of [starter + "Gallery hours", ""]) {
       await editor.fill(text);
       await side.getByTestId("space-context-close").click();
-      await page.getByTestId("library-create-space").waitFor();
+      await page.getByTestId(touch ? "library-phone-create" : "library-create-space").waitFor();
       await page.goto(f.origin + "/" + createSpacePath);
       expect(await editor.inputValue()).toBe(text);
     }
     await page.goto(f.origin + "/#/main");
     await side.waitFor({ state: "detached" });
+    await page.getByText("Answer 1", { exact: true }).first().waitFor();
     expect(await main.inputValue()).toBe(touch ? "Keep this in Main" : "");
     expect(writes).toEqual([]);
-    expect((await f.json("/api/conversations")).items).toHaveLength(1);
+    expect((await f.json("/api/conversations")).items).toMatchObject([{ id }]);
+    expect((await view(f, id)).blocks).toEqual(before.blocks);
     expect((await f.json("/api/spaces")).spaces).toHaveLength(0);
-    expect(model.requests).toHaveLength(0);
+    expect(model.requests).toHaveLength(1);
   }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "native-create" });
 }, 40_000);
 
@@ -911,6 +917,12 @@ test("NXW-130/131: a saved topic wins and other links do not become a new Space 
     });
     await page.reload();
     expect(await editor.inputValue()).toBe("Existing plans");
+    await page.evaluate(carry => sessionStorage.setItem("ox.refresh-carry", JSON.stringify(carry)), {
+      profile: profile.id, epoch: contentEpoch ?? null, files: [["space-new", [{ path: "notes.txt", name: "notes.txt" }]]],
+    });
+    await page.reload();
+    expect(await editor.inputValue()).toBe("");
+    expect(await page.getByTestId("attachment-chip").innerText()).toContain("notes.txt");
     for (const path of [`#/create-space/c/${chat}?from=%23%2Flibrary%2Fspaces`, "#/discuss?from=%23%2Flibrary%2Fspaces", "#/create-space?from=%23%2Ffeed"]) {
       await page.goto(f.origin + "/" + path);
       await page.reload();

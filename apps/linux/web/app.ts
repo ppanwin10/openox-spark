@@ -3309,11 +3309,14 @@ function renderMuseRail() {
       "aria-current": state.route.name === "space" && state.route.id === space.id ? "page" : null }, space.name)));
   const existing = shell.querySelector(":scope > .muse-main-space-tabs"); if (existing) existing.replaceWith(tabs); else shell.append(tabs);
 }
+function prepareSpaceDraft() {
+  if (!state.drafts.has("space-new")) state.drafts.set("space-new", t("spaceCreateDraft"));
+}
 function startSpaceCreation() {
   if (state.settings?.features?.spaces !== true) return;
   if (state.sending || state.uploading) { toast(t("spaceCreationWait")); return; }
   if (contextRoute()) { composerRefs?.textarea.focus(); return; }
-  if (!state.drafts.has("space-new")) state.drafts.set("space-new", t("spaceCreateDraft"));
+  prepareSpaceDraft();
   go(contextHash(isWorkbench(state.route) ? state.route : { name: "library", section: "spaces" }));
 }
 function startDiscussion(background: WorkbenchRoute, text = "", id: number | null = null) {
@@ -4016,6 +4019,10 @@ function composerMotion() {
 
 function renderComposer(id: number | null) {
   const key = draftKey();
+  if (key === "space-new" && appShell() && state.paired && state.settings?.features?.nativeApps && state.settings.features.spaces
+    && window.top === window && nativeShell()?.previewWorkspace && !onPhone() && !readOnly()
+    && location.hash === contextHash({ name: "library", section: "spaces" })
+    && !state.attachments.length && !state.attachmentDrafts.get(key)?.length && !state.replyDrafts.has(key)) prepareSpaceDraft();
   // Decision 0083 (part 2b): read-only, the box says so and takes nothing.
   const label = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
   const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: label, "aria-label": label, "data-testid": "composer-input", ...readOnly() ? { readOnly: true } : {} });
