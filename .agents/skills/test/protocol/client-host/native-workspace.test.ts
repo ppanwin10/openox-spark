@@ -994,6 +994,12 @@ const switchReview = (page: Page) => {
   return (action: SwitchAction, ticket: string = id) => page.evaluate(({ action, ticket }) =>
     (window as Window & { openoxHostSwitch?(action: SwitchAction, id: string): string }).openoxHostSwitch?.(action, ticket), { action, ticket });
 };
+const leaveBrowser = async (page: Page, origin: string) => {
+  await page.goto(`${origin}/#/settings/connections`);
+  await page.getByTestId("host-switch").click();
+  await page.getByTestId("host-switch-address").fill("https://other.invalid");
+  await page.getByTestId("host-switch-dialog").getByTestId("dialog-confirm").click();
+};
 
 test("NXW-73: browser switching warns for a quote or file left in a different chat", async () => {
   await fixture(async f => {
@@ -1017,13 +1023,7 @@ test("NXW-73: browser switching warns for a quote or file left in a different ch
       await page.goto(`${f.origin}/#/side`);
       await page.getByTestId("conversation-new-side").waitFor({ state: "attached" });
       expect(await page.getByTestId("composer-input").inputValue()).toBe("");
-      const leave = async () => {
-        await page.goto(`${f.origin}/#/settings/connections`);
-        await page.getByTestId("host-switch").click();
-        await page.getByTestId("host-switch-address").fill("https://other.invalid");
-        await page.getByTestId("host-switch-dialog").getByTestId("dialog-confirm").click();
-      };
-      await leave();
+      await leaveBrowser(page, f.origin);
       const stay = page.getByRole("button", { name: "Stay here", exact: true });
       expect(await f.until(async () => await stay.isVisible() || !page.url().startsWith(f.origin), Boolean)).toBeTrue();
       expect(new URL(page.url()).origin).toBe(f.origin);
@@ -1032,7 +1032,7 @@ test("NXW-73: browser switching warns for a quote or file left in a different ch
       await page.goto(`${f.origin}/#/c/${side}`);
       await page.getByTestId(touch ? "attachment-chip" : "reply-draft").waitFor();
       expect(await page.evaluate(() => "openoxHostSwitch" in window)).toBeFalse();
-      await leave();
+      await leaveBrowser(page, f.origin);
       await page.getByRole("button", { name: "Leave workspace", exact: true }).click();
       await page.getByText("Other workspace", { exact: true }).waitFor();
       expect(page.url()).toBe("https://other.invalid/");
@@ -1120,22 +1120,28 @@ test("NXW-74: a pending upload or an uncertain send cannot be discarded by a Hos
   }, settings, { name: "switch-pending" });
 }, 45_000);
 
-test("NXW-74: a model change still holds the page after its picker closes", async () => {
+for (const native of [true, false]) test(`NXW-74a: a model change holds the ${native ? "Apple" : "browser"} page after its picker closes`, async () => {
   await fixture(async f => {
     await f.json("/api/settings/providers/openai/key", "PUT", { key: crypto.randomUUID() });
     const model = { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "high" };
     const { id } = await f.json<{ id: number }>("/api/conversations", "POST", { model });
     const page = await f.open(f.mac, 1200, { hash: `#/c/${id}` });
     page.setDefaultTimeout(6_000);
-    await page.addInitScript(switchShell, "macos" as const);
-    await page.reload();
+    if (native) {
+      await page.addInitScript(switchShell, "macos" as const);
+      await page.reload();
+    } else {
+      await page.route("https://other.invalid/", route => route.fulfill({ contentType: "text/html", body: "Other workspace" }));
+    }
     const check = switchReview(page), save = Promise.withResolvers<void>();
     let changes = 0;
     await page.route(`${f.origin}/api/conversations/${id}`, async route => {
       if (route.request().method() === "PATCH") { changes++; await save.promise; }
       await route.continue();
     });
-    await page.getByTestId("composer-input").fill("Keep this on A");
+    const box = page.getByTestId("composer-input");
+    if (native) await box.fill("Keep this on A");
+    else await box.waitFor();
     try {
       await page.getByTestId("attach").click();
       await page.getByTestId("attach-model").click();
@@ -1143,12 +1149,57 @@ test("NXW-74: a model change still holds the page after its picker closes", asyn
       await page.getByTestId("model-option-openai-gpt-5-mini").click();
       await page.getByTestId("plus-model-sheet").waitFor({ state: "detached" });
       expect(await f.until(async () => changes, count => count > 0)).toBe(1);
-      expect(await check("inspect")).toBe("pending");
+      if (native) expect(await check("inspect")).toBe("pending");
+      else {
+        await leaveBrowser(page, f.origin);
+        const toast = page.getByTestId("toast-error").last();
+        expect(await f.until(async () => await toast.isVisible() || !page.url().startsWith(f.origin), Boolean)).toBeTrue();
+        expect(new URL(page.url()).origin).toBe(f.origin);
+        expect(await toast.innerText()).toContain("model");
+        await shot(page, "switch-pending");
+      }
     } finally { save.resolve(); }
-    expect(await f.until(() => check("inspect"), status => status === "draft")).toBe("draft");
-    expect((await view(f, id)).summary.model.modelId).toBe("gpt-5-mini");
-    expect(await page.getByTestId("composer-input").inputValue()).toBe("Keep this on A");
+    expect((await f.until(() => view(f, id), value => value.summary.model.modelId === "gpt-5-mini")).summary.model.modelId).toBe("gpt-5-mini");
+    if (native) {
+      expect(await f.until(() => check("inspect"), status => status === "draft")).toBe("draft");
+      expect(await box.inputValue()).toBe("Keep this on A");
+    } else {
+      await leaveBrowser(page, f.origin);
+      await page.getByText("Other workspace", { exact: true }).waitFor();
+    }
+    expect(changes).toBe(1);
   }, { OPENOX_NATIVE_APPS: "1", OPENOX_MODEL_CHOICE: "1" }, { name: "switch-model" });
+}, 45_000);
+
+test("NXW-74a: an explicitly rejected quoted reply is a draft, not a pending send", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), side = await newChat(f);
+    await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Which path?" });
+    expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+    const page = await f.open(f.mac, 1200, { hash: `#/c/${side}` });
+    page.setDefaultTimeout(6_000);
+    await page.addInitScript(switchShell, "macos" as const);
+    await page.reload();
+    const part = page.locator(".message-part").first(), box = page.getByTestId("composer-input");
+    await part.hover();
+    await part.getByTestId("message-reply").click();
+    await page.getByTestId("reply-draft").waitFor();
+    await box.fill("Keep as a draft");
+    let attempts = 0;
+    await page.route(`**/api/conversations/${side}/messages`, route => {
+      attempts++;
+      return route.fulfill({ status: 400, json: { error: "Reply was refused" } });
+    });
+    await page.getByTestId("send").click();
+    await page.getByTestId("reply-send-status").filter({ hasText: "Reply was refused" }).waitFor();
+    const check = switchReview(page);
+    expect(await check("inspect")).toBe("draft");
+    expect(await box.inputValue()).toBe("Keep as a draft");
+    await page.getByTestId("reply-cancel").click();
+    await box.fill("");
+    expect(await check("inspect")).toBe("ready");
+    expect([attempts, model.requests.length]).toEqual([1, 1]);
+  }, settings, { name: "switch-refusal" });
 }, 45_000);
 
 test.if(process.platform === "darwin" && process.env.OPENOX_TEST_MAC_MAIN === "attended")("NXW-23–27: a paired Mac main window hands off and reopens without a second renderer", async () => {
