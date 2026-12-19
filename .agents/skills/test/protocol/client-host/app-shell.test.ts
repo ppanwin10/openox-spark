@@ -951,19 +951,24 @@ test("MW-06a a short desktop rail exposes Create a space above the menu before t
             await route.fulfill({ response, json: settings });
           });
         } });
-      const rail = page.getByTestId("desktop-rail"), create = rail.getByTestId("app-create-space");
+      const rail = page.getByTestId("desktop-rail");
       const chat = rail.getByTestId("desktop-chat"), input = page.getByTestId("composer-input");
       await input.fill("Keep the original draft");
       expect(await rail.getByTestId("desktop-computer").count()).toBe(mac ? 0 : 1);
       const check = async () => {
-        const target = await create.evaluate(button => {
+        const target = await page.evaluate(() => {
+          const nav = document.querySelector<HTMLElement>('[data-testid="desktop-rail"]')!;
+          const control = (id: string) => nav.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+          const button = control("app-create-space");
           const { x, y, width, height } = button.getBoundingClientRect();
           const hits = [2, height / 2, height - 2].map(dy => button.contains(document.elementFromPoint(x + width / 2, y + dy)));
-          return { x, y, width, height, hits };
+          const top = control("desktop-chat").getBoundingClientRect().top;
+          return { x, y, width, height, hits, top, menu: control("muse-menu").getBoundingClientRect().top,
+            pitch: control("muse-search-open").getBoundingClientRect().top - top };
         });
         expect(target).toMatchObject({ width: 44, height: 44, hits: [true, true, true] });
-        expect((await chat.boundingBox())!.y).toBeGreaterThanOrEqual(32);
-        expect(target.y + target.height).toBeLessThan((await rail.getByTestId("muse-menu").boundingBox())!.y);
+        expect(target.top).toBeGreaterThanOrEqual(32);
+        expect(target.y + target.height).toBeLessThan(target.menu);
         return target;
       };
       await shot(page, `mw06a-${mac ? "mac" : "browser"}-560`);
@@ -972,6 +977,7 @@ test("MW-06a a short desktop rail exposes Create a space above the menu before t
       await page.getByTestId("space-context-chat").waitFor();
       await page.getByTestId("space-context-close").click();
       await rail.getByTestId("desktop-feed").click();
+      await page.getByTestId("feed-prompt").waitFor();
       const portrait = (await rail.getByTestId("muse-agent-open").boundingBox())!;
       expect((await chat.boundingBox())!.y).toBeGreaterThan(portrait.y + portrait.height);
       if (mac) await check();
@@ -979,11 +985,10 @@ test("MW-06a a short desktop rail exposes Create a space above the menu before t
       expect(await input.inputValue()).toBe("Keep the original draft");
       for (const height of mac ? [520, 600, 800] : [600, 800]) {
         await page.setViewportSize({ width: height === 800 ? 1200 : 768, height });
-        await page.waitForFunction(expected => innerHeight === expected, height);
-        await check();
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const layout = await check();
+        if (height >= 600) expect(layout.pitch).toBe(54);
       }
-      const first = (await chat.boundingBox())!, second = (await rail.getByTestId("muse-search-open").boundingBox())!;
-      expect(second.y - first.y).toBe(54);
       await page.context().close();
     }
   }));

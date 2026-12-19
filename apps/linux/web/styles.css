@@ -4331,11 +4331,14 @@ button.away-banner-text { cursor: pointer; }
 }
 :root[data-desktop-shell] .shell.muse-shell.app-shell[data-list-column][data-collapsed="false"] { --list-width: var(--desktop-list); }
 :root[data-desktop-shell] .shell.muse-shell.app-shell[data-page][data-agent="open"] { --panel-width: 359px; }
-:root[data-desktop-shell] .shell.app-shell > .desktop-rail { grid-area: 1 / 1; z-index: 4; display: flex; flex-direction: column; padding-top: clamp(94px, 17vh, 140px); }
+:root[data-desktop-shell] .shell.app-shell > .desktop-rail { grid-area: 1 / 1; z-index: 4; display: flex; flex-direction: column; }
+:root[data-desktop-shell] .desktop-rail::before { content: ""; flex: 1 0 32px; max-height: clamp(94px, 17vh, 140px); }
+:root[data-desktop-shell] .desktop-rail:has(> .muse-rail-avatar)::before { flex-basis: 94px; }
 :root[data-desktop-shell] .desktop-rail .muse-rail-avatar { top: 40px; left: 17px; width: 44px; height: 44px; }
 :root[data-desktop-shell] .desktop-rail .muse-rail-avatar img { width: 44px; height: 44px; }
-:root[data-desktop-shell] .desktop-rail .muse-rail-pages { min-height: 0; flex: 1; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; gap: 10px; padding: 4px 0; }
-:root[data-desktop-shell] .desktop-rail .muse-rail-bottom { position: static; flex: none; padding: 6px 0 10px; }
+:root[data-desktop-shell] .desktop-rail .muse-rail-pages { min-height: 0; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain;
+  gap: clamp(6px, 10vh - 50px, 10px); padding: 4px 0; }
+:root[data-desktop-shell] .desktop-rail .muse-rail-bottom { position: static; flex: none; margin-top: auto; padding: 6px 0 10px; }
 :root[data-desktop-shell] .desktop-rail .muse-rail-button:is(.selected, :hover) { background: light-dark(#EEEFF1, #28292B); }
 :root[data-desktop-shell] .desktop-rail .muse-rail-button:active { background: light-dark(#E4E4E5, #343435); }
 :root[data-desktop-shell][data-ui-polish] .muse-rail-tooltip:popover-open { min-width: 44px; justify-content: center; animation: fade 85ms ease-out both; }
