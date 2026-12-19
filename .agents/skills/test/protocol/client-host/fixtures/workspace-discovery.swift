@@ -19,12 +19,20 @@ struct DiscoveryJourney {
                                                      expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie)
+        if input.action == "unpaired" {
+            do {
+                _ = try await paired(input.peer)
+                preconditionFailure("Revoked device still connected")
+            } catch WorkspaceClient.Issue.notPaired {}
+            print(input.action)
+            return
+        }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
         let ideas = try await client.discovery(.ideas, includeHidden: input.action == "restore")
         guard let post = feed.rows.first(where: { $0.id == input.post })?.discovery,
               let other = ideas.rows.first(where: { $0.id == input.other })?.discovery else { throw WorkspaceClient.Issue.incompatible }
-        if input.action == "paused" {
+        if input.action == "paused" || input.action == "denied" {
             precondition(ideas.rows.count == 1 && other.item.chat == nil)
             print(input.action)
             return

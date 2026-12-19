@@ -1,0 +1,177 @@
+import SwiftUI
+
+struct WorkspaceDiscoveryRows: View {
+    typealias Entry = WorkspaceClient.Discovery
+    let page: WorkspaceClient.Page
+    let prompt: String?
+    let entries: [Entry]
+    let session: WorkspaceSession
+
+    private enum Category: String, CaseIterable {
+        case shopping = "Shopping", productivity = "Productivity", finance = "Financial Management", health = "Health & Fitness"
+        case relationships = "Relationships", travel = "Travel", home = "Home", learning = "Learning", entertainment = "Entertainment"
+        case other = "More ideas"
+
+        var title: String {
+            switch self {
+            case .shopping: String(localized: "Shopping")
+            case .productivity: String(localized: "Productivity")
+            case .finance: String(localized: "Financial Management")
+            case .health: String(localized: "Health & Fitness")
+            case .relationships: String(localized: "Relationships")
+            case .travel: String(localized: "Travel")
+            case .home: String(localized: "Home")
+            case .learning: String(localized: "Learning")
+            case .entertainment: String(localized: "Entertainment")
+            case .other: String(localized: "More ideas")
+            }
+        }
+    }
+
+    var body: some View {
+        let sorted = entries.sorted { $0.created == $1.created ? $0.id < $1.id : $0.created > $1.created }
+        if page == .feed {
+            if let prompt {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(String(localized: "Your feed prompt")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                    Text(verbatim: prompt).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    Button { session.openFull(page.path) } label: {
+                        Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+                            .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityIdentifier("workspace.feed-prompt")
+                }
+                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.bottom, 18)
+            }
+            ForEach(sorted) { post in WorkspaceDiscoveryPost(entry: post, session: session) }
+        } else {
+            Text(String(localized: "Choose an idea to start a draft you can edit before sending."))
+                .font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 16)
+            let groups = Dictionary(grouping: sorted.dropFirst(4)) { Category(rawValue: $0.item.category ?? "") ?? .other }
+            ForEach(sorted.prefix(4)) { idea in WorkspaceDiscoveryPost(entry: idea, session: session) }
+            ForEach(Category.allCases, id: \.self) { category in
+                if let ideas = groups[category] {
+                    Text(verbatim: category.title).font(.headline).padding(.top, 24).padding(.bottom, 12)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(ideas) { idea in WorkspaceDiscoveryPost(entry: idea, session: session) }
+                }
+            }
+        }
+    }
+}
+
+private struct WorkspaceDiscoveryPost: View {
+    let entry: WorkspaceClient.Discovery
+    let session: WorkspaceSession
+    @State private var explaining = false
+    @State private var hiding: WorkspaceClient.Discovery?
+    private var item: WorkspaceClient.Discovery.Item { entry.item }
+    private var feed: Bool { item.kind == .feed }
+    private var action: String { feed && item.actionKind != "do" ? String(localized: "Discuss") : String(localized: "Let’s do it") }
+    private var hideTitle: String { feed ? String(localized: "Hide item") : String(localized: "Not interested") }
+
+    private func perform(_ action: WorkspaceSession.DiscoveryAction) {
+        Task { await session.perform(action, on: entry) }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Group {
+                if item.icon.count == 1 { Text(verbatim: item.icon) }
+                else { Image(systemName: feed ? "newspaper" : "lightbulb") }
+            }
+            .font(.title2).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .frame(width: 32, height: 44).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: item.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        if feed {
+                            Text(verbatim: entry.created.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
+                                .font(.caption).foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    menu
+                }
+                WorkspaceText(text: item.body, markdown: item.provenance == .modelProvided)
+                    .foregroundStyle(feed ? Theme.text : Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if item.hidden {
+                    control(String(localized: "Restore item"), "arrow.uturn.backward", "restore") { perform(.feedback(.visibility)) }
+                } else {
+                    sources
+                    HStack(spacing: 8) {
+                        if feed {
+                            WorkspaceAction(title: item.loved ? String(localized: "Remove love") : String(localized: "Love"),
+                                            icon: item.loved ? "heart.fill" : "heart", id: "love.\(item.id)", selected: item.loved, size: 44) {
+                                perform(.feedback(.love))
+                            }
+                        }
+                        control(action, feed && item.actionKind != "do" ? "bubble.left" : "sparkles", "discuss") { perform(.discuss) }
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 20)
+        .alert(String(localized: "Why I created this post"), isPresented: $explaining) {
+            Button(String(localized: "OK"), role: .cancel) {}
+        } message: { Text(verbatim: item.why ?? "") }
+        .alert(String(localized: "Hide this item?"), isPresented: Binding(get: { hiding != nil }, set: { if !$0 { hiding = nil } }),
+               presenting: hiding) { reviewed in
+            Button(String(localized: "Hide item"), role: .destructive) {
+                Task { await session.perform(.feedback(.visibility), on: reviewed) }
+            }
+            .accessibilityIdentifier("workspace.confirm-hide")
+            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.cancel-hide")
+        } message: { reviewed in Text(verbatim: reviewed.item.name) }
+    }
+
+    private var menu: some View {
+        Menu {
+            if !item.hidden {
+                if item.why?.isEmpty == false {
+                    Button(String(localized: "Why I created this post")) { explaining = true }
+                        .accessibilityIdentifier("workspace.why.\(item.id)")
+                }
+                Button(hideTitle) { hiding = entry }.accessibilityIdentifier("workspace.hide.\(item.id)")
+            }
+            Button(String(localized: "Open full workspace")) { session.openFull(entry.path) }
+                .accessibilityIdentifier("workspace.open-item.\(item.id)")
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: 44, height: 44).contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(String(localized: "More: \(item.name)"))
+        }
+        .workspaceValueMenu().fixedSize()
+        .accessibilityIdentifier("workspace.discovery-menu.\(item.id)")
+    }
+
+    @ViewBuilder private var sources: some View {
+        if item.chat != nil {
+            control(String(localized: "Open original chat"), "arrow.turn.up.left", "origin") { perform(.originalChat) }
+        }
+        ForEach(Array(item.sources.enumerated()), id: \.offset) { index, source in
+            Link(destination: source.url) {
+                Label(source.name, systemImage: "arrow.up.right")
+                    .font(.callout).multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .modifier(WorkspaceLinkReview())
+            .accessibilityIdentifier("workspace.discovery-source.\(item.id).\(index)")
+        }
+    }
+
+    private func control(_ title: String, _ icon: String, _ key: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.callout.weight(.medium)).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(key).\(item.id)")
+    }
+}

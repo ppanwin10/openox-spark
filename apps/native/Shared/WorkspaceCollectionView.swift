@@ -18,7 +18,13 @@ struct WorkspaceCollectionView: View {
     @State private var choosingVoice = false
     @State private var access: WorkspaceAccessView.Page?
     @State private var creating = false
+    @State private var includeHidden = false
+    @State private var loadID = 0
     @FocusState private var filtering: Bool
+
+    private var discovery: Bool {
+        AppModel.nativeDiscovery && (page == .feed || page == .ideas) && client.chatScope != nil && client.matchesAccessHost(session.host)
+    }
 
     private var matches: [Row] {
         let rows = records?.rows ?? []
@@ -52,6 +58,12 @@ struct WorkspaceCollectionView: View {
                     .background(Theme.surface, in: Capsule())
                     .contentShape(Capsule())
                     .onTapGesture { filtering = true }
+                    if discovery {
+                        WorkspaceAction(title: includeHidden ? String(localized: "Hide dismissed items") : String(localized: "Show dismissed items"),
+                                        icon: includeHidden ? "eye" : "eye.slash", id: "discovery-hidden", selected: includeHidden, size: 44) {
+                            includeHidden.toggle()
+                        }.disabled(loading || session.saving)
+                    }
                     if page == .skills || page == .goals {
                         WorkspaceAction(title: page == .skills ? String(localized: "New skill") : String(localized: "New goal"),
                                         icon: "plus", id: "create.\(page.id)", size: 44) { creating = true }
@@ -70,19 +82,36 @@ struct WorkspaceCollectionView: View {
                     }
                 }
                 if records?.incomplete == true { Text(String(localized: "Some sources couldn’t be loaded.")).font(.callout) }
+                if discovery, let notice = session.notice {
+                    Text(verbatim: notice).font(.callout).accessibilityIdentifier("workspace.discovery-notice")
+                }
                 if let problem {
                     Text(verbatim: problem).font(.callout)
-                    Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-page")
+                    if discovery {
+                        Button { retry += 1 } label: {
+                            Text(String(localized: "Try Again")).fontWeight(.medium)
+                                .padding(.horizontal, 20).frame(minHeight: 44)
+                                .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
+                        }
+                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-page")
+                    } else {
+                        Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-page")
+                    }
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if let records {
                             let items = matches
+                            if discovery {
+                                WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, entries: items.compactMap(\.discovery),
+                                                       session: session)
+                                    .disabled(loading || session.saving || session.loading || problem != nil)
+                            }
                             if items.isEmpty {
                                 Text(query.isEmpty ? String(localized: "Nothing here yet") : String(localized: "No matches"))
                                     .foregroundStyle(Theme.secondaryText).padding(.vertical, 28)
                             }
-                            ForEach(items) { row in
+                            ForEach(discovery ? [] : items) { row in
                                 Button { selected = row } label: {
                                     HStack(spacing: 12) {
                                         VStack(alignment: .leading, spacing: 6) {
@@ -115,7 +144,7 @@ struct WorkspaceCollectionView: View {
             }
             .frame(maxWidth: 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
-            .task(id: "\(session.reload)-\(retry)") { await load(nil) }
+            .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
             .sheet(isPresented: $creating) {
                 WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
             }
@@ -134,18 +163,26 @@ struct WorkspaceCollectionView: View {
     }
 
     private func load(_ cursor: String?) async {
+        loadID += 1
+        let request = loadID
         loading = true
         problem = nil
         if cursor == nil { records = nil }
-        defer { loading = false }
+        defer { if request == loadID { loading = false } }
         do {
-            let next = try await client.collection(page, cursor: cursor)
-            guard !Task.isCancelled, session.page == page else { return }
+            let next = if discovery {
+                try await client.discovery(page, cursor: cursor, includeHidden: includeHidden)
+            } else {
+                try await client.collection(page, cursor: cursor)
+            }
+            guard request == loadID, !Task.isCancelled, session.page == page, !discovery || session.uses(client) else { return }
             let rows = (records?.rows ?? []) + next.rows
             guard Set(rows.map(\.id)).count == rows.count else { throw WorkspaceClient.Issue.replaced }
-            records = .init(rows: rows, cursor: next.cursor, incomplete: next.incomplete)
+            records = .init(rows: rows, cursor: next.cursor, incomplete: next.incomplete, feedPrompt: next.feedPrompt)
         } catch {
-            if !Task.isCancelled { problem = error.localizedDescription }
+            if request == loadID, !Task.isCancelled {
+                problem = discovery ? String(localized: "Couldn’t load this list.") : error.localizedDescription
+            }
         }
     }
 

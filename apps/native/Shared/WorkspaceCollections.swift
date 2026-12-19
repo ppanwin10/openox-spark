@@ -54,7 +54,7 @@ extension WorkspaceClient {
         guard result.cancelled else { throw Issue.incompatible }
     }
 
-    nonisolated enum Page: String, CaseIterable, Identifiable, Sendable {
+    nonisolated enum Page: String, CaseIterable, Decodable, Identifiable, Sendable {
         case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings, computer
         var id: String { rawValue }
         static let libraryPages: [Self] = [.library, .documents, .images, .videos, .podcasts, .system]
@@ -97,10 +97,115 @@ extension WorkspaceClient {
             var connector: String?
             var enabled: Bool?
             var missing = false
+            var discovery: Discovery?
         }
         let rows: [Row]
         var cursor: String?
         var incomplete = false
+        var feedPrompt: String?
+    }
+
+    nonisolated struct Discovery: Identifiable, Sendable {
+        struct Item: Decodable, Equatable, Sendable {
+            struct Source: Decodable, Equatable, Sendable {
+                let name: String
+                let url: URL
+            }
+            enum Origin: String, Decodable { case modelProvided, chatSuggestion, chatQuote, goalFinding, trackedGoal, publicWatch, connectorUpdate }
+            let id, name, body, icon, createdAt: String
+            let kind: Page
+            let sources: [Source]
+            let provenance: Origin
+            let originId, action, actionKind, why, category: String?
+            var revision: Int
+            var loved, hidden: Bool
+
+            var chat: Int? {
+                guard (kind == .ideas && provenance == .chatSuggestion || kind == .feed && provenance == .chatQuote),
+                      let originId, let id = Int(originId), (0...9_007_199_254_740_991).contains(id), String(id) == originId else { return nil }
+                return id
+            }
+            var discussion: String {
+                if kind == .ideas { return action ?? body }
+                let links = sources.map { "\($0.name): \($0.url.absoluteString)" }.joined(separator: "\n")
+                let text = String(localized: "Discuss this update: \(name)\n\n\(body)")
+                return links.isEmpty ? text : text + "\n\n" + String(localized: "Sources:\n\(links)")
+            }
+        }
+
+        let item: Item
+        let scope: HostRecord.ChatScope
+        let cursor: String?
+        let includeHidden: Bool
+        let created: Date
+        var id: String { item.id }
+        var path: String { item.kind.path + "/" + id }
+    }
+
+    nonisolated enum DiscoveryChange { case love, visibility }
+
+    nonisolated func discovery(_ page: Page, cursor: String? = nil, includeHidden: Bool = false) async throws -> Collection {
+        struct Listing: Decodable {
+            struct Prompt: Decodable { let text: String? }
+            let available: Bool
+            let prompt: Prompt
+            let items: [Discovery.Item]
+            let nextCursor: String?
+        }
+        guard page == .feed || page == .ideas, let scope = chatScope else { throw Issue.incompatible }
+        let query = "?limit=60&includeHidden=\(includeHidden)" + (cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? "")
+        let list: Listing = try await get(page.path + query)
+        try await verifyAccessScope(permissions: false)
+        guard list.available, page != .feed || list.prompt.text?.isEmpty == false, list.items.count <= 60,
+              Set(list.items.map(\.id)).count == list.items.count else { throw Issue.incompatible }
+        let rows = try list.items.map { item in
+            guard item.kind == page, UUID(uuidString: item.id) != nil, includeHidden || !item.hidden,
+                  (1...9_007_199_254_740_991).contains(item.revision), !item.name.isEmpty, !item.body.isEmpty,
+                  item.sources.count <= 5, item.sources.allSatisfy({ HostAddress.origin(of: $0.url) != nil }),
+                  item.provenance != .chatQuote && item.provenance != .chatSuggestion || item.chat != nil else { throw Issue.incompatible }
+            let created = try Date.ISO8601FormatStyle(includingFractionalSeconds: item.createdAt.contains(".")).parse(item.createdAt)
+            let entry = Discovery(item: item, scope: scope, cursor: cursor, includeHidden: includeHidden, created: created)
+            return Collection.Row(id: item.id, title: item.name, body: item.body, path: entry.path, discovery: entry)
+        }
+        return Collection(rows: rows, cursor: list.nextCursor, feedPrompt: list.prompt.text)
+    }
+
+    nonisolated func checkDiscovery(_ original: Discovery) async throws {
+        guard chatScope == original.scope else { throw Issue.replaced }
+        let page = try await discovery(original.item.kind, cursor: original.cursor, includeHidden: original.includeHidden)
+        guard page.rows.contains(where: { $0.discovery?.item == original.item }) else { throw Issue.replaced }
+    }
+
+    nonisolated func originalChat(for original: Discovery) async throws -> Int {
+        guard !original.item.hidden, let id = original.item.chat else { throw Issue.incompatible }
+        try await checkDiscovery(original)
+        struct View: Decodable { let summary: Summary }
+        let view: View = try await get("conversations/\(id)")
+        guard view.summary.id == id, view.summary.visible else { throw Issue.replaced }
+        return id
+    }
+
+    nonisolated func changeDiscovery(_ original: Discovery, _ change: DiscoveryChange) async throws -> Discovery.Item {
+        struct Patch: Encodable {
+            let expectedRevision: Int
+            let loved, hidden: Bool?
+        }
+        try await checkDiscovery(original)
+        var expected = original.item
+        let patch: Patch
+        switch change {
+        case .love:
+            guard expected.kind == .feed, !expected.hidden else { throw Issue.incompatible }
+            expected.loved.toggle()
+            patch = Patch(expectedRevision: expected.revision, loved: expected.loved, hidden: nil)
+        case .visibility:
+            expected.hidden.toggle()
+            patch = Patch(expectedRevision: expected.revision, loved: nil, hidden: expected.hidden)
+        }
+        expected.revision += 1
+        let saved: Discovery.Item = try await write("PATCH", "\(expected.kind.path)/items/\(expected.id)", patch)
+        guard saved == expected else { throw Issue.replaced }
+        return saved
     }
 
     nonisolated struct LibraryFile: Decodable, Sendable {

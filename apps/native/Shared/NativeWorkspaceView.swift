@@ -308,7 +308,11 @@ private struct WorkspaceChatList: View {
 
     @ViewBuilder private var sideChats: some View {
         let items = matches
-        if items.isEmpty {
+        let drafts = session.discussions
+        ForEach(drafts, id: \.path) { draft in
+            row(.discussion(draft.path), String(localized: "Draft: \(draft.title)"), id: "discussion.\(draft.path)")
+        }
+        if items.isEmpty && drafts.isEmpty {
             Text(query.isEmpty ? String(localized: "No side chats yet") : String(localized: "No matching chats"))
                 .font(.callout).foregroundStyle(Theme.secondaryText).padding(12)
         }
@@ -455,6 +459,11 @@ private struct WorkspaceChat: View {
     @State private var reviewWaiting = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var reviewingDiscussion: Bool {
+        if case .discussion = session.selection { return true }
+        return false
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let problem = session.chatProblem {
@@ -469,7 +478,15 @@ private struct WorkspaceChat: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ViewThatFits(in: .vertical) {
-                    Text(String(localized: "How can I help?")).font(.title2.weight(.medium))
+                    if reviewingDiscussion {
+                        VStack(spacing: 8) {
+                            Text(String(localized: "Review draft")).font(.callout).foregroundStyle(Theme.secondaryText)
+                            Text(verbatim: session.title).font(.title2.weight(.medium)).lineLimit(3)
+                        }
+                        .multilineTextAlignment(.center).padding(.horizontal, 20)
+                    } else {
+                        Text(String(localized: "How can I help?")).font(.title2.weight(.medium))
+                    }
                     Color.clear.frame(height: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -778,16 +795,18 @@ private struct WorkspaceChat: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
-            let layout = narrow || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
+            let layout = narrow || reviewingDiscussion || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
                 AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
+            let visibleLines = reviewingDiscussion && !editing && typeSize < .xxLarge ? 10 : 6
             layout {
                 TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : 6))
+                    .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : visibleLines))
                     .font(.body)
                     .focused($editing)
                     .disabled(session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
                     .padding(.leading, 13).padding(.vertical, 10)
+                    .padding(.trailing, reviewingDiscussion ? 13 : 0)
                     .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                     .contentShape(Rectangle())
                     .onTapGesture { editing = true }

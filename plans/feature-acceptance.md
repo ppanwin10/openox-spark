@@ -195,6 +195,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-84 | Start and edit separate discussions beside unsent Main, Side and New chat drafts. Reopen and send only one. | Stage the actual suggestion or cited Feed text without reserving or sending. Keep the other drafts intact. An explicit send uses the checked Side path. |
 | NXW-85 | Compare paused help, a withdrawn source, wrong device, gate-off and older clients. | Preserve access rules, the original browser and existing fallback. Do not start work or fetch external material on display. |
 | NXW-86 | Compare the Mac and paired iPhone lists, menus, reasons, actions and recovery in English and Chinese. | Keep full targets, useful labels and readable content at small widths and large type. Distinguish component from real app evidence. |
+| NXW-86a | Retry a failed read, cancel hiding an item and inspect a cited native discussion at 402 pt. | A full-size Retry and explicit Cancel work at their edges. Let the staged draft use the full width above the actions; ordinary chats keep their current layout. |
+| NXW-86b | Check the Mac overflow on Feed and every Idea, then use the paired phone’s menu. | One named menu per item with a 44 pt action target. Preserve the original item, cancel and the full-workspace alternative. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

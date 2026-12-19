@@ -78,6 +78,7 @@ final class AppModel {
     static let nativeSavedChat = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeSavedChat") as? String)?.uppercased() == "YES"
     static let nativeChatUpdates = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeChatUpdates") as? String)?.uppercased() == "YES"
     static let nativeHostSwitch = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeHostSwitch") as? String)?.uppercased() == "YES"
+    static let nativeDiscovery = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeDiscovery") as? String)?.uppercased() == "YES"
     var hostSwitch: SavedHostSwitch?
     var preview: WorkspaceSession?
     #if os(iOS)

@@ -22,6 +22,8 @@ test("NXW-81/84: browser discussions use the actual chat results and stay unsent
       await page.goto(`${f.origin}/#/ideas`);
       const idea = page.getByTestId(`idea-row-${other}`);
       await idea.waitFor();
+      await page.waitForFunction(() => !document.getAnimations().some(animation =>
+        animation.playState === "running" && animation.effect?.getTiming().iterations === 1));
       await shot(page, `ideas-${width}`);
       await idea.getByRole("button").first().click();
       await page.waitForFunction(value => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === value, proposal.action);
@@ -76,6 +78,14 @@ test.if(process.platform === "darwin")("NXW-81–85: native feedback, original c
       await f.json("/api/settings/quiet-discovery", "PUT", { enabled: false });
       await run("paused");
       expect(await list("ideas", true)).toHaveLength(1);
+      await f.json("/api/settings/quiet-discovery", "PUT", { enabled: true });
+      await f.json("/api/permissions", "PUT", { scope: "action", id: "ox.idea.publish", policy: "block" });
+      await run("denied");
+      const peer = (await f.host.devices.list()).find(device => device.name === "QA phone");
+      expect(peer).toBeDefined();
+      expect((await f.api(`/api/devices/${peer!.id}`, "DELETE")).ok).toBeTrue();
+      await run("unpaired");
+      expect(patch).toHaveLength(3);
       expect(model.requests).toHaveLength(requests);
       expect((await f.json("/api/conversations")).items).toHaveLength(1);
       expect((await f.json("/api/goals")).goals).toHaveLength(0);

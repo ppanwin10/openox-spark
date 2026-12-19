@@ -4,7 +4,7 @@ import Observation
 
 @Observable
 final class WorkspaceSession {
-    enum Selection: Hashable { case main, new, side(Int) }
+    enum Selection: Hashable { case main, new, side(Int), discussion(String) }
     enum Delivery { case check(UUID), retry(UUID), checkQueue(UUID) }
     enum ReadProblem { case unavailable, uncertain(WorkspaceClient.ChatRead), unread }
     private struct Draft {
@@ -14,6 +14,7 @@ final class WorkspaceSession {
         var quote: WorkspaceClient.Quote?
         var afterMessage: WorkspaceClient.MessageRef?
         var delivery: Delivery?
+        var subject: String?
         var isEmpty: Bool { text.isEmpty && files.isEmpty && quote == nil && delivery == nil }
     }
     struct Destination: Equatable {
@@ -125,20 +126,31 @@ final class WorkspaceSession {
         switch selection {
         case .main: index?.main ?? savedChat?.main
         case .side(let id): id
-        case .new: nil
+        case .new, .discussion: nil
         }
     }
     var title: String {
         switch selection {
         case .main: return String(localized: "Main chat")
         case .new: return String(localized: "New chat")
+        case .discussion: return drafts[selection]?.subject ?? String(localized: "New chat")
         case .side(let id):
             if let savedChat, savedChat.chat.summary.id == id, !savedChat.chat.summary.title.isEmpty { return savedChat.chat.summary.title }
             if let title = index?.chats.first(where: { $0.id == id })?.title, !title.isEmpty { return title }
             return String(localized: "New chat")
         }
     }
-    var fullPath: String { chatID.map { "c/\($0)" } ?? (selection == .main ? "main" : "side") }
+    var fullPath: String {
+        if case .discussion(let path) = selection { return path }
+        return chatID.map { "c/\($0)" } ?? (selection == .main ? "main" : "side")
+    }
+    var discussions: [(path: String, title: String)] {
+        guard AppModel.nativeDiscovery else { return [] }
+        return drafts.compactMap { key, draft -> (path: String, title: String)? in
+            guard case .discussion(let path) = key else { return nil }
+            return (path, draft.subject ?? String(localized: "New chat"))
+        }.sorted { $0.path < $1.path }
+    }
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
@@ -178,7 +190,7 @@ final class WorkspaceSession {
                 chosenModels[selection] = choice
             }
             if let draft = drafts[selection] {
-                drafts[selection] = Draft(text: draft.text, model: choice, files: draft.files, quote: draft.quote)
+                drafts[selection] = Draft(text: draft.text, model: choice, files: draft.files, quote: draft.quote, subject: draft.subject)
             }
         }
         notice = nil
@@ -304,6 +316,7 @@ final class WorkspaceSession {
         var draft = drafts[selection] ?? Draft(text: "", model: model ?? route)
         update(&draft)
         drafts[selection] = draft.isEmpty ? nil : draft
+        if draft.isEmpty, case .discussion = selection { chosenModels[selection] = nil }
     }
 
     func detach(_ file: WorkspaceClient.Attachment) {
@@ -392,6 +405,47 @@ final class WorkspaceSession {
 
     func showChat() {
         select(selection)
+    }
+
+    enum DiscoveryAction { case discuss, originalChat, feedback(WorkspaceClient.DiscoveryChange) }
+
+    func perform(_ action: DiscoveryAction, on entry: WorkspaceClient.Discovery) async {
+        guard AppModel.nativeDiscovery, let client, uses(client), client.matchesAccessHost(host),
+              page == entry.item.kind, !saving, !sending, !loading else { return }
+        saving = true
+        notice = nil
+        defer { saving = false }
+        do {
+            switch action {
+            case .feedback(let change):
+                _ = try await client.changeDiscovery(entry, change)
+                if uses(client) { reload += 1 }
+            case .originalChat:
+                let id = try await client.originalChat(for: entry)
+                guard uses(client), page == entry.item.kind, !Task.isCancelled else { return }
+                select(id == index?.main ? .main : .side(id))
+            case .discuss:
+                guard !entry.item.hidden else { throw WorkspaceClient.Issue.incompatible }
+                try await client.checkDiscovery(entry)
+                guard uses(client), page == entry.item.kind, !Task.isCancelled else { return }
+                let target = Selection.discussion(entry.path)
+                if drafts[target] == nil {
+                    drafts[target] = Draft(text: entry.item.discussion, model: chosenModels[target] ?? index?.defaultModel,
+                                           subject: entry.item.name)
+                }
+                select(target)
+            }
+        } catch {
+            guard uses(client), !Task.isCancelled else { return }
+            if let failure = error as? ComputerAPI.Failure, failure.status == 401 { fail(error); return }
+            guard page == entry.item.kind else { return }
+            if case .feedback = action {
+                notice = String(localized: "Couldn’t confirm the change. Check the latest item before trying again.")
+            } else {
+                notice = String(localized: "This item may have changed. Review the latest version.")
+            }
+            reload += 1
+        }
     }
 
     func refreshAutomaticHelp() async {
@@ -871,7 +925,7 @@ final class WorkspaceSession {
         if before == .main { index?.main = id }
         else {
             selection = .side(id)
-            drafts[selection] = drafts.removeValue(forKey: .new)
+            drafts[selection] = drafts.removeValue(forKey: before)
         }
         return id
     }
