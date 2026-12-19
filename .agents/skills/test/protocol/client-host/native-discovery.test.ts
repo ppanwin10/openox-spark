@@ -93,3 +93,57 @@ test.if(process.platform === "darwin")("NXW-81–85: native feedback, original c
     }, discoverySettings, { name: "native-discovery", browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
+
+test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a lost result and a peer edit without generating", async () => {
+  const work = await mkdtemp(join(tmpdir(), "feed-instructions-"));
+  try {
+    await fixture(async f => {
+      const { chat, model, post, idea, other, list } = await discoveryConversation(f);
+      const requests = model.requests.length, feed = await list("feed"), ideas = await list("ideas");
+      const text = "Evening openings only.\n保留原始链接。", proposed = "After work: west wing.\nKeep it brief.";
+      const page = await f.open(f.mac, 1200, { hash: "#/feed" });
+      await page.getByTestId("feed-prompt-edit").click();
+      await page.getByTestId("feed-prompt-input").fill(text);
+      await shot(page, "feed-instructions");
+      await page.getByTestId("feed-prompt-save").click();
+      await page.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
+      const read = async () => (await f.json<{ prompt: { text: string; revision: number } }>("/api/feed")).prompt;
+      const initial = await read();
+      expect(initial).toEqual({ text, revision: 2 });
+      await page.context().close();
+      const app = await workspaceCaller(work, "workspace-discovery");
+      const route = f.host.route.bind(f.host), original = route("feed");
+      if (!original) throw Error("Missing Feed owner");
+      let writes = 0, interruptions = 0;
+      const wrapped: typeof original = async (request, url, parts, owner) => {
+        const lost = () => Response.json({ error: "Interrupted" }, { status: 503 });
+        if (request.method === "PATCH" && parts[0] === "prompt") {
+          writes++;
+          if (writes === 1) return lost();
+          const result = await original(request, url, parts, owner);
+          if (writes === 2) { interruptions = 1; return lost(); }
+          return result;
+        }
+        if (request.method === "GET" && interruptions === 1) { interruptions++; return lost(); }
+        return original(request, url, parts, owner);
+      };
+      f.host.route = key => key === "feed" ? wrapped : route(key);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, chat,
+        post, idea, other, action: "prompt", words: proposal.action, citation: bulletin.sources[0]!.url, why: bulletin.why, text, proposed };
+      const child = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output.trim()).toBe("prompt");
+      expect([writes, interruptions]).toEqual([5, 2]);
+      expect(await read()).toEqual({ text: proposed, revision: 5 });
+      await f.restart();
+      expect(await read()).toEqual({ text: proposed, revision: 5 });
+      expect(await list("feed")).toEqual(feed);
+      expect(await list("ideas")).toEqual(ideas);
+      expect((await f.json("/api/feed")).generation).toBeNull();
+      expect((await f.json("/api/conversations")).items).toHaveLength(1);
+      expect(model.requests).toHaveLength(requests);
+      expect(f.opened).toEqual([]);
+    }, discoverySettings, { name: "feed-instructions" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 90_000);

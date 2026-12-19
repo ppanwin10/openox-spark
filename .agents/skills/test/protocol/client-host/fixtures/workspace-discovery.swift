@@ -6,6 +6,7 @@ struct DiscoveryJourney {
         let origin: URL
         let cookie, peer, connection, post, idea, other, words, citation, why, action: String
         let chat: Int
+        let text, proposed: String?
     }
 
     static func main() async throws {
@@ -29,6 +30,49 @@ struct DiscoveryJourney {
         }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
+        if input.action == "prompt" {
+            guard let prompt = feed.feedPrompt, let proposed = input.proposed, prompt.text == input.text, prompt.revision == 2 else {
+                throw WorkspaceClient.Issue.incompatible
+            }
+            for invalid in [" \n", String(repeating: "A", count: 2_001), prompt.text] {
+                do {
+                    _ = try await client.saveFeedPrompt(prompt, text: invalid)
+                    preconditionFailure("Invalid instructions were sent")
+                } catch WorkspaceClient.Issue.incompatible {}
+            }
+            do {
+                _ = try await peer.saveFeedPrompt(prompt, text: proposed)
+                preconditionFailure("Another device used the original review")
+            } catch WorkspaceClient.Issue.replaced {}
+            func interrupted() async throws {
+                do {
+                    _ = try await client.saveFeedPrompt(prompt, text: proposed)
+                    preconditionFailure("Unexpected confirmation")
+                } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
+            }
+            try await interrupted()
+            let unchanged = try await client.checkFeedPrompt(prompt, text: proposed)
+            precondition(unchanged == .unchanged)
+            try await interrupted()
+            do {
+                _ = try await client.checkFeedPrompt(prompt, text: proposed)
+                preconditionFailure("Failed read treated as confirmation")
+            } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
+            let verified = try await client.checkFeedPrompt(prompt, text: proposed)
+            precondition(verified == .matches)
+            let current = try await peer.feedPrompt()
+            precondition(current.text == proposed && current.revision == 3)
+            _ = try await peer.saveFeedPrompt(current, text: "Weekend only")
+            do {
+                _ = try await client.saveFeedPrompt(prompt, text: "Old proposal")
+                preconditionFailure("Overwrote the current prompt")
+            } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+            _ = try await peer.saveFeedPrompt(peer.feedPrompt(), text: proposed)
+            let later = try await client.checkFeedPrompt(prompt, text: proposed)
+            precondition(later == .changed)
+            print(input.action)
+            return
+        }
         let ideas = try await client.discovery(.ideas, includeHidden: input.action == "restore")
         guard let post = feed.rows.first(where: { $0.id == input.post })?.discovery,
               let other = ideas.rows.first(where: { $0.id == input.other })?.discovery else { throw WorkspaceClient.Issue.incompatible }
@@ -40,7 +84,7 @@ struct DiscoveryJourney {
         guard let idea = ideas.rows.first(where: { $0.id == input.idea })?.discovery else { throw WorkspaceClient.Issue.incompatible }
         switch input.action {
         case "review":
-            precondition(feed.feedPrompt?.isEmpty == false && post.item.why == input.why)
+            precondition(feed.feedPrompt?.text.isEmpty == false && post.item.why == input.why)
             precondition(post.item.chat == nil && post.item.discussion.contains(input.citation))
             precondition(other.item.discussion == input.words && other.item.body != input.words)
             let chat = try await client.originalChat(for: idea)
