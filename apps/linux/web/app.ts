@@ -3249,7 +3249,9 @@ const pageHost: PageHost = {
   openPage: id => openViewer(id),
   draftChat: text => {
     const key = museMode() ? state.mainChatID === null ? "main" : String(state.mainChatID) : "new";
-    if (state.drafts.get(key)) toast(t("activityDraftKept"));
+    if (richPagesOn() && (transferring() || state.editing)) { toast(t("spaceCreationWait")); return; }
+    if (state.drafts.get(key) || richPagesOn() && (state.attachmentDrafts.get(key)?.length || state.replyDrafts.has(key)
+      || replySends.has(key) || state.unconfirmedSends.has(key))) toast(t(richPagesOn() ? "mainDraftKept" : "activityDraftKept"));
     else state.drafts.set(key, text);
     go(museMode() ? "#/main" : "#/");
   },

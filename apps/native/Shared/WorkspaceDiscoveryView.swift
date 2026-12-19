@@ -83,6 +83,7 @@ private struct WorkspaceDiscoveryPost: View {
     let session: WorkspaceSession
     @State private var explaining = false
     @State private var hiding: WorkspaceClient.Discovery?
+    @State private var reacting: WorkspaceClient.Discovery?
     private var item: WorkspaceClient.Discovery.Item { entry.item }
     private var feed: Bool { item.kind == .feed }
     private var action: String { feed && item.actionKind != "do" ? String(localized: "Discuss") : String(localized: "Let’s do it") }
@@ -120,14 +121,9 @@ private struct WorkspaceDiscoveryPost: View {
                     control(String(localized: "Restore item"), "arrow.uturn.backward", "restore") { perform(.feedback(.visibility)) }
                 } else {
                     sources
-                    HStack(spacing: 8) {
-                        if feed {
-                            WorkspaceAction(title: item.loved ? String(localized: "Remove love") : String(localized: "Love"),
-                                            icon: item.loved ? "heart.fill" : "heart", id: "love.\(item.id)", selected: item.loved, size: 44) {
-                                perform(.feedback(.love))
-                            }
-                        }
-                        control(action, feed && item.actionKind != "do" ? "bubble.left" : "sparkles", "discuss") { perform(.discuss) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { feedback; discussion }
+                        VStack(alignment: .leading, spacing: 8) { feedback; discussion }
                     }
                 }
             }
@@ -146,9 +142,64 @@ private struct WorkspaceDiscoveryPost: View {
         } message: { reviewed in Text(verbatim: reviewed.item.name) }
     }
 
+    private var discussion: some View {
+        control(action, feed && item.actionKind != "do" ? "bubble.left" : "sparkles", "discuss") { perform(.discuss) }
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if feed {
+            HStack(spacing: 8) {
+                WorkspaceAction(title: item.loved ? String(localized: "Remove love") : String(localized: "Love"),
+                                icon: item.loved ? "heart.fill" : "heart", id: "love.\(item.id)", selected: item.loved, size: 44) {
+                    perform(.feedback(.love))
+                }
+                if entry.canReact {
+                    Button { reacting = entry } label: {
+                        Group {
+                            if let reaction = item.reaction { Text(verbatim: reaction.rawValue) }
+                            else { Image(systemName: "face.smiling") }
+                        }
+                        .font(.system(size: 18)).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress())
+                    .accessibilityLabel(String(localized: "React to \(item.name)"))
+                    .accessibilityValue(item.reaction?.rawValue ?? "")
+                    .accessibilityIdentifier("workspace.feed-react.\(item.id)")
+                    .popover(item: $reacting, arrowEdge: .bottom) { reviewed in
+                        HStack(spacing: 8) {
+                            ForEach(WorkspaceClient.Discovery.Reaction.allCases, id: \.self) { choice in
+                                let selected = reviewed.item.reaction == choice
+                                Button {
+                                    reacting = nil
+                                    Task { await session.perform(.feedback(.reaction(choice)), on: reviewed) }
+                                } label: {
+                                    Text(verbatim: choice.rawValue).font(.system(size: 23))
+                                        .frame(width: 44, height: 44)
+                                        .background(selected ? Theme.surface : Color.clear, in: Circle())
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(WorkspacePress())
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .accessibilityLabel(selected ? String(localized: "Remove \(choice.rawValue)") : choice.rawValue)
+                                .accessibilityIdentifier("workspace.feed-reaction.\(choice.rawValue)")
+                            }
+                        }
+                        .padding(8).presentationCompactAdaptation(.popover)
+                    }
+                }
+            }
+        }
+    }
+
     private var menu: some View {
         Menu {
             if !item.hidden {
+                if entry.moreLikeThis != nil {
+                    Button(String(localized: "Let’s do it")) { perform(.discuss) }
+                        .accessibilityIdentifier("workspace.idea-action.\(item.id)")
+                    Button(String(localized: "More like this")) { perform(.similar) }
+                        .accessibilityIdentifier("workspace.idea-more.\(item.id)")
+                }
                 if item.why?.isEmpty == false {
                     Button(String(localized: "Why I created this post")) { explaining = true }
                         .accessibilityIdentifier("workspace.why.\(item.id)")

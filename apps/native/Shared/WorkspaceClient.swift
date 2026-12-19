@@ -196,6 +196,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let appShell: Bool?
             let permissions: Bool?
             let deviceContinuity: Bool?
+            let richPages: Bool?
             let feed: Bool?
             let ideas: Bool?
             let goals: Bool?
@@ -329,6 +330,12 @@ nonisolated struct WorkspaceClient: Sendable {
     func verifyAccessScope(permissions: Bool) async throws {
         guard let features = try await currentSettings().features, features.appShell == true,
               !permissions || features.permissions == true else { throw Issue.incompatible }
+    }
+
+    func richDiscovery(_ page: Page) async throws -> Bool {
+        guard let features = try await currentSettings().features, features.appShell == true,
+              features.pages.contains(page.path) else { throw Issue.incompatible }
+        return features.richPages == true
     }
 
     private func navigation() async throws -> (Settings, Spaces, Order) {

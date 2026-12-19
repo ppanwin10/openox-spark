@@ -408,7 +408,7 @@ final class WorkspaceSession {
         select(selection)
     }
 
-    enum DiscoveryAction { case discuss, originalChat, feedback(WorkspaceClient.DiscoveryChange) }
+    enum DiscoveryAction { case discuss, similar, originalChat, feedback(WorkspaceClient.DiscoveryChange) }
 
     func perform(_ action: DiscoveryAction, on entry: WorkspaceClient.Discovery) async {
         guard AppModel.nativeDiscovery, let client, uses(client), client.matchesAccessHost(host),
@@ -425,6 +425,22 @@ final class WorkspaceSession {
                 let id = try await client.originalChat(for: entry)
                 guard uses(client), page == entry.item.kind, !Task.isCancelled else { return }
                 select(id == index?.main ? .main : .side(id))
+            case .similar:
+                guard let words = entry.moreLikeThis, let index else { throw WorkspaceClient.Issue.incompatible }
+                try await client.checkDiscovery(entry)
+                let model: WorkspaceClient.Model?
+                if let id = index.main, drafts[.main] == nil {
+                    let main = try await client.chat(id)
+                    guard main.summary.mainChat == true else { throw WorkspaceClient.Issue.replaced }
+                    model = main.summary.model
+                } else { model = chosenModels[.main] ?? index.defaultModel }
+                guard uses(client), page == .ideas, !Task.isCancelled, self.index?.main == index.main else { return }
+                select(.main)
+                if drafts[.main] != nil {
+                    notice = String(localized: "Your Main chat draft is unchanged. Nothing was added.")
+                } else {
+                    drafts[.main] = Draft(text: words, model: model)
+                }
             case .discuss:
                 guard !entry.item.hidden else { throw WorkspaceClient.Issue.incompatible }
                 try await client.checkDiscovery(entry)

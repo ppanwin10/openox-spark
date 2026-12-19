@@ -2855,6 +2855,46 @@
         }
       }
     },
+    "More like this": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多来点类似的"
+          }
+        }
+      }
+    },
+    "Give me more ideas like this one: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再给我一些类似这个的点子：%@"
+          }
+        }
+      }
+    },
+    "React to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回应「%@」"
+          }
+        }
+      }
+    },
+    "Your Main chat draft is unchanged. Nothing was added.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主对话里已有草稿，已保留原样，未添加新内容。"
+          }
+        }
+      }
+    },
     "Discuss this update: %@\n\n%@": {
       "localizations": {
         "zh-Hans": {

@@ -133,6 +133,10 @@ extension WorkspaceClient {
     }
 
     nonisolated struct Discovery: Identifiable, Sendable {
+        enum Reaction: String, Codable, CaseIterable, Sendable {
+            case like = "👍", heart = "❤️", laugh = "😂", surprised = "😮", sad = "😢", thanks = "🙏"
+        }
+
         struct Item: Decodable, Equatable, Sendable {
             struct Source: Decodable, Equatable, Sendable {
                 let name: String
@@ -146,6 +150,7 @@ extension WorkspaceClient {
             let originId, action, actionKind, why, category: String?
             var revision: Int
             var loved, hidden: Bool
+            var reaction: Reaction?
 
             var chat: Int? {
                 guard (kind == .ideas && provenance == .chatSuggestion || kind == .feed && provenance == .chatQuote),
@@ -165,11 +170,20 @@ extension WorkspaceClient {
         let cursor: String?
         let includeHidden: Bool
         let created: Date
+        let rich: Bool
         var id: String { item.id }
         var path: String { item.kind.path + "/" + id }
+        var canReact: Bool {
+            rich && !item.hidden && item.kind == .feed && item.provenance == .modelProvided &&
+                (item.actionKind == "do" || item.actionKind == "discuss")
+        }
+        var moreLikeThis: String? {
+            guard rich, !item.hidden, item.kind == .ideas else { return nil }
+            return String(localized: "Give me more ideas like this one: \(item.name)")
+        }
     }
 
-    nonisolated enum DiscoveryChange { case love, visibility }
+    nonisolated enum DiscoveryChange { case love, visibility, reaction(Discovery.Reaction) }
 
     nonisolated func discovery(_ page: Page, cursor: String? = nil, includeHidden: Bool = false) async throws -> Collection {
         struct Listing: Decodable {
@@ -181,7 +195,7 @@ extension WorkspaceClient {
         guard page == .feed || page == .ideas, let scope = chatScope else { throw Issue.incompatible }
         let query = "?limit=60&includeHidden=\(includeHidden)" + (cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? "")
         let list: Listing = try await get(page.path + query)
-        try await verifyAccessScope(permissions: false)
+        let rich = try await richDiscovery(page)
         guard list.available, list.items.count <= 60,
               Set(list.items.map(\.id)).count == list.items.count else { throw Issue.incompatible }
         let rows = try list.items.map { item in
@@ -190,7 +204,7 @@ extension WorkspaceClient {
                   item.sources.count <= 5, item.sources.allSatisfy({ HostAddress.origin(of: $0.url) != nil }),
                   item.provenance != .chatQuote && item.provenance != .chatSuggestion || item.chat != nil else { throw Issue.incompatible }
             let created = try Date.ISO8601FormatStyle(includingFractionalSeconds: item.createdAt.contains(".")).parse(item.createdAt)
-            let entry = Discovery(item: item, scope: scope, cursor: cursor, includeHidden: includeHidden, created: created)
+            let entry = Discovery(item: item, scope: scope, cursor: cursor, includeHidden: includeHidden, created: created, rich: rich)
             return Collection.Row(id: item.id, title: item.name, body: item.body, path: entry.path, discovery: entry)
         }
         let prompt = page == .feed ? try FeedPrompt(list.prompt, scope: scope) : nil
@@ -226,7 +240,7 @@ extension WorkspaceClient {
     nonisolated func checkDiscovery(_ original: Discovery) async throws {
         guard chatScope == original.scope else { throw Issue.replaced }
         let page = try await discovery(original.item.kind, cursor: original.cursor, includeHidden: original.includeHidden)
-        guard page.rows.contains(where: { $0.discovery?.item == original.item }) else { throw Issue.replaced }
+        guard page.rows.contains(where: { $0.discovery?.item == original.item && $0.discovery?.rich == original.rich }) else { throw Issue.replaced }
     }
 
     nonisolated func originalChat(for original: Discovery) async throws -> Int {
@@ -240,22 +254,32 @@ extension WorkspaceClient {
 
     nonisolated func changeDiscovery(_ original: Discovery, _ change: DiscoveryChange) async throws -> Discovery.Item {
         struct Patch: Encodable {
-            let expectedRevision: Int
-            let loved, hidden: Bool?
+            let original: Discovery.Item
+            let updated: Discovery.Item
+            enum CodingKeys: CodingKey { case expectedRevision, loved, hidden, reaction }
+
+            func encode(to encoder: Encoder) throws {
+                var data = encoder.container(keyedBy: CodingKeys.self)
+                try data.encode(original.revision, forKey: .expectedRevision)
+                if updated.loved != original.loved { try data.encode(updated.loved, forKey: .loved) }
+                else if updated.hidden != original.hidden { try data.encode(updated.hidden, forKey: .hidden) }
+                else { try data.encode(updated.reaction, forKey: .reaction) }
+            }
         }
         try await checkDiscovery(original)
         var expected = original.item
-        let patch: Patch
         switch change {
         case .love:
             guard expected.kind == .feed, !expected.hidden else { throw Issue.incompatible }
             expected.loved.toggle()
-            patch = Patch(expectedRevision: expected.revision, loved: expected.loved, hidden: nil)
         case .visibility:
             expected.hidden.toggle()
-            patch = Patch(expectedRevision: expected.revision, loved: nil, hidden: expected.hidden)
+        case .reaction(let choice):
+            guard original.canReact else { throw Issue.incompatible }
+            expected.reaction = expected.reaction == choice ? nil : choice
         }
         expected.revision += 1
+        let patch = Patch(original: original.item, updated: expected)
         let saved: Discovery.Item = try await write("PATCH", "\(expected.kind.path)/items/\(expected.id)", patch)
         guard saved == expected else { throw Issue.replaced }
         return saved
