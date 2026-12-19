@@ -1,6 +1,8 @@
 import { explain, readFailure, richDescribe, runFix } from "./explain";
 import type { WorkspaceDiscoveryItem as DiscoveryItem, DiscoveryKind, GenerationView } from "@openox/agent/linux";
-import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, formDialog, menu, relativeTime, returnFocus, sheet, toast } from "./client";
+import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, menu, relativeTime, returnFocus, sheet, toast } from "./client";
+import { copyPreview, offlineStart } from "./offline-copy";
+import { isNetworkError } from "./connection";
 import type { PageHost } from "./capabilities";
 import { h, icon, itemIcon, pagePreview } from "./dom";
 import { fileURL } from "./file-viewer";
@@ -53,52 +55,121 @@ export function refreshDiscovery() {
   }, 100);
 }
 
+function validPrompt(value: Listing["prompt"] | undefined): value is Prompt {
+  return !!value && typeof value === "object" && "text" in value && typeof value.text === "string" && !!value.text.trim()
+    && Number.isSafeInteger(value.revision) && value.revision >= 1;
+}
+
 async function editPrompt(prompt: Prompt, saved: (prompt: Prompt) => void) {
-  let source = prompt, saving = false, baseline = prompt.text;
+  const checked = richPages(), owner = active, route = location.hash, epoch = getContentEpoch();
+  let source = prompt, saving = false;
   const field = h("textarea", { className: "field", rows: 7, maxlength: 2_000, required: true, "aria-label": t("feedPrompt"), "data-testid": "feed-prompt-input" });
-  field.value = baseline;
+  field.value = source.text;
+  let baseline = field.value;
+  let mode: "edit" | "check" | "reload" = "edit";
   const dirty = () => field.value !== baseline;
+  const valid = () => dirty() && !!field.value.trim() && field.value.length <= field.maxLength;
   const beforeUnload = (event: BeforeUnloadEvent) => { if (dirty() || saving) { event.preventDefault(); event.returnValue = ""; } };
   window.addEventListener("beforeunload", beforeUnload);
-  const view = sheet({ testID: "feed-prompt-editor", className: "todo-editor-sheet feed-prompt-editor", label: t("feedEditPrompt"),
+  const title = t(checked ? "feedInstructions" : "feedEditPrompt");
+  const view = sheet({ testID: "feed-prompt-editor", className: "todo-editor-sheet feed-prompt-editor", label: title,
     onClose: () => { window.removeEventListener("beforeunload", beforeUnload); refreshDiscovery(); },
     canClose: async () => !saving && (!dirty() || await ask({ title: t("discardChanges"), message: t("formCloseBody"), confirm: t("discard"), destructive: true }) === "confirm") });
   const progressLabel = h("span");
   const progress = h("p", { className: "dialog-progress muse-editor-progress", role: "status", hidden: true, "data-testid": "feed-prompt-progress" },
     h("span", { className: "spinner", "aria-hidden": "true" }), progressLabel);
   const error = h("p", { className: "form-error", hidden: true, role: "alert", "data-testid": "feed-prompt-error" });
+  const save = h("button", { type: "submit", className: "button primary", "data-testid": "feed-prompt-save" }, t("save"));
+  const here = () => view.open() && view.dialog.isConnected && active === owner && location.hash === route && getContentEpoch() === epoch;
+  const verified = (value: Prompt) => validPrompt(value) && value.revision === source.revision + 1 && value.text === field.value;
+  const finish = (value: Prompt) => {
+    saved(value);
+    baseline = field.value; view.close(); toast(t("saved"));
+  };
+  const problem = (message: string, next = mode) => {
+    mode = next;
+    error.textContent = message; error.hidden = false;
+  };
+  const refresh = () => {
+    if (!checked) return;
+    field.readOnly = mode !== "edit";
+    check.hidden = mode !== "check";
+    reload.hidden = mode !== "reload";
+    save.hidden = mode !== "edit";
+    save.disabled = saving || mode !== "edit" || !valid();
+  };
   const lock = (value: boolean, loading = false) => {
     saving = value; view.dialog.setAttribute("aria-busy", String(value)); progress.hidden = !value; progressLabel.textContent = t(loading ? "personalLoading" : "personalSaving");
     view.dialog.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>("button,textarea").forEach(control => { control.disabled = value; });
+    refresh();
+    if (checked && !value && here()) {
+      if (!error.hidden) error.scrollIntoView({ block: "nearest" });
+      if (mode === "check") check.focus();
+      else if (mode === "reload") reload.focus();
+      else field.focus();
+    }
   };
-  const reload = h("button", { type: "button", className: "button secondary", hidden: true, "data-testid": "feed-prompt-reload", onclick: async () => {
+  async function latest(): Promise<Prompt> {
+    if (!here() || offlineStart() || copyPreview()) throw new Error(t("feedCheckFailed"));
+    const result = await api<Listing>("/api/feed?limit=1&includeHidden=false", { live: true, cache: "no-store", signal: AbortSignal.timeout(12_000) });
+    const current = result?.prompt;
+    if (!here() || result?.available !== true || !validPrompt(current) || current.revision < source.revision) throw new Error(t("feedCheckFailed"));
+    return current;
+  }
+  const check = h("button", { type: "button", className: "button primary", hidden: true, "data-testid": "feed-prompt-check", onclick: async () => {
+    if (saving || mode !== "check") return;
+    lock(true, true);
+    try {
+      const current = await latest();
+      if (verified(current)) finish(current);
+      else if (current.revision === source.revision && current.text === source.text) problem(t("feedPromptUnchanged"), "edit");
+      else problem(t("feedPromptConflict"), "reload");
+    } catch { problem(t("feedCheckFailed")); }
+    finally { lock(false); }
+  } }, t("ppVerify"));
+  const reload = h("button", { type: "button", className: checked ? "button primary" : "button secondary", hidden: true, "data-testid": "feed-prompt-reload", onclick: async () => {
     if (saving || dirty() && await ask({ title: t("feedReloadTitle"), message: t("feedReloadPrompt"), confirm: t("todoReload") }) !== "confirm") return;
     lock(true, true);
     try {
-      const current = (await api<Listing>("/api/feed")).prompt;
+      const current = checked ? await latest() : (await api<Listing>("/api/feed")).prompt;
       if (!("text" in current) || typeof current.text !== "string") throw new Error(t("personalDataInvalid"));
-      source = current;
-      saved(current);
-      field.value = source.text; baseline = source.text; error.hidden = true; reload.hidden = true;
-    } catch (failure) { error.textContent = describe(failure); error.hidden = false; }
+      source = { text: current.text, revision: current.revision };
+      saved(source);
+      field.value = source.text; baseline = field.value; mode = "edit"; error.hidden = true; reload.hidden = true;
+    } catch (failure) { problem(checked ? t("feedCheckFailed") : describe(failure)); }
     finally { lock(false); }
   } }, t("todoReload"));
+  const guidance = h("p", { className: "muted small" }, t(checked ? "feedInstructionsScope" : "feedPromptScope"));
   const form = h("form", { className: "todo-editor-form", onsubmit: async (event: Event) => {
-    event.preventDefault(); if (saving) return;
+    event.preventDefault(); if (saving || checked && (mode !== "edit" || !valid())) return;
+    if (checked && !here()) { problem(t("feedCheckFailed")); return; }
     const text = field.value; clearInfoToasts(); lock(true); error.hidden = true; reload.hidden = true;
     try {
       const result = await api<Prompt>("/api/feed/prompt", { method: "PATCH", json: { expectedRevision: source.revision, text } });
-      saved(result);
-      baseline = text; view.close(); toast(t("saved"));
+      if (checked && (!here() || !verified(result))) problem(t("feedPromptUnknown"), "check");
+      else finish(result);
     } catch (failure) {
-      error.textContent = failure instanceof TypeError ? t("feedPromptUnknown") : describe(failure); error.hidden = false;
-      reload.hidden = !(failure instanceof TypeError || failure instanceof APIError && (failure.status === 409 || failure.status >= 500));
+      if (checked && failure instanceof APIError && failure.status === 409) problem(t("feedPromptConflict"), "reload");
+      else if (checked && (isNetworkError(failure) || failure instanceof APIError && (failure.status === 408 || failure.status >= 500))) {
+        problem(t("feedPromptUnknown"), "check");
+      } else {
+        problem(failure instanceof TypeError ? t("feedPromptUnknown") : describe(failure));
+        reload.hidden = !(failure instanceof TypeError || failure instanceof APIError && (failure.status === 409 || failure.status >= 500));
+      }
     } finally { lock(false); }
-  } }, h("div", { className: "sheet-body" }, field, h("p", { className: "muted small" }, t("feedPromptScope"))), progress, error, reload,
+  } }, h("div", { className: "sheet-body" }, checked ? [guidance, error, field] : [field, guidance]), progress, checked ? null : [error, reload],
     h("div", { className: "personal-form-actions" }, h("button", { type: "button", className: "button secondary", "data-testid": "feed-prompt-cancel",
-      onclick: () => void view.attempt() }, t("cancel")), h("button", { type: "submit", className: "button primary", "data-testid": "feed-prompt-save" }, t("save"))));
-  view.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("feedEditPrompt")),
+      onclick: () => void view.attempt() }, t("cancel")), checked ? [check, reload] : null, save));
+  view.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, title),
     h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "feed-prompt-close", onclick: () => void view.attempt() }, icon("close"))), form);
+  if (checked) {
+    field.addEventListener("input", () => {
+      error.hidden = true;
+      if (dirty() && !valid()) problem(t("feedPromptRequired"));
+      refresh();
+    });
+    refresh();
+  }
   field.focus();
 }
 
@@ -354,7 +425,8 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       if (preview) await preview.finish();
       if (!here() || current !== request) return;
       if (result.available === false) { state = undefined; throw new Error(t("pageUnavailable")); }
-      if (result.available !== true || !Array.isArray(result.items) || kind === "feed" && (!("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));
+      if (result.available !== true || !Array.isArray(result.items) || kind === "feed" &&
+        (richPages() ? !validPrompt(result.prompt) : !("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));
       if (append && state) result.items = [...state.items, ...result.items];
       state = result; issue = false; stale = false; status.replaceChildren();
     } catch (failure) {

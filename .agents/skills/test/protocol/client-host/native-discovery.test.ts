@@ -234,8 +234,8 @@ test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a
         await shot(phone, "feed-instructions-offline");
         await phone.context().setOffline(false);
         expect(await read()).toEqual(initial);
-        await field.fill(text);
         await phone.getByTestId("feed-prompt-cancel").click();
+        await phone.getByTestId("dialog-confirm").click();
         await phone.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
         expect(await read()).toEqual(initial);
       } finally { await phone.context().close(); }

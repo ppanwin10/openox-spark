@@ -2156,6 +2156,23 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .feed-prompt-actions .button::before { content: ""; position: absolute; inset: -4px 0; }
 .feed-prompt-actions .button.secondary { background: light-dark(#D5D5D5, #4B4C4D); }
 .feed-prompt-actions .button.primary { color: #000; }
+:root[data-rich-pages] .dialog.feed-prompt-editor { --text-secondary: light-dark(#626262, #A8AAAD); background: var(--surface); }
+:root[data-rich-pages] .feed-prompt-editor .sheet-head { padding: 10px 12px 0 20px; }
+:root[data-rich-pages] .feed-prompt-editor .sheet-title { font: 600 18px/24px var(--font-rounded); }
+:root[data-rich-pages] .feed-prompt-editor .icon-button { background: radial-gradient(circle closest-side, color-mix(in srgb, var(--text) 10%, transparent) 63%, transparent 65%); }
+:root[data-rich-pages] .feed-prompt-editor .todo-editor-form { display: flex; gap: 0; }
+:root[data-rich-pages] .feed-prompt-editor .sheet-body { padding-block: 4px; }
+:root[data-rich-pages] .feed-prompt-editor .form-error { margin-top: 10px; overflow-wrap: anywhere; }
+:root[data-rich-pages] .feed-prompt-editor .field { display: block; margin-top: 16px; background: var(--page-bg); border-radius: 16px; font-size: 16px; }
+:root[data-rich-pages] .feed-prompt-editor .personal-form-actions { padding-block: 12px 20px; border: 0; gap: 12px; }
+:root[data-rich-pages] .feed-prompt-editor .button { flex: 1 1 0; height: auto; min-height: 44px; padding: 8px; white-space: normal; overflow-wrap: anywhere; }
+:root[data-rich-pages] .feed-prompt-editor .button.secondary { background: color-mix(in srgb, var(--text) 12%, transparent); }
+@media (min-width: 900px) {
+  :root[data-rich-pages] .dialog.feed-prompt-editor { width: 512px; border-radius: 32px; }
+  :root[data-rich-pages] .feed-prompt-editor .sheet-head { padding-inline: 24px 8px; }
+  :root[data-rich-pages] .feed-prompt-editor :is(.sheet-body, .personal-form-actions) { padding-inline: 24px; }
+  :root[data-rich-pages] .feed-prompt-editor .field { height: clamp(100px, 40dvh, 260px); font-size: 14px; line-height: 20px; }
+}
 .discovery-list { display: grid; gap: 28px; margin-top: 44px; }
 .discovery-item { position: relative; min-width: 0; }
 .discovery-item-icon { position: absolute; top: -4px; left: -52px; display: grid; place-items: center; width: 40px; height: 44px; overflow: hidden; font-size: 30px; line-height: 44px; }
