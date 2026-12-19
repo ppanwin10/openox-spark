@@ -137,7 +137,9 @@ struct WorkspaceCollectionView: View {
                                     .accessibilityIdentifier("workspace.more-results").padding(.vertical, 16)
                             }
                         }
-                        if loading { ProgressView().frame(maxWidth: .infinity).padding(24) }
+                        if loading && (records == nil || records?.cursor != nil) {
+                            ProgressView().frame(maxWidth: .infinity).padding(24)
+                        }
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -167,7 +169,12 @@ struct WorkspaceCollectionView: View {
         let request = loadID
         loading = true
         problem = nil
-        if cursor == nil { records = nil }
+        if cursor == nil {
+            let first = records?.rows.first?.discovery
+            if page != .feed || !discovery || first?.scope != client.chatScope || first?.includeHidden != includeHidden || !session.uses(client) {
+                records = nil
+            }
+        }
         defer { if request == loadID { loading = false } }
         do {
             let next = if discovery {
@@ -176,11 +183,12 @@ struct WorkspaceCollectionView: View {
                 try await client.collection(page, cursor: cursor)
             }
             guard request == loadID, !Task.isCancelled, session.page == page, !discovery || session.uses(client) else { return }
-            let rows = (records?.rows ?? []) + next.rows
+            let rows = cursor == nil ? next.rows : (records?.rows ?? []) + next.rows
             guard Set(rows.map(\.id)).count == rows.count else { throw WorkspaceClient.Issue.replaced }
             records = .init(rows: rows, cursor: next.cursor, incomplete: next.incomplete, feedPrompt: next.feedPrompt)
         } catch {
             if request == loadID, !Task.isCancelled {
+                if cursor == nil { records = nil }
                 problem = discovery ? String(localized: "Couldn’t load this list.") : error.localizedDescription
             }
         }
