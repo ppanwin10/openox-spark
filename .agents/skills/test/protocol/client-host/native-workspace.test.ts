@@ -1239,11 +1239,15 @@ for (const touch of [false, true]) test(`NXW-79a: contradictory reply results ke
     expect(await box.inputValue()).toBe(text);
     expect(await check.isVisible()).toBeTrue();
     for (let i = 0; i < 4; i++) {
-      const failed = page.getByTestId("toast-error").last();
+      const failed = page.getByTestId("toast-error").filter({ hasText: touch ? "消息没有重发" : "wasn’t sent again" });
       await check.click();
       expect(await f.until(async () => reads === i + 1 && (await failed.isVisible() || !await check.isVisible()), Boolean)).toBeTrue();
       expect(await box.inputValue()).toBe(text);
       expect(await quote.isVisible()).toBeTrue();
+      if (i < 3) {
+        await failed.getByTestId("toast-dismiss").click();
+        await failed.waitFor({ state: "detached" });
+      }
     }
     await shot(page, `receipt-${touch ? "phone" : "desktop"}`);
     if (touch) await box.fill("Newer draft");

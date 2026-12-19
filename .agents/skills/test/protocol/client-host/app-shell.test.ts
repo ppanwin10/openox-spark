@@ -12672,7 +12672,7 @@ test("NXW-15 an offline native message uses the paired page's sealed queue and t
   }));
 }, 120_000);
 
-test("NXW-79b a contradictory sealed outbox result is held across reload and recovered by a read, not another send", async () => {
+test("NXW-79b/c a contradictory sealed outbox result is held across reload and recovered by a read, not another send", async () => {
   await gatesOn(continuityGates, () => editsFixture(async ({ open, ids, host, api, stopHost, startHost }) => {
     const chat = ids.sides[0]!, text = "Keep the blue notebook", path = `/api/conversations/${chat}`;
     const page = await open(390, { hash: `#/c/${chat}`, phone: true, native: true, nativePreview: true });
@@ -12712,15 +12712,28 @@ test("NXW-79b a contradictory sealed outbox result is held across reload and rec
     expect(await check.evaluate(button => button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await shot(page, "receipt-queue");
     await check.tap();
-    await page.getByTestId("toast-error").last().waitFor();
+    const failure = page.getByTestId("toast-error").filter({ hasText: "wasn’t sent again" });
+    await failure.waitFor();
     expect([reads, writes, await bubble.count()]).toEqual([1, 1, 1]);
+    await failure.getByTestId("toast-dismiss").tap();
     await page.getByTestId("queued-cancel").tap();
+    await shot(page, "receipt-restore");
     await page.getByTestId("queued-review-confirm").getByRole("button", { name: "Cancel" }).click();
     expect(await bubble.count()).toBe(1);
-    await page.getByTestId("composer-input").fill("A different note");
+    const part = page.locator(".message-part").first(), input = page.getByTestId("composer-input");
+    await part.tap();
+    await part.getByTestId("message-reply").tap();
+    await page.getByTestId("reply-source").waitFor();
+    await page.getByTestId("queued-cancel").tap();
+    await page.getByTestId("queued-review-confirm").getByTestId("dialog-confirm").tap();
+    await until(async () => !!await input.inputValue() || await page.getByTestId("toast-info").filter({ hasText: "Finish the current draft" }).isVisible(), "restore disposition");
+    expect(await input.inputValue()).toBe("");
+    expect(await bubble.count()).toBe(1);
+    await input.fill("A different note");
     await check.tap();
     await bubble.waitFor({ state: "detached" });
-    expect(await page.getByTestId("composer-input").inputValue()).toBe("A different note");
+    expect(await input.inputValue()).toBe("A different note");
+    expect(await page.getByTestId("reply-source").isVisible()).toBeTrue();
     expect([reads, writes]).toEqual([2, 1]);
     expect((await userTexts(api, chat)).filter(value => value === text)).toHaveLength(1);
     await page.context().close();
