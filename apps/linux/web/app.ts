@@ -2709,6 +2709,7 @@ function renderOffline() {
 let localEntry = false;
 // Decision 0047: the Host has OPENOX_NATIVE_APPS, so iPhone browsers on the pairing page hear about the app.
 let pairAppHint = false;
+let pairingRevision = 0;
 function localEntryCard() {
   if (!localEntry) return null;
   const mac = /Mac/.test(navigator.platform);
@@ -2767,12 +2768,18 @@ function renderPairing() {
   const name = h("input", { className: "field", value: guess, maxlength: 80, required: true, "aria-label": t("deviceName"), "data-testid": "pair-name" });
   if (linkedCode) code.value = linkedCode;
   const button = h("button", { type: "submit", className: `button ${localEntry ? "secondary" : "primary"} wide large`, "data-testid": "pair-submit" }, t("pair"));
+  const native = pairAppHint && !localEntry && !linkedCode && window.top === window ? nativeShell() : null;
+  const hosts = native?.hostSwitch === true && native.previewWorkspace && typeof native.showHosts === "function"
+    ? h("button", { type: "button", className: "button secondary wide large", "data-testid": "pair-hosts",
+      onclick: () => { code.blur(); name.blur(); native.showHosts(); } }, t("connAppSwitchTitle")) : null;
+  if (hosts) { name.defaultValue = guess; pairingRevision++; }
   const message = h("p", { className: "form-error", role: "alert", "data-testid": "pair-error" });
   const appHint = pairAppHint && /iPhone|iPad/.test(navigator.userAgent) && !nativeShell()
     ? h("p", { className: "pair-app-hint", "data-testid": "pair-app-hint" },
       h("a", { href: "https://testflight.apple.com/join/GeQzMpqR", target: "_blank", rel: "noopener" }, t("pairAppHint"))) : null;
   const form = h("form", { className: "pair-card", onsubmit: async (event: Event) => {
     event.preventDefault();
+    if (hosts) hosts.disabled = true;
     button.disabled = true;
     button.textContent = t("pairing");
     message.textContent = "";
@@ -2782,6 +2789,7 @@ function renderPairing() {
       await start();
     } catch (error) {
       message.textContent = hostText(error instanceof Error ? error.message : String(error));
+      if (hosts) hosts.disabled = false;
       button.disabled = false;
       button.textContent = t("pair");
       if (code.isConnected) code.focus();
@@ -2794,7 +2802,7 @@ function renderPairing() {
     localEntryCard(),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("pairCode")), code),
     h("label", { className: "stack" }, h("span", { className: "label" }, t("deviceName")), name),
-    message, button, appHint);
+    message, button, hosts, appHint);
   app.replaceChildren(h("main", { className: "pair-page" }, form));
   (linkedCode ? button : localEntry ? form.querySelector<HTMLElement>('[data-testid="pair-local-open"]')! : code).focus();
 }
@@ -5639,7 +5647,7 @@ function unsentWork() {
     || [...state.drafts].some(([key, text]) => text && !(key === "space-new" && text === t("spaceCreateDraft")))
     || [...state.attachmentDrafts].some(([key, files]) => key !== shown && files.length > 0);
 }
-function refreshBusy(general?: HTMLDialogElement, switchingHost = false) {
+function refreshBusy(reviewed?: HTMLDialogElement | HTMLFormElement, switchingHost = false) {
   const key = shownKey(), box = composerRefs?.textarea.isConnected ? composerRefs.textarea : null;
   const typed = (text: string | undefined) => !!text?.trim() && !(key === "space-new" && text === t("spaceCreateDraft"));
   // The shown chat's own work: its message box, files and quote.
@@ -5647,9 +5655,9 @@ function refreshBusy(general?: HTMLDialogElement, switchingHost = false) {
   // A temporary chat ends when the page goes, so a reload would delete it.
   const temporary = temporaryID !== null || state.temporaryDraft;
   // Text typed in any other field on screen, such as the lock panel's password or a card's answer.
-  const written = [...document.querySelectorAll(textFields)].some(field => field !== box && !general?.contains(field) && onScreen(field)
+  const written = [...document.querySelectorAll(textFields)].some(field => field !== box && !reviewed?.contains(field) && onScreen(field)
     && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? !!field.value.trim() : !!field.textContent?.trim()));
-  const modal = [...document.querySelectorAll("dialog[open]")].some(dialog => dialog !== general)
+  const modal = [...document.querySelectorAll("dialog[open]")].some(dialog => dialog !== reviewed)
     || [...document.querySelectorAll("[role='dialog'][aria-modal='true']")].some(onScreen);
   const root = document.documentElement;
   return (!switchingHost && composing) || temporary || written || modal || transferring() || pendingFeedGeneration()
@@ -5737,7 +5745,7 @@ function releaseForNative() {
 }
 
 function releaseForHostSwitch() {
-  let review: { id: string; draft: boolean; device: typeof state.deviceID; profile?: string; epoch?: number } | undefined;
+  let review: { id: string; draft: boolean; device: typeof state.deviceID; profile?: string; epoch?: number; pairing?: number } | undefined;
   let held: { id: string; resume: () => void } | undefined;
   const invalidate = () => { review = undefined; };
   document.addEventListener("input", invalidate, true);
@@ -5753,17 +5761,21 @@ function releaseForHostSwitch() {
     const tab = settingsTab();
     const dialog = settingsOpen() && (!tab || tab === "connections" || tab === "general")
       ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
-    if (held || document.documentElement.inert || dialog?.inert || writingToHost() || leavingForLive || refreshBusy(dialog, true)
+    const picker = state.paired ? null : app.querySelector<HTMLButtonElement>('[data-testid="pair-hosts"]');
+    const form = picker?.form ?? undefined;
+    if (held || document.documentElement.inert || dialog?.inert || picker?.disabled || writingToHost() || leavingForLive || refreshBusy(dialog ?? form, true)
       || state.editing || state.optimistic || state.unconfirmedSends.size || changingModels.size || flushing || sendingQueued
       || [...replySends.values()].some(reply => reply.phase !== "failed" || reply.admitted)
       || document.querySelector(".talk-strip") || state.settings && pendingSettingsVerification(state.settings)) return "pending";
-    const draft = unsentWork() || state.draftModels.size > 0 || state.pendingServices.length > 0;
+    const pairing = form ? pairingRevision : undefined;
+    const draft = unsentWork() || state.draftModels.size > 0 || state.pendingServices.length > 0
+      || !!form && [...form.querySelectorAll("input")].some(field => field.value !== field.defaultValue);
     const device = state.deviceID, profile = state.settings?.profile.id, epoch = state.settings?.contentEpoch;
     if (action === "inspect") {
-      review = { id, draft, device, profile, epoch };
+      review = { id, draft, device, profile, epoch, pairing };
       return draft ? "draft" : "ready";
     }
-    if (action !== "leave" || !previous || previous.id !== id || previous.draft !== draft
+    if (action !== "leave" || !previous || previous.id !== id || previous.draft !== draft || previous.pairing !== pairing
       || previous.device !== device || previous.profile !== profile || previous.epoch !== epoch) return "pending";
     held = { id, resume: holdWorkspace(dialog) };
     return "released";
