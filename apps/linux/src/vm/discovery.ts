@@ -140,22 +140,38 @@ export const discoveryModule: VMFactory = context => {
       const profile = context.profile(), id = await profile.create(choice, richAnswersEnabled() || initiative ? { discoveryRun: true } : {});
       await profile.rename(id, kind === "feed" ? "Feed generation" : "Ideas generation");
       await store().bind(allocated.id, id);
-      await profile.ready(id, review ? (model, thinkingLevel) => {
+      const verifyModel: Parameters<typeof profile.ready>[1] = checked ? (model, thinkingLevel) => {
         const source = model && context.providers.profileConnections?.source(model.provider);
-        if (!model || !source?.connectionId || queueRouteKey({ ...source, modelId: model.modelId, thinkingLevel }) !== queueRouteKey(review.model))
+        const route = queueRouteKey(checked.review.model), current = context.defaultModel();
+        if (!directFeed(checked.request) || checked.request.signal.aborted || context.contentBlocked?.() ||
+            scope(checked.owner).epoch !== checked.review.scope.epoch || context.settings().profile.id !== checked.review.scope.connection ||
+            !current || queueRouteKey(current) !== route || !model || !source?.connectionId ||
+            queueRouteKey({ ...source, modelId: model.modelId, thinkingLevel }) !== route)
           throw new HTTPError(409, "The generation model changed.");
-      } : undefined);
+      } : undefined;
+      await profile.ready(id, verifyModel);
       const namespace = kind === "feed" ? "ox.feed.publish" : "ox.idea.publish";
       const prompt = `[OpenOx ${kind} generation ${allocated.id}]\n${allocated.prompt}\n\nUse only context the user has chosen to share. `
         + `Create bounded ${kind === "feed" ? "source-labelled updates with safe source URLs" : "actionable proposals, not new tasks or Goals"}. `
         + `Publish through ${namespace} after approval, using generationId ${allocated.id}. Publish an empty items array if there are no useful updates. `
         + `Do not claim independent source verification or success before the publication receipt. Use only existing public artifact paths for images. Do not start unrelated purchases, logins or scheduled work.`;
       await store().dispatchAttempted(allocated.id);
-      const running = context.submit(id, prompt, [], undefined, allocated.id);
+      const admission = checked ? Promise.withResolvers<void>() : undefined;
+      if (checked && !await context.ownerActive?.(checked.owner)) throw new HTTPError(403, "Reopen the paired workspace.");
+      const running = context.submit(id, prompt, [], undefined, allocated.id, undefined, checked && admission ? {
+        owner: checked.owner, epoch: checked.review.scope.epoch, verifyModel,
+        admitted: result => {
+          if (result.requestId === allocated.id && result.inputApplied && !result.replayed) admission.resolve();
+          else admission.reject(new HTTPError(409, "The original Feed request was not admitted."));
+        },
+        refused: admission.reject,
+      } : undefined);
       void running.then(outcome => {
+        admission?.reject(new HTTPError(503, "The Feed request could not be confirmed."));
         if (outcome.outcome === "failed") context.logs.warning("discovery", `generation failed id=${allocated.id}: ${outcome.error}`);
         changed();
-      }, error => { context.logs.error("discovery", `generation failed id=${allocated.id}: ${describe(error)}`); changed(); });
+      }, error => { admission?.reject(error); context.logs.error("discovery", `generation failed id=${allocated.id}: ${describe(error)}`); changed(); });
+      if (admission) await admission.promise;
       await store().submitted(allocated.id);
       context.logs.info("discovery", `generate kind=${kind} id=${allocated.id} conversation=${id} by=${by}`); changed();
       return { generation: await project(await store().getGeneration(allocated.id)), replayed: false };

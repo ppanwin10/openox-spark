@@ -21,6 +21,7 @@ struct WorkspaceCollectionView: View {
     @State private var includeHidden = false
     @State private var loadID = 0
     @FocusState private var filtering: Bool
+    @Environment(\.scenePhase) private var phase
 
     private var discovery: Bool {
         AppModel.nativeDiscovery && (page == .feed || page == .ideas) && client.chatScope != nil && client.matchesAccessHost(session.host)
@@ -147,8 +148,8 @@ struct WorkspaceCollectionView: View {
             .frame(maxWidth: 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
-            .task(id: records?.feedPrompt?.run?.id) {
-                while records?.feedPrompt?.run?.active == true && !Task.isCancelled {
+            .task(id: phase == .active ? records?.feedPrompt?.run?.id : nil) {
+                while phase == .active && records?.feedPrompt?.run?.active == true && !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
                     guard records?.feedPrompt?.run?.active == true, session.uses(client), session.page == .feed else { return }
                     if !loading && !session.loading && !session.saving && !session.sending && session.feedAttempt == nil &&
@@ -179,7 +180,8 @@ struct WorkspaceCollectionView: View {
         problem = nil
         if cursor == nil {
             let first = records?.rows.first?.discovery
-            if page != .feed || !discovery || first?.scope != client.chatScope || first?.includeHidden != includeHidden || !session.uses(client) {
+            if page != .feed || !discovery || records?.feedPrompt?.scope != client.chatScope ||
+                first.map({ $0.includeHidden != includeHidden }) == true || !session.uses(client) {
                 records = nil
             }
         }
