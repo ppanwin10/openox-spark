@@ -51,7 +51,7 @@ function viewImage(url: string, label: string) {
   document.body.append(dialog); dialog.showModal();
 }
 let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
-let active: { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
+let active: { kind: DiscoveryKind; context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
 const hidden = new Set<DiscoveryKind>();
 const attempts = new Map<DiscoveryKind, Attempt>();
 export const pendingFeedGeneration = () => !!attempts.get("feed")?.body.review;
@@ -218,7 +218,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
   page.append(h("button", { type: "button", className: "icon-button discovery-context-icon", "aria-label": t("discoveryOpenSide"),
     "data-testid": "discovery-context-open", onclick: () => host.discuss() }, icon("sidebar", 20)), content);
   context.main.replaceChildren(page);
-  active = { context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
+  active = { kind, context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
   const error = (failure: unknown) => {
     issue = true;
     const openMenu = document.querySelector(".discovery-actions-menu"), focusRetry = openMenu?.contains(document.activeElement);
@@ -276,6 +276,11 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     return attempt?.body.review ? attempt : undefined;
   };
   const allowed = (review: Review) => richPages() && !offlineStart() && !copyPreview() && host.generationModel(review) !== undefined;
+  const finishAttempt = (attempt: Attempt) => {
+    saving = false; dispatching = false;
+    if (here()) draw();
+    else if (attempt.body.review && active?.kind === kind && !active.busy()) active.refresh();
+  };
   const checkGeneration = async (attempt: Attempt) => {
     const review = attempt.body.review;
     if (!here() || !review || checkedAttempt() !== attempt || loading || saving) return;
@@ -288,7 +293,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       if (here()) await load();
     } catch (failure) {
       if (checkedAttempt() === attempt) attempt.recovery = failure instanceof APIError && failure.status === 404 ? "missing" : "failed";
-    } finally { saving = false; if (here()) draw(); }
+    } finally { finishAttempt(attempt); }
   };
   const generate = async (replaceUnknown = false, again = false, retry?: Attempt) => {
     if (kind !== "feed" || !state || saving || stale || loading || !here()) return;
@@ -321,7 +326,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       if (review && attempts.get(kind) === attempt) {
         if (!(failure instanceof APIError) || failure.status === 408 || failure.status >= 500) {
           attempt.recovery = "check";
-          if (!here()) failed(failure, t("discoveryDispatchAwayUnknown", { page: t("museFeed") }));
+          if (!here() && active?.kind !== kind) failed(failure, t("discoveryDispatchAwayUnknown", { page: t("museFeed") }));
           return;
         }
         attempts.delete(kind);
@@ -329,7 +334,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       }
       if (here()) error(failure instanceof TypeError ? new Error(t("discoveryDispatchUnknown")) : failure);
       else failed(failure, t("discoveryDispatchAwayUnknown", { page: t(kind === "feed" ? "museFeed" : "museIdeas") }));
-    } finally { saving = false; dispatching = false; if (here()) draw(); }
+    } finally { finishAttempt(attempt); }
   };
   const menuButton = h("button", { type: "button", className: "icon-button muse-goals-menu", "aria-label": t("moreOptions"), "data-testid": "discovery-menu",
     onclick: () => {
@@ -357,7 +362,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     }
     const review = state.generationReview, pending = checkedAttempt();
     const locked = saving || stale || loading && kind === "ideas" && richPages();
-    dispatchProgress.hidden = !dispatching;
+    dispatchProgress.hidden = !dispatching && (!pending || !!pending.recovery);
     const focused = page.contains(document.activeElement) ? document.activeElement : null;
     const scroll = page.scrollTop, current = state.generation, running = current && ["preparing", "running"].includes(current.status);
     if (kind === "feed" && "text" in state.prompt) {
@@ -372,7 +377,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
           ? h("button", { type: "button", className: "button primary", "data-testid": "feed-choose-model", onclick: () => runFix("models") }, t("discoveryChooseModel"))
           : h("button", { type: "button", className: "button primary", "data-testid": "feed-generate", disabled: locked || loading || !!running || !!pending ||
               !!review && (!allowed(review) || current?.status === "unavailable"),
-            onclick: () => void generate() }, ...(richPages() && running ? [h("span", { className: "spinner", "aria-hidden": "true" }), t("discoveryGenerating")] : [t("discoveryGenerate")])))));
+            onclick: () => void generate() }, ...(richPages() && running && !current?.awaitingDecision ? [h("span", { className: "spinner", "aria-hidden": "true" }), t("discoveryGenerating")] : [t("discoveryGenerate")])))));
     } else toolbar.replaceChildren(h("p", { className: "ideas-intro" }, t(richPages() ? "ideasIntroMuse" : "ideasIntro")));
     const hide = (item: DiscoveryItem) => mutate(() => api(`${prefix}/items/${item.id}`, { method: "PATCH", json: { expectedRevision: item.revision, hidden: !item.hidden } }));
     const richOptions = (item: RichItem, entries: Parameters<typeof menu>[1]) => {
@@ -506,10 +511,11 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     }
     else if (current && (review || current.status !== "completed" && !(richPages() && current.status === "noUpdate"))) {
       const stateLabel = h("div", { className: `discovery-generation ${current.status}`, "data-testid": "discovery-generation-status" },
-        h("span", {}, t(current.awaitingDecision ? "feedRunDecision" : statusNames[current.status])),
+        review && running && !current.awaitingDecision ? null : h("span", {}, t(current.awaitingDecision ? "feedRunDecision" : statusNames[current.status])),
         current.error ? h("p", { className: "form-error" }, hostText(current.error)) : null,
-        current.conversationId !== null ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-generation-open",
-          onclick: () => host.openGeneration(current.conversationId!) }, t("discoveryOpenGeneration")) : null,
+        current.conversationId !== null ? h("button", { type: "button", className: current.awaitingDecision ? "button primary" : "button secondary",
+          "data-testid": "discovery-generation-open", onclick: () => host.openGeneration(current.conversationId!) },
+          t(current.awaitingDecision ? "feedReviewRun" : "discoveryOpenGeneration")) : null,
         current.status === "running" ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-stop", disabled: saving,
           onclick: () => void mutate(() => api(`${prefix}/generations/${current.id}/stop`, { method: "POST" })) }, t("stop")) : null,
         review && current.status === "unavailable" ? h("button", { type: "button", className: "button secondary", disabled: saving || loading,

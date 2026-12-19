@@ -2114,6 +2114,7 @@ async function sweepKept() {
 }
 /** Decision 0081: this device signed out or no longer known: the copy, the messages waiting and what's held for them go (in this page's memory too). */
 function forgetHost() {
+  forgetFeedGeneration();
   queueMemo = undefined;
   state.draftModels.clear();
   state.attachments = state.attachments.filter(file => !keptPath.test(file.path));
@@ -6628,7 +6629,6 @@ if (window.top === window && nativeShell()?.previewWorkspace) {
 }
 
 onUnauthorized(() => { if (state.paired) {
-  forgetFeedGeneration();
   closeTalk();
   document.title = originalTitle;
   // Decision 0081: a device the Host no longer knows keeps nothing of it.
