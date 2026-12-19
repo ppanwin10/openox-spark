@@ -824,7 +824,8 @@ async function loadSettings() {
     if (appShell()) window.addEventListener("beforeunload", pausePageReads);
     else window.removeEventListener("beforeunload", pausePageReads);
     // The iPhone app (build 7+) lets the page reach under the status bar; the page keeps its controls clear of it.
-    nativeShell()?.edgeToEdge?.(appShell());
+    const native = nativeShell();
+    if (native?.platform === "ios") native.edgeToEdge?.(appShell());
     if (appShell()) trackInput();
     lockZoom(appShell());
   }

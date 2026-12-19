@@ -456,6 +456,8 @@ struct HostsView: View {
                     }
                 } footer: {
                     Text(String(localized: "Each Host keeps its own sign-in and data. Switching never moves chats between Hosts."))
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Section {
                     #if os(iOS)

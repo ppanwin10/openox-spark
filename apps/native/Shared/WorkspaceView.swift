@@ -100,6 +100,13 @@ struct WorkspaceView: View {
     @State private var usualNext = false
     @State private var usualPlace: URL?
 
+    private var webEdges: Edge.Set {
+        #if os(iOS)
+        if model.fullControl || model.edgeToEdge { return .all }
+        #endif
+        return .bottom
+    }
+
     var body: some View {
         ZStack {
             (model.fullControl ? Color.black : Color.workspaceBackground).ignoresSafeArea()
@@ -116,15 +123,13 @@ struct WorkspaceView: View {
                     phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
                 }, paint: paint)
                     .id(start.id)
-                    // Decision 0055: full-screen control reaches under the status bar and the Dynamic Island; the page pads its controls itself.
-                    // Decision 0056: so does the app shell, whose glass header keeps clear of the status bar.
-                    .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
+                    .ignoresSafeArea(edges: webEdges)
                     .accessibilityIdentifier("workspace.web")
             case .opening(let start):
                 WorkspaceWebView(host: host, start: start, opening: true, failed: { error in
                     phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
                 }, openingFailed: { openUsualWay() }, paint: paint)
-                    .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
+                    .ignoresSafeArea(edges: webEdges)
                     .accessibilityIdentifier("workspace.web")
             case .offline(let problem, let reason):
                 ZStack {
@@ -133,7 +138,7 @@ struct WorkspaceView: View {
                     }, retry: { asked in checkNow = true; pageAsked = asked; recheck += 1 }, paint: paint)
                         .accessibilityIdentifier("workspace.web")
                 }
-                .ignoresSafeArea(edges: model.fullControl || model.edgeToEdge ? .all : .bottom)
+                .ignoresSafeArea(edges: webEdges)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.offline")
             case .failed(let reason):
