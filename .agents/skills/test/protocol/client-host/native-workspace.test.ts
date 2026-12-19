@@ -1190,6 +1190,87 @@ const switchReview = (page: Page) => {
   return (action: SwitchAction, ticket: string = id) => page.evaluate(({ action, ticket }) =>
     (window as Window & { openoxHostSwitch?(action: SwitchAction, id: string): string }).openoxHostSwitch?.(action, ticket), { action, ticket });
 };
+
+test("NXW-134: native Create dismisses one sheet, not the covered phone Settings page too", async () => {
+  await fixture(async f => {
+    for (const native of [false, true]) {
+      const page = await f.open(f.phone, 390, { touch: true });
+      page.setDefaultTimeout(7_000);
+      if (native) {
+        await page.addInitScript(switchShell, "ios" as const);
+        await page.reload();
+      }
+      await page.getByTestId("composer-input").waitFor();
+      const dialog = page.getByTestId("settings"), editor = page.getByTestId("space-context-chat").getByTestId("composer-input");
+      for (const returning of [false, true]) {
+        await page.goto(`${f.origin}/#/settings/general`);
+        await dialog.waitFor();
+        await dialog.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
+        if (native && !returning) {
+          await dialog.getByTestId("open-native-workspace").tap();
+          expect(await dialog.isVisible()).toBeTrue();
+        }
+        const firstFrame = await dialog.evaluate((sheet, path) => new Promise(resolve => {
+          window.addEventListener("hashchange", () => requestAnimationFrame(() => {
+            resolve({ closing: sheet.isConnected && sheet.hasAttribute("data-closing"),
+              editor: !!document.querySelector('[data-testid="space-context-chat"] textarea') });
+          }), { once: true });
+          location.hash = path;
+        }), createSpacePath);
+        expect(firstFrame).toEqual({ closing: !native || returning, editor: true });
+        await dialog.waitFor({ state: "detached" });
+        expect(await editor.inputValue()).toBe(native ? "I want to make a space about " : "");
+      }
+      await page.context().close();
+    }
+  }, { ...settings, OPENOX_UI_POLISH: "1" }, { name: "space-sheet" });
+}, 40_000);
+
+for (const platform of ["ios", "macos"] as const) test(`NXW-135: ${platform} checks the person's edits, not the Space starter`, async () => {
+  await fixture(async f => {
+    const phone = platform === "ios";
+    const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1200, { touch: phone, language: phone ? "en" : "zh" });
+    page.setDefaultTimeout(7_000);
+    await page.addInitScript(switchShell, platform);
+    await page.reload();
+    const check = switchReview(page);
+    const input = page.getByTestId("composer-input"), back = page.getByTestId("space-context-close");
+    const open = async () => { await page.goto(f.origin + "/" + createSpacePath); await back.waitFor(); };
+    await input.waitFor();
+    await open();
+    const starter = await input.inputValue();
+    expect(starter).toBe(phone ? "I want to make a space about " : "我想创建一个空间，主题是");
+    expect(await check("inspect")).toBe("ready");
+    expect(await check("leave")).toBe("released");
+    expect(await check("resume")).toBe("resumed");
+    await back.click();
+    await back.waitFor({ state: "detached" });
+    expect(await check("inspect")).toBe("ready");
+    await open();
+    expect(await check("inspect")).toBe("ready");
+    await input.fill(starter + "gallery hours");
+    expect(await check("leave")).toBe("pending");
+    expect(await check("inspect")).toBe("draft");
+    await input.fill("");
+    expect(await check("inspect")).toBe("ready");
+    await input.fill(starter);
+    expect(await check("inspect")).toBe("draft");
+    await back.click();
+    await back.waitFor({ state: "detached" });
+    expect(await check("inspect")).toBe("draft");
+    await open();
+    expect(await input.inputValue()).toBe(starter);
+    await input.fill("");
+    await page.goto(`${f.origin}/#/main`);
+    await back.waitFor({ state: "detached" });
+    await input.fill("Keep this in Main");
+    await open();
+    expect(await input.inputValue()).toBe("");
+    expect(await check("inspect")).toBe("draft");
+    expect((await f.json("/api/conversations")).items).toHaveLength(0);
+  }, settings, { name: "space-switch" });
+}, 40_000);
+
 const leaveBrowser = async (page: Page, origin: string) => {
   await page.goto(`${origin}/#/settings/connections`);
   await page.getByTestId("host-switch").click();

@@ -286,6 +286,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-131a | Open the new-Space link after the paired client loses contact, return to Main and revisit after reconnection. | No starter on a disconnected link. Prepare it only on a new live visit. No automatic message. |
 | NXW-132 | Clear and revisit a Space topic, then return to ordinary new chat. Compare workspace polish off and on. | With polish, leave a blank topic without showing or spending a generic memory suggestion. No automatic import or message. |
 | NXW-133 | Use Back to workbench from a new Space on compact and wide touch screens, then with a mouse. | With polish, at least 44 × 44 on touch, original pointer density. Both edges return to Library without losing the draft. |
+| NXW-134 | From General open the paired native preview, then choose Create in Chats. Compare returning to the current page and ordinary phone Settings. | Do not slide the covered Settings out underneath the native list. Keep normal Settings dismissal, focus and the requested draft. |
+| NXW-135 | Inspect a checked computer switch before input, after editing, after retyping the exact starter and with a parked draft. | Only the untouched starter is clean. Real work stays protected and edits invalidate pending reviews. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
