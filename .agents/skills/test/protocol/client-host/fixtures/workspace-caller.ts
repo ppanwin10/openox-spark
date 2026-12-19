@@ -4,7 +4,7 @@ import { ROOT } from "../../../../../lib.ts";
 
 export async function workspaceCaller(work: string, name: "workspace-client" | "workspace-rules" | "workspace-content" | "workspace-saved" |
   "workspace-watch-talk" | "workspace-identity" | "workspace-guide" | "workspace-models" | "workspace-updates" | "workspace-playback" |
-  "workspace-chat-updates" | "workspace-delivery") {
+  "workspace-chat-updates" | "workspace-delivery" | "workspace-discovery") {
   const executable = join(work, "client");
   const sources = ["HostRecord", "HostStore", "Log", "HostConnection", "ComputerAPI", "WorkspaceClient", "WorkspaceAccess", "WorkspaceCollections",
     "WorkspaceContent", "WorkspaceMessages", "WorkspaceModels", "WorkspaceEdits", "WorkspaceScreenClient", "WorkspaceAgentIdentity", "WorkspaceUpdates"]
