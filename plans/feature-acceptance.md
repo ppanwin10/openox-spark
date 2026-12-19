@@ -180,6 +180,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-74 | Hold a submission, upload or model save. Try to leave during it or change the review before confirming. Lose a result. | Check again at commit. Refuse stale reviews, pending writes and uncertain delivery. Restore input on cancellation. Do not resubmit or stop accepted Host work. |
 | NXW-75 | Check a clean switch, an older workspace, connection failure, a different store and both flags off. | No extra step for a clean page, no invented safe result, explicit recovery without fallback. No new hook in a browser or ordinary build. Preserve the Mac renderer handoff. |
 | NXW-76 | Use the Mac toolbar, menu and shortcuts and the Mac and iPhone Hosts list, with English/light, Chinese/dark and large text. | Identify the destination, keep Stay safe and verify the actual selection and returned editor. Separate browser, Simulator, signed Mac and hardware evidence. |
+| NXW-76a | Switch with an unsent draft and two identically named Hosts at maximum text size. | The loss warning is visible before scrolling. The destination address remains readable in the details and both actions work without reducing type size. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
