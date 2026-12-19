@@ -46,7 +46,10 @@ const hidden = new Set<DiscoveryKind>();
 const attempts = new Map<DiscoveryKind, { key: string; body: { expectedRevision: number; replaceUnknown?: boolean } }>();
 const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
 const describe = (error: unknown) => richDescribe(error, legacyDescribe);
-export function closeDiscoveryView() { generation++; clearTimeout(timer); active?.lifetime.abort(); active = undefined; }
+export function closeDiscoveryView() {
+  if (document.querySelector(".discovery-actions-menu")) closeMenu();
+  generation++; clearTimeout(timer); active?.lifetime.abort(); active = undefined;
+}
 export function refreshDiscovery() {
   const view = active; clearTimeout(timer);
   if (view?.context.main.isConnected && !view.busy()) timer = setTimeout(() => {
@@ -256,6 +259,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     ], { className: "discovery-actions-menu" }); } }, icon("more"));
   title.append(menuButton);
   const draw = () => {
+    if (document.querySelector(".feed-reactions")) closeMenu();
     page.setAttribute("aria-busy", String(saving || loading));
     const retry = status.querySelector<HTMLButtonElement>('[data-testid="discovery-retry"]');
     if (retry) { retry.disabled = loading; retry.textContent = t(loading ? "personalLoading" : "museRetry"); }
@@ -286,7 +290,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       const body = h("div", { className: "markdown feed-post-body" }, markdown(item.body, target => /^https?:\/\//i.test(target) ? { href: target, file: false, image: false } : undefined, t("copyCode")));
       for (const link of body.querySelectorAll<HTMLAnchorElement>("a[href]")) { link.target = "_blank"; link.rel = "noopener noreferrer"; link.referrerPolicy = "no-referrer"; }
       const options = richOptions(item, [
-        ...(item.why ? [{ label: t("feedWhy"), icon: "spark" as const, testID: "feed-why", run: () => void formDialog({ title: t("feedWhyTitle"), message: item.why, confirm: t("ok"), cancel: false, testID: "feed-why-dialog" }) }] : []),
+        ...(!item.hidden && item.why ? [{ label: t("feedWhy"), icon: "spark" as const, testID: "feed-why", run: () => void formDialog({ title: t("feedWhyTitle"), message: item.why, confirm: t("ok"), cancel: false, testID: "feed-why-dialog" }) }] : []),
         { label: t(item.hidden ? "discoveryRestore" : "delete"), icon: item.hidden ? "reload" : "trash", testID: item.hidden ? "discovery-restore" : "feed-delete", run: async () => {
           if (!item.hidden && await ask({ title: t("feedDeleteTitle"), message: t("feedDeleteBody"), confirm: t("delete"), destructive: true, testID: "feed-delete-confirm" }) !== "confirm") return;
           void hide(item);
@@ -294,40 +298,38 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       ]);
       const react = (emoji: string | null) => void mutate(() => api(`${prefix}/items/${item.id}`, { method: "PATCH", json: { expectedRevision: item.revision, reaction: emoji } }));
       const reactButton: HTMLButtonElement = h("button", { type: "button", className: "icon-button", "aria-label": t("feedReact"), title: t("feedReact"), disabled: locked,
-        onclick: () => {
-          document.querySelector(".feed-reactions")?.remove();
-          const bar = h("div", { className: "feed-reactions", role: "menu" }, ...reactions.map(emoji => h("button", { type: "button", role: "menuitem", "aria-pressed": String(item.reaction === emoji),
-            onclick: () => { bar.remove(); react(item.reaction === emoji ? null : emoji); } }, emoji)));
-          reactButton.closest(".feed-post")!.append(bar);
-          const away = (event: Event) => { if (!bar.contains(event.target as Node) && event.target !== reactButton) { bar.remove(); document.removeEventListener("pointerdown", away); } };
-          document.addEventListener("pointerdown", away);
-        } }, icon("smile", 18));
+        "aria-haspopup": "menu", "aria-expanded": "false",
+        onclick: () => menu(reactButton, reactions.map(emoji => ({ label: emoji, checked: item.reaction === emoji,
+          run: () => react(item.reaction === emoji ? null : emoji) })),
+          { className: "muse-reaction-picker feed-reactions discovery-actions-menu", aboveCenter: true }) }, icon("smile", 18));
       const tools = h("div", { className: "feed-post-tools", hidden: stale }, reactButton,
         h("button", { type: "button", className: "icon-button", "aria-label": t("feedReply"), title: t("feedReply"), onclick: () => host.discuss(item) }, icon("reply", 18)));
       // Touch screens have no hover: a tap on the post shows React and Reply.
       return h("article", { className: `feed-post${item.hidden ? " hidden-item" : ""}`, "data-testid": `feed-post-${item.id}`,
-        onclick: (event: Event) => { if (matchMedia("(hover: none), (pointer: coarse)").matches && !(event.target as Element).closest("a, button")) (event.currentTarget as HTMLElement).classList.toggle("show-tools"); } }, tools,
+        onclick: (event: Event) => { if (matchMedia("(hover: none), (pointer: coarse)").matches && !(event.target as Element).closest("a, button")) (event.currentTarget as HTMLElement).classList.toggle("show-tools"); } },
         h("span", { className: "feed-post-icon", "aria-hidden": "true" }, item.icon),
         h("div", { className: "feed-post-main" },
           h("header", { className: "feed-post-heading" }, h("h2", {}, item.name), h("small", {}, relativeTime(Date.parse(item.createdAt ?? item.updatedAt))), options),
           body,
           item.images?.length ? h("div", { className: "feed-post-images" }, ...item.images.map(url => h("button", { type: "button", className: "feed-post-image", "aria-label": t("feedViewImage"),
             onclick: () => viewImage(`/api/product-image?u=${encodeURIComponent(url)}`, item.name) }, h("img", { src: `/api/product-image?u=${encodeURIComponent(url)}`, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })))) : null,
-          h("div", { className: "feed-post-actions", hidden: stale },
+          h("div", { className: "feed-post-actions", hidden: stale || item.hidden },
             h("button", { type: "button", className: `icon-button discovery-love${item.loved ? " loved" : ""}`, "aria-pressed": String(item.loved), "aria-label": t("discoveryLove"),
               "data-testid": `feed-love-${item.id}`, disabled: locked, onclick: () => void mutate(() => api(`${prefix}/items/${item.id}`, { method: "PATCH", json: { expectedRevision: item.revision, loved: !item.loved } })) }, icon("heart", 20)),
             item.reaction ? h("button", { type: "button", className: "feed-post-reaction", "aria-label": t("feedReactionRemove"), disabled: locked, onclick: () => react(null) }, item.reaction) : null,
             h("button", { type: "button", className: "feed-post-act", "data-testid": `feed-act-${item.id}`, disabled: stale, onclick: () => host.discuss(item) },
-              icon(item.actionKind === "do" ? "spark" : "chat", 18), t(item.actionKind === "do" ? "feedLetsDo" : "discoveryDiscuss")))));
+              icon(item.actionKind === "do" ? "spark" : "chat", 18), t(item.actionKind === "do" ? "feedLetsDo" : "discoveryDiscuss")), tools)));
     };
     const ideaRow = (item: RichItem) => {
-      const options = richOptions(item, [
+      const options = richOptions(item, item.hidden ? [
+        { label: t("discoveryRestore"), icon: "reload", testID: "discovery-restore", run: () => void hide(item) },
+      ] : [
         { label: t("feedLetsDo"), icon: "spark", testID: "idea-do", run: () => host.discuss(item) },
         { label: t("ideaMoreLike"), icon: "plus", testID: "idea-more", run: () => host.draftChat?.(t("ideaMoreLikeDraft", { title: item.name })) },
-        { label: t(item.hidden ? "discoveryRestore" : "ideaNotInterested"), icon: item.hidden ? "reload" : "close", testID: item.hidden ? "discovery-restore" : "idea-hide", run: () => void hide(item) },
+        { label: t("ideaNotInterested"), icon: "close", testID: "idea-hide", run: () => void hide(item) },
       ]);
       return h("div", { className: `idea-row${item.hidden ? " hidden-item" : ""}`, "data-testid": `idea-row-${item.id}` },
-        h("button", { type: "button", className: "idea-row-open", disabled: stale, onclick: () => host.discuss(item) },
+        h("button", { type: "button", className: "idea-row-open", disabled: stale || item.hidden, onclick: () => host.discuss(item) },
           h("span", { className: "idea-row-icon", "aria-hidden": "true" }, item.icon), h("span", { className: "idea-row-text" }, h("h3", {}, item.name), h("span", {}, item.body))), options);
     };
     if (richPages() && kind === "ideas") {
