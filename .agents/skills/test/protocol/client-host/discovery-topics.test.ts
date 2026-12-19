@@ -5,6 +5,7 @@ import { completions, openrouter } from "./fixtures/provider-fakes";
 
 const gates = { OPENOX_EVIDENCE_ONLY: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_MODEL_CHOICE: "1",
   OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_CHECKED_FEED: "1" };
+const steering = { ...gates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1" };
 type Request = { messages: Wire[]; tools?: { function: { name: string } }[] };
 type Topic = { id: string; text: string };
 const ask = "Which gallery stays open late on Thursday?";
@@ -23,11 +24,20 @@ async function scripted(f: Fixture, untaggedBody?: string) {
   await f.json("/api/permissions", "PUT", { scope: "action", id: "ox.idea.publish", policy: "ask" });
   const reports: Topic[][] = [], requests: Request[] = [];
   let selected = "", attempted = false;
-  f.on(openrouter.chat, hit => {
+  let held: Promise<void> | undefined;
+  const holdRoute = () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    held = promise;
+    return () => { held = undefined; resolve(); };
+  };
+  f.on(openrouter.chat, async hit => {
     const request: Request = JSON.parse(hit.body);
     requests.push(request);
     const tools = request.tools?.map(tool => tool.function.name) ?? [];
-    if (tools.length === 1 && tools[0] === "ox_evidence_route") return callTool("ox_evidence_route", { kind: "public", language: "en" });
+    if (tools.length === 1 && tools[0] === "ox_evidence_route") {
+      await held;
+      return callTool("ox_evidence_route", { kind: "public", language: "en" });
+    }
     if (tools.includes("ox_evidence_topics")) {
       const answer = request.messages.find(message => message.role === "tool" && textOf(message.content).includes('"coverage"'));
       if (!answer) return callTool("ox_evidence_topics", { purpose: "Review original interests" });
@@ -81,7 +91,7 @@ async function scripted(f: Fixture, untaggedBody?: string) {
     const result = await f.json(`/api/${kind}/generations/${generation.id}`);
     return { topics: reports.at(-1)!, decisions, afterDecision, result, sent: JSON.stringify(requests.slice(start).map(r => r.messages)) };
   };
-  return { chat, send, generate, requests, second, route };
+  return { chat, send, generate, requests, second, route, holdRoute };
 }
 
 test("NXW-113: topic reads respect a chat-only choice while paused, Recall, archiving and explicit restoration", () => fixture(async f => {
@@ -109,6 +119,57 @@ test("NXW-113: topic reads respect a chat-only choice while paused, Recall, arch
   expect((await f.json("/api/review")).memory).toEqual(base.memory);
   for (const key of ["feed", "ideas"]) expect((await f.json(`/api/${key}`)).items).toHaveLength(0);
 }, gates, { name: "topic-choices", browser: false }), 70_000);
+
+test("NXW-113a: a chat-only steer applies when admitted, never when cancelled before the next step", () => fixture(async f => {
+  const { holdRoute, requests, generate } = await scripted(f);
+  const privateText = "Only in this chat: look at the conservatory too.";
+  await f.json("/api/settings/quiet-discovery", "PUT", { enabled: false });
+  for (const cancel of [true, false]) {
+    const { id } = await f.json("/api/conversations", "POST", {});
+    const path = `/api/conversations/${id}`, queue = crypto.randomUUID();
+    const start = requests.length, release = holdRoute();
+    try {
+      await f.json(`${path}/messages`, "POST", { text: cancel ? ask : "When is the lakeside park open?" });
+      expect(await f.until(async () => requests.length, count => count > start)).toBe(start + 1);
+      expect((await f.json(`${path}/messages`, "POST", { text: privateText, queue, steer: true })).steer).toBeTrue();
+      if (cancel) expect((await f.json(`${path}/queued/${queue}`, "DELETE")).text).toBe(privateText);
+    } finally { release(); }
+    const done = await f.until(() => view(f, id), row => !row.busy && !row.queued.length);
+    expect(done).toMatchObject({ busy: false, queued: [], error: null });
+    expect(requests.length - start).toBe(2);
+    expect(JSON.stringify(requests.at(-1)!.messages).includes(privateText)).toBe(!cancel);
+    expect(JSON.stringify(done.blocks).includes(privateText)).toBe(!cancel);
+  }
+  await f.restart();
+  await f.json("/api/settings/quiet-discovery", "PUT", { enabled: true });
+  const next = await generate("ideas");
+  expect(next.topics.map(row => row.text)).toEqual([ask]);
+  expect(next.sent).not.toMatch(/lakeside park|conservatory/);
+}, steering, { name: "topic-steer", browser: false }), 60_000);
+
+test("NXW-113a: the same privacy choice in a reviewed native Talk correction stays with its task", () => fixture(async f => {
+  const { holdRoute, requests, generate } = await scripted(f);
+  const { id } = await f.json("/api/conversations", "POST", {});
+  const text = "仅限本次对话，也看看温室。", release = holdRoute();
+  let receipt: string;
+  try {
+    const expectedModel = (await view(f, id)).summary.model;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: ask, expectedModel, requestId: crypto.randomUUID() });
+    const working = await f.until(() => view(f, id), row => row.busy && row.queueTarget && requests.length === 1);
+    expect(working.queueTarget).toBeString();
+    const turn = await f.json("/api/talk", "POST", { version: 3, chat: id, task: working.queueTarget, expectedModel });
+    receipt = `/api/talk/${turn.id}`;
+    expect(await f.json(receipt, "POST", { version: 1, text })).toMatchObject({ state: "waiting", target: "task" });
+  } finally { release(); }
+  expect(await f.until(() => view(f, id), row => !row.busy)).toMatchObject({ busy: false, error: null });
+  expect((await f.json(receipt)).state).toBe("read");
+  expect(JSON.stringify(requests.at(-1)!.messages)).toContain(text);
+  const next = await generate("feed");
+  expect(next.topics).toEqual([]);
+  expect(next.sent.includes(text)).toBeFalse();
+}, { ...steering, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1",
+  OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_NATIVE_APPS: "1", OPENOX_LOCAL_SPEECH: "1" },
+{ name: "topic-talk", browser: false }), 60_000);
 
 test("NXW-114: only a person’s public requests on the generation connection become topics", () => fixture(async f => {
   const { chat, generate, requests, second } = await scripted(f);
