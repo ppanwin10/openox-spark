@@ -4457,6 +4457,9 @@ Double-gated Linux semantic objects and explicit generation reuse the original c
 | ID | Actions | Required result |
 | --- | --- | --- |
 | FI-01 | Feed prompt read/edit/stale revision/restart | Real saved prompt, no inference or silent overwrite |
+| FI-01a | Alter a successful rich Feed acknowledgement and fail a check | Retain the draft and check the exact next revision without another write. No cached confirmation. |
+| FI-01b | Interrupt before saving or replace the prompt on a peer, even with identical text later | Require another explicit Save after an unchanged read. Cancel or deliberately reload a conflict. |
+| FI-01c | Open the editor on a desktop, a narrow touch screen and the paired app | Named multiline input, inset errors, reachable actions and no change to the non-rich flow. |
 | FI-02 | Explicit generation, same-key replay/concurrency/missing model/lost response | One original Side/dispatch, Main unchanged, current intent and uncertainty inspectable |
 | FI-03 | Typed approved publication/deny/block/temp/off, empty batch/dedup/URL/image binding | Real receipts, local owner choices retained, sources not self-certified, no scope widening |
 | FI-04 | Failed/cancelled/incomplete/interrupted generation and restart | Existing conversation truth, no-update differs from no-publication/error, no automatic resubmit |

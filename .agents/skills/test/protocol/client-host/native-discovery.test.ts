@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import { bulletin, discoveryConversation, discoverySettings, proposal } from "./fixtures/discovery-records";
-import { fixture, shot } from "./fixtures/model-browser";
+import { fixture, focused, shot } from "./fixtures/model-browser";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 
 test("NXW-81/84: browser discussions use the actual chat results and stay unsent", () => fixture(async f => {
@@ -93,6 +93,115 @@ test.if(process.platform === "darwin")("NXW-81–85: native feedback, original c
     }, discoverySettings, { name: "native-discovery", browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
+
+for (const width of [1200, 390]) {
+  test(`FI-01a/c: a contradictory Feed acknowledgement keeps the original editor at ${width}`, () => fixture(async f => {
+    const { model, list } = await discoveryConversation(f);
+    const requests = model.requests.length, posts = await list("feed"), ideas = await list("ideas");
+    const phone = width < 600, text = "An evening at the café.\n附上来源。";
+    const page = await f.open(phone ? f.phone : f.mac, width, { hash: "#/feed", dark: true, touch: phone, language: phone ? "zh" : "en" });
+    try {
+      const editor = page.getByTestId("feed-prompt-editor"), field = page.getByTestId("feed-prompt-input");
+      const check = page.getByTestId("feed-prompt-check"), error = page.getByTestId("feed-prompt-error");
+      const writes: unknown[] = [];
+      let reads = 0;
+      await page.route("**/api/feed/prompt", async route => {
+        writes.push(route.request().postDataJSON());
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { text: phone ? text : text.normalize("NFD"), revision: phone ? 1 : 2 } });
+      });
+      await page.getByTestId("feed-prompt-edit").click();
+      await field.fill(text);
+      await page.route("**/api/feed?*", async route => {
+        if (new URL(route.request().url()).searchParams.get("limit") !== "1") return route.continue();
+        if (++reads === 1) return route.fulfill({ status: 503, json: { error: "Read interrupted" } });
+        await route.continue();
+      });
+      await page.getByTestId("feed-prompt-save").click();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="feed-prompt-editor"][aria-busy="true"]'));
+      expect(writes).toEqual([{ expectedRevision: 1, text }]);
+      expect((await f.json("/api/feed")).prompt).toEqual({ text, revision: 2 });
+      expect(await check.isVisible()).toBeTrue();
+      expect(await field.isEditable()).toBeFalse();
+      expect(await field.inputValue()).toBe(text);
+      expect(await focused(page)).toBe("feed-prompt-check");
+      await shot(page, `check-${width}`);
+      await check.click();
+      await error.filter({ hasText: phone ? "暂时" : "Couldn’t" }).waitFor();
+      expect(await field.inputValue()).toBe(text);
+      expect(await check.isEnabled()).toBeTrue();
+      expect(await page.getByTestId("feed-prompt-save").isVisible()).toBeFalse();
+      expect(await error.evaluate(node => {
+        const sheet = node.closest("dialog")!.getBoundingClientRect(), line = document.createRange();
+        line.selectNodeContents(node);
+        const text = line.getBoundingClientRect();
+        return text.left >= sheet.left + 16 && text.right <= sheet.right - 16 && text.bottom < sheet.bottom;
+      })).toBeTrue();
+      await shot(page, `read-failed-${width}`);
+      await check.click();
+      await editor.waitFor({ state: "detached" });
+      expect([reads, writes.length]).toEqual([2, 1]);
+      expect(await page.getByTestId("feed-prompt-text").textContent()).toBe(text);
+      expect(await list("feed")).toEqual(posts);
+      expect(await list("ideas")).toEqual(ideas);
+      expect((await f.json("/api/feed")).generation).toBeNull();
+      expect(model.requests).toHaveLength(requests);
+    } finally { await page.context().close(); }
+  }, discoverySettings, { name: "checked-feed" }), 60_000);
+}
+
+test("FI-01b: an unrecorded change needs a new Save and a later match needs explicit Reload", () => fixture(async f => {
+  const page = await f.open(f.mac, 1200, { hash: "#/feed" });
+  try {
+    const read = async () => (await f.json<{ prompt: { revision: number; text: string } }>("/api/feed")).prompt;
+    const initial = await read(), proposed = "Weekends only";
+    const field = page.getByTestId("feed-prompt-input"), save = page.getByTestId("feed-prompt-save");
+    const check = page.getByTestId("feed-prompt-check"), reload = page.getByTestId("feed-prompt-reload");
+    let writes = 0;
+    await page.route("**/api/feed/prompt", async route => {
+      if (++writes === 1) return route.fulfill({ status: 503, json: { error: "Before commit" } });
+      const response = await route.fetch();
+      await route.fulfill({ response, json: {} });
+    });
+    await page.getByTestId("feed-prompt-edit").click();
+    expect(await save.isDisabled()).toBeTrue();
+    await field.fill("  ");
+    expect(await save.isDisabled()).toBeTrue();
+    await field.fill(proposed);
+    await save.click();
+    await check.click();
+    await save.waitFor();
+    expect(await field.inputValue()).toBe(proposed);
+    expect(await field.isEditable()).toBeTrue();
+    expect(await read()).toEqual(initial);
+    expect(writes).toBe(1);
+    await shot(page, "still-editable");
+    await save.click();
+    await check.waitFor();
+    expect(await read()).toEqual({ text: proposed, revision: 2 });
+    await f.json("/api/feed/prompt", "PATCH", { expectedRevision: 2, text: "Another plan" });
+    await f.json("/api/feed/prompt", "PATCH", { expectedRevision: 3, text: proposed });
+    await check.click();
+    await reload.waitFor();
+    expect(await field.isEditable()).toBeFalse();
+    expect(await save.isVisible()).toBeFalse();
+    await shot(page, "peer-change");
+    await reload.click();
+    await page.getByTestId("dialog-cancel").click();
+    expect(await field.inputValue()).toBe(proposed);
+    await f.json("/api/feed/prompt", "PATCH", { expectedRevision: 4, text: "Autumn walks" });
+    await reload.click();
+    await page.getByTestId("dialog-confirm").click();
+    await save.waitFor();
+    expect(await field.inputValue()).toBe("Autumn walks");
+    expect(await save.isDisabled()).toBeTrue();
+    expect(writes).toBe(2);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("feed-prompt-editor").waitFor({ state: "detached" });
+    expect(await read()).toEqual({ revision: 5, text: "Autumn walks" });
+    expect((await f.json("/api/conversations")).items).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, discoverySettings, { name: "feed-conflict" }), 60_000);
 
 test.if(process.platform === "darwin")("NXW-87–89: Feed instructions survive a lost result and a peer edit without generating", async () => {
   const work = await mkdtemp(join(tmpdir(), "feed-instructions-"));
