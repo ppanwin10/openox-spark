@@ -268,8 +268,9 @@ async function editPrompt(prompt: Prompt, saved: (prompt: Prompt) => void) {
 const statusNames: Record<GenerationView["status"], StringKey> = { preparing: "discoveryPreparing", running: "discoveryRunning", completed: "discoveryCompleted",
   noUpdate: "discoveryNoUpdate", incomplete: "discoveryIncomplete", failed: "discoveryFailed", cancelled: "discoveryCancelled",
   unknown: "discoveryUnknown", unavailable: "discoveryGenerationUnavailable" };
-function validRun(run: GenerationView, attempt?: Attempt) {
-  return run?.kind === "feed" && typeof run.id === "string" && /^[0-9a-f-]{36}$/.test(run.id) && Object.hasOwn(statusNames, run.status) &&
+function validRun(run: GenerationView, attempt?: Attempt, kind: DiscoveryKind = "feed") {
+  return run?.kind === kind && typeof run.id === "string" && /^[0-9a-f-]{36}$/.test(run.id) && Object.hasOwn(statusNames, run.status) &&
+    (run.awaitingDecision === undefined || run.awaitingDecision === true && run.status === "running") &&
     (run.conversationId === null ? ["preparing", "failed", "unknown", "unavailable"].includes(run.status)
       : Number.isSafeInteger(run.conversationId) && run.conversationId >= 0) &&
     (run.status !== "completed" || !!run.publishedAt && Number.isSafeInteger(run.publicationCount) && (run.publicationCount ?? 0) > 0) &&
@@ -311,6 +312,29 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     stale = !!state;
     // Decision 0064: in the app shell a lost connection stays one, so the page says it'll be there when the Host is back.
     error(!appShellOn() && failure instanceof Error && (failure.message === "Failed to fetch" || failure.message === "Load failed") ? new Error(t("museReadFailed")) : failure);
+  };
+  const openGeneration = async (original: GenerationView) => {
+    if (original.conversationId === null || !here() || loading || saving || stale) return;
+    if (!richPages()) { host.openGeneration(original.conversationId); return; }
+    const route = location.hash, epoch = getContentEpoch(), current = ++request;
+    const reviewing = () => here() && current === request && location.hash === route;
+    const live = () => richPages() && !offlineStart() && !copyPreview() && !readOnly() && getContentEpoch() === epoch;
+    loading = true;
+    clearTimeout(timer);
+    draw();
+    try {
+      if (!live() || !validRun(original, undefined, kind)) throw new Error(t("museReadFailed"));
+      const result = await api<GenerationView>(`${prefix}/generations/${original.id}`, { live: true, cache: "no-store", signal: AbortSignal.timeout(12_000) });
+      if (!reviewing()) return;
+      if (!live() || state?.generation?.id !== original.id || !validRun(result, undefined, kind) ||
+          result.id !== original.id || result.conversationId !== original.conversationId || result.awaitingDecision !== original.awaitingDecision ||
+          result.promptRevision !== original.promptRevision || result.prompt !== original.prompt) throw new Error(t("errChangedBody"));
+      host.openGeneration(original.conversationId);
+    } catch (failure) {
+      if (reviewing()) readProblem(failure);
+    } finally {
+      if (here() && current === request) { loading = false; draw(); }
+    }
   };
   const openIdea = async (item: DiscoveryItem, destination: "main" | "discussion") => {
     if (!here() || saving || stale || loading) return;
@@ -417,15 +441,15 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
   };
   const menuButton = h("button", { type: "button", className: "icon-button muse-goals-menu", "aria-label": t("moreOptions"), "data-testid": "discovery-menu",
     onclick: () => {
-      const last = state?.generation?.conversationId;
+      const last = state?.generation;
       const running = state?.generation && ["preparing", "running"].includes(state.generation.status);
       menu(menuButton, [
       ...(state && !stale ? [{ label: t(hidden.has(kind) ? "discoveryHideDismissed" : "discoveryShowDismissed"), icon: "eye" as const, testID: "discovery-show-hidden",
         run: () => { if (hidden.has(kind)) hidden.delete(kind); else hidden.add(kind); void load(); } }] : []),
       ...(kind === "feed" && state && !state.generationReview && !stale && !saving && !loading && !running ? [{ label: t("discoveryGenerate"), icon: "spark" as const, testID: "discovery-generate-more", run: () => void generate() }] : []),
-      ...(!stale && last !== null && last !== undefined ? [{
+      ...(!stale && last && last.conversationId !== null ? [{
         label: t("discoveryOpenGeneration"), icon: "chat" as const, testID: "discovery-open-last",
-        run: () => host.openGeneration(last),
+        run: () => void openGeneration(last),
       }] : []),
       { label: t("pageReload"), icon: "reload", testID: "discovery-refresh", run: () => void load() },
     ], { className: "discovery-actions-menu" }); } }, icon("more"));
@@ -561,7 +585,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       h("p", { className: "muted", "data-testid": "discovery-source-unavailable" }, t(state.nextCursor ? "discoverySourceNotLoaded" : "discoverySourceUnavailable")),
       h("a", { href: `#/${kind}`, className: "personal-back", "data-testid": "discovery-source-back" }, icon("back", 16), t(kind === "feed" ? "museFeed" : "museIdeas")),
     ] : []));
-    if (richPages() && running && !pending && !issue && !saving) {
+    if (richPages() && running && !pending && !issue && !saving && !loading) {
       clearTimeout(timer); timer = setTimeout(() => { if (here() && !saving) void load(); }, 3_000);
     }
     if (pending?.recovery && !stale) {
@@ -574,7 +598,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
           onclick: () => void generate(false, false, pending) }, t("feedRetryRun")) : null,
         missing ? h("button", { type: "button", className: "button secondary", disabled: saving || loading,
           onclick: () => { if (checkedAttempt() === pending) { attempts.delete(kind); void load(); } } }, t("cancel")) : null));
-    } else if (richPages() && running && !review) {
+    } else if (richPages() && running && kind === "feed" && !review && !current.awaitingDecision) {
       if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren();
     } else if (richPages() && current && current.status === "failed") {
       // Clear errors: what happened in plain words, Try again and Choose model; the internal reason only under Technical details.
@@ -596,9 +620,9 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
           review && current.status === "unknown" && current.conversationId === null ? "feedNoRunChat" : statusNames[current.status])),
         current.error ? h("p", { className: "form-error" }, hostText(current.error)) : null,
         current.conversationId !== null ? h("button", { type: "button", className: current.awaitingDecision ? "button primary" : "button secondary",
-          "data-testid": "discovery-generation-open", onclick: () => host.openGeneration(current.conversationId!) },
+          "data-testid": "discovery-generation-open", disabled: loading || saving || stale, onclick: () => void openGeneration(current) },
           t(current.awaitingDecision ? "feedReviewRun" : "discoveryOpenGeneration")) : null,
-        current.status === "running" ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-stop", disabled: saving,
+        current.status === "running" ? h("button", { type: "button", className: "button secondary", "data-testid": "discovery-stop", disabled: saving || loading || stale || offlineStart() || copyPreview() || !!readOnly(),
           onclick: () => void mutate(() => api(`${prefix}/generations/${current.id}/stop`, { method: "POST" })) }, t("stop")) : null,
         review && current.status === "unavailable" ? h("button", { type: "button", className: "button secondary", disabled: saving || loading,
           onclick: () => void load() }, t("pageReload")) : null,
@@ -630,6 +654,7 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
       if (result.available !== true || !Array.isArray(result.items) || kind === "feed" &&
         (richPages() ? !validPrompt(result.prompt) : !("text" in result.prompt) || typeof result.prompt.text !== "string")) throw new Error(t("personalDataInvalid"));
       const review = result.generationReview;
+      if (result.generation?.awaitingDecision && !validRun(result.generation, undefined, kind)) throw new Error(t("personalDataInvalid"));
       if (review && (kind !== "feed" || !review.scope || host.generationModel(review) === undefined || review.previous !== (result.generation?.id ?? null)
         || result.generation && !validRun(result.generation))) throw new Error(t("personalDataInvalid"));
       const pending = checkedAttempt()?.body.review;

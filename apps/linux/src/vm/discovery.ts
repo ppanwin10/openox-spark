@@ -83,7 +83,7 @@ export const discoveryModule: VMFactory = context => {
       const [view, receipt] = await Promise.all([context.profile().view(request.conversationId), context.profile().submissionStatus(request.conversationId, request.id)]);
       if (receipt === "done") return { ...request, status: request.publishedAt ? request.publicationCount === 0 ? "noUpdate" : "completed" : "incomplete" };
       if (view.busy && policy.requestOf({ conversationId: request.conversationId }) === request.id) {
-        return { ...request, status: "running", ...checkedFeedEnabled() && request.kind === "feed" && view.pendingPrompt ? { awaitingDecision: true as const } : {} };
+        return { ...request, status: "running", ...richAnswersEnabled() && view.pendingPrompt ? { awaitingDecision: true as const } : {} };
       }
       if (request.cancelRequestedAt) return { ...request, status: "cancelled", error: null };
       if (receipt === null) return { ...request, status: request.error && !request.dispatchAttemptedAt ? "failed" : "unknown" };

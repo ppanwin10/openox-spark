@@ -34,13 +34,14 @@ async function waitingPublication(f: Fixture, model: Model, kind: "feed" | "idea
     const input = { purpose: "Save the gallery suggestions", generationId, items: kind === "feed" ? [bulletin] : [evening] };
     return callTool("execute", { purpose: input.purpose, source: `return await ${action}(${JSON.stringify(input)});` });
   };
-  const { generation } = await f.json(`/api/${kind}/generate`, "POST", { expectedRevision: 1 }, { "idempotency-key": crypto.randomUUID() });
+  const { generation } = await f.json<{ generation: { id: string; conversationId: number } }>(
+    `/api/${kind}/generate`, "POST", { expectedRevision: 1 }, { "idempotency-key": crypto.randomUUID() });
   const chat = generation.conversationId;
   const current = await f.until(() => view(f, chat), value => value.pendingPrompt || !value.busy);
   expect(current.summary.background).toBeTrue();
   expect(current.pendingPrompt?.options).toContain("Approve");
   expect(JSON.stringify(current.blocks)).toContain(kind === "feed" ? bulletin.name : evening.name);
-  return { id: generation.id as string, chat, path: `/api/${kind}/generations/${generation.id}`, prompt: current.pendingPrompt.id };
+  return { id: generation.id, chat, path: `/api/${kind}/generations/${generation.id}`, prompt: current.pendingPrompt.id };
 }
 
 test("NXW-118: hidden generations stay out of Side chats without hiding a real chat of the same name", () => fixture(async f => {

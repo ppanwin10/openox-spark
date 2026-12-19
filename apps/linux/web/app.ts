@@ -2985,7 +2985,8 @@ function renderSidebarList() {
     if (shownBadge?.outerHTML !== badge?.outerHTML) { shownBadge?.remove(); if (badge) mainChat?.append(badge); }
     // Decision 0062: archived chats leave the app shell's Side chats (Data controls lists them); pinned ones come first from the Host.
     const shell = appShell();
-    const sides = shown.filter(item => item.id !== state.mainChatID && (!proactiveMode() || !item.background) && !(shell && item.archived));
+    const hideBackground = proactiveMode() || state.settings?.features?.richPages === true;
+    const sides = shown.filter(item => item.id !== state.mainChatID && !(hideBackground && item.background) && !(shell && item.archived));
     const existing = new Map<string, HTMLElement>();
     const rowOf = (entry: HTMLElement) => entry.matches("a") ? entry : entry.querySelector<HTMLElement>(":scope > a")!;
     for (const child of [...list.children]) {

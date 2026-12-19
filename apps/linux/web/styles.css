@@ -2207,6 +2207,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .discovery-generation { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .discovery-generation p { flex-basis: 100%; margin: 0; }
 .discovery-generation .button { font-size: 13px; }
+:root[data-rich-pages] .discovery-generation.running .button { min-height: 44px; min-width: 44px; }
 .discovery-continuation { margin-top: 24px; }
 .discovery-continuation:empty { display: none; }
 .ideas-intro { margin: 0; font-size: 18px; line-height: 26px; }
