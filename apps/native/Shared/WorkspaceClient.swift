@@ -480,7 +480,9 @@ nonisolated struct WorkspaceClient: Sendable {
 
         func verify(_ request: UUID, checking: Bool) throws {
             guard requestId == request, inputApplied != replayed,
-                  checking ? replayed && accepted != false : accepted == true else { throw Issue.unconfirmed }
+                  checking ? replayed && accepted != false : accepted == true else {
+                throw checking ? Issue.checkUnavailable : Issue.unconfirmed
+            }
             if status == .unanswered {
                 guard replayed else { throw Issue.unconfirmed }
                 throw Issue.unanswered

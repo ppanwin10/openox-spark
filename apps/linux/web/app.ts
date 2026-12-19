@@ -350,7 +350,7 @@ const draftKey = (route = state.route) => route.name === "chat" && route.id !== 
   : route.name === "chat" && route.main ? "main" : "new";
 const userCount = (view: View) => view.blocks.filter(block => block.kind.type === "userText").length;
 const copyLabel = () => t("copyReply");
-type ReplySend = { id: number; requestId: string; epoch: number; phase: "sending" | "unknown" | "failed"; signature?: string; message?: string; admitted?: true };
+type ReplySend = { id: number; requestId: string; epoch: number; phase: "sending" | "unknown" | "failed"; signature?: string; message?: string; admitted?: true; checking?: boolean };
 const replySends = new Map<string, ReplySend>();
 let replyProofScope = "";
 let quoteGeneration = 0, quoteController: AbortController | undefined;
@@ -358,6 +358,21 @@ let quotePreview: { key: string; ref: MessageRef; status: "loading" | "ready" | 
 const sameMessageRef = (a: MessageRef | undefined, b: MessageRef | undefined) => a === b || !!a && !!b && a.profileId === b.profileId
   && a.conversationId === b.conversationId && a.source === b.source && a.revision === b.revision && a.epoch === b.epoch;
 const replySignature = (text: string, files: string[], ref: MessageRef | undefined) => JSON.stringify([text.trim(), files, ref ?? null]);
+function confirmedSubmission(proof: SubmissionProof & { accepted?: boolean }, id: string, mode: "reply" | "receipt" | "outbox") {
+  if (proof?.requestId !== id || (proof.status !== "placed" && proof.status !== "done" && proof.status !== "unanswered")) return false;
+  const applied = proof.inputApplied === true && proof.replayed === false && proof.status !== "unanswered";
+  const replay = proof.inputApplied === false && proof.replayed === true;
+  if (mode === "receipt") return replay && (proof.accepted === undefined || proof.accepted === true);
+  return proof.accepted === true && (applied || mode === "outbox" && replay);
+}
+class UnconfirmedReceipt extends Error { constructor() { super(t("deviceReceiptUnknown")); } }
+async function readSubmission(chat: number, id: string) {
+  const proof = await api<SubmissionProof>(`/api/conversations/${chat}/submissions/${id}`, { live: true, signal: AbortSignal.timeout(12_000) });
+  if (!confirmedSubmission(proof, id, "receipt")) throw new UnconfirmedReceipt();
+  return proof.status;
+}
+const unavailableReceipt = (error: unknown) => error instanceof UnconfirmedReceipt || isNetworkError(error)
+  || error instanceof APIError && (error.status === 404 || error.status === 408 || error.status >= 500);
 function messageSourceURL(ref: MessageRef, window = false) {
   return `/api/conversations/${ref.conversationId}/message-source?${new URLSearchParams({ source: ref.source, revision: ref.revision,
     profileId: ref.profileId, epoch: String(ref.epoch), ...(window ? { window: "1" } : {}) })}`;
@@ -440,7 +455,8 @@ function renderReplyDraft() {
   }
   if (pending) root.append(h("div", { className: "muse-reply-send-status", role: pending.phase === "failed" ? "alert" : "status", "data-testid": "reply-send-status" },
     pending.message ?? t(pending.phase === "sending" ? "mrSaving" : pending.phase === "failed" ? "mrSendFailed" : pending.signature ? "mrSendUnknown" : "mrSendRestored"),
-    pending.phase === "unknown" ? h("button", { type: "button", className: "text-button", "data-testid": "reply-send-check", onclick: () => void checkReplySend(key, pending) }, t("mrCheckResult")) : null));
+    pending.phase === "unknown" ? h("button", { type: "button", className: "text-button", "data-testid": "reply-send-check",
+      disabled: pending.checking, onclick: () => void checkReplySend(key, pending) }, t("mrCheckResult")) : null));
 }
 function clearConfirmedReplyDraft(key: string, pending: ReplySend) {
   const ref = state.replyDrafts.get(key), text = draftKey() === key ? composerRefs?.textarea.value ?? state.drafts.get(key) ?? "" : state.drafts.get(key) ?? "";
@@ -450,15 +466,24 @@ function clearConfirmedReplyDraft(key: string, pending: ReplySend) {
   if (draftKey() === key && composerRefs) { composerRefs.textarea.value = ""; state.attachments = []; retireQuotePreview(); resizeComposer(); }
 }
 async function checkReplySend(key: string, pending: ReplySend) {
+  if (pending.checking || pending.phase !== "unknown" || replySends.get(key) !== pending) return;
   const epoch = state.settings?.contentEpoch;
+  pending.checking = true;
+  renderReplyDraft();
   try {
-    const proof = await api<SubmissionProof>(`/api/conversations/${pending.id}/submissions/${pending.requestId}`);
+    const status = await readSubmission(pending.id, pending.requestId);
     if (epoch !== state.settings?.contentEpoch || replySends.get(key) !== pending) return;
-    if (proof.requestId !== pending.requestId || proof.inputApplied !== false || proof.replayed !== true) throw new Error(t("personalDataInvalid"));
-    if (proof.status === "unanswered") { pending.phase = "failed"; pending.admitted = true; pending.message = t("mrSendFailed"); }
+    if (status === "unanswered") { pending.phase = "failed"; pending.admitted = true; pending.message = t("mrSendFailed"); }
     else { clearConfirmedReplyDraft(key, pending); replySends.delete(key); toast(t("mrSendRecorded")); }
     storeReplyProofs(); updateComposer(); if (shownId() === pending.id) scheduleView();
-  } catch (error) { if (epoch === state.settings?.contentEpoch) failed(error); }
+  } catch (error) {
+    if (epoch !== state.settings?.contentEpoch || replySends.get(key) !== pending) return;
+    if (unavailableReceipt(error)) pending.message = t("deviceCheckFailed");
+    else failed(error);
+  } finally {
+    pending.checking = false;
+    if (draftKey() === key && replySends.get(key) === pending) renderReplyDraft();
+  }
 }
 async function sendMessageReply(text: string, ref: MessageRef) {
   if (!composerRefs) return;
@@ -482,7 +507,7 @@ async function sendMessageReply(text: string, ref: MessageRef) {
     const proof = await api<SubmissionProof>(`/api/conversations/${id}/messages`, { method: "POST",
       json: { text, attachments: attachments.map(file => file.path), requestId: pending.requestId, reply: ref } });
     if (epoch !== state.settings?.contentEpoch || replySends.get(String(id)) !== pending) return;
-    if (proof.requestId !== pending.requestId || proof.inputApplied !== true || proof.replayed !== false) { pending.phase = "unknown"; return; }
+    if (!confirmedSubmission(proof, pending.requestId, "reply")) { pending.phase = "unknown"; return; }
     clearConfirmedReplyDraft(String(id), pending); replySends.delete(String(id)); storeReplyProofs();
     if (shownId() === id) { scheduleView(60); scrollToEnd(false); }
     scheduleList();
@@ -1645,7 +1670,7 @@ setInterval(() => {
  * carries its own request id, so a send the Host already took isn't taken twice. */
 type Queued = { id: string; chat: number; text: string; files: string[]; at: number; state: "waiting" | "busy" | "failed";
   /** Decision 0081: why it failed, when that's something to say: one of its kept files is gone from this device. */
-  reason?: "fileGone" | "model" | "upload";
+  reason?: "fileGone" | "model" | "upload" | "receipt";
   expectedModel?: ModelChoice;
   /** The workspace's content epoch when it was written: after a reset (Data controls) its chat is gone, so it's dropped, never sent into the new workspace. */
   epoch: number | null };
@@ -1789,10 +1814,40 @@ async function updateQueued(id: string, change: Partial<Queued> | null) {
   if (protectedQueue?.items.some(item => item.id === id)) await changeWaiting(update);
   else writeQueue(update(readQueue()));
 }
+async function checkQueued(item: Queued, button: HTMLButtonElement, label: HTMLElement) {
+  const store = waitingStore();
+  if (!store || !navigator.locks || !item.expectedModel || item.reason !== "receipt") { toast(t("deviceReadFailed"), "error"); return; }
+  const current = () => store === waitingStore() && state.paired && item.epoch === state.settings?.contentEpoch;
+  button.disabled = true;
+  try {
+    if (!current()) return;
+    const status = await readSubmission(item.chat, item.id);
+    if (!current()) return;
+    await changeWaiting(items => {
+      const held = items.find(entry => entry.id === item.id);
+      if (!current() || held?.reason !== "receipt" || held.chat !== item.chat || held.epoch !== item.epoch ||
+          held.at !== item.at || held.text !== item.text || JSON.stringify(held.files) !== JSON.stringify(item.files) ||
+          JSON.stringify(held.expectedModel) !== JSON.stringify(item.expectedModel)) throw new Error(t("deviceReadFailed"));
+      return items.filter(entry => entry !== held);
+    });
+    if (!current()) return;
+    queuedElements.delete(item.id);
+    redrawQueue();
+    if (shownId() === item.chat) scheduleView();
+    scheduleList();
+    if (status === "unanswered") toast(t("mrSendFailed"), "error");
+    else toast(t("mrSendRecorded"));
+  } catch (error) {
+    if (!current()) return;
+    if (unavailableReceipt(error)) label.textContent = t("deviceCheckFailed");
+    else failed(error);
+  } finally { button.disabled = false; }
+}
 async function restoreBound(item: Queued) {
   const key = queueKey();
   if (!key || !navigator.locks) { toast(t("deviceReadFailed"), "error"); return; }
-  const occupied = () => !!composerRefs?.textarea.value.trim() || state.attachments.length > 0;
+  const occupied = () => !!composerRefs?.textarea.value.trim() || state.attachments.length > 0
+    || state.replyDrafts.has(String(item.chat)) || replySends.has(String(item.chat)) || state.sending || !!state.editing;
   if (occupied()) { toast(t("deviceDraftBusy"), "info"); return; }
   try {
     await navigator.locks.request(key, async () => {
@@ -1800,6 +1855,7 @@ async function restoreBound(item: Queued) {
       if (occupied()) { toast(t("deviceDraftBusy"), "info"); return; }
       let prior: Queued | undefined;
       await changeWaiting(items => {
+        if (key !== queueKey() || shownId() !== item.chat || !composerRefs || occupied()) throw new APIError(409, t("deviceDraftBusy"), "draft_busy");
         prior = items.find(entry => entry.id === item.id);
         return items.filter(entry => entry.id !== item.id);
       });
@@ -1811,7 +1867,7 @@ async function restoreBound(item: Queued) {
       haptic("selection");
       redrawQueue();
     });
-  } catch { toast(t("deviceQueueFailed"), "error"); }
+  } catch (error) { toast(t(error instanceof APIError && error.code === "draft_busy" ? "deviceDraftBusy" : "deviceQueueFailed"), "error"); }
 }
 // Decision 0105 (step 3, 3e): a chat with messages waiting to be sent from here waits for the Host to be deleted.
 chatsQueued(chat => readQueue().some(item => item.chat === chat));
@@ -1838,13 +1894,20 @@ function queuedBubble(item: Queued, resolve: Resolve) {
   if (sending) element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status" }, h("span", {}, t("connQueueSending"))));
   else if (!sentQueued.has(item.id)) {
     const busy = item.state === "busy" && !hostAway(), gone = item.state === "failed" && item.reason === "fileGone";
-    const review = item.reason === "model" || item.reason === "upload";
+    const receipt = !!item.expectedModel && item.reason === "receipt";
+    const review = item.reason === "model" || item.reason === "upload" || receipt;
+    const label = h("span", {}, t(receipt ? "deviceReceiptUnknown" : item.reason === "upload" ? "deviceUploadCheck" :
+      review ? "deviceRouteChanged" : gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued"));
     element.append(h("div", { className: "queued-status", role: "status", "data-testid": "queued-status", "data-protected": item.expectedModel || review ? "" : null },
-      h("span", {}, t(item.reason === "upload" ? "deviceUploadCheck" : review ? "deviceRouteChanged" : gone ? "queueFileGone" : item.state === "failed" ? "connQueuedFailed" : busy ? "connQueueBusy" : "connQueued")),
+      label,
+      receipt ? h("button", { type: "button", className: "link-button", "data-testid": "queued-check", disabled: hostAway(),
+        onclick: (event: Event) => { if (event.currentTarget instanceof HTMLButtonElement) void checkQueued(item, event.currentTarget, label); } }, t("mrCheckResult")) : null,
       // Trying again can't bring a file back.
       item.state === "failed" && !gone && !review ? h("button", { type: "button", className: "link-button", "data-testid": "queued-retry",
         onclick: () => void updateQueued(item.id, { state: "waiting" }).then(() => { renderConversation(); void flushQueue(); }, failed) }, t("connQueuedRetry")) : null,
       h("button", { type: "button", className: "link-button", "data-testid": "queued-cancel", onclick: async () => {
+        if (receipt && await ask({ title: t("deviceRouteReview"), message: t("deviceReceiptReview"), confirm: t("deviceRouteReview"),
+          testID: "queued-review-confirm" }) !== "confirm") return;
         if (item.expectedModel) { await restoreBound(item); return; }
         if (review && (composerRefs?.textarea.value.trim() || state.attachments.length)) { toast(t("deviceDraftBusy"), "info"); return; }
         try { await updateQueued(item.id, null); }
@@ -1888,10 +1951,8 @@ async function deliverQueued(item: Queued) {
   const url = `/api/conversations/${item.chat}`;
   if (!!item.expectedModel !== continuity()) {
     if (item.expectedModel) {
-      try {
-        const receipt = await api<SubmissionProof>(`${url}/submissions/${item.id}`, { live: true });
-        if (receipt.requestId === item.id && receipt.replayed === true && receipt.inputApplied === false) return;
-      } catch (error) { if (!(error instanceof APIError) || error.status !== 404) throw error; }
+      try { return await readSubmission(item.chat, item.id); }
+      catch (error) { if (!(error instanceof APIError) || error.status !== 404) throw error; }
     }
     throw new APIError(409, t("deviceRouteChanged"), "model_route_changed");
   }
@@ -1905,7 +1966,8 @@ async function deliverQueued(item: Queued) {
   for (const path of item.files) files.push(keptPath.test(path) ? await sendKept(item, path) : path);
   const proof = await api<SubmissionProof>(`${url}/messages`, { method: "POST",
     json: { text: item.text, attachments: files, requestId: item.id, expectedModel: item.expectedModel } });
-  if (item.expectedModel && (proof.requestId !== item.id || !(proof.inputApplied === true || proof.replayed === true))) throw new Error(t("mrSendUnknown"));
+  if (item.expectedModel && !confirmedSubmission(proof, item.id, "outbox")) throw new UnconfirmedReceipt();
+  return item.expectedModel ? proof.status : undefined;
 }
 async function flushQueueNow() {
   if (flushing || !appShell() || !state.paired || monitor.troubled) return;
@@ -1928,12 +1990,14 @@ async function flushQueueNow() {
       sendingQueued = item.id;
       redrawQueue();
       try {
-        await deliverQueued(item);
+        const status = await deliverQueued(item);
         await updateQueued(item.id, null);
+        if (status === "unanswered") toast(t("mrSendFailed"), "error");
         sentQueued.set(item.id, { item, after: viewRequests });
         if (shownId() === item.chat) scheduleView(120);
         scheduleList();
       } catch (error) {
+        if (error instanceof UnconfirmedReceipt) { await updateQueued(item.id, { state: "failed", reason: "receipt" }); continue; }
         if (error instanceof FileGoneError) { await updateQueued(item.id, { state: "failed", reason: "fileGone" }); continue; }
         if (item.expectedModel && readQueue().find(entry => entry.id === item.id)?.reason === "upload") continue;
         if (error instanceof APIError && error.code === "model_route_changed") {
