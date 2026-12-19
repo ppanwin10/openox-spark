@@ -251,6 +251,11 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-111a | Inspect a paused one-time scheduled task and the actual scaled name and creation sheets. | Show a single original instant without raw UTC recurrence text. Preserve distinct action identifiers and at least 44 pt targets after presentation. |
 | NXW-111b | Inspect category symbols and linked tasks at maximum Dynamic Type. | No clipped symbols, overlapping category text or header occlusion. |
 | NXW-112 | Compare prior Goal editor, richer UI off and an older Host. | Preserve original owners, client controls and independently gated offline behavior. No second sender. |
+| NXW-113 | Ask about public information in ordinary, private, recall-off, archived and temporary chats. Reopen the Host and re-enable one chat. | Compare the actual topic tool result and original source. No excluded request, invented interest or implicit execution. |
+| NXW-114 | Use identical model names on two connections and a scheduled turn in a regular chat. | Keep ordinary questions in scope, never infer authorship from prose or account identity from a model name. |
+| NXW-115 | Withdraw a topic’s source at approval time, then compare a separate eligible publication. | No stale publication or automatic retry. Inspect the actual saved item and original chat; preserve existing content. |
+| NXW-116 | Compare J09/J10/J11, NXW-110 and personal-initiative checks across original interactions and restart. | Actual IDs, revisions, prompts, user decisions, committed Memory and non-effects. |
+| NXW-117 | Compare the LS-05/06 original Space conversation and its working artifact after an edit and return. | Preserve the original entry and unrelated inventories. A partial rendering is not an outcome. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
