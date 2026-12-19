@@ -3,7 +3,7 @@ import Foundation
 
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
-        case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, attachment, reaction, preview
+        case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, unanswered, attachment, reaction, preview
 
         var errorDescription: String? {
             switch self {
@@ -14,6 +14,7 @@ nonisolated struct WorkspaceClient: Sendable {
             case .route: String(localized: "Check the model and account in the full workspace before sending.")
             case .orderChanged: String(localized: "The order changed on another device. Refresh before moving items.")
             case .unconfirmed: String(localized: "Delivery is unconfirmed. Check the original message before sending again.")
+            case .unanswered: String(localized: "Your message was received, but the task ended without a reply.")
             case .attachment: String(localized: "Choose up to 10 files from this chat, each no larger than 1 GiB.")
             case .reaction: String(localized: "Couldn’t confirm the reaction. Refresh the chat to check it.")
             case .preview: String(localized: "Open the full workspace to view this file.")
@@ -465,10 +466,21 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     private struct Proof: Decodable {
+        enum Status: String, Decodable { case placed, done, unanswered }
         let requestId: UUID
         let accepted: Bool?
         let inputApplied: Bool
         let replayed: Bool
+        let status: Status
+
+        func verify(_ request: UUID, checking: Bool) throws {
+            guard requestId == request, inputApplied != replayed,
+                  checking ? replayed && accepted != false : accepted == true else { throw Issue.unconfirmed }
+            if status == .unanswered {
+                guard replayed else { throw Issue.unconfirmed }
+                throw Issue.unanswered
+            }
+        }
     }
 
     func attach(_ url: URL, to id: Int, model: Model) async throws -> Attachment {
@@ -509,12 +521,12 @@ nonisolated struct WorkspaceClient: Sendable {
         let value = Submission(text: text, expectedModel: model, requestId: requestID.uuidString.lowercased(),
                                attachments: attachments.map(\.path), reply: reply, afterMessage: afterMessage)
         let proof: Proof = try await write("POST", "conversations/\(id)/messages", value)
-        guard proof.accepted == true, proof.requestId == requestID, proof.inputApplied != proof.replayed else { throw Issue.unconfirmed }
+        try proof.verify(requestID, checking: false)
     }
 
     func receipt(for requestID: UUID, in id: Int) async throws {
         let proof: Proof = try await get("conversations/\(id)/submissions/\(requestID.uuidString.lowercased())")
-        guard proof.requestId == requestID, proof.replayed, !proof.inputApplied else { throw Issue.unconfirmed }
+        try proof.verify(requestID, checking: true)
     }
 
     enum Tab: String, CaseIterable, Identifiable, Sendable {

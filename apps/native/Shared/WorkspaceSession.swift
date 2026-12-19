@@ -199,16 +199,21 @@ final class WorkspaceSession {
     }
     var canSend: Bool {
         guard !offline, !sending, !loading, problem == nil, chatProblem == nil else { return false }
-        if case .check = delivery { return true }
-        if case .checkQueue = delivery { return true }
+        if delivery != nil { return chatID != nil }
         guard outbox == nil else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard routeReady, !files.isEmpty || !trimmed.isEmpty else { return false }
         if let chat, chat.busy {
-            return delivery == nil && chat.queueTarget != nil && chat.pendingPrompt == nil &&
+            return chat.queueTarget != nil && chat.pendingPrompt == nil &&
                 (chat.queued?.count ?? 0) < 5 && quote == nil && !trimmed.hasPrefix("/")
         }
         return chat?.needsAttention != true
+    }
+
+    var retryRequest: UUID? {
+        guard case .retry(let request) = delivery, canSend, routeReady, !saving, outbox == nil,
+              let chat, chat.summary.id == chatID, !chat.busy, !chat.needsAttention, chat.queueTarget == nil else { return nil }
+        return request
     }
 
     var canKeepMessage: Bool {
@@ -788,29 +793,43 @@ final class WorkspaceSession {
         await submit()
     }
 
-    func submit(target: String? = nil, steer: Bool = true) async {
+    private func checkDelivery(_ pending: Delivery, draft: Draft, using client: WorkspaceClient) async throws -> Bool {
+        guard let id = chatID else { throw WorkspaceClient.Issue.replaced }
+        switch pending {
+        case .checkQueue(let request):
+            let view = try await client.chat(id)
+            guard view.queued?.contains(where: {
+                $0.id == request.uuidString.lowercased() && $0.text == draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    && $0.files == draft.files.map(\.path)
+            }) == true else { throw WorkspaceClient.Issue.unconfirmed }
+        case .check(let request), .retry(let request):
+            drafts[selection]?.delivery = .check(request)
+            do { try await client.receipt(for: request, in: id) }
+            catch let error as ComputerAPI.Failure where error.status == 404 {
+                guard uses(client), chatID == id else { return false }
+                drafts[selection]?.delivery = .retry(request)
+                return false
+            }
+        }
+        return true
+    }
+
+    func submit(target: String? = nil, steer: Bool = true, retry: UUID? = nil) async {
         guard current, canSend, let client, let draft = drafts[selection], let model = draft.model else { return }
+        if let retry, retry != retryRequest || target != nil {
+            notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
+            return
+        }
         sending = true
         notice = nil
         defer { sending = false; chatRequest += 1 }
         do {
-            let id = try await reserve(using: model, client: client)
-            if case .checkQueue(let request) = draft.delivery {
-                let view = try await client.chat(id)
-                guard view.queued?.contains(where: {
-                    $0.id == request.uuidString.lowercased() && $0.text == draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        && $0.files == draft.files.map(\.path)
-                }) == true else { throw WorkspaceClient.Issue.unconfirmed }
-            } else if case .check(let request) = draft.delivery {
-                do { try await client.receipt(for: request, in: id) }
-                catch let error as ComputerAPI.Failure where error.status == 404 {
-                    drafts[selection]?.delivery = .retry(request)
-                    throw WorkspaceClient.Issue.unconfirmed
-                }
+            if let pending = draft.delivery, retry == nil {
+                guard try await checkDelivery(pending, draft: draft, using: client) else { return }
             } else {
+                let id = try await reserve(using: model, client: client)
                 guard target == chat?.queueTarget, target != nil || chat?.busy != true else { throw WorkspaceClient.Issue.unconfirmed }
-                let request: UUID
-                if case .retry(let previous) = draft.delivery { request = previous } else { request = UUID() }
+                let request = retry ?? UUID()
                 drafts[selection]?.delivery = target == nil ? .check(request) : .checkQueue(request)
                 do {
                     if let target {
@@ -821,13 +840,20 @@ final class WorkspaceSession {
                                               attachments: draft.files, reply: draft.quote?.ref, afterMessage: draft.afterMessage)
                     }
                 }
-                catch let error as ComputerAPI.Failure where (400..<500).contains(error.status) && error.status != 408 {
+                catch let error as ComputerAPI.Failure where retry == nil && (400..<500).contains(error.status) && error.status != 408 {
                     if draft.afterMessage != nil { drafts[selection] = nil }
                     else { drafts[selection]?.delivery = draft.delivery }
                     throw error
                 }
             }
+            guard uses(client) else { return }
             drafts[selection] = nil
+        } catch WorkspaceClient.Issue.unanswered {
+            guard uses(client) else { return }
+            drafts[selection] = nil
+            notice = WorkspaceClient.Issue.unanswered.localizedDescription
+        } catch is DecodingError {
+            notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
         } catch {
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
             if draft.afterMessage != nil, let refusal = error as? ComputerAPI.Failure, [400, 409].contains(refusal.status) {

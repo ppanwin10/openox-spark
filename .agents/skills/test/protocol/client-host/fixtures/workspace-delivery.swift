@@ -34,8 +34,8 @@ struct DeliveryJourney {
             }
         } catch let error as ComputerAPI.Failure {
             print("HTTP \(error.status)")
-        } catch let error as WorkspaceClient.Issue {
-            print(String(describing: error))
+        } catch WorkspaceClient.Issue.unanswered {
+            print("unanswered")
         }
     }
 }

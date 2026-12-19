@@ -434,6 +434,7 @@ private struct LocalVoiceReview: View {
         } catch {
             if let watch, !watch.current(), !submitted { destinationChanged(); return }
             problem = error.localizedDescription
+            if error as? WorkspaceClient.Issue == .unanswered { stage = .unsent; return }
             let status = (error as? ComputerAPI.Failure)?.status
             if checked && submitted {
                 if let status, (400..<500).contains(status), status != 408 {
@@ -508,7 +509,10 @@ private struct LocalVoiceReview: View {
             if let turn { accept(try await client.checkTalk(turn)) }
             else { try await client.receipt(for: request, in: target); dismiss() }
         }
-        catch { problem = error.localizedDescription }
+        catch {
+            problem = error.localizedDescription
+            if error as? WorkspaceClient.Issue == .unanswered { stage = .unsent }
+        }
     }
 }
 

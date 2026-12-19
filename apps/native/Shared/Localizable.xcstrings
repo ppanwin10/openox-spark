@@ -4055,6 +4055,26 @@
         }
       }
     },
+    "No confirmation yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未确认送达。"
+          }
+        }
+      }
+    },
+    "No confirmation yet. Checking won’t resend your message.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未确认送达。查看状态不会重发消息。"
+          }
+        }
+      }
+    },
     "No confirmation yet. The change hasn’t been sent again.": {
       "localizations": {
         "zh-Hans": {
@@ -9356,6 +9376,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你 iPhone 上的助理是 %1$@，%2$@上的是 %3$@。要保留哪一个？"
+          }
+        }
+      }
+    },
+    "Your message was received, but the task ended without a reply.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息已收到，但任务结束时没有回复。"
           }
         }
       }

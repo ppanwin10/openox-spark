@@ -706,7 +706,7 @@ private struct WorkspaceChat: View {
 
     @ViewBuilder private var sendGuidance: some View {
         if session.index?.canSend == false {
-            if session.delivery == nil { sendInFullWorkspace }
+            sendInFullWorkspace
         } else if session.index?.modelChoice == true {
             Text(String(localized: "Check the model and account in the chat menu before sending.")).font(.callout)
         } else {
@@ -715,14 +715,40 @@ private struct WorkspaceChat: View {
         }
     }
 
+    @ViewBuilder private var missingReceipt: some View {
+        if let request = session.retryRequest {
+            let layout = narrow || typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                Text(String(localized: "No confirmation yet."))
+                    .foregroundStyle(Theme.secondaryText)
+                    .accessibilityIdentifier("workspace.no-receipt")
+                Button { Task { await session.submit(retry: request) } } label: {
+                    Text(String(localized: "Retry original")).fontWeight(.medium)
+                        .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
+                        .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress())
+                .accessibilityIdentifier("workspace.retry-original")
+            }
+            .font(.callout).multilineTextAlignment(.center)
+        } else if !session.sending {
+            Text(String(localized: "No confirmation yet. Checking won’t resend your message."))
+                .font(.callout).multilineTextAlignment(.center)
+                .accessibilityIdentifier("workspace.no-receipt")
+        }
+    }
+
     private var composer: some View {
         let target = session.chat?.queueTarget
-        let sendLabel = target == nil ? String(localized: "Send") : String(localized: "Send to task")
+        let sendLabel = session.delivery != nil ? String(localized: "Check delivery") :
+            target == nil ? String(localized: "Send") : String(localized: "Send to task")
         return VStack(spacing: 8) {
             if let notice = session.notice { Text(verbatim: notice).font(.callout).textSelection(.enabled) }
             if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
             if let state = session.outbox {
                 WorkspaceOutboxStatus(session: session, state: state)
+            } else if case .retry = session.delivery {
+                missingReceipt.dynamicTypeSize(...DynamicTypeSize.xxxLarge).fixedSize(horizontal: false, vertical: true)
             } else if case .checkQueue = session.delivery {
                 Button(String(localized: "Review draft")) { reviewWaiting = true }
                     .accessibilityIdentifier("workspace.review-waiting")
@@ -738,7 +764,7 @@ private struct WorkspaceChat: View {
                 Text(String(localized: "Five messages are waiting. Cancel one or wait for the task to catch up.")).font(.callout)
             } else if let target, session.delivery == nil {
                 WorkspaceQueueOptions(session: session, target: target)
-            } else if !session.routeReady && (session.chatID == nil || session.chat != nil) {
+            } else if session.delivery == nil && !session.routeReady && (session.chatID == nil || session.chat != nil) {
                 sendGuidance
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .fixedSize(horizontal: false, vertical: true)
@@ -770,10 +796,10 @@ private struct WorkspaceChat: View {
                     if session.index?.voiceInput == true && session.delivery == nil { voiceMenu }
                     Button { Task { await session.submit(target: target) } } label: {
                         if session.sending { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
-                        else if let action = session.delivery {
-                            Text(deliveryLabel(action)).font(.callout.weight(.medium)).padding(.horizontal, 14)
+                        else if session.delivery != nil {
+                            Text(verbatim: sendLabel).font(.callout.weight(.medium)).padding(.horizontal, 14)
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule())
+                                .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule()).contentShape(Rectangle())
                         } else {
                             Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))
                                 .frame(width: 36, height: 36)
@@ -782,8 +808,8 @@ private struct WorkspaceChat: View {
                                 .frame(width: 44, height: 44).contentShape(Circle())
                         }
                     }
-                    .help(session.delivery.map(deliveryLabel) ?? sendLabel)
-                    .accessibilityLabel(session.delivery.map(deliveryLabel) ?? sendLabel)
+                    .help(sendLabel)
+                    .accessibilityLabel(sendLabel)
                     .accessibilityIdentifier("workspace.send")
                     .buttonStyle(WorkspacePress())
                     .keyboardShortcut(.return, modifiers: .command)
@@ -845,12 +871,5 @@ private struct WorkspaceChat: View {
                 #endif
         }
         .accessibilityIdentifier("workspace.\(id)")
-    }
-
-    private func deliveryLabel(_ delivery: WorkspaceSession.Delivery) -> String {
-        switch delivery {
-        case .check, .checkQueue: String(localized: "Check delivery")
-        case .retry: String(localized: "Retry original")
-        }
     }
 }
