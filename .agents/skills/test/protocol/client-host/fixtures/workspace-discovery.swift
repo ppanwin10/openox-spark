@@ -31,6 +31,29 @@ struct DiscoveryJourney {
         }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
+        if input.action == "review-ideas" {
+            let ideas = try await client.discovery(.ideas)
+            guard ideas.feedPrompt == nil, let original = ideas.generation, original.run.kind == .ideas,
+                  original.run.id == input.request, original.run.awaitingDecision == true else { throw WorkspaceClient.Issue.incompatible }
+            let chats = try await client.chatList()
+            precondition(!chats.contains(where: { $0.id == original.run.conversationId }))
+            do {
+                _ = try await peer.generationChat(original)
+                preconditionFailure("A different device borrowed the request")
+            } catch WorkspaceClient.Issue.replaced {}
+            let review = try await client.reviewGeneration(original)
+            guard let pending = review.chat.pendingPrompt, let block = review.chat.decision,
+                  let other = try await peer.discovery(.ideas).generation else { throw WorkspaceClient.Issue.incompatible }
+            precondition(block.publicationTitles(for: original.run) == ["I can compare evening classes"])
+            let peerReview = try await peer.reviewGeneration(other)
+            try await peer.answer(pending, in: review.chat.summary.id, option: "Approve", review: peerReview)
+            do {
+                try await client.answer(pending, in: review.chat.summary.id, option: "Deny", review: review)
+                preconditionFailure("Submitted another decision")
+            } catch WorkspaceClient.Issue.replaced {}
+            print(input.action)
+            return
+        }
         if input.action == "pictures" {
             guard let entry = feed.rows.first?.discovery, entry.id == input.post else { throw WorkspaceClient.Issue.replaced }
             precondition(entry.pictures.map(\.id) == ["file", "0", "1", "2"])

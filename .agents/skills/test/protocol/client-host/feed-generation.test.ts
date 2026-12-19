@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import { bulletin, discoveryConversation, discoverySettings, proposal } from "./fixtures/discovery-records";
-import { callTool, lastUser, useModel, view, type Model } from "./fixtures/held-model";
+import { callTool, lastUser, newChat, useModel, view, type Model } from "./fixtures/held-model";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
@@ -22,6 +22,150 @@ function publish(model: Model, id: string, items: typeof bulletin[]) {
       source: `return await ox.feed.publish(${JSON.stringify({ purpose: "Share the gallery bulletin", generationId: id, items })});` });
   };
 }
+
+const evening = { ...proposal, name: "I can compare evening classes", body: "Find the right night for a pottery class." };
+async function waitingPublication(f: Fixture, model: Model, kind: "feed" | "ideas") {
+  const action = kind === "feed" ? "ox.feed.publish" : "ox.idea.publish";
+  await f.json("/api/permissions", "PUT", { scope: "action", id: action, policy: "ask" });
+  model.plan = request => {
+    if (request.messages.at(-1)?.role !== "user") return completions("Finished.");
+    const generationId = /^\[OpenOx (?:feed|ideas) generation ([a-f0-9-]+)\]/.exec(lastUser(request))?.[1];
+    if (!generationId) throw new Error("Unexpected request outside the original generation");
+    const input = { purpose: "Save the gallery suggestions", generationId, items: kind === "feed" ? [bulletin] : [evening] };
+    return callTool("execute", { purpose: input.purpose, source: `return await ${action}(${JSON.stringify(input)});` });
+  };
+  const { generation } = await f.json(`/api/${kind}/generate`, "POST", { expectedRevision: 1 }, { "idempotency-key": crypto.randomUUID() });
+  const chat = generation.conversationId;
+  const current = await f.until(() => view(f, chat), value => value.pendingPrompt || !value.busy);
+  expect(current.summary.background).toBeTrue();
+  expect(current.pendingPrompt?.options).toContain("Approve");
+  expect(JSON.stringify(current.blocks)).toContain(kind === "feed" ? bulletin.name : evening.name);
+  return { id: generation.id as string, chat, path: `/api/${kind}/generations/${generation.id}`, prompt: current.pendingPrompt.id };
+}
+
+test("NXW-118: hidden generations stay out of Side chats without hiding a real chat of the same name", () => fixture(async f => {
+  const model = await useModel(f), ordinary = await newChat(f);
+  await f.json(`/api/conversations/${ordinary}/messages`, "POST", { text: "Ideas generation" });
+  expect(await f.until(() => view(f, ordinary), row => !row.busy)).toMatchObject({ busy: false, error: null });
+  await f.json(`/api/conversations/${ordinary}`, "PATCH", { title: "Ideas generation" });
+  const current = await waitingPublication(f, model, "ideas");
+  const page = await f.open(f.mac, 1200, { hash: "#/ideas" });
+  try {
+    await page.getByTestId(`conversation-${ordinary}`).waitFor();
+    await page.getByTestId("discovery-empty").waitFor();
+    await shot(page, "ideas-side-1200");
+    expect(await page.getByTestId(`conversation-${current.chat}`).count()).toBe(0);
+    expect(await page.getByTestId(`conversation-${ordinary}`).innerText()).toContain("Ideas generation");
+    expect((await view(f, current.chat)).pendingPrompt.id).toBe(current.prompt);
+  } finally {
+    await page.context().close();
+    await f.json(current.path + "/stop", "POST", {});
+  }
+}, discoverySettings, { name: "hidden-generation" }), 45_000);
+
+for (const [kind, width] of [["ideas", 1200], ["ideas", 375], ["feed", 390]] as const) {
+  test(`NXW-119/122: ${kind} surfaces its original decision at ${width} without a checked Feed offer`, () => fixture(async f => {
+    const model = await useModel(f), current = await waitingPublication(f, model, kind);
+    const count = model.requests.length, initial = await f.json("/api/permissions");
+    const touch = width < 600, page = await f.open(touch ? f.phone : f.mac, width, {
+      hash: `#/${kind}`, touch, dark: touch, language: width === 375 ? "zh" : "en",
+    });
+    page.setDefaultTimeout(8_000);
+    const open = page.getByTestId("discovery-generation-open"), stop = page.getByTestId("discovery-stop");
+    try {
+      await page.getByTestId("discovery-empty").waitFor();
+      await shot(page, `${kind}-waiting-${width}`);
+      expect(await f.json(current.path)).toMatchObject({ kind, status: "running", awaitingDecision: true });
+      expect(await page.getByTestId("discovery-generation-status").innerText()).toContain(width === 375 ? "等你确认" : "Needs your decision");
+      expect(await page.getByTestId("feed-generate").locator(".spinner").count()).toBe(0);
+      if (kind === "ideas") expect(await page.getByTestId("feed-generate").count()).toBe(0);
+      if (width === 375) {
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.setViewportSize({ width: 812, height: 375 });
+        await open.waitFor();
+        await shot(page, "ideas-landscape");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
+        await page.setViewportSize({ width, height: 844 });
+      }
+      for (const button of [open, stop]) {
+        const rect = await button.boundingBox();
+        expect(rect!.height).toBeGreaterThanOrEqual(44);
+        expect(rect!.width).toBeGreaterThanOrEqual(44);
+        expect(rect!.x + rect!.width).toBeLessThanOrEqual(width + .5);
+      }
+      if (touch) await open.click();
+      else { await open.focus(); await open.press("Enter"); }
+      await page.waitForURL(`${f.origin}/#/discuss/c/${current.chat}?from=%23%2F${kind}`);
+      const side = page.getByTestId("space-context-chat");
+      const approval = side.getByTestId("pending-approval");
+      await approval.waitFor();
+      expect(model.requests).toHaveLength(count);
+      expect((await f.json(`/api/${kind}`)).items).toEqual([]);
+      await shot(page, `${kind}-decision-${width}`);
+      await side.getByTestId("space-context-close").click();
+      await page.waitForURL(`${f.origin}/#/${kind}`);
+      expect((await view(f, current.chat)).pendingPrompt.id).toBe(current.prompt);
+      await open.click();
+      const approve = width !== 375;
+      await approval.getByTestId(approve ? "approval-approve" : "approval-deny").click();
+      const result = await f.until(() => f.json(current.path), value => value.status !== "running");
+      expect(result).toMatchObject({ status: approve ? "completed" : "incomplete", publicationCount: approve ? 1 : null });
+      await side.getByTestId("space-context-close").click();
+      await page.waitForURL(`${f.origin}/#/${kind}`);
+      const items = (await f.json(`/api/${kind}`)).items;
+      expect(items).toHaveLength(approve ? 1 : 0);
+      if (approve) await page.getByTestId(`${kind === "ideas" ? "idea-row" : "feed-post"}-${items[0].id}`).waitFor();
+      else await page.getByTestId("discovery-empty").waitFor();
+      await shot(page, `${kind}-result-${width}`);
+      expect(await f.json("/api/permissions")).toEqual(initial);
+      expect((await f.json("/api/goals")).goals).toEqual([]);
+      expect((await f.json("/api/schedules")).schedules).toEqual([]);
+      expect(model.requests).toHaveLength(count + 1);
+    } finally {
+      await page.context().close();
+      if ((await view(f, current.chat)).busy) await f.json(current.path + "/stop", "POST", {});
+    }
+  }, discoverySettings, { name: "generation-review" }), 60_000);
+}
+
+test("NXW-121: a failed or late receipt check never opens a replacement decision", () => fixture(async f => {
+  const model = await useModel(f), current = await waitingPublication(f, model, "feed");
+  const page = await f.open(f.mac, 1200, { hash: "#/feed" });
+  const open = page.getByTestId("discovery-generation-open");
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let reads = 0;
+  page.setDefaultTimeout(6_000);
+  try {
+    await page.route(f.origin + current.path, async route => {
+      reads++;
+      if (reads === 1) return route.fulfill({ status: 503, json: { error: "Interrupted" } });
+      held.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    await open.click();
+    await page.locator('[data-testid="discovery-read-error"],[data-testid="space-context-chat"]').first().waitFor();
+    expect({ reads, route: new URL(page.url()).hash }).toEqual({ reads: 1, route: "#/feed" });
+    await page.getByTestId("discovery-retry").click();
+    await open.click();
+    await held.promise;
+    await page.goto(`${f.origin}/#/ideas`);
+    await page.getByTestId("discovery-page-ideas").waitFor();
+    release.resolve();
+    await page.goto(`${f.origin}/#/feed`);
+    await open.waitFor();
+    expect((await view(f, current.chat)).pendingPrompt.id).toBe(current.prompt);
+    await page.getByTestId("discovery-stop").click();
+    expect(await f.until(() => f.json(current.path), value => value.status !== "running")).toMatchObject({ status: "cancelled" });
+    expect(await page.getByTestId("space-context-chat").count()).toBe(0);
+    expect((await f.json(feed)).items).toEqual([]);
+    expect(model.requests).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await page.context().close();
+    if ((await view(f, current.chat)).busy) await f.json(current.path + "/stop", "POST", {});
+  }
+}, checked, { name: "generation-interrupted" }), 45_000);
 
 test("NXW-94/95: Generate is bound to a reviewed default, caller, revision, previous run and original receipt", () => fixture(async f => {
   const model = await useModel(f);
@@ -310,7 +454,7 @@ test("NXW-99b: a stranded request without a generation chat never suggests openi
   } finally { await page.context().close(); }
 }, checked, { name: "feed-unknown" }), 45_000);
 
-test.if(process.platform === "darwin")("NXW-99: paired Swift Feed control checks a lost result, the original decision and a separate Stop", async () => {
+test.if(process.platform === "darwin")("NXW-99/NXW-120: paired Swift controls check a lost result, the original decision, Stop and a peer's answer", async () => {
   const work = await mkdtemp(join(tmpdir(), "feed-client-"));
   try {
     const app = await workspaceCaller(work, "workspace-discovery");
@@ -352,10 +496,15 @@ test.if(process.platform === "darwin")("NXW-99: paired Swift Feed control checks
       } finally { model.release(); }
       process.env.OPENOX_CHECKED_FEED = "0";
       await run("generation-off", crypto.randomUUID());
+      const pending = await waitingPublication(f, model, "ideas");
+      await run("review-ideas", pending.id);
+      expect(await f.until(() => f.json(pending.path), value => value.status !== "running")).toMatchObject({ status: "completed", publicationCount: 1 });
       expect(admitted).toEqual([first, second]);
       expect(await f.json("/api/conversations/main")).toEqual(main);
       expect(await list("feed")).toHaveLength(1);
-      expect(await list("ideas")).toHaveLength(2);
+      const ideas = await list("ideas");
+      expect(ideas).toHaveLength(3);
+      expect(ideas.filter(item => item.name === evening.name)).toHaveLength(1);
       expect(f.opened).toEqual([]);
     }, checked, { name: "feed-native", browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }

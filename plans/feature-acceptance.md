@@ -259,6 +259,11 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-115a/b | Withdraw a chat or memory while an Idea using its price without a topic ID waits for approval. | Recheck current support. No new item or repeat dispatch of withdrawn context. Verify the positive control on both paired pages. |
 | NXW-116 | Compare J09/J10/J11, NXW-110 and personal-initiative checks across original interactions and restart. | Actual IDs, revisions, prompts, user decisions, committed Memory and non-effects. |
 | NXW-117 | Compare the LS-05/06 original Space conversation and its working artifact after an edit and return. | Preserve the original entry and unrelated inventories. A partial rendering is not an outcome. |
+| NXW-118 | Show the Side list with proactive work off, an ordinary same-title conversation and a background Feed or Ideas generation. | Hide the internal run, not its namesake or its stored conversation. |
+| NXW-119 | Inspect an existing waiting publication on rich Ideas and Feed with and without a checked Feed offer. | One decision status, Review and Stop on the original. No new work on entry or Ideas Generate action. |
+| NXW-120 | Open an existing Idea request on paired Apple clients, then change the caller or let a peer answer. | Check original scope, page, generation, conversation, prompt and details. A stale answer never changes the other request. |
+| NXW-121 | Interrupt review, leave during the read, retry or stop the original. | No stale navigation or automatic retry. Keep unsent Main text and original permission settings. |
+| NXW-122 | Compare browser, Mac and paired phone controls at wide and compact sizes, Chinese, dark, reduced motion and large text. | Readable state and proposal, full details, reachable actions and same-page return. No duplicate spinner or permission choice. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
