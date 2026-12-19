@@ -1,0 +1,52 @@
+import Foundation
+
+@main struct SideChatJourney {
+    struct Input: Decodable {
+        let origin: URL
+        let cookie, peer, connection: String
+        let id, other: Int
+    }
+
+    static func main() async throws {
+        let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        guard HostAddress.isLoopback(input.origin) else { throw HostProbeError.wrongHost }
+        func paired(_ value: String) async throws -> WorkspaceClient {
+            let pair = value.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2, let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/",
+                .name: String(pair[0]), .value: String(pair[1])]) else { throw HostProbeError.wrongHost }
+            return try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil),
+                                                     expectedConnection: input.connection)
+        }
+        let first = try await paired(input.cookie)
+        let second = try await paired(input.peer)
+        func row(_ client: WorkspaceClient, _ id: Int) async throws -> WorkspaceClient.Summary {
+            guard let result = try await client.chatList().first(where: { $0.id == id }), result.sideActions != nil else {
+                throw WorkspaceClient.Issue.incompatible
+            }
+            return result
+        }
+        let a = try await row(first, input.id), b = try await row(second, input.id)
+        do {
+            try await second.changeSideChat(a, .delete)
+            preconditionFailure("Used another device's review")
+        } catch WorkspaceClient.Issue.replaced {}
+        do {
+            try await first.changeSideChat(a, .rename("Pottery · 周四"))
+            preconditionFailure("Claimed an interrupted write was confirmed")
+        } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
+        let renamed = try await row(second, input.id)
+        precondition(renamed.title == "Pottery · 周四")
+        do {
+            try await second.changeSideChat(b, .delete)
+            preconditionFailure("Deleted the renamed chat")
+        } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+        try await second.changeSideChat(renamed, .pin(true))
+        let pinned = try await row(first, input.id)
+        precondition(pinned.favorite)
+        try await first.changeSideChat(pinned, .archive)
+        try await second.changeSideChat(row(second, input.other), .delete)
+        let remaining = try await first.chatList()
+        precondition(remaining.isEmpty)
+        print("Side actions verified")
+    }
+}

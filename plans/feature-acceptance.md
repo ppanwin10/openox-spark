@@ -266,6 +266,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-122 | Compare browser, Mac and paired phone controls at wide and compact sizes, Chinese, dark, reduced motion and large text. | Readable state and proposal, full details, reachable actions and same-page return. No duplicate spinner or permission choice. |
 | NXW-122a | Open the same decision with clear status off. Inspect the header, proposed titles, full details, Close and touch options. | Waiting, not thinking. Show actual names; 44 px touch controls and a clear settled result. Keep Main drafts. |
 | NXW-119a/122b | Hold a rich Feed run without a checked offer and rotate the phone while Ideas waits with reduced motion. | One progress label, original Stop and no stale tab selection after layout. |
+| NXW-123 | Compare gated Side chat actions to Main, background work, old Hosts and another caller. | An explicit direct offer only, bound to the original device, Profile, epoch and displayed chat. |
+| NXW-124 | Rename, Pin, unpin and read on the other device; change the original between reads. | Literal title, exact field and ordering. Reject stale, malformed and oversize input. |
+| NXW-125 | Archive the original Side chat with one recurring task, compare one-time and unrelated work and reopen the archive. | Only the original recurring task moves to Main. No new work on entry or cancellation. |
+| NXW-126 | Attempt deletion during a task, upload, pending input or draft. Delete only after deliberate confirmation. | No implicit Stop, dropped work or foreign changes. Verify the original and its files are no longer available. |
+| NXW-127 | Lose an acknowledgement or change the displayed chat during review. | No false confirmation or automatic resubmission. Preserve a conflicting draft and refresh actual state. |
+| NXW-128 | Compare shared Apple menus and browser controls in both languages, compact and large type. | Separate menu and selection, real confirmations and working return. No actions for Main. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
