@@ -275,6 +275,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-128a | Press Escape on a cold confirmation, then submit a revised name with Return after reviewing a peer change. | First Escape cancels without leaving the list. Reopening the field restores focus and preserves the proposed name. |
 | NXW-128b | At the bottom of Side chats compare Pin, a long title and the notice. Open each web action by touch. | The final row stays clear, titles can wrap at large type and authored touch choices measure at least 44 px. |
 | NXW-128c | Remove a Side chat also open in the paired full workspace. Cancel or interrupt a second review and compare a real peer deletion. | Only the matching page hold can settle. Confirmed departure opens Main without a stale failure; real peer loss is not suppressed. |
+| NXW-128d | From a focused Main draft open a Side review. Let a peer start work or rename the chat, then confirm and press Escape after the refusal. | The drawer and original Side row remain. Close the drawer separately and compare the exact unsent Main draft. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
