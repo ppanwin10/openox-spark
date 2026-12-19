@@ -313,7 +313,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
     richSettings() ? null : dialog.querySelector<HTMLElement>('[data-testid="settings-back"]'), dialog].find(element => element?.getClientRects().length)?.focus({ preventScroll: true });
 }
 
-export function closeSettings() {
+export function closeSettings(animate = true) {
   requestedProvider = requestedConnection = pendingConnector = undefined;
   disposePermissionPage();
   permissionAdvanced = false;
@@ -330,7 +330,7 @@ export function closeSettings() {
   shownDepth = undefined;
   // Decision 0056: on a phone the Settings sheet slides away. It stops being modal at once, so the page is usable and focus returns straight away, while CSS keeps it
   // drawn (data-closing) until it has gone.
-  if (closing?.open && appShellOn() && !wide.matches && closing.classList.contains("muse-settings")) {
+  if (animate && closing?.open && appShellOn() && !wide.matches && closing.classList.contains("muse-settings")) {
     closing.setAttribute("data-closing", "");
     closing.inert = true;
     closing.close();

@@ -171,6 +171,7 @@ const state = {
   draftModel: null as ModelChoice | null,
   draftModels: new Map<string, ModelChoice>(),
   drafts: new Map<string, string>(),
+  untouchedSpaceStarter: false,
   attachments: [] as { path: string; name: string }[],
   uploading: 0,
   uploads: new Map<object, HTMLElement>(),
@@ -933,7 +934,7 @@ function reloadContent() {
   closeMuseSearch(); clearSearchAnchor();
   retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null;
   storeReplyProofs();
-  state.drafts.clear(); state.draftModels.clear(); state.attachmentDrafts.clear(); state.attachments = [];
+  state.drafts.clear(); state.untouchedSpaceStarter = false; state.draftModels.clear(); state.attachmentDrafts.clear(); state.attachments = [];
   // Decision 0064: messages waiting for the old workspace go with it; decision 0081: so does this device's copy of it.
   writeQueue([]);
   void wipeCopy({ stop: true });
@@ -3310,8 +3311,12 @@ function renderMuseRail() {
   const existing = shell.querySelector(":scope > .muse-main-space-tabs"); if (existing) existing.replaceWith(tabs); else shell.append(tabs);
 }
 function prepareSpaceDraft() {
-  if (!state.drafts.has("space-new")) state.drafts.set("space-new", t("spaceCreateDraft"));
+  if (state.drafts.has("space-new")) return;
+  state.drafts.set("space-new", t("spaceCreateDraft"));
+  state.untouchedSpaceStarter = true;
 }
+const spaceStarter = (key: string | null, text: string | undefined) => key === "space-new" && text === t("spaceCreateDraft")
+  && (nativeShell()?.hostSwitch !== true || state.untouchedSpaceStarter);
 function nativeSpaceHandoff() {
   const features = state.settings?.features;
   return window.top === window && !!nativeShell()?.previewWorkspace && !onPhone()
@@ -4032,7 +4037,12 @@ function renderComposer(id: number | null) {
   const label = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
   const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: label, "aria-label": label, "data-testid": "composer-input", ...readOnly() ? { readOnly: true } : {} });
   textarea.value = state.drafts.get(key) ?? "";
-  textarea.addEventListener("input", () => { const motion = composerMotion(); state.drafts.set(draftKey(), textarea.value); resizeComposer(); updateComposer(); updatePicker(); motion?.(); });
+  textarea.addEventListener("input", () => {
+    const motion = composerMotion(), current = draftKey();
+    if (current === "space-new") state.untouchedSpaceStarter = false;
+    state.drafts.set(current, textarea.value);
+    resizeComposer(); updateComposer(); updatePicker(); motion?.();
+  });
   textarea.addEventListener("keyup", event => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(event.key)) updatePicker(); });
   textarea.addEventListener("click", () => updatePicker());
   textarea.addEventListener("blur", () => { if (composerRefs) composerRefs.picker.hidden = true; });
@@ -4661,6 +4671,7 @@ async function ensureConversation(text: string, busy = true) {
     attachedServices = serviceCatalog.filter(service => chosen.includes(service.domain));
     const draft = state.drafts.get(pendingKey);
     state.drafts.delete(pendingKey);
+    if (pendingKey === "space-new") state.untouchedSpaceStarter = false;
     if (draft) state.drafts.set(String(created.id), draft);
     if (state.view?.summary.id === PENDING) state.view = { ...state.view, summary: { ...state.view.summary, id: created.id } };
     if (state.optimistic?.id === PENDING) state.optimistic.id = created.id;
@@ -5658,14 +5669,15 @@ const onScreen = (element: Element) => element.getClientRects().length > 0 && !e
 const shownKey = () => state.route.name === "chat" ? draftKey() : null;
 const transferring = () => state.uploading > 0 || state.uploads.size > 0 || filesUploading || nativePicking > 0 || state.sending;
 function unsentWork() {
-  const shown = shownKey();
-  return !!composerRefs?.textarea.value || state.attachments.length > 0 || state.replyDrafts.size > 0
-    || [...state.drafts].some(([key, text]) => text && !(key === "space-new" && text === t("spaceCreateDraft")))
+  const shown = shownKey(), value = composerRefs?.textarea.value;
+  const written = !!value && !(nativeShell()?.hostSwitch === true && spaceStarter(shown, value));
+  return written || state.attachments.length > 0 || state.replyDrafts.size > 0
+    || [...state.drafts].some(([key, text]) => text && !spaceStarter(key, text))
     || [...state.attachmentDrafts].some(([key, files]) => key !== shown && files.length > 0);
 }
 function refreshBusy(reviewed?: HTMLDialogElement | HTMLFormElement, switchingHost = false) {
   const key = shownKey(), box = composerRefs?.textarea.isConnected ? composerRefs.textarea : null;
-  const typed = (text: string | undefined) => !!text?.trim() && !(key === "space-new" && text === t("spaceCreateDraft"));
+  const typed = (text: string | undefined) => !!text?.trim() && !spaceStarter(key, text);
   // The shown chat's own work: its message box, files and quote.
   const composing = key !== null && (typed(box?.value) || typed(state.drafts.get(key)) || state.attachments.length > 0 || state.replyDrafts.has(key));
   // A temporary chat ends when the page goes, so a reload would delete it.
@@ -5816,7 +5828,7 @@ function carryOver(live = false) {
   try {
     (live ? localStorage : sessionStorage).setItem(live ? liveCarryKey : carryKey, JSON.stringify({ profile: settings.profile.id, epoch: settings.contentEpoch ?? null,
       // The new-Space prompt's untouched wording isn't the person's text (the new build has its own).
-      drafts: others(state.drafts, (text, entry) => !!text.trim() && !(entry === "space-new" && text === t("spaceCreateDraft"))),
+      drafts: others(state.drafts, (text, entry) => !!text.trim() && !spaceStarter(entry, text)),
       files: others(state.attachmentDrafts, files => files.length > 0), quotes: others(state.replyDrafts, () => true) }));
   } catch {}
 }
@@ -6624,8 +6636,10 @@ function route() {
   }
   if (settingsOpen()) {
     const next = parseRoute();
-    closeSettings();
-    if (JSON.stringify(next) === JSON.stringify(state.route)) { syncAutomaticAgentPanel(); updateComposer(); return; }
+    const returning = JSON.stringify(next) === JSON.stringify(state.route);
+    const covered = !returning && nativeShell()?.platform === "ios" && nativeSpaceHandoff();
+    closeSettings(!covered);
+    if (returning) { syncAutomaticAgentPanel(); updateComposer(); return; }
   }
   const previous = state.route;
   if (museMode() && previous.name === "chat") state.attachmentDrafts.set(draftKey(previous), state.attachments);
