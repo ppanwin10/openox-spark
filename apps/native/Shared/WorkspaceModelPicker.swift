@@ -1,8 +1,88 @@
 import SwiftUI
 
+struct WorkspaceModelFailure: View {
+    enum Action { case choose, settings, newChat, full }
+
+    let issue: WorkspaceClient.ModelIssue
+    let detail: String?
+    let id: String
+    var forUpdates = false
+    var current = true
+    let enabled: Bool
+    let recover: (Action) -> Void
+    @State private var expanded = false
+
+    private var advice: String {
+        switch issue {
+        case .policy: String(localized: "Choose a model your organization allows. Only an administrator can enable this one.")
+        case .access: String(localized: "Choose a different model or use a connection that has access.")
+        case .credits: String(localized: "Check the service’s billing or available credits, or choose a different connection.")
+        case .context: forUpdates ? String(localized: "Choose a model that can handle more text.") :
+            String(localized: "Shorten the message or start a new chat with the key points. This chat will stay here.")
+        case .busy, .limit: String(localized: "Give the service a little time, or choose another model.")
+        case .missing: String(localized: "Add an AI service in Models, then try again.")
+        case .auth: String(localized: "Open Models to sign in again or update the key for that service.")
+        case .offline: String(localized: "Check that the computer or service running the model is available, then try again.")
+        case .unknown: String(localized: "Open the full workspace to review this request.")
+        }
+    }
+
+    private var action: (Action, String) {
+        switch issue {
+        case .unknown: (.full, String(localized: "Open full workspace"))
+        case .missing, .auth, .offline, .credits: (.settings, String(localized: "Open Models"))
+        case .context where !forUpdates: (.newChat, String(localized: "New chat"))
+        default: (.choose, forUpdates ? String(localized: "Choose default model") : String(localized: "Choose another model"))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: issue.title).font(.headline).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("workspace.failure.\(id)")
+            if current {
+                Text(verbatim: advice).font(.callout)
+                if forUpdates && issue != .unknown {
+                    Text(String(localized: "The default model applies to future updates and new chats. Existing chats keep their model."))
+                        .font(.callout).foregroundStyle(Theme.secondaryText)
+                }
+                let (next, title) = action
+                Button { recover(next) } label: {
+                    Text(verbatim: title).font(.callout.weight(.medium)).multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 8).frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(!enabled).opacity(enabled ? 1 : 0.5)
+                .accessibilityIdentifier("workspace.recover.\(id)")
+            }
+            if let detail, !detail.isEmpty {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                        Text(String(localized: "Technical details"))
+                    }
+                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress())
+                .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+                .accessibilityIdentifier("workspace.details.\(id)")
+                if expanded {
+                    Text(verbatim: detail).font(.footnote.monospaced()).textSelection(.enabled)
+                        .accessibilityIdentifier("workspace.diagnostic.\(id)")
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct WorkspaceModelPicker: View {
     let session: WorkspaceSession
     let forNewChats: Bool
+    var recovering = false
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: WorkspaceClient.ModelList?
     @State private var target: WorkspaceSession.Selection?
@@ -54,7 +134,14 @@ struct WorkspaceModelPicker: View {
                 WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "model-close", size: 44) { dismiss() }
                     .disabled(saving)
             }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            if let catalog {
+            if let catalog, recovering && !catalog.choices.contains(where: { !$0.unavailable && !$0.matches(original) }) {
+                ScrollView {
+                    Text(String(localized: "No other models are available. Open Models to connect another service."))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(String(localized: "Open Models"), action: openFull)
+                        .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.model-setup")
+                }
+            } else if let catalog {
                 options(catalog)
             } else if problem == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -205,14 +292,14 @@ struct WorkspaceModelPicker: View {
     }
 
     private func load() async {
-        guard let client = session.client else { return }
+        guard let client = session.client, session.uses(client) else { return }
         catalog = nil
         problem = nil
         target = forNewChats ? nil : session.selection
         chatID = forNewChats ? nil : session.chatID
         do {
             let result = try await client.models()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, session.uses(client) else { return }
             original = forNewChats ? result.current : session.route
             choice = original
             catalog = result

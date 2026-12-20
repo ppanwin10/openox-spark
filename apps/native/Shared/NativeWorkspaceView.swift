@@ -33,7 +33,7 @@ struct NativeWorkspaceView: View {
 
 private struct WorkspaceScreen: View {
     enum Sheet: String, Identifiable {
-        case chats, search, agent, model
+        case chats, search, agent, model, recoverModel
         var id: String { rawValue }
     }
 
@@ -77,7 +77,7 @@ private struct WorkspaceScreen: View {
                                 WorkspaceCollectionView(page: page, client: client, session: session, index: index)
                                     .id(page)
                             } else {
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil)
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil) { sheet = .recoverModel }
                             }
                             #if os(iOS)
                             if !index.order.tabs.isEmpty {
@@ -97,8 +97,8 @@ private struct WorkspaceScreen: View {
                     .workspaceHints(reduced: reduced)
                     .task(id: index.agentProfile?.portrait) { await session.loadPortrait(using: client) }
                     .sheet(item: $sheet) { item in
-                        if item == .model {
-                            WorkspaceModelPicker(session: session, forNewChats: false)
+                        if item == .model || item == .recoverModel {
+                            WorkspaceModelPicker(session: session, forNewChats: false, recovering: item == .recoverModel)
                         } else if item == .agent {
                             WorkspaceAgentPanel(client: client, index: index, session: session) { sheet = nil }
                                 .workspaceHints(reduced: reduced)
@@ -489,6 +489,7 @@ private struct WorkspaceChat: View {
     @Bindable var session: WorkspaceSession
     let narrow: Bool
     let covered: Bool
+    let chooseModel: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
@@ -583,12 +584,13 @@ private struct WorkspaceChat: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    ForEach(chat.requests) { request in
+                    let requests = chat.requests
+                    ForEach(requests) { request in
                         if let header = request.header { row(header, in: chat) }
                         if !request.steps.isEmpty || !request.decisions.isEmpty {
                             WorkspaceActivity(request: request)
                         }
-                        ForEach(request.body) { block in row(block, in: chat) }
+                        ForEach(request.body) { block in row(block, in: chat, latest: request.id == requests.last?.id) }
                     }
                     footer(chat)
                     ForEach(session.chatUpdates?.cards ?? []) { item in
@@ -626,7 +628,21 @@ private struct WorkspaceChat: View {
         }
     }
 
-    @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat) -> some View {
+    private func failure(_ issue: WorkspaceClient.ModelIssue, detail: String?, id: String, chat: WorkspaceClient.Chat, latest: Bool) -> some View {
+        WorkspaceModelFailure(issue: issue, detail: detail, id: id, current: latest && !chat.busy, enabled: session.canChooseModel) { action in
+            guard let client = session.client, session.uses(client), session.canChooseModel, session.chatID == chat.summary.id else { return }
+            switch action {
+            case .choose: chooseModel()
+            case .newChat: session.select(.new)
+            case .settings: session.openFull("settings/models")
+            case .full: session.openFull(session.fullPath)
+            }
+        }
+        .padding(.leading, 14)
+        .overlay(alignment: .leading) { Rectangle().fill(Theme.danger).frame(width: 2) }
+    }
+
+    @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat, latest: Bool = false) -> some View {
         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
             Label(String(localized: "Schedule: \(schedule)"), systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
         } else if let note = block.note, note.kind == "generation" {
@@ -650,6 +666,8 @@ private struct WorkspaceChat: View {
         if let note = block.note, note.kind == "initiative" || note.kind == "finished" {
             WorkspaceUpdate(note: note, session: session).id(block.id)
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
+        } else if let issue = block.modelFailure {
+            failure(issue, detail: block.kind.items?.first?.text, id: block.id, chat: chat, latest: latest).id(block.id)
         } else if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
         if let learned = block.learned {
             HStack(spacing: 10) {
@@ -703,7 +721,11 @@ private struct WorkspaceChat: View {
                 } else { fullButton }
             }
         }
-        if let error = chat.error { Text(verbatim: error).font(.callout).textSelection(.enabled) }
+        if let error = chat.footerError {
+            if let issue = WorkspaceClient.ModelIssue(code: chat.modelIssue) {
+                failure(issue, detail: error, id: "reply", chat: chat, latest: true)
+            } else { Text(verbatim: error).font(.callout).textSelection(.enabled) }
+        }
     }
 
     private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> some View {

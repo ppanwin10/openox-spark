@@ -41,7 +41,11 @@ struct DiscoveryJourney {
                   feed.feedPrompt?.review?.model == original, feed.rows.first?.id == input.post,
                   let block = chat.requests.last?.body.last, block.kind.failure == true,
                   block == other.requests.last?.body.last else { throw WorkspaceClient.Issue.incompatible }
-            guard let text = block.message, !text.isEmpty, !text.contains("trial-only") else {
+            guard let text = block.message, !text.isEmpty, !text.contains("trial-only"),
+                  block.modelFailure == .policy, block.kind.items?.first?.text?.contains("trial-only") == true,
+                  chat.footerError == nil, other.footerError == nil,
+                  feed.generation?.run.modelFailure == .policy, ideas.generation?.run.modelFailure == .policy,
+                  feed.generation?.run.error?.contains("trial-only") == true else {
                 print("provider details in the reply")
                 return
             }

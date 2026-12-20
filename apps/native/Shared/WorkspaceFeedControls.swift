@@ -38,7 +38,9 @@ struct WorkspaceFeedControls: View {
                         .frame(minHeight: 44).accessibilityIdentifier("workspace.feed-running")
                     } else if run?.awaitingDecision != true && run?.status != .unavailable {
                         if prompt.review?.model == nil || modelProblem {
-                            generationButton("models", String(localized: "Choose a model"), primary: true) { choosing = true }
+                            if run?.modelFailure == nil || run?.modelFailure == .unknown {
+                                generationButton("models", String(localized: "Choose a model"), primary: true) { choosing = true }
+                            }
                         } else {
                             generationButton("generate", run?.status == .unknown ? String(localized: "Start again") : String(localized: "Generate"), primary: true) {
                                 if run?.status == .unknown { confirming = true } else { perform(.generate) }
@@ -130,12 +132,30 @@ struct WorkspaceGenerationControls: View {
     let source: WorkspaceClient.Generation
     let session: WorkspaceSession
     var showsProgress = true
+    @State private var choosing = false
 
     private var run: WorkspaceClient.Generation.Run { source.run }
+    private var canRecover: Bool {
+        guard let client = session.client, session.uses(client), client.matchesAccessHost(session.host),
+              client.chatScope == source.scope, session.page == run.kind, session.index?.modelChoice == true else { return false }
+        return !session.saving && !session.sending && !session.loading && session.generationDecision == nil &&
+            session.editingFeed == nil && (run.kind != .feed || session.feedAttempt == nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let status {
+            if let issue = run.modelFailure {
+                WorkspaceModelFailure(issue: issue, detail: run.error, id: run.kind.id, forUpdates: true, enabled: canRecover) { action in
+                    guard canRecover else { return }
+                    switch action {
+                    case .choose: choosing = true
+                    case .settings: session.openFull("settings/models")
+                    case .full: session.openFull(run.kind.path)
+                    case .newChat: session.select(.new)
+                    }
+                }
+                .id(run.id)
+            } else if let status {
                 Text(verbatim: status).font(.callout).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("workspace.\(run.kind.id)-status")
             }
@@ -151,6 +171,9 @@ struct WorkspaceGenerationControls: View {
                     generationButton("stop", String(localized: "Stop"), page: run.kind) { perform(.stop) }
                 }
             }
+        }
+        .sheet(isPresented: $choosing, onDismiss: { session.reload += 1 }) {
+            WorkspaceModelPicker(session: session, forNewChats: true, recovering: true)
         }
     }
 

@@ -35,6 +35,32 @@ nonisolated struct WorkspaceClient: Sendable {
         var pinned: Bool { !(connectionId ?? "").isEmpty && !modelId.isEmpty && !provider.isEmpty }
     }
 
+    enum ModelIssue: String, Sendable {
+        case policy = "model_policy", access = "model_access", credits = "model_credits", context = "model_context"
+        case busy = "model_busy", missing = "model_missing", auth = "provider_auth", limit = "provider_limit"
+        case offline = "model_server_offline", unknown
+
+        init?(code: String?) {
+            guard let code else { return nil }
+            self = Self(rawValue: code) ?? .unknown
+        }
+
+        var title: String {
+            switch self {
+            case .policy: String(localized: "Your organization blocked this model")
+            case .access: String(localized: "This account can’t use this model")
+            case .credits: String(localized: "The AI service needs a billing review")
+            case .context: String(localized: "This request is too long")
+            case .busy: String(localized: "The AI service is busy")
+            case .missing: String(localized: "Choose a model")
+            case .auth: String(localized: "The AI service didn’t accept the sign-in or key")
+            case .limit: String(localized: "The AI service reached a usage limit")
+            case .offline: String(localized: "Couldn’t reach the model")
+            case .unknown: String(localized: "This request couldn’t be completed.")
+            }
+        }
+    }
+
     struct Summary: Decodable, Identifiable, Sendable {
         let id: Int
         let title: String
@@ -84,6 +110,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let skill: Skill?
             var items: [Item]?
             let failure: Bool?
+            let modelIssue: String?
             let promptKind, promptId, prompt, title, detail, persistentScope, answer, resolution: String?
             let options: [String]?
             let secure: Bool?
@@ -122,7 +149,11 @@ nonisolated struct WorkspaceClient: Sendable {
             return names.allSatisfy { !$0.isEmpty && $0.count <= 200 } ? names : nil
         }
         var fromPerson: Bool { kind.type == "userText" && kind.schedule == nil && kind.generationRequest == nil }
+        var modelFailure: ModelIssue? {
+            kind.type == "agentContent" && kind.failure == true ? ModelIssue(code: kind.modelIssue) : nil
+        }
         var message: String? {
+            if let modelFailure { return modelFailure.title }
             if fromPerson {
                 if let skill = kind.skill { return "/\(skill.name) \(skill.argument)" }
                 return kind.text
@@ -166,8 +197,14 @@ nonisolated struct WorkspaceClient: Sendable {
         var queued: [Queued]?
         let queueTarget: String?
         let error: String?
+        let modelIssue: String?
         let runStartedAt: Int?
         var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }
+        var footerError: String? {
+            guard let error, let modelIssue else { return error }
+            let last = blocks.last { $0.kind.failure == true || $0.kind.run != nil || $0.kind.type == "userText" && $0.kind.steer != true }
+            return last?.kind.modelIssue == modelIssue ? nil : error
+        }
     }
 
     struct Order: Codable, Equatable, Sendable {
