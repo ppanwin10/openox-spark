@@ -1319,6 +1319,9 @@ final class WorkspaceSession {
         #if os(macOS)
         app.showMainWindow?()
         #else
+        if app.previewPresented, path.hasPrefix("spaces/"), NativeKept.portable(host) {
+            app.dismissingPreviewForSpace = app.navigation
+        }
         app.previewPresented = false
         app.sheet = nil
         #endif

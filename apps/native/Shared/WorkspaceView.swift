@@ -43,7 +43,7 @@ struct RootView: View {
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         #if os(iOS)
         // Decision 0107 (2d-2): a Space page kept on this device, full screen in the app's own viewer.
-        .fullScreenCover(item: $model.keptViewer, onDismiss: {
+        .fullScreenCover(item: $model.presentedKeptViewer, onDismiss: {
             let finish = model.afterKeptDismissal
             model.afterKeptDismissal = nil
             finish?()
@@ -53,7 +53,7 @@ struct RootView: View {
         #endif
         #if os(iOS)
         .sheet(item: $model.download) { DownloadSheet(file: $0) }
-        .fullScreenCover(isPresented: $model.previewPresented) { NativeWorkspaceView() }
+        .fullScreenCover(isPresented: $model.previewPresented, onDismiss: model.finishPreviewDismissal) { NativeWorkspaceView() }
         // Decision 0085: the away chat, over its computer's workspace.
         .fullScreenCover(item: Binding(get: { AwayCenter.shared.shown }, set: { AwayCenter.shared.shown = $0 })) { AwayChatView(shown: $0) }
         // Decision 0083 (part 2): a copy that didn't finish, a pairing still watched, the backup's end and Undo on the computer, at launch and on return.

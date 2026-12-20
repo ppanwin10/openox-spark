@@ -128,6 +128,25 @@ final class AppModel {
     var keptViewer: KeptViewer?
     #if os(iOS)
     @ObservationIgnored var afterKeptDismissal: (() -> Void)?
+    var dismissingPreviewForSpace: NavigationRequest?
+
+    var presentedKeptViewer: KeptViewer? {
+        get { dismissingPreviewForSpace != nil && keptViewer?.portable == true ? nil : keptViewer }
+        set { keptViewer = newValue }
+    }
+
+    func finishPreviewDismissal() {
+        guard let request = dismissingPreviewForSpace else { return }
+        defer { dismissingPreviewForSpace = nil }
+        guard let viewer = keptViewer, viewer.portable else { return }
+        guard !previewPresented, let host = previewHost, host.id == request.hostID, viewer.hostID == host.id,
+              preview?.matches(host) == true, preview?.expired == false, let page = viewer.workspace,
+              webView === page, page.url == request.url, navigation == nil || navigation == request,
+              sheet == nil, popup == nil, download == nil, !nativeViewer, filesInFlight == 0 else {
+            viewer.close(.closed)
+            return
+        }
+    }
     #endif
     /// A pairing link opened from outside the app (0051); the add sheet takes it like a pasted link.
     var pendingLink: String?
