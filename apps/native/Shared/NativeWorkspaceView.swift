@@ -629,7 +629,9 @@ private struct WorkspaceChat: View {
     }
 
     private func failure(_ issue: WorkspaceClient.ModelIssue, detail: String?, id: String, chat: WorkspaceClient.Chat, latest: Bool) -> some View {
-        WorkspaceModelFailure(issue: issue, detail: detail, id: id, current: latest && !chat.busy, enabled: session.canChooseModel) { action in
+        let changed = latest && chat.modelChanged == true
+        return WorkspaceModelFailure(issue: issue, detail: detail, id: id, current: latest && !chat.busy,
+                                     changed: changed, enabled: session.canChooseModel) { action in
             guard let client = session.client, session.uses(client), session.canChooseModel, session.chatID == chat.summary.id else { return }
             switch action {
             case .choose: chooseModel()
@@ -639,7 +641,7 @@ private struct WorkspaceChat: View {
             }
         }
         .padding(.leading, 14)
-        .overlay(alignment: .leading) { Rectangle().fill(Theme.danger).frame(width: 2) }
+        .overlay(alignment: .leading) { Rectangle().fill(changed ? Theme.outline : Theme.danger).frame(width: 2) }
     }
 
     @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat, latest: Bool = false) -> some View {

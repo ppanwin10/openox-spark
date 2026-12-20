@@ -8,9 +8,9 @@ import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPict
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { customProviderID, localMachines, modelIssue, vertexProviderID } from "./providers";
+import { customProviderID, differentModel, localMachines, modelIssue, vertexProviderID } from "./providers";
 import { isObject } from "./vm/services/support";
-import { connectionConflict, type ConnectionChange } from "./model-connections";
+import { connectionConflict, connectionSource, type ConnectionChange } from "./model-connections";
 import { periods, type Period } from "./model-usage";
 import { chatChangeUnavailable, machineURL } from "./host";
 import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./http";
@@ -95,6 +95,10 @@ function clientTimeZone(request: Request) {
 async function conversationView(host: Host, id: number, relayed: boolean) {
   const target = !relayed && checkedQueueEnabled() ? host.queueTarget(id) : undefined;
   const profileView = await host.profile.view(id);
+  const issue = modelIssue(profileView.error), last = profileView.messages.at(-1);
+  const modelChanged = issue && !profileView.busy && last?.role === "assistant" && last.stopReason === "error" &&
+    last.errorMessage === profileView.error && last.provider && last.model &&
+    differentModel({ ...connectionSource(last.provider), modelId: last.model }, profileView.summary.model);
   if (host.providers.connections && richAnswersEnabled()) {
     for (const block of profileView.blocks) {
       if (!isObject(block) || !isObject(block.kind) || block.kind.type !== "agentContent" || block.kind.failure !== true) continue;
@@ -107,7 +111,8 @@ async function conversationView(host: Host, id: number, relayed: boolean) {
   // Decision 0098: the messages waiting for this chat, oldest first. Decision 0099: when the request now working began.
   const started = runSignalsEnabled() ? host.profile.runStartedAt(id) : undefined;
   // Decision 0120: a waiting message is "for the run" only while the run it was sent to is the one that works; one whose run ended unread waits like any message.
-  const view = { ...profileView, modelIssue: modelIssue(profileView.error), ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech)
+  const view = { ...profileView, modelIssue: issue, ...modelChanged ? { modelChanged: true } : {},
+    ...sendWhileWorkingEnabled() ? { queued: host.queue.list(id).filter(item => !item.speech)
     .map(({ id: message, text, files, at, held, steer, checkedFor }) => ({ id: message, text, files, at, ...held ? { held: true as const } : {},
       ...held && checkedFor ? { manual: true as const } : {}, ...steer && steerRunEnabled() && steer === host.ownRun(id) ? { steer: true as const } : {} })) } : {},
     ...started !== undefined && profileView.busy ? { runStartedAt: started } : {},

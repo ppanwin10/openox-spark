@@ -1,11 +1,11 @@
 import { chatQuoteSchema, discoveryInput, discoveryPublication, discoveryPromptSchema, discoverySourceURL, generationDraftSchema, OxError,
-  type DiscoveryKind, type FunctionCall, type Generation, type GenerationView, type QuietScope } from "@openox/agent/linux";
+  type DiscoveryKind, type FunctionCall, type Generation, type GenerationView, type ModelChoice, type QuietScope } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { checkedFeedEnabled, evidenceOnlyEnabled, feedPicturesEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { expectedModelSchema } from "../message-actions";
-import { modelIssue } from "../providers";
+import { differentModel, modelIssue } from "../providers";
 import { queueID, queueRouteKey } from "../message-queue";
 import type { VMFactory, VMRoute } from "./context";
 import { metadataPage } from "./metadata-page";
@@ -78,7 +78,11 @@ export const discoveryModule: VMFactory = context => {
   let tail: Promise<unknown> = Promise.resolve();
   const serial = <T>(work: () => Promise<T>) => { const next = tail.then(work); tail = next.then(() => {}, () => {}); return next; };
   const project = async (request: Generation): Promise<GenerationView> => {
-    const failed = (error: string | null) => ({ ...request, status: "failed" as const, error, modelIssue: modelIssue(error) });
+    const failed = (error: string | null, original?: ModelChoice | null) => {
+      const issue = modelIssue(error);
+      const changed = issue && original?.connectionId && differentModel(original, context.defaultModel());
+      return { ...request, status: "failed" as const, error, modelIssue: issue, ...changed ? { modelChanged: true } : {} };
+    };
     if (preparing.has(request.id)) return { ...request, status: "preparing" };
     if (request.conversationId === null) return request.error ? failed(request.error) : { ...request, status: "unknown" };
     try {
@@ -89,10 +93,10 @@ export const discoveryModule: VMFactory = context => {
       }
       if (request.cancelRequestedAt) return { ...request, status: "cancelled", error: null };
       if (receipt === null) return request.error && !request.dispatchAttemptedAt ? failed(request.error) : { ...request, status: "unknown" };
-      if (view.error) return failed(view.error);
+      if (view.error) return failed(view.error, view.summary.model);
       const last = [...view.messages].reverse().find(message => message.role === "assistant");
       if (last?.stopReason === "aborted") return { ...request, status: "cancelled" };
-      if (last?.stopReason === "error") return failed(last.errorMessage ?? request.error);
+      if (last?.stopReason === "error") return failed(last.errorMessage ?? request.error, view.summary.model);
       if (!view.messages.some(message => message.role === "user")) return request.error ? failed(request.error) : { ...request, status: "unknown" };
       return { ...request, status: request.publishedAt ? request.publicationCount === 0 ? "noUpdate" : "completed" : "incomplete" };
     } catch (error) { return { ...request, status: "unavailable", error: describe(error) }; }

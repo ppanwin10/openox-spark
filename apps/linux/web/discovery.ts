@@ -15,7 +15,7 @@ import { appShellOn } from "./overlay-kit";
 type Prompt = { text: string; revision: number };
 type Review = { scope: { device: string; connection: string; epoch: number }; model: ModelChoice | null; previous: string | null };
 type Listing = { available: boolean; items: DiscoveryItem[]; prompt: Prompt | { revision: number }; total: number; nextCursor: string | null;
-  generation: (GenerationView & { modelIssue?: string }) | null; generationReview?: Review };
+  generation: (GenerationView & { modelIssue?: string; modelChanged?: boolean }) | null; generationReview?: Review };
 type Attempt = { key: string; body: { expectedRevision: number; replaceUnknown?: boolean; review?: Review };
   text?: string; recovery?: "check" | "failed" | "missing" };
 export interface DiscoveryHost {
@@ -602,15 +602,16 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
     } else if (richPages() && current && current.status === "failed") {
       // Clear errors: what happened in plain words, Try again and Choose model; the internal reason only under Technical details.
       const explained = explain(new Error(current.error ?? ""), { modelIssue: host.modelConnections ? current.modelIssue ?? null : undefined });
+      const changed = host.modelConnections && current.modelChanged === true;
       const change = needsModelChange(current.modelIssue);
-      const failure = h("div", { className: `discovery-failure${change ? " model-recovery" : ""}`, role: "alert", "data-testid": "discovery-generation-failed" },
-        h("p", { className: "request-title" }, explained.cause === "generic" ? t("discoveryFailedTitle") : explained.title),
-        h("p", { className: "request-note" }, explained.cause === "generic" ? t("discoveryFailedBody") :
+      const failure = h("div", { className: `discovery-failure${current.modelIssue ? " model-recovery" : ""}`, role: changed ? "status" : "alert", "data-testid": "discovery-generation-failed" },
+        h("p", { className: "request-title" }, changed ? t("errDefaultChanged") : explained.cause === "generic" ? t("discoveryFailedTitle") : explained.title),
+        h("p", { className: "request-note" }, changed ? t("errNotRepeated") : explained.cause === "generic" ? t("discoveryFailedBody") :
           explained.cause === "modelContext" ? t("errUpdateContext") : explained.body),
-        change ? h("p", { className: "request-note" }, t("errUpdateDefault")) : null,
+        current.modelIssue ? h("p", { className: "request-note" }, t("errUpdateDefault")) : null,
         current.error ? h("details", { className: "toast-details" }, h("summary", { "data-testid": "discovery-failure-details-toggle" }, t("technicalDetails")),
           h("pre", { className: "request-detail" }, current.error)) : null,
-        h("div", { className: "discovery-failure-actions" },
+        changed ? null : h("div", { className: "discovery-failure-actions" },
           !change && kind === "feed" && (!review || review.model) ? h("button", { type: "button", className: "button primary small", "data-testid": "discovery-failure-retry", disabled: saving || stale || !!pending,
             onclick: () => void generate(false, true) }, t("museRetry")) : null,
           h("button", { type: "button", className: `button ${change ? "primary" : "secondary"} small`, "data-testid": "discovery-failure-models", onclick: () => runFix("models") },

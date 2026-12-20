@@ -145,7 +145,8 @@ struct WorkspaceGenerationControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let issue = run.modelFailure {
-                WorkspaceModelFailure(issue: issue, detail: run.error, id: run.kind.id, forUpdates: true, enabled: canRecover) { action in
+                WorkspaceModelFailure(issue: issue, detail: run.error, id: run.kind.id, forUpdates: true,
+                                      changed: run.modelChanged == true, enabled: canRecover) { action in
                     guard canRecover else { return }
                     switch action {
                     case .choose: choosing = true

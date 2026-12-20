@@ -171,6 +171,7 @@ extension WorkspaceClient {
             let publishedAt: String?
             let awaitingDecision: Bool?
             let error, modelIssue: String?
+            let modelChanged: Bool?
             var modelFailure: ModelIssue? { status == .failed ? ModelIssue(code: modelIssue) : nil }
             var active: Bool { status == .preparing || status == .running }
             var path: String { kind.path + "/generations/" + id.uuidString.lowercased() }

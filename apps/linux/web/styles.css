@@ -3375,6 +3375,7 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .muse-run-problem > :not(.button) { grid-column: 1 / -1; }
 :root[data-rich-pages] .muse-run-problem > .button { justify-self: start; }
 :root[data-rich-pages] .muse-run-problem.model-recovery { display: flex; flex-wrap: wrap; align-items: center; color: var(--text); }
+:root[data-rich-pages] .turn.agent.failure:has(> .model-recovery[role="status"]) { border-color: var(--border-subtle); }
 .model-recovery > :not(.button) { flex: 1 0 100%; min-width: 0; }
 .model-recovery .toast-details { color: var(--text-secondary); }
 .model-recovery .button { min-height: 44px; height: auto; padding-block: 8px; white-space: normal; }

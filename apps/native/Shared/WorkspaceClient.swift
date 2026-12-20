@@ -198,6 +198,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let queueTarget: String?
         let error: String?
         let modelIssue: String?
+        let modelChanged: Bool?
         let runStartedAt: Int?
         var needsAttention: Bool { pendingPrompt != nil || queued?.isEmpty == false }
         var footerError: String? {

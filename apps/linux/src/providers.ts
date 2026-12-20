@@ -171,6 +171,11 @@ export function modelFailure(text: string) {
   return { issue, state, signIn: state === "keyRefused" };
 }
 
+export function differentModel(previous: ModelChoice, current: ModelChoice | null | undefined) {
+  return !!current?.connectionId && (previous.provider !== current.provider || previous.modelId !== current.modelId ||
+    !!previous.connectionId && previous.connectionId !== current.connectionId);
+}
+
 /** A bad key gets 401 or 403, and from Google and xAI a 400 (a plain list request has nothing else to be wrong). */
 export const httpState = (status: number): ConnectionState => status === 400 || status === 401 || status === 403 ? "keyRefused" : status === 402 || status === 429 ? "limit" : "unreachable";
 /** The email an account's token gives, with all but its first letter hidden. */

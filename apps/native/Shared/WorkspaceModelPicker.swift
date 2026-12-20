@@ -8,9 +8,15 @@ struct WorkspaceModelFailure: View {
     let id: String
     var forUpdates = false
     var current = true
+    var changed = false
     let enabled: Bool
     let recover: (Action) -> Void
     @State private var expanded = false
+
+    private var title: String {
+        guard changed else { return issue.title }
+        return forUpdates ? String(localized: "The default model has changed") : String(localized: "This chat now uses a different model")
+    }
 
     private var advice: String {
         switch issue {
@@ -38,14 +44,19 @@ struct WorkspaceModelFailure: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: issue.title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace.failure.\(id)")
             if current {
-                Text(verbatim: advice).font(.callout)
+                if changed {
+                    Text(forUpdates ? String(localized: "The failed update wasn’t repeated.") :
+                        String(localized: "Your last message wasn’t sent again. Send a message when you’re ready to continue.")).font(.callout)
+                } else { Text(verbatim: advice).font(.callout) }
                 if forUpdates && issue != .unknown {
                     Text(String(localized: "The default model applies to future updates and new chats. Existing chats keep their model."))
                         .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
+            }
+            if current && !changed {
                 let (next, title) = action
                 Button { recover(next) } label: {
                     Text(verbatim: title).font(.callout.weight(.medium)).multilineTextAlignment(.center)
