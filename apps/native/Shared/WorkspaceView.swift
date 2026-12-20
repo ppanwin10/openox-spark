@@ -43,7 +43,11 @@ struct RootView: View {
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         #if os(iOS)
         // Decision 0107 (2d-2): a Space page kept on this device, full screen in the app's own viewer.
-        .fullScreenCover(item: $model.keptViewer) { KeptViewerView(viewer: $0) }
+        .fullScreenCover(item: $model.keptViewer, onDismiss: {
+            let finish = model.afterKeptDismissal
+            model.afterKeptDismissal = nil
+            finish?()
+        }) { KeptViewerView(viewer: $0) }
         #else
         .sheet(item: $model.keptViewer) { KeptViewerView(viewer: $0) }
         #endif

@@ -76,7 +76,7 @@ final class KeptViewer: Identifiable {
         if portable && (!reads.isEmpty || !sources.isEmpty || page.count > 4 * 1024 * 1024) { return nil }
         self.hostID = hostID
         self.pageID = pageID
-        self.workspace = portable ? nil : workspace
+        self.workspace = workspace
         self.name = String(name.prefix(200))
         self.words = words
         self.safeSpace = opening["safeSpace"] as? Bool == true
@@ -126,6 +126,18 @@ final class KeptViewer: Identifiable {
         guard let ended else { return }
         self.ended = nil
         Log.workspace.info("kept viewer closed ending=\(ending.rawValue, privacy: .public)")
+        #if os(iOS)
+        let app = AppModel.shared
+        if portable, ending == .live, app.keptViewer === self {
+            app.afterKeptDismissal = { [weak workspace, hostID] in
+                guard let workspace, app.webView === workspace, app.store.selected?.id == hostID,
+                      app.keptViewer == nil else { ended(.closed); return }
+                ended(.live)
+            }
+            app.keptViewer = nil
+            return
+        }
+        #endif
         ended(ending)
         if AppModel.shared.keptViewer === self { AppModel.shared.keptViewer = nil }
     }
@@ -202,10 +214,11 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         }
         incoming = nil
         let page = Data(now.parts.joined().utf8), host = self.host
+        let place = workspace?.url
         Task {
             guard let rules = await KeptRules.list(), let workspace, AppModel.shared.webView === workspace,
                   AppModel.shared.store.selected?.id == host.id, let url = workspace.url, host.owns(url),
-                  opening["portable"] as? Bool != true || Self.portable(host),
+                  opening["portable"] as? Bool != true || Self.portable(host) && url == place && url.fragment?.hasPrefix("/spaces/") == true,
                   let viewer = KeptViewer(hostID: host.id, pageID: id, workspace: workspace, page: page, opening: opening, rules: rules,
                                           ended: { replyHandler(["closed": $0.rawValue], nil) }) else {
                 Log.workspace.warning("kept viewer refused host=\(host.address, privacy: .public)")
@@ -294,7 +307,7 @@ final class KeptBridge: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
         let function = body["function"] as? String ?? ""
-        guard KeptViewer.throughPage.contains(function), let workspace = viewer.workspace, !(function == "ox.space.data.write" && viewer.back) else {
+        guard !viewer.portable, KeptViewer.throughPage.contains(function), let workspace = viewer.workspace, !(function == "ox.space.data.write" && viewer.back) else {
             Self.answer(viewer, function, body["arguments"], replyHandler: replyHandler)
             return
         }
