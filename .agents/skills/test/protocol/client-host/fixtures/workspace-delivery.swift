@@ -9,6 +9,7 @@ struct DeliveryJourney {
         let request: UUID
         let model: WorkspaceClient.Model
         let action: String
+        let entry: WorkspaceClient.ReleasedChat?
     }
 
     static func main() async throws {
@@ -23,6 +24,14 @@ struct DeliveryJourney {
         guard index.canSend else { throw WorkspaceClient.Issue.incompatible }
         do {
             switch input.action {
+            case "entry":
+                guard let entry = input.entry else { throw WorkspaceClient.Issue.incompatible }
+                try client.checkRelease(entry, in: index)
+                if let id = entry.id {
+                    let chat = try await client.chat(id)
+                    guard !chat.blocks.isEmpty else { throw WorkspaceClient.Issue.incompatible }
+                    print("\(entry.main ? "main" : "side"):\(chat.summary.id)")
+                } else { print("new") }
             case "send":
                 try await client.send("Keep the river path", to: input.chat, model: input.model, requestID: input.request)
                 print("accepted")

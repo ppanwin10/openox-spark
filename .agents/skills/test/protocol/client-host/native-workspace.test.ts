@@ -850,6 +850,97 @@ const mainShell = () => {
 const releaseWorkspace = (on: boolean) =>
   (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on);
 
+test("NXW-136: navigation gets current settings without the provider inventory; Models and older clients still get it", async () => {
+  for (const fast of [false, true]) await fixture(async f => {
+    const model = await useModel(f);
+    const compare = async () => {
+      const full = await f.json<Record<string, unknown>>("/api/settings");
+      const small = await f.json<Record<string, unknown>>("/api/settings?workspace=1");
+      expect(Array.isArray(full.providers)).toBeTrue();
+      if (!fast) { expect(small).toEqual(full); return; }
+      for (const key of ["providers", "machines", "custom", "customKey", "storage", "host"]) expect(Object.hasOwn(small, key)).toBeFalse();
+      for (const key of ["contentEpoch", "features", "modelChoice", "modelConnections", "defaultModel", "appNavigation", "quietDiscovery", "proactiveMessages"]) {
+        expect(small[key]).toEqual(full[key]);
+      }
+      expect(small.profile).toEqual({ id: f.host.settings.profile.id });
+      expect(JSON.stringify(small).length).toBeLessThan(JSON.stringify(full).length);
+      const picker = await f.json<Record<string, unknown>>("/api/settings?native=1");
+      expect(picker.providers).toEqual(full.providers);
+      return small.defaultModel;
+    };
+    const before = await compare();
+    if (!fast) return;
+    await f.json("/api/settings/providers/openrouter/key", "PUT", { key: crypto.randomUUID() });
+    await f.json("/api/settings/default-model", "PUT", { provider: "openrouter", modelId: "openai/gpt-5.2", thinkingLevel: "high" });
+    const after = await compare();
+    expect(after).not.toEqual(before);
+    expect(after).toMatchObject({ provider: "openrouter", modelId: "openai/gpt-5.2", thinkingLevel: "high" });
+    expect(model.requests).toHaveLength(0);
+  }, { ...settings, OPENOX_FAST_OPEN: fast ? "1" : "0", OPENOX_CHANGE_FEED: "1" }, { browser: false, name: "native-settings" });
+}, 60_000);
+
+test.if(process.platform === "darwin")("NXW-137/138: the released Mac chat must belong to the same fresh native index and device", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-entry-"));
+  try {
+    await fixture(async f => {
+      const model = await useModel(f), side = await newChat(f);
+      const { id: main } = await f.json<{ id: number }>("/api/conversations/main", "POST", {});
+      for (const id of [side, main]) {
+        await f.json(`/api/conversations/${id}/messages`, "POST", { text: id === side ? "A private side question" : "The main question" });
+        expect((await f.until(() => view(f, id), item => !item.busy)).busy).toBeFalse();
+      }
+      const page = await f.open(f.mac, 1200, { hash: `#/c/${side}` });
+      await page.addInitScript(mainShell);
+      await page.reload();
+      await page.getByText("Answer 1", { exact: true }).first().waitFor();
+      const box = page.getByTestId("composer-input");
+      const release = () => page.evaluate(() =>
+        (window as Window & { openoxReleaseWorkspace(on: boolean, mode: string): string | boolean }).openoxReleaseWorkspace(true, "chat-v1"));
+      const scope = { profile: f.host.settings.profile.id, device: "local-host", epoch: f.host.contentEpoch };
+      const take = async (id: number | null, isMain: boolean) => {
+        const raw = await f.until(release, result => result !== false);
+        expect(typeof raw).toBe("string");
+        const receipt = JSON.parse(String(raw));
+        expect(receipt).toEqual({ scope, id, main: isMain });
+        expect(await page.evaluate(() => document.documentElement.inert)).toBeTrue();
+        await page.evaluate(releaseWorkspace, false);
+        return receipt;
+      };
+      await box.fill("This draft must stay in the page");
+      expect(await release()).toBeFalse();
+      expect(await box.inputValue()).toBe("This draft must stay in the page");
+      await box.fill("");
+      const sideEntry = await take(side, false);
+      const executable = await workspaceCaller(work, "workspace-delivery");
+      const check = async (entry: unknown, cookie = f.mac) => {
+        const input = { origin: f.origin, cookie, connection: f.host.settings.profile.id, chat: side, request: crypto.randomUUID(),
+          model: (await view(f, side)).summary.model, action: "entry", entry };
+        const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 20_000 });
+        const result = await new Response(caller.stdout).text();
+        expect(await caller.exited).toBe(0);
+        return result.trim();
+      };
+      expect(await check(sideEntry)).toBe(`side:${side}`);
+      expect(await check(sideEntry, f.phone)).toBe("replaced");
+      expect(await check({ ...sideEntry, scope: { ...scope, profile: crypto.randomUUID() } })).toBe("replaced");
+      expect(await check({ ...sideEntry, scope: { ...scope, epoch: scope.epoch + 1 } })).toBe("replaced");
+      expect(await check({ ...sideEntry, main: true })).toBe("replaced");
+      await page.goto(`${f.origin}/#/main`);
+      await page.getByText("Answer 2", { exact: true }).first().waitFor();
+      expect(await check(await take(main, true))).toBe(`main:${main}`);
+      await page.goto(`${f.origin}/#/side`);
+      await page.getByTestId("conversation-new-side").waitFor({ state: "attached" });
+      expect(await check(await take(null, false))).toBe("new");
+      await page.goto(`${f.origin}/#/settings/general`);
+      await page.getByTestId("open-native-workspace").getByText("Open native workspace", { exact: true }).waitFor();
+      await shot(page, "main-window-entry");
+      await f.json(`/api/conversations/${side}`, "PATCH", { archived: true });
+      expect(await check(sideEntry)).toBe("replaced");
+      expect(model.requests).toHaveLength(2);
+    }, { ...settings, OPENOX_FAST_OPEN: "1" }, { name: "native-entry" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 160_000);
+
 const createSpacePath = "#/create-space?from=%23%2Flibrary%2Fspaces";
 
 for (const touch of [false, true]) test(`NXW-129/130: ${touch ? "paired phone" : "Mac"} Create opens the original Space draft without sending`, async () => {
