@@ -417,6 +417,7 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | PUX-10a | With the safe-space option, open a saved Space and a never-kept one on the disconnected phone. Compare Open, Done, Show live and Retry, then resize. | Touch controls measure at least 44 pt; the connection pill and tabs do not hide the message or intercept a choice. Preserve desktop and option-off controls. |
 | CF-41c/e | Open the saved app shell with the Host stopped. Open a Space in its viewer. Bring back the same Host with the original or a changed page, then Show live. | Count requests, not surviving frames. One live load on return, none on Show live. Original viewer survives; live controls show the current version. |
 | CF-41d | Compare kept navigation artwork in a phone drawer and desktop rail. Change just the stored identity or icon revision; clear the copy. | Only matching Space, entry and mark appear. Otherwise show the globe. Never run the page to find its icon or show a cleared copy. |
+| CF-41f | Cold-open the saved workspace while offline, check the Agent image and rebind the test Space on the computer. | Saved portrait or embedded default, no broken image. On return, request only the new entry, never the old one. |
 | PUX-11–12 | Open a long pending question and approval while the Run bar is shown and change connection status. | First lines visible before scrolling; all choices reachable, including Deny, with a single unobscured status. |
 
 ## Computer observation and timing preflight

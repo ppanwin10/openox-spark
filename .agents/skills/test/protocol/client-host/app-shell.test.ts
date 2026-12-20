@@ -235,6 +235,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
       if (process.env.OX_ENGINE) context.on("page", page => { page.on("pageerror", error => console.error("PAGEERROR", error.stack ?? error.message)); page.on("console", message => { if (message.type() === "error") console.error("CONSOLE-ERROR", message.text()); }); });
       // Decision 0107 (2d-2): the apps' viewer of a kept Space page, for the bridge below.
       if (options.keptViewer) await context.addInitScript(() => {
+        if (window !== window.top) return;
         type Opened = { id: string; page: string; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
           sources: { arguments: Record<string, unknown>; value: unknown }[]; text: Record<string, string> };
         const kept = { parts: [] as { id: string; index: number; count: number; length: number }[], building: "", opens: [] as Opened[], backs: [] as boolean[], closes: 0,
@@ -344,6 +345,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         preview: options.nativePreview === true, savedChat: options.savedChat === true });
       // Decision 0105 (1c): the apps' bridge for their saved page.
       if (options.savedPageBridge) await context.addInitScript(preview => {
+        if (window !== window.top || location.protocol === "about:") return;
         Object.defineProperty(window, "__documentId", { value: crypto.randomUUID() });
         const record = (...call: unknown[]) => {
           const calls = JSON.parse(localStorage.getItem("ox-test.calls") ?? "[]") as unknown[];
@@ -12004,7 +12006,7 @@ const keptCalls = (page: Page) => page.evaluate(async () => {
 const finishViewer = (page: Page, reason: "done" | "live") => page.evaluate(reason => (window as unknown as { __kept: { finish(reason: string): void } }).__kept.finish(reason), reason);
 const appTile = (page: Page) => page.getByTestId("kept-tile").first();
 
-for (const changed of [false, true]) test(`App shell CF-41c/e: cold saved viewer reconnects to one ${changed ? "updated" : "unchanged"} page`, async () => {
+for (const change of ["unchanged", "updated", "rebound"]) test(`App shell CF-41c/e/f: cold saved viewer reconnects to one ${change} page`, async () => {
   await gatesOn({ OPENOX_KEPT_PAGES: "1", OPENOX_CLIENT_REFRESH: "1", OPENOX_SAFE_SPACE: "1" }, () =>
     keptCurrentFixture(async ({ host, api, origin, open, stopHost, startHost }) => {
       const sample = (title: string) => `<button onclick="this.textContent='Selected'">${title}</button>`;
@@ -12023,25 +12025,32 @@ for (const changed of [false, true]) test(`App shell CF-41c/e: cold saved viewer
       const button = appTile(app).getByTestId("kept-open");
       await button.waitFor({ timeout: 25_000 });
       const height = (await button.boundingBox())!.height;
-      await shot(app, `cf41c-tile-${changed}`);
+      await shot(app, `cf41c-tile-${change}`);
+      const portrait = await app.getByTestId("agent-presence-avatar").locator("img")
+        .evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0);
       await button.click();
       await until(async () => (await keptCalls(app)).opens.length === 1, "original saved page opened");
-      if (changed) await host.profile.writeFile(space.entry, sample("New"));
+      const path = change === "rebound" ? "artifacts/other.html" : space.entry;
+      if (change !== "unchanged") await host.profile.writeFile(path, sample("New"));
+      if (change === "rebound") {
+        const before = await host.profile.library.getSpace(space.id);
+        await host.profile.library.updateSpace(space.id, { entryPath: path, expectedRevision: before.revision });
+      }
       const loads: string[] = [];
       app.on("request", request => {
         const url = new URL(request.url());
-        if (url.pathname === "/api/files/frame" && url.searchParams.get("path") === space.entry && !url.searchParams.has("kept")) loads.push(url.pathname);
+        if (url.pathname === "/api/files/frame" && !url.searchParams.has("kept")) loads.push(url.searchParams.get("path") ?? "");
       });
       await startHost();
       await until(async () => (await keptCalls(app)).backs.includes(true), "viewer notified of return", 30_000);
       const live = app.frameLocator(anyFrame);
-      await live.getByText(changed ? "New" : "Original").waitFor({ timeout: 15_000 });
+      await live.getByText(change === "unchanged" ? "Original" : "New").waitFor({ timeout: 15_000 });
       await finishViewer(app, "live");
       await live.getByRole("button").click();
       await live.getByText("Selected").waitFor({ timeout: 5_000 });
       const calls = await keptCalls(app);
-      expect({ loads: loads.length, opens: calls.opens.length, closes: calls.closes, target: height >= 44 })
-        .toEqual({ loads: 1, opens: 1, closes: 0, target: true });
+      expect({ loads, opens: calls.opens.length, closes: calls.closes, target: height >= 44, portrait })
+        .toEqual({ loads: [path], opens: 1, closes: 0, target: true, portrait: true });
       await app.context().close();
     }, { fast: true }));
 }, 120_000);
