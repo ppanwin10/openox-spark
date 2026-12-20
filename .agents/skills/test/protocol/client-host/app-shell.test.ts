@@ -12134,8 +12134,8 @@ for (const change of ["rebind", "clear"] as const) test(`LPS-${change === "rebin
       await other.route("**/*", route => new URL(route.request().url()).origin === f.origin ? route.continue() : route.abort());
       await other.goto(`${f.origin}/#/settings/data`);
       const wiped = await phone.evaluateHandle(() => {
-        const changed = new Promise<void>(resolve => addEventListener("storage", event => {
-          if (event.key === "ox.offlineCopy.wiped") resolve();
+        const changed = new Promise<void>(resolve => window.addEventListener("storage", event => {
+          if (event instanceof StorageEvent && event.key === "ox.offlineCopy.wiped") resolve();
         }));
         return () => changed;
       });

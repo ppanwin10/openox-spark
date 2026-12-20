@@ -95,7 +95,7 @@ import { useKeptArtwork } from "./space-icon";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineForkOf, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
-import { closeLibraryView, isLibrarySection, libraryHash, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
+import { closeLibraryView, isLibrarySection, libraryHash, portableSpaceActive, refreshLibrary, renderLibrary, renderLibrarySidebar, renderSpace, spaceHash, type LibrarySection } from "./library";
 import { closeDiscoveryView, forgetFeedGeneration, pendingFeedGeneration, refreshDiscovery, renderDiscovery } from "./discovery";
 import { appHeader, desktopRail, haptic, localPlacement, openChatMenu, pagePlacement, plusSheet, renderSidebar as renderShellSidebar, slideAway, spaceMoves, swipeSidebar, trackInput, updateTabbar, type Arrangement, type ShellHost, type Where } from "./app-shell";
 import { mountConnectors } from "./connectors";
@@ -2701,7 +2701,8 @@ async function reloadRoute() {
   else if (state.route.name === "connectors" && connectorsPage?.element.isConnected && connectorsPageAvailable()) connectorsPage.directory.refresh();
   // Decision 0107 (2d-1): a Space showing its page kept here isn't drawn again as the Host comes back (what was done in the page would be lost): it's read
   // again in place, and the page's line offers Show live.
-  else if (state.route.name === "space" && (keptViewerOpen(state.route.id) || main?.querySelector('[data-testid="space-canvas"] [data-kept]'))) refreshLibrary();
+  else if (state.route.name === "space" && (portableSpaceActive(state.route.id) || keptViewerOpen(state.route.id) ||
+    main?.querySelector('[data-testid="space-canvas"] [data-kept]'))) refreshLibrary();
   else renderMain();
 }
 

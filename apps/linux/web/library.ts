@@ -5,7 +5,7 @@ import { keepFocus, type PageHost } from "./capabilities";
 import { h, icon, pagePreview, type IconName } from "./dom";
 import { fileEmbed, fileIcon, fileURL, hostAwayNow, hostLine, openFile, watchHostAway } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
-import { keptPagesOffered, keptPageTile, pageShown } from "./offline-copy";
+import { keptPagesOffered, keptPageTile, onCopyWiped, pageShown } from "./offline-copy";
 import { appTile, keptRunsInApp, keptTile, openPortable, portableViewer, previewTile } from "./kept-pages";
 import { manageSpace } from "./space-settings";
 import { spaceIcon } from "./space-icon";
@@ -24,7 +24,11 @@ const sections: { id: LibrarySection; label: StringKey; glyph: IconName }[] = [
 export const isLibrarySection = (value: string): value is LibrarySection => sections.some(section => section.id === value);
 const queries = new Map<LibrarySection, string>(), sorts = new Map<LibrarySection, "name" | "modified">();
 let generation = 0, searchTimer: ReturnType<typeof setTimeout> | undefined, refreshTimer: ReturnType<typeof setTimeout> | undefined;
-let active: { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean } | undefined;
+type LibraryView = { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean;
+  portable?: { id: string; fileId: string; opening?: AbortController } };
+let active: LibraryView | undefined;
+export const portableSpaceActive = (id: string) => active?.portable?.id === id;
+onCopyWiped(() => active?.portable?.opening?.abort());
 const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch" ? t("requestResultUnavailable") : hostText(error instanceof Error ? error.message : String(error));
 const describe = (error: unknown) => richDescribe(error, legacyDescribe);
 const spaceRow = (row: Row): row is Space => "fileId" in row;
@@ -734,21 +738,23 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
   const canvas = h("div", { className: "muse-space-canvas", "data-testid": "space-canvas" });
   page.append(heading, status, canvas); context.main.replaceChildren(page);
   const lifetime = new AbortController();
-  let portable = false, presenting = false;
-  active = { context, lifetime, refresh: () => void load(), busy: () => saving || issue };
+  const view: LibraryView = { context, lifetime, refresh: () => void load(), busy: () => saving || issue };
+  active = view;
   fitSpace(page, canvas, lifetime.signal);
   lifetime.signal.addEventListener("abort", watchHostAway(away => {
-    if (portable || !away && canvas.querySelector(".kept-open")) refreshLibrary();
+    if (view.portable || !away && canvas.querySelector(".kept-open")) refreshLibrary();
   }), { once: true });
   async function present(space: Space, saved: boolean) {
-    if (presenting || !here() || !portable || path !== space.entryPath) return;
-    presenting = true;
+    const binding = view.portable;
+    if (!binding || binding.opening || !here() || binding.fileId !== space.fileId || path !== space.entryPath) return;
+    binding.opening = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, binding.opening.signal]);
     try {
-      const reason = await openPortable(space, saved, lifetime.signal);
-      if (reason === "live" && here() && portable && !hostAwayNow()) await openPortable(space, false, lifetime.signal);
+      const reason = await openPortable(space, saved, signal);
+      if (reason === "live" && here() && !signal.aborted && !hostAwayNow()) await openPortable(space, false, signal);
     } catch (error) {
-      if (here()) showFailure(error);
-    } finally { presenting = false; }
+      if (here() && !signal.aborted) showFailure(error);
+    } finally { binding.opening = undefined; }
   }
   const mutate: Mutation = async (work, saved) => {
     if (saving || issue) return;
@@ -783,9 +789,14 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
     try {
       const space = await api<Space & { portable?: boolean }>(`/api/spaces/${id}`);
       if (!here() || current !== request) return;
-      const wasPortable = portable;
-      portable = space.portable === true && space.id === id && !!space.entryPath && !space.missing && !space.dataGrants?.length &&
+      const previous = view.portable;
+      const portable = space.portable === true && space.id === id && !!space.entryPath && !space.missing && !space.dataGrants?.length &&
         !space.connections?.length && portableViewer() && location.hash === spaceHash(id);
+      if (previous && (!portable || previous.fileId !== space.fileId || path !== space.entryPath)) {
+        previous.opening?.abort();
+        view.portable = undefined;
+      }
+      if (portable) view.portable ??= { id, fileId: space.fileId };
       const options = h("button", { type: "button", className: "icon-button library-options", "aria-label": t("moreOptions"), "data-testid": "space-menu",
         onclick: () => menu(options, spaceActions(space, mutate, () => { location.hash = libraryHash(); })) }, icon("more"));
       const restoreFocus = keepFocus(heading);
@@ -845,7 +856,7 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
           canvas.replaceChildren(tile);
           if (first && !document.hidden) void present(space, false);
         }
-      } else if (wasPortable || path !== space.entryPath || !hostAwayNow() && canvas.querySelector(".kept-open")) {
+      } else if (previous || path !== space.entryPath || !hostAwayNow() && canvas.querySelector(".kept-open")) {
         path = space.entryPath; page.dataset.path = path ?? "";
         canvas.replaceChildren(path ? fileEmbed(path, space.name, space.id) : h("div", { className: "space-missing", "data-testid": "space-missing" },
           icon("warning", 32), h("h2", {}, t("spaceMissing")), h("p", {}, t("spaceMissingBody")),
@@ -853,7 +864,12 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
       } else if (path && canvas.firstElementChild instanceof HTMLElement && canvas.firstElementChild.dataset.title !== space.name) {
         canvas.firstElementChild.dataset.title = space.name;
       }
-    } catch (error) { if (here() && current === request) showFailure(error); }
+    } catch (error) {
+      if (here() && current === request) {
+        view.portable?.opening?.abort();
+        showFailure(error);
+      }
+    }
     finally { if (here() && current === request) page.setAttribute("aria-busy", String(saving)); }
   }
   void load();
