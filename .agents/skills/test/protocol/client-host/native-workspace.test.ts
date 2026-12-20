@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
-import { fixture, latestRelease, shot, shots } from "./fixtures/model-browser";
+import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { HTTPError } from "../../../../../apps/linux/src/http";
@@ -476,6 +476,99 @@ test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, origi
       expect(model.requests).toHaveLength(0);
       expect(f.opened).toHaveLength(0);
     }, updateOptions, { name: "native-updates" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+const spaceMark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="9" fill="#047766"/><path d="M8 20l8-12 8 12z" fill="#ffcd54"/></svg>';
+
+async function markedSpaces(f: Fixture) {
+  const entryPath = "artifacts/field-notes.html", svg = "artifacts/field.svg", png = "artifacts/river.png";
+  await f.host.profile.writeFile(entryPath, "<!doctype html><title>Field notes</title><p>The river walk</p>");
+  await f.host.profile.writeFile(svg, spaceMark);
+  await f.host.profile.writeFile(png, trail);
+  const add = async (name: string, iconPath?: string) => {
+    const result = await f.json<{ space: { id: string; fileId: string; iconRevision?: string; revision: number } }>("/api/spaces",
+      "POST", { name, entryPath, iconPath, placement: "sidebar" }, { "idempotency-key": crypto.randomUUID() });
+    return result.space;
+  };
+  return { vector: await add("Trail maps", svg), raster: await add("Trail maps", png), plain: await add("Reading list"), svg };
+}
+
+test("NXW-142/144: Apple Space marks are checked static images; browser artwork stays original", async () => {
+  await fixture(async f => {
+    const { vector, raster, plain, svg } = await markedSpaces(f);
+    const original = `/api/spaces/${vector.id}/icon?v=${vector.iconRevision}`;
+    const url = `${original}&native=1`, headers = { "X-OpenOx-Content-Epoch": String(f.host.contentEpoch) };
+    const get = (path: string) => f.api(path, "GET", undefined, headers);
+    expect(await (await get(original)).text()).toBe(spaceMark);
+    for (const item of [vector, raster]) {
+      const response = await get(`/api/spaces/${item.id}/icon?v=${item.iconRevision}&native=1`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("x-openox-space-icon")).toBe(`${item.id}.${item.iconRevision}`);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const bytes = Buffer.from(await response.arrayBuffer());
+      expect(bytes.length).toBeLessThanOrEqual(65_536);
+      expect(bytes.readUInt32BE(16)).toBe(96);
+      expect(bytes.readUInt32BE(20)).toBe(96);
+    }
+    expect((await f.browse(f.origin + url)).status).toBe(401);
+    expect((await f.api(url, "GET", undefined, { "X-OpenOx-Content-Epoch": String(f.host.contentEpoch + 1) })).status).toBe(409);
+    expect((await get(`/api/spaces/${plain.id}/icon?v=${vector.iconRevision}&native=1`)).status).toBe(404);
+    for (const touch of [false, true]) {
+      const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, { touch, dark: touch, language: touch ? "zh" : "en", hash: "#/library/spaces" });
+      page.setDefaultTimeout(7_000);
+      const image = page.getByTestId(`library-space-${vector.id}`).locator("img.space-artwork").first();
+      await image.evaluate((item: HTMLImageElement) => item.decode());
+      expect(await image.getAttribute("src")).toBe(original);
+      await shot(page, `art-library-${touch ? "phone" : "mac"}`);
+      if (touch) await page.getByTestId("app-menu-button").tap();
+      const link = page.getByTestId(`${touch ? "app-row" : "desktop"}-space-${vector.id}`);
+      await link.waitFor();
+      expect(await link.getAttribute("href")).toBe(`#/spaces/${vector.id}`);
+      expect(await link.locator("img.space-artwork").getAttribute("src")).toBe(original);
+      if (touch) await shot(page, "art-drawer");
+      await page.context().close();
+    }
+    const moved = "artifacts/moved.svg";
+    await f.json("/api/files/move", "POST", { from: svg, to: moved });
+    await f.host.profile.writeFile(svg, spaceMark.replace("#047766", "#ae4433"));
+    expect((await get(url)).status).toBe(200);
+    await f.host.profile.writeFile(moved, spaceMark.replace("#ffcd54", "#643780"));
+    expect((await get(url)).status).toBe(409);
+    const updated = await f.json<typeof vector>(`/api/spaces/${vector.id}`);
+    expect(updated).toMatchObject({ fileId: vector.fileId, placement: "sidebar", revision: vector.revision });
+    expect(updated.iconRevision).not.toBe(vector.iconRevision);
+    const current = `/api/spaces/${vector.id}/icon?v=${updated.iconRevision}&native=1`;
+    expect((await get(current)).headers.get("x-openox-space-icon")).toBe(`${vector.id}.${updated.iconRevision}`);
+    process.env.OPENOX_NATIVE_APPS = "0";
+    expect(await (await get(current)).text()).toBe(spaceMark.replace("#ffcd54", "#643780"));
+    expect(f.opened).toEqual([]);
+  }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "space-icons" });
+}, 60_000);
+
+test.if(process.platform === "darwin")("NXW-143: the Swift Library and navigation use the same Space, not another with the same title", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    await fixture(async f => {
+      const { vector } = await markedSpaces(f);
+      const agent = await f.json("/api/identity");
+      const executable = await workspaceCaller(work, "workspace-identity");
+      for (const cookie of [f.mac, f.phone]) {
+        const input = { origin: f.origin, cookie, peer: f.phone, connection: f.host.settings.profile.id, work, action: "spaces" };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+        const result = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(result.trim()).toBe("spaces");
+      }
+      const original = `/api/spaces/${vector.id}`;
+      await f.json(original, "PATCH", { expectedRevision: vector.revision, iconPath: null });
+      expect((await f.api(`${original}/icon?v=${vector.iconRevision}&native=1`, "GET", undefined,
+        { "X-OpenOx-Content-Epoch": String(f.host.contentEpoch) })).status).toBe(404);
+      expect(await f.json(original)).toMatchObject({ fileId: vector.fileId, placement: "sidebar", missing: false });
+      expect(await f.json("/api/identity")).toEqual(agent);
+      expect(f.opened).toEqual([]);
+    }, settings, { browser: false, name: "space-icon-client" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 

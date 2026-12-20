@@ -18,6 +18,25 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "spaces" {
+            let rows = try await client.collection(.library).rows
+            precondition(rows.count == 3)
+            var revisions = Set<String>()
+            for row in rows {
+                guard let item = initial.spaces["space:" + row.id], item.name == row.title,
+                      row.path == "spaces/" + row.id, item.icon == row.spaceIcon else { throw WorkspaceClient.Issue.incompatible }
+                if row.title == "Reading list" {
+                    precondition(item.icon == nil)
+                } else {
+                    guard let mark = item.icon, mark.id == row.id, revisions.insert(mark.sha256).inserted else { throw WorkspaceClient.Issue.preview }
+                    let image = try await client.spaceIcon(mark)
+                    precondition(image.width == 96 && image.height == 96)
+                }
+            }
+            precondition(revisions.count == 2)
+            print(input.action)
+            return
+        }
         if input.action == "disabled" {
             precondition(initial.agentProfile == nil)
             print(input.action)
