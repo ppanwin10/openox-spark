@@ -84,14 +84,39 @@ struct InterruptionJourney {
         let saved = KeptCoordinator(viewer: viewer)
         let page = saved.makeWebView()
         defer { saved.dismantle(page) }
+        guard viewer.phase == .loaded else { throw Failure.page(#line) }
         try await wait { !page.isLoading && page.url == viewer.address }
         guard try await page.evaluateJavaScript("document.body.innerText.trim()") as? String == "Sample" else { throw Failure.page(#line) }
         saved.webViewWebContentProcessDidTerminate(page)
-        let kept = model.keptViewer === viewer && endings.isEmpty ? "saved retained" : "saved dismissed"
+        let kept = model.keptViewer === viewer && endings.isEmpty && viewer.phase == .interrupted ? "saved retained" : "saved dismissed"
         viewer.close(.done)
         viewer.close(.closed)
         guard model.store.selectedID == host.id, model.keptViewer == nil else { throw Failure.isolation(#line) }
+        for fail in [false, true] {
+            guard let original = KeptViewer(hostID: host.id, pageID: "linked", workspace: web, page: Data("<button>Choose</button>".utf8),
+                opening: ["name": "Linked", "policy": "sandbox allow-scripts; default-src 'none'", "text": words,
+                          "portable": true, "reads": [], "sources": []], rules: rules, ended: { endings.append($0) }) else {
+                throw Failure.page(#line)
+            }
+            model.keptViewer = original
+            let link = KeptCoordinator(viewer: original)
+            let document = link.makeWebView()
+            defer { link.dismantle(document) }
+            guard original.phase == .opening, let first = link.initialNavigation else { throw Failure.page(#line) }
+            if fail {
+                link.webView(document, didFailProvisionalNavigation: first, withError: URLError(.cannotLoadFromNetwork))
+                link.webView(document, didFinish: first)
+                guard original.phase == .failed else { throw Failure.page(#line) }
+            } else {
+                try await wait { original.phase == .loaded && !document.isLoading && document.url == original.address }
+                link.webView(document, didFail: first, withError: URLError(.cancelled))
+                guard original.phase == .loaded else { throw Failure.page(#line) }
+            }
+            guard model.keptViewer === original else { throw Failure.page(#line) }
+            original.close(.done)
+        }
+        guard endings == [.done, .done, .done], model.keptViewer == nil else { throw Failure.page(#line) }
         guard !app.isActive, app.windows.allSatisfy({ !$0.isVisible }) else { throw Failure.isolation(#line) }
-        print([live, kept, endings == [.done] ? "closed once" : "wrong ending"].joined(separator: ", "))
+        print([live, kept, "linked navigation settled", "closed once each"].joined(separator: ", "))
     }
 }
