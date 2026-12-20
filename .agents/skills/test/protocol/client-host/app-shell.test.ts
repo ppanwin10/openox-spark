@@ -352,6 +352,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         };
         Object.defineProperty(window, "openoxNative", { value: Object.freeze({ platform: "ios", version: "0.1.0", opening: localStorage.getItem("ox-test.opening") === "1",
           showHosts() {}, fullControl() {}, haptic() {}, edgeToEdge() {}, probe: () => Promise.resolve(null), retry() { record("retry"); },
+          keptViewer: Reflect.get(window, "__keptViewer"),
           offlineCopy(exists: boolean) { record("offlineCopy", exists); }, fastOpen(on: boolean, build: string) { record("fastOpen", on); localStorage.setItem("ox-test.build", String(build)); }, openingFailed() { record("openingFailed"); },
           openLive() { record("openLive"); },
           ...preview ? { previewWorkspace() {}, savedChat: true, outboxChanged(...args: unknown[]) { record("outbox", ...args); } } : {},
@@ -11405,7 +11406,7 @@ const storedPage = (page: Page, path: string) => page.evaluate(async path => {
   } finally { db.close(); }
 }, path);
 /** Seeds what's kept with a Space's page (its policy, its bridge's version; sealed again with the page's own key), as if the copy said so. */
-const seedKept = (page: Page, path: string, change: { policy?: string; bridge?: string }) => page.evaluate(async ({ path, change }) => {
+const seedKept = (page: Page, path: string, change: { policy?: string; bridge?: string; space?: string; iconRevision?: string }) => page.evaluate(async ({ path, change }) => {
   const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("ox-offline"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
   try {
     type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
@@ -11416,7 +11417,10 @@ const seedKept = (page: Page, path: string, change: { policy?: string; bridge?: 
     });
     const key = await get<CryptoKey>("keys", "copy"), box = await get<Sealed>("data", "files");
     const list = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, key, box.data))) as { files: [string, { page: object }][] };
-    Object.assign(list.files.find(([name]) => name === `page:${path}`)![1].page, change);
+    const entry = list.files.find(([name]) => name === `page:${path}`)![1].page;
+    const { iconRevision, ...fields } = change;
+    Object.assign(entry, fields);
+    if (iconRevision) Object.assign(Reflect.get(entry, "mark"), { revision: iconRevision });
     const iv = crypto.getRandomValues(new Uint8Array(12)), data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(list)));
     await new Promise<void>((resolve, reject) => { const transaction = db.transaction("data", "readwrite"); transaction.objectStore("data").put({ iv, data }, "files");
       transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); });
@@ -11999,6 +12003,104 @@ const keptCalls = (page: Page) => page.evaluate(async () => {
 /** Closes the app's viewer as Done ("done") or Show live ("live") would. */
 const finishViewer = (page: Page, reason: "done" | "live") => page.evaluate(reason => (window as unknown as { __kept: { finish(reason: string): void } }).__kept.finish(reason), reason);
 const appTile = (page: Page) => page.getByTestId("kept-tile").first();
+
+for (const changed of [false, true]) test(`App shell CF-41c/e: cold saved viewer reconnects to one ${changed ? "updated" : "unchanged"} page`, async () => {
+  await gatesOn({ OPENOX_KEPT_PAGES: "1", OPENOX_CLIENT_REFRESH: "1", OPENOX_SAFE_SPACE: "1" }, () =>
+    keptCurrentFixture(async ({ host, api, origin, open, stopHost, startHost }) => {
+      const sample = (title: string) => `<button onclick="this.textContent='Selected'">${title}</button>`;
+      const space = await readingSpace(host, api, "Trail", "Map", sample("Original"), spaceMark("#186452"));
+      const app = await open(390, { savedPageBridge: true, keptViewer: true, phone: true, hash: `#/spaces/${space.id}` });
+      await app.frameLocator(anyFrame).getByText("Original").waitFor();
+      await until(async () => await keptHere(app, space) && (await storedPage(app, space.entry))?.mark?.parts === 1, "saved page and icon", 30_000);
+      const shell = await (await fetch(`${origin}/offline.html`)).text();
+      await serveSaved(app, origin, () => shell);
+      await app.evaluate(() => localStorage.setItem("ox-test.opening", "1"));
+      await app.goto("about:blank");
+      stopHost();
+      await app.goto(`${origin}/#/main`);
+      await app.getByTestId("app-menu-button").click();
+      await app.getByTestId(`app-row-space-${space.id}`).click();
+      const button = appTile(app).getByTestId("kept-open");
+      await button.waitFor({ timeout: 25_000 });
+      const height = (await button.boundingBox())!.height;
+      await shot(app, `cf41c-tile-${changed}`);
+      await button.click();
+      await until(async () => (await keptCalls(app)).opens.length === 1, "original saved page opened");
+      if (changed) await host.profile.writeFile(space.entry, sample("New"));
+      const loads: string[] = [];
+      app.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname === "/api/files/frame" && url.searchParams.get("path") === space.entry && !url.searchParams.has("kept")) loads.push(url.pathname);
+      });
+      await startHost();
+      await until(async () => (await keptCalls(app)).backs.includes(true), "viewer notified of return", 30_000);
+      const live = app.frameLocator(anyFrame);
+      await live.getByText(changed ? "New" : "Original").waitFor({ timeout: 15_000 });
+      await finishViewer(app, "live");
+      await live.getByRole("button").click();
+      await live.getByText("Selected").waitFor({ timeout: 5_000 });
+      const calls = await keptCalls(app);
+      expect({ loads: loads.length, opens: calls.opens.length, closes: calls.closes, target: height >= 44 })
+        .toEqual({ loads: 1, opens: 1, closes: 0, target: true });
+      await app.context().close();
+    }, { fast: true }));
+}, 120_000);
+
+test("App shell CF-41d: offline navigation uses only the saved Space's own current mark", async () => {
+  await gatesOn(desktopGates, () => keptPagesFixture(async ({ host, api, open, stopHost }) => {
+    const space = await readingSpace(host, api, "Paper", "Notes", probePage("Paper"), spaceMark("#c86929"));
+    const apps = [await open(390, { native: true, phone: true, keptViewer: true, hash: `#/spaces/${space.id}` }),
+      await open(1280, { mac: true, phone: true, keptViewer: true, hash: `#/spaces/${space.id}` })];
+    for (const app of apps) {
+      await until(async () => await keptHere(app, space) && (await storedPage(app, space.entry))?.mark?.parts === 1, "saved mark", 40_000);
+      await visit(app, ["#/main"]);
+    }
+    stopHost();
+    for (const [index, app] of apps.entries()) {
+      await until(() => hostAwayNow(app), "Host away", 20_000);
+      const link = app.getByTestId(`${index ? "desktop" : "app-row"}-space-${space.id}`);
+      const revisit = async () => {
+        await visit(app, ["#/feed", "#/main"]);
+        if (!index) await app.getByTestId("app-menu-button").click();
+        await link.waitFor();
+      };
+      await revisit();
+      const art = link.locator("img.space-artwork");
+      await until(async () => art.evaluateAll(images => images.some(image => image instanceof HTMLImageElement && image.complete &&
+        image.naturalWidth > 0 && image.src.startsWith("blob:"))), "the matching saved artwork");
+      await shot(app, `cf41d-offline-${index}`);
+      await seedKept(app, space.entry, index ? { space: crypto.randomUUID() } : { iconRevision: "0".repeat(64) });
+      if (!index) await app.keyboard.press("Escape");
+      await revisit();
+      await link.locator("svg").waitFor();
+      expect(await art.count()).toBe(0);
+      await app.context().close();
+    }
+  }));
+}, 120_000);
+
+test("PUX-10a: an unavailable Space and Retry clear the phone connection status", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_DESKTOP_SHELL: "0" }, () => keptPagesFixture(async ({ open, stopHost }) => {
+    const page = await open(390, { phone: true, native: true, keptViewer: true, language: "zh", dark: true });
+    await page.addStyleTag({ content: ":root[data-app-shell]{--safe-top:59px;--safe-bottom:34px}" });
+    await page.getByTestId("app-menu-button").waitFor();
+    stopHost();
+    await until(() => hostAwayNow(page), "Host away", 20_000);
+    await visit(page, [`#/spaces/${crypto.randomUUID()}`]);
+    const retry = page.getByTestId("space-retry");
+    await retry.waitFor();
+    for (const [width, height] of [[390, 844], [844, 390]] as const) {
+      await page.setViewportSize({ width, height });
+      await shot(page, `pux10a-missing-${width}`);
+      const pill = (await page.locator(".connection-pill").boundingBox())!, status = (await page.getByTestId("space-error").boundingBox())!;
+      const target = (await retry.boundingBox())!, bar = (await page.locator(".app-tabbar").boundingBox())!;
+      expect({ clear: status.y >= pill.y + pill.height, height: target.height >= 44, visible: target.y + target.height <= bar.y })
+        .toEqual({ clear: true, height: true, visible: true });
+      await retry.tap();
+    }
+    await page.context().close();
+  }));
+}, 90_000);
 
 test("App shell CF-41a (decision 0107, 2d-2) in the iPhone and Mac apps (their bridge a stand-in), a kept Space page without the Host is its tile with Open: its mark, its name and when it was kept here; Open hands the app's viewer the page as kept, in parts of 4 MB at most, with the policy kept with it, the slot its page reads as last read and the viewer's words, and Done leaves the tile; a chat showing the page and the file viewer offer the same; an app without the viewer says when it will be available, with no Open", async () => {
   await keptPagesFixture(async ({ host, open, api, say, stopHost }) => {
