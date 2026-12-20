@@ -9045,6 +9045,26 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "返回工作区" } }
       }
     },
+    "Opening Space…": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在打开空间…" } }
+      }
+    },
+    "You can wait or choose Done and open the Space again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以再等一会儿，也可以轻点“完成”后重新打开这个空间。" } }
+      }
+    },
+    "Couldn’t open this Space": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法打开这个空间" } }
+      }
+    },
+    "Choose Done, then open the Space again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请轻点“完成”，然后重新打开这个空间。" } }
+      }
+    },
     "This Space stopped": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个空间已停止运行" } }

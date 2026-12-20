@@ -14,6 +14,7 @@ import AppKit
 @Observable
 final class KeptViewer: Identifiable {
     enum Ending: String { case done, live, closed }
+    enum Phase { case opening, delayed, loaded, failed, interrupted }
     struct Words {
         let done: String
         let showLive: String
@@ -39,7 +40,7 @@ final class KeptViewer: Identifiable {
     var back: Bool
     /// The page said its start failed (a script stopped): the viewer says so above it.
     var startupError = false
-    var interrupted = false
+    var phase: Phase
     let page: Data
     let policy: String
     let rules: WKContentRuleList
@@ -74,6 +75,7 @@ final class KeptViewer: Identifiable {
         }
         portable = opening["portable"] as? Bool == true
         if portable && (!reads.isEmpty || !sources.isEmpty || page.count > 4 * 1024 * 1024) { return nil }
+        phase = portable ? .opening : .loaded
         self.hostID = hostID
         self.pageID = pageID
         self.workspace = workspace
@@ -346,6 +348,7 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     #endif
     private let viewer: KeptViewer
     private var admitted = false
+    private(set) var initialNavigation: WKNavigation?
 
     init(viewer: KeptViewer) { self.viewer = viewer }
 
@@ -368,6 +371,13 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
+        #if os(iOS)
+        if viewer.portable {
+            view.isOpaque = false
+            view.backgroundColor = .workspaceBackground
+            view.scrollView.backgroundColor = .workspaceBackground
+        }
+        #endif
         #if DEBUG
         view.isInspectable = true
         Self.shown = view
@@ -376,11 +386,20 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.keepRenderingForAutomation()
         #endif
         // The page's own canvas, as a browser paints a page at its top (white unless the page says otherwise), as in its frame.
-        view.load(URLRequest(url: viewer.address))
+        let navigation = view.load(URLRequest(url: viewer.address))
+        if viewer.portable {
+            initialNavigation = navigation
+            if navigation == nil {
+                Task { [weak viewer] in
+                    if viewer?.phase == .opening { viewer?.phase = .failed }
+                }
+            }
+        }
         return view
     }
 
     func dismantle(_ view: WKWebView) {
+        initialNavigation = nil
         view.stopLoading()
         view.configuration.userContentController.removeAllScriptMessageHandlers()
         view.configuration.userContentController.removeAllContentRuleLists()
@@ -446,9 +465,20 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webViewDidClose(_ webView: WKWebView) { viewer.close(.done) }
 
+    private func finish(_ navigation: WKNavigation?, _ phase: KeptViewer.Phase) {
+        guard let navigation, navigation === initialNavigation else { return }
+        initialNavigation = nil
+        viewer.phase = phase
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(navigation, .loaded) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failed) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failed) }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Log.workspace.error("kept viewer content process ended")
-        if WorkspacePaint.enabled { viewer.interrupted = true }
+        initialNavigation = nil
+        if WorkspacePaint.enabled { viewer.phase = .interrupted }
         else { viewer.close(.closed) }
     }
 
@@ -468,6 +498,7 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
 
 struct KeptViewerView: View {
     let viewer: KeptViewer
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         VStack(spacing: 0) {
@@ -498,22 +529,47 @@ struct KeptViewerView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            if viewer.startupError && !viewer.interrupted {
+            if viewer.startupError && viewer.phase == .loaded {
                 Text(verbatim: viewer.words.startupError).font(.footnote).foregroundStyle(Theme.danger).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.bottom, 8).accessibilityIdentifier("kept.startupError")
             }
             Divider()
-            if viewer.interrupted {
+            switch viewer.phase {
+            case .interrupted:
                 ContentUnavailableView {
                     Label(String(localized: "This Space stopped"), systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(String(localized: "Unsaved changes may be lost. Close this view to return to your workspace."))
                 }
                 .accessibilityIdentifier("kept.stopped")
-            } else {
+            case .failed:
+                ContentUnavailableView {
+                    Label(String(localized: "Couldn’t open this Space"), systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(String(localized: "Choose Done, then open the Space again."))
+                }
+                .accessibilityIdentifier("kept.failed")
+            case .opening, .delayed, .loaded:
                 KeptWebView(viewer: viewer)
                     .ignoresSafeArea(edges: viewer.safeSpace ? [] : .bottom)
                     .accessibilityIdentifier("kept.web")
+                    .accessibilityHidden(viewer.phase != .loaded)
+                    .overlay {
+                        if viewer.phase != .loaded {
+                            ProgressView(viewer.phase == .delayed
+                                ? String(localized: "You can wait or choose Done and open the Space again.")
+                                : String(localized: "Opening Space…"))
+                                .multilineTextAlignment(.center)
+                                .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Color.workspaceBackground)
+                                .transition(reduced ? .identity : .asymmetric(insertion: .identity, removal: .opacity.animation(.easeIn(duration: 0.25))))
+                                .accessibilityIdentifier("kept.opening")
+                                .task {
+                                    try? await Task.sleep(for: .milliseconds(4_500))
+                                    if !Task.isCancelled, viewer.phase == .opening { viewer.phase = .delayed }
+                                }
+                        }
+                    }
             }
         }
         .background(Color.workspaceBackground)
