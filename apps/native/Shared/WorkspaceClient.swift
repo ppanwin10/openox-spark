@@ -345,6 +345,25 @@ nonisolated struct WorkspaceClient: Sendable {
         guard scope.device == device, scope.connection == connection, scope.epoch == epoch else { throw Issue.replaced }
     }
 
+    #if os(macOS)
+    struct ReleasedChat: Decodable, Sendable {
+        let scope: HostRecord.ChatScope
+        let id: Int?
+        let main: Bool
+    }
+
+    func checkRelease(_ entry: ReleasedChat, in index: Index) throws {
+        guard device == "local-host", entry.scope == chatScope else { throw Issue.replaced }
+        if entry.main {
+            guard entry.id == index.main else { throw Issue.replaced }
+        } else if let id = entry.id {
+            guard id != index.main, index.chats.contains(where: { $0.id == id && $0.visible && $0.mainChat != true }) else {
+                throw Issue.replaced
+            }
+        }
+    }
+    #endif
+
     func matchesAccessHost(_ host: HostRecord) -> Bool {
         guard api.origin == host.origin, api.caFingerprint == host.caFingerprint,
               api.origin.scheme == "https" || HostAddress.isLoopback(api.origin) else { return false }
@@ -356,7 +375,7 @@ nonisolated struct WorkspaceClient: Sendable {
     static func connect(_ api: ComputerAPI, expectedConnection: String?, kind: HostRecord.Kind = .remote) async throws -> Self {
         let session = try await HostProbe.session(origin: api.origin, cookies: api.cookies, connectionID: expectedConnection, caFingerprint: api.caFingerprint)
         guard session.paired else { throw kind == .thisMac ? Issue.localSignIn : Issue.notPaired }
-        let settings = try JSONDecoder().decode(Settings.self, from: await api.request("GET", "/api/settings"))
+        let settings = try JSONDecoder().decode(Settings.self, from: await api.request("GET", "/api/settings?workspace=1"))
         guard settings.profile.id == session.host.connectionId, !settings.profile.id.isEmpty else { throw HostProbeError.wrongHost }
         guard settings.features?.appShell == true, settings.contentEpoch >= 0 else { throw Issue.incompatible }
         return Self(api: api, connection: settings.profile.id, device: session.device?.id, epoch: settings.contentEpoch,
@@ -379,7 +398,7 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     private func currentSettings() async throws -> Settings {
-        let settings: Settings = try await get("settings")
+        let settings: Settings = try await get("settings?workspace=1")
         guard settings.profile.id == connection, settings.contentEpoch == epoch else { throw Issue.replaced }
         return settings
     }

@@ -322,7 +322,7 @@ async function settings(host: Host) {
   return body;
 }
 
-async function settingsBody(host: Host) {
+function workspaceSettings(host: Host) {
   const connections = host.providers.connections, effective = host.defaultModel(), stored = host.settings.defaultModel;
   return { host: { id: host.hostID, version: host.version, ...appShellEnabled() ? { platform: process.platform } : {} }, profile: host.settings.profile, storage: join(host.paths.profiles, host.settings.profile.id, "files"), contentEpoch: host.contentEpoch,
     // Decision 0107 (2d-1): the version of Space pages' bridge, so a device reads again a page it kept with another.
@@ -353,7 +353,12 @@ async function settingsBody(host: Host) {
       provider: stored.provider, modelId: stored.modelId, connectionId: stored.connectionId, thinkingLevel: stored.thinkingLevel } } : {}) } : {}),
     ...(proactiveMessagesEnabled() ? { proactiveMessages: true } : {}),
     ...(host.usage ? { modelUsage: true } : {}),
-    defaultModel: effective ?? null, providers: host.providers.catalog(), custom: host.settings.custom ?? null,
+    defaultModel: effective ?? null };
+}
+
+async function settingsBody(host: Host) {
+  const connections = host.providers.connections;
+  return { ...workspaceSettings(host), providers: host.providers.catalog(), custom: host.settings.custom ?? null,
     customKey: host.providers.hasKey(customProviderID, connections?.sole(customProviderID)?.id),
     machines: localMachines(host.settings).map(machine => {
       const connection = connections?.sole(machine.id);
@@ -1260,6 +1265,10 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       return json({ ok: true });
     }
     if (group === "settings" && request.method === "GET" && !rest.length) {
+      if (url.search === "?workspace=1" && nativeAppsEnabled() && appShellEnabled() && fastOpenEnabled()) {
+        const { profile, contentEpoch, features, modelChoice, modelConnections, defaultModel, appNavigation, quietDiscovery, proactiveMessages } = workspaceSettings(host);
+        return json({ profile: { id: profile.id }, contentEpoch, features, modelChoice, modelConnections, defaultModel, appNavigation, quietDiscovery, proactiveMessages });
+      }
       const page = await settings(host);
       const nativeModels = url.searchParams.get("native") === "1" && modelScope(host, request, device.id);
       return json(nativeModels ? { ...page, nativeModels } : page);

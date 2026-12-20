@@ -317,16 +317,27 @@ final class AppModel {
         switchingWorkspace = true
         defer { switchingWorkspace = false }
         do {
-            let released = try await page.evaluateJavaScript("typeof window.openoxReleaseWorkspace === 'function' ? window.openoxReleaseWorkspace(true) === true : null")
-            guard let released = released as? Bool else { throw WorkspaceClient.Issue.incompatible }
-            guard released else {
+            let released = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(true, 'chat-v1') ?? null")
+            if released as? Bool == false {
                 show(String(localized: "Return to a chat and finish any drafts, tasks or pending confirmations before switching."))
                 return
             }
+            guard released is String || released as? Bool == true else { throw WorkspaceClient.Issue.incompatible }
             guard !Task.isCancelled, canRelease(page, at: url, for: host) else {
                 _ = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(false)")
                 show(switchBlocked)
                 return
+            }
+            if let text = released as? String {
+                guard let entry = try? JSONDecoder().decode(WorkspaceClient.ReleasedChat.self, from: Data(text.utf8)) else {
+                    _ = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(false)")
+                    throw WorkspaceClient.Issue.incompatible
+                }
+                if mainWorkspace?.matches(host) != true || mainWorkspace?.expired == true || mainWorkspace?.releasedChat != nil {
+                    let session = WorkspaceSession(host: host)
+                    session.releasedChat = entry
+                    mainWorkspace = session
+                }
             }
             presentation = (host.id, remember ? .native : .preview)
         } catch {

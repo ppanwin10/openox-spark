@@ -98,6 +98,7 @@ final class WorkspaceSession {
 
     #if os(macOS)
     private var parked: (connection: String, device: String?, epoch: Int, main: Int?)?
+    var releasedChat: WorkspaceClient.ReleasedChat?
 
     func parkMainWorkspace() {
         guard let client else { return }
@@ -716,7 +717,9 @@ final class WorkspaceSession {
             let api = await ComputerAPI.of(host)
             var expected = client?.connection ?? host.connectionID
             #if os(macOS)
-            if AppModel.shared.mainWorkspace === self { expected = expected ?? parked?.connection ?? host.nativeMainConnection }
+            if AppModel.shared.mainWorkspace === self {
+                expected = expected ?? parked?.connection ?? host.nativeMainConnection ?? releasedChat?.scope.profile
+            }
             #endif
             let next = try await WorkspaceClient.connect(api, expectedConnection: expected, kind: host.kind)
             if let client, next.epoch != client.epoch || next.device != client.device { throw WorkspaceClient.Issue.replaced }
@@ -734,6 +737,11 @@ final class WorkspaceSession {
             if let main = index?.main, main != snapshot.main { throw WorkspaceClient.Issue.replaced }
             #if os(macOS)
             if let parked, parked.main != snapshot.main, parked.main != nil || drafts[.main] != nil { throw WorkspaceClient.Issue.replaced }
+            if let entry = releasedChat {
+                try next.checkRelease(entry, in: snapshot)
+                selection = entry.main ? .main : entry.id.map(Selection.side) ?? .new
+                releasedChat = nil
+            }
             parked = nil
             #endif
             client = next
@@ -1074,6 +1082,7 @@ final class WorkspaceSession {
             chosenModels.removeAll()
             #if os(macOS)
             parked = nil
+            releasedChat = nil
             #endif
             outbox = nil
             client = nil

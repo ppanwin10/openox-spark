@@ -895,7 +895,7 @@ test.if(process.platform === "darwin")("NXW-137/138: the released Mac chat must 
       await page.getByText("Answer 1", { exact: true }).first().waitFor();
       const box = page.getByTestId("composer-input");
       const release = () => page.evaluate(() =>
-        (window as Window & { openoxReleaseWorkspace(on: boolean, mode: string): string | boolean }).openoxReleaseWorkspace(true, "chat-v1"));
+        (window as Window & { openoxReleaseWorkspace?(on: boolean, mode: string): string | boolean }).openoxReleaseWorkspace?.(true, "chat-v1"));
       const scope = { profile: f.host.settings.profile.id, device: "local-host", epoch: f.host.contentEpoch };
       const take = async (id: number | null, isMain: boolean) => {
         const raw = await f.until(release, result => result !== false);

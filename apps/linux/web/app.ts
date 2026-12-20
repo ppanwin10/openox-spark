@@ -5752,7 +5752,7 @@ function releaseForNative() {
   const root = document.documentElement, edited = new WeakSet<Element>();
   document.addEventListener("input", event => { if (event.target instanceof Element) edited.add(event.target); }, true);
   let resume: (() => void) | undefined;
-  return (on: boolean) => {
+  return (on: boolean, format?: string) => {
     if (!on && resume) {
       resume();
       resume = undefined;
@@ -5772,6 +5772,14 @@ function releaseForNative() {
       || general.querySelector('textarea, [contenteditable], [aria-busy="true"], input:disabled, input:focus')
       || [...general.querySelectorAll("input,select")].some(field => edited.has(field)))) return false;
     if (refreshBusy(general)) return false;
+    if (format === "chat-v1") {
+      const scope = { profile: state.settings.profile.id, device: state.deviceID, epoch: state.settings.contentEpoch };
+      if (!scope.profile || scope.device !== "local-host" || !Number.isSafeInteger(scope.epoch) ||
+          state.view?.summary.archived || state.view?.summary.background) return false;
+      const entry = JSON.stringify({ scope, id: state.route.id, main: state.route.main === true });
+      resume = holdWorkspace(general);
+      return entry;
+    }
     resume = holdWorkspace(general);
     return true;
   };
