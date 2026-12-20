@@ -6,7 +6,7 @@ import { lstatSync } from "node:fs";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { OxError, type ModelChoice } from "@openox/agent/linux";
-import { copilotSignInEnabled, modelChoiceEnabled, modelConnectionsEnabled, modelUsageEnabled, providerSignInEnabled, readJSON, writeJSON, type HostSettings, type LocalMachine } from "./config";
+import { copilotSignInEnabled, modelChoiceEnabled, modelConnectionsEnabled, modelUsageEnabled, providerSignInEnabled, readJSON, richAnswersEnabled, writeJSON, type HostSettings, type LocalMachine } from "./config";
 import { connectionConflict, connectionIndexKey, connectionRef, connectionSource, connectionUnavailable, ModelConnections, newConnection, slotOf, type ConnectionChange, type ModelConnection } from "./model-connections";
 import { definitionProvider, hostSupport, validateDefinition, type ProviderDefinition } from "./vm/models-definitions";
 import { hostTimeZone } from "./vm/schedules-recurrence";
@@ -140,6 +140,26 @@ export const failureState = (text: string): "keyRefused" | "limit" | "unreachabl
       : /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|network|socket|unable to connect|connection (?:refused|reset|error)|getaddrinfo|timed? ?out/i.test(text) ? "unreachable" : undefined;
 /** A sign-in or key the provider refused, including an account's token that could not be refreshed: one meaning for "Sign in again" (Models) and for the notice of a failed request. */
 export const signInRefused = (text: string) => /\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]?(?:api[ _-]?key|token|grant)|authentication|sign in again|token (?:expired|revoked)/i.test(text);
+
+export function modelIssue(message: unknown) {
+  if (!message || typeof message !== "string" || !modelConnectionsEnabled() || !richAnswersEnabled()) return;
+  const text = message.slice(0, 8192);
+  if (/source-bound|unsupported public draft|^Stopped\.$/i.test(text)) return;
+  if (/vertexai\.allowedModels\b|organi[sz]ation(?:al)? policy.{0,160}\b(?:disallowed|blocked|disabled) model\b/i.test(text) ||
+    /\bmodel\b.{0,100}\b(?:blocked|not allowed|disabled) (?:by|for) (?:your |the )?(?:organi[sz]ation|administrator|policy)\b/i.test(text)) return "model_policy";
+  if (/\b(?:model_not_found|deploymentnotfound|model_access_denied|unsupported_model)\b|aiplatform\.endpoints\.predict.{0,40}\bdenied\b/i.test(text) ||
+    /(?:no access to|(?:not|n['’]t) have access to|not authori[sz]ed to use) (?:this |the |the requested )?model\b/i.test(text) ||
+    /\bmodel\b.{0,100}\b(?:does not exist|not found|has been retired|has been deprecated|is not available for your account)\b/i.test(text)) return "model_access";
+  if (/context_length_exceeded|maximum context length|context window (?:is )?(?:full|exceeded)|(?:prompt|input) (?:is )?too long|input token count.{0,80}exceeds/i.test(text)) return "model_context";
+  if (/\b402\b|insufficient[_ ](?:quota|credits?|balance|funds)|credit balance|billing[_ ](?:disabled|not enabled|hard limit|hard_limit_reached)|payment required/i.test(text)) return "model_credits";
+  if (/\b529\b|overloaded|model is busy|temporarily unavailable/i.test(text)) return "model_busy";
+  if (/no default model|no model is configured|add a model provider|configure an available default model/i.test(text)) return "model_missing";
+  const state = failureState(text);
+  if (state === "keyRefused" || signInRefused(text)) return "provider_auth";
+  if (state === "limit" || /resource_exhausted/i.test(text)) return "provider_limit";
+  if (state === "unreachable") return "model_server_offline";
+}
+
 /** A bad key gets 401 or 403, and from Google and xAI a 400 (a plain list request has nothing else to be wrong). */
 export const httpState = (status: number): ConnectionState => status === 400 || status === 401 || status === 403 ? "keyRefused" : status === 402 || status === 429 ? "limit" : "unreachable";
 /** The email an account's token gives, with all but its first letter hidden. */
@@ -477,9 +497,11 @@ export class Providers {
       if (!this.credentials.bindings?.find(connection.provider, connection.id) || message.stopReason === "aborted") return;
       const failed = message.stopReason === "error", error = message.errorMessage ?? "";
       const previous = this.account(ref), before = this.status(ref);
+      const issue = failed ? modelIssue(error) : undefined;
+      if (issue === "model_policy" || issue === "model_access" || issue === "model_context" || issue === "model_busy") return;
       if (previous && !failed) this.clearSignInAgain(ref);
-      else if (previous && signInRefused(error)) this.markSignInAgain(ref);
-      const state = failed ? failureState(error) : "working";
+      else if (previous && issue !== "model_credits" && signInRefused(error)) this.markSignInAgain(ref);
+      const state = issue === "model_credits" ? "limit" : failed ? failureState(error) : "working";
       if (state) this.setStatus(ref, state === "unreachable" && isLocalProvider(connection.provider) ? "serverDown" : state, Date.now(), { modelId, thinkingLevel });
       if (this.status(ref)?.state !== before?.state || before?.modelId !== modelId || before?.thinkingLevel !== thinkingLevel || this.account(ref) !== previous || failed && previous) this.onStatus?.();
     });

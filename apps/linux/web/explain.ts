@@ -4,6 +4,7 @@ import { hostText, locale, spacedLatin, t, type StringKey } from "./i18n";
 /** Clear errors (owner request 2026-12-01): every failure reads as what happened in plain words, plus one way forward.
  * The original text is kept for "Technical details", never shown as the main message. */
 export type Cause = "offline" | "restarting" | "modelMissing" | "keyRejected" | "rateLimited" | "modelOffline" | "nothingNew"
+  | "modelPolicy" | "modelAccess" | "modelCredits" | "modelContext" | "modelBusy"
   | "speechMissing" | "changed" | "denied" | "notFound" | "input" | "needsComputer" | "readOnly" | "generic";
 export type Fix = "retry" | "models" | "reload";
 export interface Explained { cause: Cause; title: string; body: string; fix?: Fix; detail: string }
@@ -20,6 +21,7 @@ const patterns: [RegExp, Cause][] = [
   [/media service|speech service|voice service/i, "speechMissing"],
 ];
 const codes: Record<string, Cause> = {
+  model_policy: "modelPolicy", model_access: "modelAccess", model_credits: "modelCredits", model_context: "modelContext", model_busy: "modelBusy",
   model_missing: "modelMissing", model_unavailable: "modelMissing", provider_auth: "keyRejected", provider_limit: "rateLimited",
   model_server_offline: "modelOffline", speech_unavailable: "speechMissing", conflict: "changed", permission_denied: "denied", not_found: "notFound",
   needs_computer: "needsComputer", read_only: "readOnly",
@@ -28,6 +30,11 @@ const copy: Record<Cause, [StringKey, StringKey, Fix?]> = {
   offline: ["errOfflineTitle", "errOfflineBody", "retry"],
   restarting: ["errRestartingTitle", "errRestartingBody", "retry"],
   modelMissing: ["errModelMissingTitle", "errModelMissingBody", "models"],
+  modelPolicy: ["errPolicyTitle", "errPolicyBody", "models"],
+  modelAccess: ["errAccessTitle", "errAccessBody", "models"],
+  modelCredits: ["errCreditsTitle", "errCreditsBody", "models"],
+  modelContext: ["errContextTitle", "errContextBody"],
+  modelBusy: ["errLimitTitle", "errBusyBody", "retry"],
   keyRejected: ["errKeyTitle", "errKeyBody", "models"],
   rateLimited: ["errLimitTitle", "errLimitBody", "retry"],
   modelOffline: ["errModelOfflineTitle", "errModelOfflineBody", "models"],
@@ -84,15 +91,20 @@ export function causeOf(error: unknown): Cause {
 const namedTitles: Partial<Record<Cause, (local: boolean) => StringKey>> = {
   keyRejected: () => "errKeyNamedTitle", rateLimited: () => "errLimitNamedTitle", modelOffline: local => local ? "errServerNamedTitle" : "errReachNamedTitle",
 };
-export function explain(error: unknown, options: { account?: string; connection?: { name: string; local: boolean } } = {}): Explained {
-  const raw = error instanceof Error ? error.message : String(error ?? ""), cause = causeOf(error);
+export const needsModelChange = (issue: unknown) => issue === "model_policy" || issue === "model_access" ||
+  issue === "model_credits" || issue === "model_context" || issue === "provider_auth" || issue === "model_missing";
+
+export function explain(error: unknown, options: { account?: string; connection?: { name: string; local: boolean }; modelIssue?: unknown } = {}): Explained {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const issue = typeof options.modelIssue === "string" && Object.hasOwn(codes, options.modelIssue) ? codes[options.modelIssue] : undefined;
+  const cause = issue ?? causeOf(error);
   // Decision 0064 (C4, C10): while the Host is away, the status at the top has the cause and the fix; this only says what it means here, with no raw text.
   const away = document.documentElement.dataset.hostAway;
   if (away && (cause === "offline" || cause === "restarting")) {
     const machine = t(away === "mac" ? "connMachineMac" : "connMachineComputer");
     return { cause: "offline", title: t("errHostAwayTitle"), body: spacedLatin(t("errHostAwayBody", { machine })), detail: "" };
   }
-  if (options.account && (cause === "keyRejected" || /invalid_grant|invalid_token|sign in again|token (?:expired|revoked)/i.test(raw)))
+  if (options.account && (cause === "keyRejected" || !issue && /invalid_grant|invalid_token|sign in again|token (?:expired|revoked)/i.test(raw)))
     return { cause: "keyRejected", title: t("errSignInTitle", { name: options.account }), body: t("errSignInBody", { name: options.account }), fix: "models", detail: raw };
   const named = options.connection && namedTitles[cause];
   if (options.connection && named) return { cause, title: t(named(options.connection.local), { name: options.connection.name }), body: t(copy[cause][1]), fix: copy[cause][2], detail: raw };

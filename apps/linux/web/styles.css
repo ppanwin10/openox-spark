@@ -3374,6 +3374,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-rich-pages] .muse-run-problem { grid-template-columns: auto auto 1fr; }
 :root[data-rich-pages] .muse-run-problem > :not(.button) { grid-column: 1 / -1; }
 :root[data-rich-pages] .muse-run-problem > .button { justify-self: start; }
+:root[data-rich-pages] .muse-run-problem.model-recovery { display: flex; flex-wrap: wrap; align-items: center; color: var(--text); }
+.model-recovery > :not(.button) { flex: 1 0 100%; min-width: 0; }
+.model-recovery .toast-details { color: var(--text-secondary); }
+.model-recovery .button { min-height: 44px; height: auto; padding-block: 8px; white-space: normal; }
 
 /* Decision 0056: the Muse app shell — a floating glass tab bar, one sidebar (Tabs, Spaces, Connectors, Side chats), a glass header and full-bleed Spaces */
 :root[data-app-shell] {

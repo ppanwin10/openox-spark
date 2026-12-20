@@ -4,7 +4,7 @@ import type { ConversationSummary } from "@openox/agent/linux";
 import { chatFields, continuationPrompt, LinuxProfile, OxError, stableID, type ChatField, type FunctionCall, type ModelChoice, type PromptRequest, type PromptResponse, type ReviewCard, type ReviewSeen, type RunLimit, type RunOutcome, type RunPause, type StreamUpdate } from "@openox/agent/linux";
 import { type AppNavigation, phoneHostEnabled, appShellEnabled, localHostEntryEnabled, remoteControlEnabled, computerUseEnabled, fastComputerUseEnabled, skillsFromHistoryEnabled, followThroughEnabled, followThroughUntilDoneEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, quickAnswersEnabled, richAnswersEnabled, checkedSpacesEnabled, agentInterpretationEnabled, assistantVoiceEnabled, browserJobsEnabled, continuationEnabled, evidenceGoalChecksEnabled, learnedSkillsEnabled, renderedReadsEnabled, evidenceOnlyEnabled, priceSummaryEnabled, readableQuotesEnabled, onePassChecksEnabled, lightLongChatsLimit, fewerTurnsEnabled, clearToolsEnabled, sourceLabelsEnabled, researchPagesEnabled, hostPaths, loadSettings, museParityEnabled, personalAgentEnabled, prepareDirectories, proactiveAgentEnabled, publicLookupEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, vertexADCEnabled, writeJSON, type CustomProvider, type HostPaths, type HostSettings, type LocalMachine } from "./config";
 import { Logger } from "./logs";
-import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
+import { Providers, customProviderID, failureState, httpState, isLocalProvider, localMachines, machinePrefix, modelIssue, signInRefused, withSendTimes, withoutMachine, type ProviderInfo } from "./providers";
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
@@ -944,7 +944,10 @@ export class Host {
       const summary = await this.profile.summary(id);
       if (summary.temporary) return;
       const named = requestID ? this.followTitles.get(requestID) : undefined, cause = signInRefused(outcome.error ?? "") ? "keyRefused" : failureState(outcome.error ?? "");
-      const sentence: NoticeText = cause === "keyRefused" ? "failedKey" : cause === "limit" ? "failedLimit" : cause === "unreachable" ? "failedUnreachable" : "failedOther";
+      const issue = modelIssue(outcome.error);
+      const sentence: NoticeText = issue === "model_policy" || issue === "model_access" || issue === "model_missing" ? "failedModel"
+        : issue === "model_credits" || issue === "model_busy" || issue === "provider_limit" ? "failedLimit"
+        : cause === "keyRefused" ? "failedKey" : cause === "limit" ? "failedLimit" : cause === "unreachable" ? "failedUnreachable" : "failedOther";
       this.notify({ ...(this.inbox && requestID ? { id: stableID(`notification:${this.profile.id}:${id}:${requestID}:failed`) } : {}), tag: `conversation-${id}`, url: `/#/c/${id}`, urgency: "high",
         title: () => named ?? (summary.mainChat && request?.trim() ? preview(request) : summary.title), body: language => noticeText(language, sentence) }, "failed");
     } catch (error) { this.logs.warning("notifications", describe(error)); }

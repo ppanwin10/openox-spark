@@ -1,4 +1,4 @@
-import { explain, readFailure, richDescribe, runFix } from "./explain";
+import { explain, needsModelChange, readFailure, richDescribe, runFix } from "./explain";
 import type { WorkspaceDiscoveryItem as DiscoveryItem, DiscoveryKind, GenerationView } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, closeMenu, deferRefreshWhileDialogOpen, failed, feedPicture, formDialog, getContentEpoch, menu, readOnly, relativeTime, returnFocus, sheet, toast } from "./client";
 import { copyPreview, offlineStart } from "./offline-copy";
@@ -15,7 +15,7 @@ import { appShellOn } from "./overlay-kit";
 type Prompt = { text: string; revision: number };
 type Review = { scope: { device: string; connection: string; epoch: number }; model: ModelChoice | null; previous: string | null };
 type Listing = { available: boolean; items: DiscoveryItem[]; prompt: Prompt | { revision: number }; total: number; nextCursor: string | null;
-  generation: GenerationView | null; generationReview?: Review };
+  generation: (GenerationView & { modelIssue?: string }) | null; generationReview?: Review };
 type Attempt = { key: string; body: { expectedRevision: number; replaceUnknown?: boolean; review?: Review };
   text?: string; recovery?: "check" | "failed" | "missing" };
 export interface DiscoveryHost {
@@ -600,16 +600,20 @@ export function renderDiscovery(context: PageHost, kind: DiscoveryKind, id: stri
           onclick: () => { if (checkedAttempt() === pending) { attempts.delete(kind); void load(); } } }, t("cancel")) : null));
     } else if (richPages() && current && current.status === "failed") {
       // Clear errors: what happened in plain words, Try again and Choose model; the internal reason only under Technical details.
-      const explained = explain(new Error(current.error ?? ""));
-      const failure = h("div", { className: "discovery-failure", role: "alert", "data-testid": "discovery-generation-failed" },
+      const explained = explain(new Error(current.error ?? ""), { modelIssue: current.modelIssue });
+      const change = needsModelChange(current.modelIssue);
+      const failure = h("div", { className: `discovery-failure${change ? " model-recovery" : ""}`, role: "alert", "data-testid": "discovery-generation-failed" },
         h("p", { className: "request-title" }, explained.cause === "generic" ? t("discoveryFailedTitle") : explained.title),
-        h("p", { className: "request-note" }, explained.cause === "generic" ? t("discoveryFailedBody") : explained.body),
+        h("p", { className: "request-note" }, explained.cause === "generic" ? t("discoveryFailedBody") :
+          explained.cause === "modelContext" ? t("errUpdateContext") : explained.body),
+        change ? h("p", { className: "request-note" }, t("errUpdateDefault")) : null,
         current.error ? h("details", { className: "toast-details" }, h("summary", { "data-testid": "discovery-failure-details-toggle" }, t("technicalDetails")),
           h("pre", { className: "request-detail" }, current.error)) : null,
         h("div", { className: "discovery-failure-actions" },
-          kind === "feed" && (!review || review.model) ? h("button", { type: "button", className: "button primary small", "data-testid": "discovery-failure-retry", disabled: saving || stale || !!pending,
+          !change && kind === "feed" && (!review || review.model) ? h("button", { type: "button", className: "button primary small", "data-testid": "discovery-failure-retry", disabled: saving || stale || !!pending,
             onclick: () => void generate(false, true) }, t("museRetry")) : null,
-          h("button", { type: "button", className: "button secondary small", "data-testid": "discovery-failure-models", onclick: () => runFix("models") }, t("discoveryChooseModel"))));
+          h("button", { type: "button", className: `button ${change ? "primary" : "secondary"} small`, "data-testid": "discovery-failure-models", onclick: () => runFix("models") },
+            t(change ? "errOpenModels" : "discoveryChooseModel"))));
       if (!status.querySelector('[data-testid="discovery-read-error"]')) status.replaceChildren(failure);
     }
     else if (current && (review || current.status !== "completed" && !(richPages() && current.status === "noUpdate"))) {

@@ -5,6 +5,7 @@ import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { checkedFeedEnabled, evidenceOnlyEnabled, feedPicturesEnabled, museParityEnabled, personalInitiativeEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, richAnswersEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import { expectedModelSchema } from "../message-actions";
+import { modelIssue } from "../providers";
 import { queueID, queueRouteKey } from "../message-queue";
 import type { VMFactory, VMRoute } from "./context";
 import { metadataPage } from "./metadata-page";
@@ -77,8 +78,9 @@ export const discoveryModule: VMFactory = context => {
   let tail: Promise<unknown> = Promise.resolve();
   const serial = <T>(work: () => Promise<T>) => { const next = tail.then(work); tail = next.then(() => {}, () => {}); return next; };
   const project = async (request: Generation): Promise<GenerationView> => {
+    const failed = (error: string | null) => ({ ...request, status: "failed" as const, error, modelIssue: modelIssue(error) });
     if (preparing.has(request.id)) return { ...request, status: "preparing" };
-    if (request.conversationId === null) return { ...request, status: request.error ? "failed" : "unknown" };
+    if (request.conversationId === null) return request.error ? failed(request.error) : { ...request, status: "unknown" };
     try {
       const [view, receipt] = await Promise.all([context.profile().view(request.conversationId), context.profile().submissionStatus(request.conversationId, request.id)]);
       if (receipt === "done") return { ...request, status: request.publishedAt ? request.publicationCount === 0 ? "noUpdate" : "completed" : "incomplete" };
@@ -86,12 +88,12 @@ export const discoveryModule: VMFactory = context => {
         return { ...request, status: "running", ...richAnswersEnabled() && view.pendingPrompt ? { awaitingDecision: true as const } : {} };
       }
       if (request.cancelRequestedAt) return { ...request, status: "cancelled", error: null };
-      if (receipt === null) return { ...request, status: request.error && !request.dispatchAttemptedAt ? "failed" : "unknown" };
-      if (view.error) return { ...request, status: "failed", error: view.error };
+      if (receipt === null) return request.error && !request.dispatchAttemptedAt ? failed(request.error) : { ...request, status: "unknown" };
+      if (view.error) return failed(view.error);
       const last = [...view.messages].reverse().find(message => message.role === "assistant");
       if (last?.stopReason === "aborted") return { ...request, status: "cancelled" };
-      if (last?.stopReason === "error") return { ...request, status: "failed", error: last.errorMessage ?? request.error };
-      if (!view.messages.some(message => message.role === "user")) return { ...request, status: request.error ? "failed" : "unknown" };
+      if (last?.stopReason === "error") return failed(last.errorMessage ?? request.error);
+      if (!view.messages.some(message => message.role === "user")) return request.error ? failed(request.error) : { ...request, status: "unknown" };
       return { ...request, status: request.publishedAt ? request.publicationCount === 0 ? "noUpdate" : "completed" : "incomplete" };
     } catch (error) { return { ...request, status: "unavailable", error: describe(error) }; }
   };
