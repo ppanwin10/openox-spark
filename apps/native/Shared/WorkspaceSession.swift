@@ -98,7 +98,7 @@ final class WorkspaceSession {
 
     #if os(macOS)
     private var parked: (connection: String, device: String?, epoch: Int, main: Int?)?
-    var releasedChat: WorkspaceClient.ReleasedChat?
+    var releasedChat: WorkspaceClient.ChatEntry?
 
     func parkMainWorkspace() {
         guard let client else { return }
@@ -724,10 +724,15 @@ final class WorkspaceSession {
             let next = try await WorkspaceClient.connect(api, expectedConnection: expected, kind: host.kind)
             if let client, next.epoch != client.epoch || next.device != client.device { throw WorkspaceClient.Issue.replaced }
             if let savedChat, next.chatScope != savedChat.scope { throw WorkspaceClient.Issue.replaced }
+            var entry: WorkspaceClient.ChatEntry?
             #if os(macOS)
             if AppModel.shared.mainWorkspace === self, next.device?.isEmpty != false { throw WorkspaceClient.Issue.localSignIn }
             if let parked, next.epoch != parked.epoch || next.device != parked.device { throw WorkspaceClient.Issue.replaced }
+            entry = releasedChat
             #endif
+            if AppModel.shared.preview === self, client == nil, savedChat == nil, !hasUnsentWork {
+                entry = try await WorkspaceOutbox.previewChat(for: host, client: next)
+            }
             let snapshot = try await next.index()
             guard !Task.isCancelled, current else { return }
             if let savedChat {
@@ -735,13 +740,13 @@ final class WorkspaceSession {
                     snapshot.chats.contains(where: { $0.id == savedChat.chat.summary.id }) else { throw WorkspaceClient.Issue.replaced }
             }
             if let main = index?.main, main != snapshot.main { throw WorkspaceClient.Issue.replaced }
+            if let entry {
+                try next.checkEntry(entry, in: snapshot, for: host.kind)
+                selection = entry.main ? .main : entry.id.map(Selection.side) ?? .new
+            }
             #if os(macOS)
             if let parked, parked.main != snapshot.main, parked.main != nil || drafts[.main] != nil { throw WorkspaceClient.Issue.replaced }
-            if let entry = releasedChat {
-                try next.checkRelease(entry, in: snapshot)
-                selection = entry.main ? .main : entry.id.map(Selection.side) ?? .new
-                releasedChat = nil
-            }
+            releasedChat = nil
             parked = nil
             #endif
             client = next

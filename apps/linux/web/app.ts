@@ -5748,6 +5748,16 @@ async function sideChatReady(input: NativeScope & { chat: number; request?: stri
   return true;
 }
 
+function nativeChatEntry() {
+  const { route, settings, view } = state;
+  if (route.name !== "chat" || contextRoute() || !appShell() || !settings?.features?.nativeApps || onPhone()
+    || !state.paired || readOnly() || offlineStart() || hostAway()) return null;
+  const scope = { profile: settings.profile.id, device: state.deviceID, epoch: settings.contentEpoch };
+  if (!scope.profile || !scope.device || !Number.isSafeInteger(scope.epoch) || state.temporaryDraft ||
+      route.id !== null && view?.summary.id !== route.id || view?.summary.temporary || view?.summary.archived || view?.summary.background) return false;
+  return JSON.stringify({ scope, id: route.id, main: route.main === true });
+}
+
 function releaseForNative() {
   const root = document.documentElement, edited = new WeakSet<Element>();
   document.addEventListener("input", event => { if (event.target instanceof Element) edited.add(event.target); }, true);
@@ -5773,10 +5783,8 @@ function releaseForNative() {
       || [...general.querySelectorAll("input,select")].some(field => edited.has(field)))) return false;
     if (refreshBusy(general)) return false;
     if (format === "chat-v1") {
-      const scope = { profile: state.settings.profile.id, device: state.deviceID, epoch: state.settings.contentEpoch };
-      if (!scope.profile || scope.device !== "local-host" || !Number.isSafeInteger(scope.epoch) ||
-          state.view?.summary.archived || state.view?.summary.background) return false;
-      const entry = JSON.stringify({ scope, id: state.route.id, main: state.route.main === true });
+      const entry = nativeChatEntry();
+      if (!entry || state.deviceID !== "local-host") return false;
       resume = holdWorkspace(general);
       return entry;
     }
@@ -6740,6 +6748,8 @@ if (window.top === window && nativeShell()?.previewWorkspace) {
   }
   if (nativeShell()?.platform === "macos" && nativeShell()?.nativeMain === true) {
     Object.defineProperty(window, "openoxReleaseWorkspace", { value: releaseForNative(), writable: false, configurable: false });
+  } else {
+    Object.defineProperty(window, "openoxPreviewChat", { value: nativeChatEntry, writable: false, configurable: false });
   }
   if (nativeShell()?.hostSwitch === true) {
     Object.defineProperty(window, "openoxHostSwitch", { value: releaseForHostSwitch(), writable: false, configurable: false });

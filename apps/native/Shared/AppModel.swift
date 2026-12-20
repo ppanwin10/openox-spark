@@ -328,16 +328,18 @@ final class AppModel {
                 show(switchBlocked)
                 return
             }
+            var entry: WorkspaceClient.ChatEntry?
             if let text = released as? String {
-                guard let entry = try? JSONDecoder().decode(WorkspaceClient.ReleasedChat.self, from: Data(text.utf8)) else {
+                guard let chat = WorkspaceClient.ChatEntry(text) else {
                     _ = try await page.evaluateJavaScript("window.openoxReleaseWorkspace?.(false)")
                     throw WorkspaceClient.Issue.incompatible
                 }
-                if mainWorkspace?.matches(host) != true || mainWorkspace?.expired == true || mainWorkspace?.releasedChat != nil {
-                    let session = WorkspaceSession(host: host)
-                    session.releasedChat = entry
-                    mainWorkspace = session
-                }
+                entry = chat
+            }
+            if mainWorkspace?.matches(host) != true || mainWorkspace?.expired == true || mainWorkspace?.releasedChat != nil {
+                let session = WorkspaceSession(host: host)
+                session.releasedChat = entry
+                mainWorkspace = session
             }
             presentation = (host.id, remember ? .native : .preview)
         } catch {

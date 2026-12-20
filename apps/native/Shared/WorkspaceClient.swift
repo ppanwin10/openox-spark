@@ -345,15 +345,20 @@ nonisolated struct WorkspaceClient: Sendable {
         guard scope.device == device, scope.connection == connection, scope.epoch == epoch else { throw Issue.replaced }
     }
 
-    #if os(macOS)
-    struct ReleasedChat: Decodable, Sendable {
+    struct ChatEntry: Decodable, Sendable {
         let scope: HostRecord.ChatScope
         let id: Int?
         let main: Bool
+
+        init?(_ text: String) {
+            guard text.utf8.count <= 1_024, let entry = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)) else { return nil }
+            self = entry
+        }
     }
 
-    func checkRelease(_ entry: ReleasedChat, in index: Index) throws {
-        guard device == "local-host", entry.scope == chatScope else { throw Issue.replaced }
+    func checkEntry(_ entry: ChatEntry, in index: Index, for kind: HostRecord.Kind) throws {
+        guard entry.scope == chatScope,
+              kind == .thisMac && device == "local-host" || kind == .remote && device != "local-host" else { throw Issue.replaced }
         if entry.main {
             guard entry.id == index.main else { throw Issue.replaced }
         } else if let id = entry.id {
@@ -362,7 +367,6 @@ nonisolated struct WorkspaceClient: Sendable {
             }
         }
     }
-    #endif
 
     func matchesAccessHost(_ host: HostRecord) -> Bool {
         guard api.origin == host.origin, api.caFingerprint == host.caFingerprint,

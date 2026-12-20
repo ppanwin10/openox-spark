@@ -74,6 +74,22 @@ enum WorkspaceOutbox {
         return hold
     }
 
+    static func previewChat(for host: HostRecord, client: WorkspaceClient) async throws -> WorkspaceClient.ChatEntry? {
+        guard AppModel.shared.webView != nil else { return nil }
+        guard let scope = client.chatScope, client.matchesAccessHost(host),
+              let page = workspace(host, scope: scope, allowLocal: true), let url = page.url, !page.isLoading else {
+            throw WorkspaceClient.Issue.incompatible
+        }
+        let result = try await page.evaluateJavaScript("window.openoxPreviewChat?.() ?? null")
+        try Task.checkCancellation()
+        guard page === workspace(host, scope: scope, allowLocal: true), page.url == url, !page.isLoading else {
+            throw WorkspaceClient.Issue.replaced
+        }
+        guard let result, !(result is NSNull) else { return nil }
+        guard let text = result as? String, let entry = WorkspaceClient.ChatEntry(text) else { throw WorkspaceClient.Issue.incompatible }
+        return entry
+    }
+
     static func savedChat(for host: HostRecord) async throws -> Snapshot? {
         let app = AppModel.shared
         guard AppModel.nativeSavedChat, let scope = app.previewHost?.savedChatScope, OfflineShell.opens(host),

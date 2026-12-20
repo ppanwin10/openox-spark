@@ -9,7 +9,7 @@ struct DeliveryJourney {
         let request: UUID
         let model: WorkspaceClient.Model
         let action: String
-        let entry: WorkspaceClient.ReleasedChat?
+        let entry: WorkspaceClient.ChatEntry?
     }
 
     static func main() async throws {
@@ -27,7 +27,7 @@ struct DeliveryJourney {
             switch input.action {
             case "entry", "preview":
                 guard let entry = input.entry else { throw WorkspaceClient.Issue.incompatible }
-                try client.checkRelease(entry, in: index)
+                try client.checkEntry(entry, in: index, for: kind)
                 if let id = entry.id {
                     let chat = try await client.chat(id)
                     guard !chat.blocks.isEmpty else { throw WorkspaceClient.Issue.incompatible }
