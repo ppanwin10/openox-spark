@@ -547,6 +547,66 @@ test("NXW-142/144: Apple Space marks are checked static images; browser artwork 
   }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "space-icons" });
 }, 60_000);
 
+for (const touch of [false, true]) test(`NXW-146/147: ${touch ? "phone tabs" : "desktop rail"} follow Space artwork without restarting the page`, async () => {
+  await fixture(async f => {
+    const { vector, raster, plain, svg } = await markedSpaces(f);
+    await f.json("/api/settings/app-navigation", "PUT", { tabs: [`space:${vector.id}`, `space:${raster.id}`, "feed", "library"],
+      others: ["ideas", "goals", "connectors", `space:${plain.id}`] });
+    const route = `/api/spaces/${vector.id}`;
+    const before = await f.json<typeof vector>(route);
+    await f.host.profile.writeFile("artifacts/field-notes.html", `<!doctype html><title>Route</title>
+      <style>body { display:grid; place-items:center; min-height:100vh; margin:0 } button { padding:16px 30px }</style>
+      <button onclick="this.textContent='Stop 2'">Stop 1</button>`);
+    const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1200, { touch, dark: touch, hash: `#/spaces/${vector.id}` });
+    page.setDefaultTimeout(7_000);
+    const button = page.getByTestId("space-canvas").frameLocator("iframe").getByRole("button", { name: "Stop 1" });
+    await button.click();
+    const current = page.getByTestId("space-canvas").frameLocator("iframe").getByText("Stop 2", { exact: true });
+    await current.waitFor();
+    const tab = page.getByTestId(`${touch ? "app-tab" : "desktop"}-space-${vector.id}`);
+    const image = () => tab.evaluate(node => node.querySelector("img")?.getAttribute("src") ?? null);
+    const original = `${route}/icon?v=${vector.iconRevision}`;
+    expect(await image()).toBe(original);
+    await tab.focus();
+    const focused = () => tab.evaluate(node => node === document.activeElement);
+    expect(await focused()).toBeTrue();
+    const bounds = await tab.boundingBox();
+    const peer = touch ? f.mac : f.phone;
+    const changed = await native(`${f.origin}/api/files/content?path=${encodeURIComponent(svg)}&overwrite=1`, {
+      method: "PUT", headers: { cookie: peer, "content-type": "image/svg+xml", "X-OpenOx-Content-Epoch": String(f.host.contentEpoch) },
+      body: spaceMark.replace("#047766", "#b83a6d"),
+    });
+    expect(changed.status).toBe(201);
+    const after = await f.json<typeof vector>(route);
+    expect(after.revision).toBe(before.revision);
+    expect(after.iconRevision).not.toBe(before.iconRevision);
+    const expected = `${route}/icon?v=${after.iconRevision}`;
+    expect(await f.until(image, src => src === expected)).toBe(expected);
+    await tab.locator("img").evaluate((item: HTMLImageElement) => item.decode());
+    expect(await focused()).toBeTrue();
+    expect(await tab.boundingBox()).toEqual(bounds);
+    expect(await tab.getAttribute("aria-current")).toBe("page");
+    expect(await current.isVisible()).toBeTrue();
+    await shot(page, `icon-replaced-${touch ? "phone" : "mac"}`);
+    await f.json(route, "PATCH", { expectedRevision: after.revision, iconPath: null });
+    expect(await f.until(image, src => src === null)).toBeNull();
+    expect(await tab.locator("svg").count()).toBe(1);
+    expect(await focused()).toBeTrue();
+    expect(await current.isVisible()).toBeTrue();
+    expect(await tab.getAttribute("href")).toBe(`#/spaces/${vector.id}`);
+    expect(await page.getByTestId(`${touch ? "app-tab" : "desktop"}-space-${raster.id}`).locator("img").getAttribute("src"))
+      .toBe(`/api/spaces/${raster.id}/icon?v=${raster.iconRevision}`);
+    await shot(page, `icon-cleared-${touch ? "phone" : "mac"}`);
+    if (touch) {
+      await page.getByTestId("app-menu-button").tap();
+      const row = page.getByTestId(`app-row-space-${vector.id}`);
+      await row.waitFor();
+      expect(await row.locator("img").count()).toBe(0);
+    }
+    expect(f.opened).toEqual([]);
+  }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "space-mark-change" });
+}, 45_000);
+
 test.if(process.platform === "darwin")("NXW-143: the Swift Library and navigation use the same Space, not another with the same title", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
