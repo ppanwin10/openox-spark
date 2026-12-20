@@ -43,6 +43,88 @@ const report = (f: Fixture) => f.on("https://openrouter.ai/api/v1/key", hit => R
   data: { usage_monthly: hit.headers.get("authorization") === `Bearer ${work}` ? 2 : 7 },
 }));
 
+for (const touch of [false, true]) test(`CE-07: ${touch ? "phone" : "desktop"} recovers a model denial without replacing the connection or replaying a chat`, () => fixture(async f => {
+  const { a } = await pair(f);
+  const id = (await f.json("/api/conversations", "POST", { model: selection(a) })).id;
+  const reason = touch ? "The project does not have access to this model. Reference: trial-only" :
+    "Organization Policy constraint constraints/vertexai.allowedModels violated for projects/trial-only. Disallowed model.";
+  let calls = 0;
+  f.on(openrouter.chat, () => ++calls === 1 ? Response.json({ error: { message: reason } }, { status: touch ? 403 : 400 }) : completions("The new choice answered"));
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1200, { touch, dark: touch, language: touch ? "zh" : "en", hash: `#/c/${id}` });
+  try {
+    page.setDefaultTimeout(8000);
+    const field = page.getByTestId("composer-input"), card = page.getByTestId("run-error");
+    await field.fill("Walk through the gallery");
+    await activate(page, touch, "send");
+    await card.waitFor();
+    await shot(page, `model-denied-${touch ? "zh" : "en"}`);
+    expect(await card.getByTestId("run-error-title").innerText()).toBe(touch ? "当前账号无法使用这个模型" : "Your organization blocked this model");
+    expect(await card.innerText()).not.toContain("trial-only");
+    await activate(page, touch, "run-error-details-toggle");
+    expect(await card.innerText()).toContain("trial-only");
+    await page.reload();
+    await card.waitFor();
+    expect(await card.innerText()).not.toContain("trial-only");
+    const saved = await f.json(`/api/conversations/${id}`);
+    expect(saved.modelIssue).toBe(touch ? "model_access" : "model_policy");
+    expect(saved.blocks.filter((block: { kind: { failure?: boolean } }) => block.kind.failure)).toMatchObject([{ kind: { modelIssue: saved.modelIssue } }]);
+    expect(connections(await settings(f)).find(row => row.connectionId === a).status?.state).not.toBe("keyRefused");
+    await field.fill("Keep the second question");
+    const choose = page.getByTestId("run-error-choose");
+    if (touch) expect((await choose.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await activate(page, touch, "run-error-choose");
+    const picker = page.getByTestId("recovery-model-sheet");
+    await picker.waitFor();
+    expect(await picker.innerText()).toContain(touch ? "当前对话的模型" : "Model for this chat");
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+    expect(await field.inputValue()).toBe("Keep the second question");
+    expect(await chosen(f, id)).toEqual(selection(a));
+    await activate(page, touch, "run-error-choose");
+    const alternative = picker.locator(`button[data-testid^="model-option-"][data-connection-id="${a}"][aria-pressed="false"]:enabled`).first();
+    await alternative.click();
+    const changed = await f.until(() => chosen(f, id), row => row.modelId !== modelId);
+    expect(changed.connectionId).toBe(a);
+    expect(changed.modelId).not.toBe(modelId);
+    expect(await field.inputValue()).toBe("Keep the second question");
+    expect((await settings(f)).defaultModel).toEqual(selection(a));
+    expect(calls).toBe(1);
+    await activate(page, touch, "send");
+    await page.getByTestId("agent-message").filter({ hasText: "The new choice answered" }).waitFor();
+    expect(calls).toBe(2);
+  } finally { await page.context().close(); }
+}, enabled), 55_000);
+
+test("CE-08: distinguish unavailable models, context size, billing and transient service failures from unrelated errors", () => fixture(async f => {
+  const { a } = await pair(f);
+  let error = "";
+  f.on(openrouter.chat, () => Response.json({ error: { message: error } }, { status: 400 }));
+  for (const [detail, issue, title] of [
+    ["model_not_found: retired deployment", "model_access", "This account can’t use this model"],
+    ["context_length_exceeded: maximum context length", "model_context", "This request is too long"],
+    ["Insufficient credits for this request", "model_credits", "The AI service needs a billing review"],
+    ["The model is overloaded", "model_busy", "The AI service is busy"],
+    ["A tool rejected the document policy", undefined, "This reply couldn't be completed."],
+  ] as const) {
+    error = detail;
+    const id = (await f.json("/api/conversations", "POST", { model: selection(a) })).id;
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "Review the timetable" });
+    const view = await f.until(() => f.json(`/api/conversations/${id}`), result => !result.busy && !!result.error);
+    expect(view.error).toContain(detail);
+    expect(view.modelIssue).toBe(issue);
+    const page = await f.open(f.mac, 800, { hash: `#/c/${id}` });
+    try {
+      await page.getByTestId("run-error-title").first().waitFor({ timeout: 8000 });
+      expect(await page.getByTestId("run-error-title").last().innerText()).toBe(title);
+      if (issue === "model_context") {
+        await page.getByTestId("run-error-new-chat").click();
+        await page.waitForURL(url => url.hash === "#/side");
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+      }
+    } finally { await page.context().close(); }
+  }
+}, enabled), 75_000);
+
 test.if(process.platform === "darwin")("NXW-52–56: two paired Swift callers and the browser see the same names, status, levels and use", async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-models-"));
   try {

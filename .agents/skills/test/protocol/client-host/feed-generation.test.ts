@@ -14,6 +14,35 @@ const feed = "/api/feed";
 const original = (id: string) => `${feed}/generations/${id}`;
 const start = (f: Fixture, key: string, body: object) => f.api(`${feed}/generate`, "POST", body, { "idempotency-key": key });
 
+for (const kind of ["feed", "ideas"] as const) test(`CE-09: ${kind} leads a blocked update to its default model, not another request`, () => fixture(async f => {
+  const model = await useModel(f), touch = kind === "feed";
+  model.plan = () => Response.json({ error: { message: "Organization Policy constraint constraints/vertexai.allowedModels violated for projects/trial-only." } }, { status: 400 });
+  const before = (await f.json("/api/settings")).defaultModel;
+  const { generation } = await f.json(`/api/${kind}/generate`, "POST", { expectedRevision: 1 }, { "idempotency-key": crypto.randomUUID() });
+  const path = `/api/${kind}/generations/${generation.id}`;
+  const run = await f.until(() => f.json(path), result => result.status === "failed");
+  expect(run.status).toBe("failed");
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1200, { touch, language: touch ? "zh" : "en", dark: touch, hash: `#/${kind}` });
+  try {
+    page.setDefaultTimeout(8000);
+    const card = page.getByTestId("discovery-generation-failed");
+    await card.waitFor();
+    await shot(page, `denied-${kind}`);
+    expect(await card.innerText()).toContain(touch ? "你的组织不允许使用这个模型" : "Your organization blocked this model");
+    expect(await card.innerText()).toContain(touch ? "默认模型" : "default model");
+    expect(await card.innerText()).not.toContain("trial-only");
+    expect(await card.getByTestId("discovery-failure-retry").count()).toBe(0);
+    expect(run.modelIssue).toBe("model_policy");
+    const manage = card.getByTestId("discovery-failure-models");
+    if (touch) expect((await manage.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await manage.click();
+    await page.getByTestId("default-model").waitFor();
+    expect((await f.json("/api/settings")).defaultModel).toEqual(before);
+    expect((await f.json(`/api/${kind}`)).generation.id).toBe(generation.id);
+    expect(model.requests).toHaveLength(1);
+  } finally { await page.context().close(); }
+}, discoverySettings, { name: "denied-discovery" }), 45_000);
+
 function publish(model: Model, id: string, items: typeof bulletin[]) {
   model.plan = request => {
     if (request.messages.at(-1)?.role !== "user") return completions("Finished.");
