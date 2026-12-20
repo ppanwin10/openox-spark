@@ -513,10 +513,15 @@ export function updateTabbar(current: HTMLElement | null, host: ShellHost, where
   if (bar.dataset.signature !== signature) {
     bar.dataset.signature = signature;
     bar.replaceChildren(bar.querySelector(".app-tab-indicator") ?? h("span", { className: "app-tab-indicator", "aria-hidden": "true" }),
-      ...items.map(item => h("a", { href: item.href, className: "app-tab", "aria-label": item.label, title: item.label, "data-testid": `app-tab-${item.id}` }, item.glyph(23))));
+      ...items.map(item => h("a", { href: item.href, className: "app-tab", "aria-label": item.label, title: item.label, "data-testid": `app-tab-${item.id}` })));
   }
+  const tabs = bar.querySelectorAll<HTMLAnchorElement>(".app-tab");
   items.forEach((item, index) => {
-    const tab = bar.querySelectorAll<HTMLAnchorElement>(".app-tab")[index]!;
+    const tab = tabs[index]!, revision = item.space?.iconRevision;
+    if (!tab.firstChild || tab.dataset.iconRevision !== revision) {
+      tab.replaceChildren(item.glyph(23));
+      if (revision) tab.dataset.iconRevision = revision; else delete tab.dataset.iconRevision;
+    }
     if (item.selected) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current");
     tab.onclick = () => { if (!item.selected) haptic("selection"); };
   });
