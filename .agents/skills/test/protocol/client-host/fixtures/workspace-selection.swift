@@ -62,6 +62,27 @@ struct SelectionJourney {
             try await settled()
             guard store.selectedID == local.id, HostStore().selectedID == local.id else { throw Failure.command }
         }
+        let next = try command("2", code: 19)
+        model.sheet = .hosts
+        guard !model.performWorkspaceHostShortcut(next), model.sheet == .hosts else { throw Failure.behindSheet }
+        model.sheet = nil
+        guard model.performWorkspaceHostShortcut(next) else { throw Failure.missedFirstPress }
+        try await settled()
+        guard store.selectedID == remote.id, HostStore().selectedID == remote.id else { throw Failure.missedFirstPress }
+        let back = try command("1", code: 18)
+        model.fullControl = true
+        guard !model.performWorkspaceHostShortcut(back) else { throw Failure.intercepted }
+        model.fullControl = false
+        for other in [try command("1", code: 18, flags: []), try command("1", code: 18, flags: [.command, .option]),
+                      try command("0", code: 29), try command("3", code: 20), try command("k", code: 40)] {
+            guard !model.performWorkspaceHostShortcut(other) else { throw Failure.intercepted }
+        }
+        guard model.performWorkspaceHostShortcut(try command("1", code: 18, repeatKey: true)),
+              model.hostSwitch == nil, store.selectedID == remote.id else { throw Failure.repeated }
+        guard model.performWorkspaceHostShortcut(back) else { throw Failure.command }
+        try await settled()
+        guard store.selectedID == local.id, HostStore().selectedID == local.id else { throw Failure.command }
+
         try store.rememberNativeMain("fixture", for: local.id)
         model.prepareMainWorkspace(for: local)
         guard let session = model.mainWorkspace, model.usesNativeMain else { throw Failure.setup }
@@ -112,15 +133,26 @@ struct SelectionJourney {
         try await settled()
         guard store.selectedID == local.id, !model.usesNativeMain, store.thisMac?.nativeMainConnection == "fixture",
               model.mainWorkspace === session, session.text == "Updated notes" else { throw Failure.lostDraft }
+        guard model.performWorkspaceHostShortcut(next) else { throw Failure.command }
+        try await settled()
+        guard let pending = model.hostSwitch, pending.warning == .drafts, !pending.inPicker,
+              !model.performWorkspaceHostShortcut(next), model.hostSwitch?.id == pending.id else { throw Failure.parkedDraftSkipped }
+        model.hostSwitch = nil
+        guard store.selectedID == local.id, session.text == "Updated notes" else { throw Failure.lostDraft }
+        store.remove(remote.id)
+        guard !model.performWorkspaceHostShortcut(next), model.hostSwitch == nil else { throw Failure.intercepted }
         print("reviewed")
     }
 
-    private static func command(_ text: String, code: UInt16) throws -> NSEvent {
-        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+    private static func command(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = .command, repeatKey: Bool = false) throws -> NSEvent {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
-                                          characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) else { throw Failure.setup }
+                                          characters: text, charactersIgnoringModifiers: text, isARepeat: repeatKey, keyCode: code) else { throw Failure.setup }
         return event
     }
 
-    enum Failure: Error { case isolation, setup, command, behindSheet, openEditor, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped }
+    enum Failure: Error {
+        case isolation, setup, command, behindSheet, missedFirstPress, intercepted, repeated
+        case openEditor, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped
+    }
 }
