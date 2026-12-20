@@ -240,7 +240,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         type Opened = { id: string; page: string; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
           sources: { arguments: Record<string, unknown>; value: unknown }[]; text: Record<string, string> };
         const kept = { parts: [] as { id: string; index: number; count: number; length: number }[], building: "", opens: [] as Opened[], backs: [] as boolean[], closes: 0,
-          lines: [] as string[], refuse: false, pending: null as ((reason: string) => void) | null,
+          lines: [] as string[], refuse: false, partReady: Promise.resolve(true), pending: null as ((reason: string) => void) | null,
           finish(reason: string) { const pending = kept.pending; kept.pending = null; pending?.(reason); } };
         Object.defineProperty(window, "__kept", { value: kept });
         Object.defineProperty(window, "__keptViewer", { value: Object.freeze({
@@ -248,7 +248,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           part(id: string, index: number, count: number, text: string) {
             kept.parts.push({ id, index, count, length: text.length });
             kept.building = index === 0 ? text : kept.building + text;
-            return Promise.resolve(true);
+            return kept.partReady;
           },
           open(id: string, details: Omit<Opened, "id" | "page">) {
             kept.opens.push({ ...structuredClone(details), id, page: kept.building });
@@ -12107,6 +12107,90 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     await phone.context().close();
   }));
 }, 120_000);
+
+for (const change of ["rebind", "clear"] as const) test(`LPS-${change === "rebind" ? 18 : 19}: ${change} invalidates a pending portable handoff`, async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "" }, () => keptPagesFixture(async f => {
+    const space = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = space.pin;
+    const phone = await f.open(390, { phone: true, native: true, keptViewer: true, portableViewer: true, hash: space.route });
+    await until(async () => (await keptCalls(phone)).opens.length === 1, "first live page");
+    await finishViewer(phone, "done");
+    await until(async () => { await background(phone); return !!(await storedPage(phone, space.entry)); }, "copy ready", 30_000);
+    const deliver = await phone.evaluateHandle(() => {
+      const viewer = (window as unknown as { __kept: { partReady: Promise<boolean> } }).__kept;
+      let release!: () => void;
+      viewer.partReady = new Promise(resolve => { release = () => resolve(true); });
+      return release;
+    });
+    await phone.getByTestId("portable-open").click();
+    await until(async () => (await keptCalls(phone)).parts.length === 2, "second page in transit");
+    if (change === "rebind") {
+      const entryPath = "artifacts/replacement.html";
+      await f.host.profile.writeFile(entryPath, portableSample("Replacement"));
+      expect((await f.api(space.url, "PATCH", { entryPath, expectedRevision: space.revision })).status).toBe(200);
+      await phone.frameLocator(anyFrame).getByText("Replacement").waitFor();
+    } else {
+      const other = await phone.context().newPage();
+      await other.route("**/*", route => new URL(route.request().url()).origin === f.origin ? route.continue() : route.abort());
+      await other.goto(`${f.origin}/#/settings/data`);
+      const wiped = await phone.evaluateHandle(() => {
+        const changed = new Promise<void>(resolve => addEventListener("storage", event => {
+          if (event.key === "ox.offlineCopy.wiped") resolve();
+        }));
+        return () => changed;
+      });
+      await other.getByTestId("data-copy-clear").click();
+      await other.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
+      await wiped.evaluate(wait => wait());
+      await other.close();
+      await phone.bringToFront();
+    }
+    await deliver.evaluate(release => release());
+    expect((await keptCalls(phone)).opens.length).toBe(1);
+    expect(await phone.getByTestId("space-error").count()).toBe(0);
+    if (change === "rebind") {
+      await phone.frameLocator(anyFrame).getByText("Replacement").click();
+      await phone.frameLocator(anyFrame).getByText("Chosen").waitFor();
+    } else {
+      await phone.getByTestId("portable-open").click();
+      await until(async () => (await keptCalls(phone)).opens.length === 2, "deliberate opening after Clear");
+      await finishViewer(phone, "done");
+    }
+    await shot(phone, `lps-${change}`);
+    await phone.context().close();
+  }));
+}, 90_000);
+
+test("LPS-20: catching up in the foreground does not restart a live read or reopen after Done", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_CHANGE_FEED: "0", OPENOX_KEPT_PAGES: "1" }, () => fullCopyFixture(async f => {
+    const space = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = space.pin;
+    const phone = await f.open(390, { phone: true, native: true, keptViewer: true, portableViewer: true, hash: space.route });
+    await until(async () => (await keptCalls(phone)).opens.length === 1, "initial page");
+    await finishViewer(phone, "done");
+    let release!: () => void, reads = 0;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await phone.route("**/portable", async route => {
+      if (++reads === 1) await held;
+      await route.continue().catch(() => {});
+    });
+    const refresh = async () => {
+      const checked = phone.waitForResponse(f.origin + space.url);
+      await background(phone);
+      await checked;
+      await phone.getByTestId("space-page").and(phone.locator('[aria-busy="false"]')).waitFor();
+    };
+    await phone.getByTestId("portable-open").click();
+    await until(async () => reads === 1, "explicit live read");
+    try { await refresh(); } finally { release(); }
+    await until(async () => (await keptCalls(phone)).opens.length === 2, "one live return");
+    expect(reads).toBe(1);
+    await finishViewer(phone, "done");
+    await refresh();
+    expect([reads, (await keptCalls(phone)).opens.length]).toEqual([1, 2]);
+    await phone.context().close();
+  }));
+}, 90_000);
 
 for (const change of ["unchanged", "updated", "rebound"]) test(`App shell CF-41c/e/f: cold saved viewer reconnects to one ${change} page`, async () => {
   await gatesOn({ OPENOX_KEPT_PAGES: "1", OPENOX_CLIENT_REFRESH: "1", OPENOX_SAFE_SPACE: "1" }, () =>
