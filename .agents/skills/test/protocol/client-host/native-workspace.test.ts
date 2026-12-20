@@ -2124,7 +2124,7 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
 
-async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection") {
+async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption") {
   const build = async (...args: string[]) => {
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
@@ -2140,14 +2140,34 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
     "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
   const info = join(work, "Info.plist");
   const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string><key>OXNativeDiscovery</key><string>YES</string>" : "";
+  const recovery = name === "workspace-interruption" ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
   await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
-    <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}</dict></plist>`);
+    <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}${recovery}</dict></plist>`);
   const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);
   await build("-I", work, "-L", work, "-lWorkspaceApp", "-Xlinker", "-rpath", "-Xlinker", work,
     "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", info,
     join(import.meta.dir, `fixtures/${name}.swift`), "-o", app);
   return app;
 }
+
+test.if(process.platform === "darwin")("PUX-02c/d: interrupting a Space neither relaunches it nor silently closes its saved viewer", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-interruption-"));
+  let requests = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (request.method !== "GET" || new URL(request.url).pathname !== "/") return new Response(null, { status: 404 });
+    return new Response(`<div id="app" data-workspace-ready="1"><main><button>Visit ${++requests}</button></main></div>`,
+      { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
+  } });
+  try {
+    const app = await macWorkspaceCaller(work, "workspace-interruption");
+    await writeFile(join(work, "launch.json"), JSON.stringify({ name: "Desk", dataDirectory: join(work, "data"), port: server.port, environment: {} }));
+    const run = Bun.spawn([app, "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO", `http://127.0.0.1:${server.port}`],
+      { cwd: work, stdin: "ignore", stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+    const output = await new Response(run.stdout).text();
+    expect(await run.exited).toBe(0);
+    expect([output.trim(), requests]).toEqual(["live stopped, saved retained, closed once", 2]);
+  } finally { server.stop(true); await rm(work, { recursive: true, force: true }); }
+}, 180_000);
 
 test.if(process.platform === "darwin")("NXW-74b/89c, NXW-76c/d: Mac Host commands respect sheets, the open Feed form and parked drafts", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-selection-"));

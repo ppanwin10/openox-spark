@@ -1,0 +1,83 @@
+import AppKit
+import WebKit
+@testable import WorkspaceApp
+
+@main
+struct InterruptionJourney {
+    enum Failure: Error { case isolation(Int), timeout(Int), page(Int) }
+
+    @MainActor
+    static func main() async {
+        do { try await run() }
+        catch {
+            FileHandle.standardError.write(Data("Space interruption: \(error)\n".utf8))
+            exit(1)
+        }
+    }
+
+    @MainActor
+    static func run() async throws {
+        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).resolvingSymlinksInPath()
+        let app = NSApplication.shared
+        guard folder.lastPathComponent.hasPrefix("workspace-interruption-"),
+              HostStore.directory.resolvingSymlinksInPath().path == folder.path else { throw Failure.isolation(#line) }
+        guard Bundle.main.bundleIdentifier == nil, app.activationPolicy() == .prohibited, !app.isActive, app.windows.isEmpty else { throw Failure.isolation(#line) }
+        guard let origin = URL(string: CommandLine.arguments.last ?? ""), HostAddress.isLoopback(origin),
+              UserDefaults.standard.object(forKey: "selectedHost") == nil, let paint = WorkspacePaint.make() else { throw Failure.isolation(#line) }
+        defer { UserDefaults.standard.removeObject(forKey: "selectedHost") }
+        let model = AppModel.shared
+        guard model.store.hosts.isEmpty, !model.localHost.autoStart else { throw Failure.isolation(#line) }
+        guard model.localHost.origin == origin else { throw Failure.isolation(#line) }
+        let host = model.store.upsert(origin: origin, name: "Desk", kind: .thisMac)
+        model.store.select(host.id)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 560), configuration: config)
+        var stopped = 0
+        let coordinator = WorkspaceCoordinator(host: host, start: nil, failed: { _ in stopped += 1 })
+        coordinator.paint = paint
+        coordinator.attach(web)
+        defer { coordinator.dismantle(web) }
+        func wait(line: Int = #line, _ ready: () async throws -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while try await !ready() {
+                guard .now < deadline else { throw Failure.timeout(line) }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        guard let chat = URL(string: "#/c/7", relativeTo: host.home)?.absoluteURL else { throw Failure.page(#line) }
+        web.load(URLRequest(url: chat))
+        try await wait { paint.state == .visible && !web.isLoading }
+        coordinator.webViewWebContentProcessDidTerminate(web)
+        try await wait { paint.state == .visible && !web.isLoading }
+        guard try await web.evaluateJavaScript("document.body.innerText.trim()") as? String == "Visit 2",
+              web.url?.fragment == "/c/7", stopped == 0 else { throw Failure.page(#line) }
+        _ = try await web.evaluateJavaScript("history.pushState(null, '', '#/spaces/room')")
+        try await wait { web.url?.fragment == "/spaces/room" }
+        coordinator.webViewWebContentProcessDidTerminate(web)
+        let live = stopped == 1 ? "live stopped" : "live retried"
+
+        let rulesURL = folder.appending(path: "rules")
+        try FileManager.default.createDirectory(at: rulesURL, withIntermediateDirectories: false)
+        let store: WKContentRuleListStore? = WKContentRuleListStore(url: rulesURL)
+        let rules: WKContentRuleList? = try await store?.compileContentRuleList(forIdentifier: "trial", encodedContentRuleList: KeptRules.source)
+        let words = ["done": "Done", "showLive": "Show live", "line": "Saved", "back": "Back", "needsHost": "Offline", "startupError": "Startup"]
+        var endings: [KeptViewer.Ending] = []
+        guard let rules, let viewer = KeptViewer(hostID: host.id, pageID: "test", workspace: web, page: Data("<button>Sample</button>".utf8),
+            opening: ["name": "Room", "policy": "sandbox allow-scripts; default-src 'none'", "text": words, "reads": [], "sources": []],
+            rules: rules, ended: { endings.append($0) }) else { throw Failure.page(#line) }
+        model.keptViewer = viewer
+        let saved = KeptCoordinator(viewer: viewer)
+        let page = saved.makeWebView()
+        defer { saved.dismantle(page) }
+        try await wait { !page.isLoading && page.url == viewer.address }
+        guard try await page.evaluateJavaScript("document.body.innerText.trim()") as? String == "Sample" else { throw Failure.page(#line) }
+        saved.webViewWebContentProcessDidTerminate(page)
+        let kept = model.keptViewer === viewer && endings.isEmpty ? "saved retained" : "saved dismissed"
+        viewer.close(.done)
+        viewer.close(.closed)
+        guard model.store.selectedID == host.id, model.keptViewer == nil else { throw Failure.isolation(#line) }
+        guard !app.isActive, app.windows.allSatisfy({ !$0.isVisible }) else { throw Failure.isolation(#line) }
+        print([live, kept, endings == [.done] ? "closed once" : "wrong ending"].joined(separator: ", "))
+    }
+}
