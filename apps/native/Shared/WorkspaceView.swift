@@ -242,8 +242,7 @@ struct WorkspaceView: View {
                     Color.workspaceBackground.ignoresSafeArea()
                     if paint.state == .delayed {
                         ScrollView {
-                            MessageView(symbol: "hourglass", title: String(localized: "Still opening your workspace"),
-                                        message: String(localized: "You can wait or try again.")) {
+                            MessageView(symbol: "hourglass", title: String(localized: "Still opening your workspace"), message: paint.delayMessage) {
                                 Button(String(localized: "Try Again")) {
                                     usualPlace = workspacePlace
                                     usualNext = true

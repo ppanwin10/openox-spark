@@ -22,6 +22,12 @@ final class WorkspacePaint {
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var probe: Task<Void, Never>?
     @ObservationIgnored private var reloaded = false
+    private var interrupted = false
+
+    var delayMessage: String {
+        interrupted ? String(localized: "If trying again doesn’t work, close and reopen the app. Keep this Host paired.")
+            : String(localized: "You can wait or try again.")
+    }
 
     static let enabled = (Bundle.main.object(forInfoDictionaryKey: "OXPhoneRecovery") as? String)?.uppercased() == "YES"
 
@@ -78,6 +84,7 @@ final class WorkspacePaint {
                         self?.deadline = nil
                         self?.state = .visible
                         self?.reloaded = false
+                        self?.interrupted = false
                         return
                     }
                     if self?.state == .visible { self?.state = .opening }
@@ -100,8 +107,10 @@ final class WorkspacePaint {
         return true
     }
 
-    func recoverProcess(_ view: WKWebView) -> Bool {
+    func recoverProcess(_ view: WKWebView, stoppedSpace: Bool = false) -> Bool {
         guard page === view else { return false }
+        interrupted = true
+        if stoppedSpace { return detach(view) }
         if reloaded {
             detach(view)
             state = .delayed
@@ -448,7 +457,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         cancelSpeech?()
         if let paint, !isPopup, let url = webView.url, owns(url), url.path == "/", url.query == nil,
            url.fragment?.hasPrefix("/spaces/") == true {
-            guard model.webView === webView, model.store.selected?.id == host.id, paint.detach(webView) else { return }
+            guard model.webView === webView, model.store.selected?.id == host.id, paint.recoverProcess(webView, stoppedSpace: true) else { return }
             Log.workspace.error("Space content process ended; waiting for the user to leave the page")
             failed(StoppedSpace())
             return

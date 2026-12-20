@@ -9195,6 +9195,11 @@
         }
       }
     },
+    "If trying again doesn’t work, close and reopen the app. Keep this Host paired.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "如果重试后仍然打不开，请退出并重新打开 App，无需取消与这台主机的配对。" } }
+      }
+    },
     "You can wait or try again.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "可以再等一会儿，也可以重试。" } }
