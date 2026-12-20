@@ -2150,7 +2150,7 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
   return app;
 }
 
-test.if(process.platform === "darwin")("PUX-02c/d: interrupting a Space neither relaunches it nor silently closes its saved viewer", async () => {
+test.if(process.platform === "darwin")("PUX-02c/d/e: interrupting a Space neither relaunches it nor silently closes its saved viewer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-interruption-"));
   let requests = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
@@ -2165,7 +2165,7 @@ test.if(process.platform === "darwin")("PUX-02c/d: interrupting a Space neither 
       { cwd: work, stdin: "ignore", stdout: "pipe", stderr: "inherit", timeout: 30_000 });
     const output = await new Response(run.stdout).text();
     expect(await run.exited).toBe(0);
-    expect([output.trim(), requests]).toEqual(["live stopped, saved retained, closed once", 2]);
+    expect([output.trim(), requests]).toEqual(["live stopped, saved retained, closed once", 3]);
   } finally { server.stop(true); await rm(work, { recursive: true, force: true }); }
 }, 180_000);
 

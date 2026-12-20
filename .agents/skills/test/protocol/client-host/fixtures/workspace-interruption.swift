@@ -46,6 +46,9 @@ struct InterruptionJourney {
             }
         }
         guard let chat = URL(string: "#/c/7", relativeTo: host.home)?.absoluteURL else { throw Failure.page(#line) }
+        paint.begin()
+        try await wait { paint.state == .delayed }
+        let ordinary = paint.delayMessage
         web.load(URLRequest(url: chat))
         try await wait { paint.state == .visible && !web.isLoading }
         coordinator.webViewWebContentProcessDidTerminate(web)
@@ -56,6 +59,17 @@ struct InterruptionJourney {
         try await wait { web.url?.fragment == "/spaces/room" }
         coordinator.webViewWebContentProcessDidTerminate(web)
         let live = stopped == 1 ? "live stopped" : "live retried"
+        paint.begin()
+        try await wait { paint.state == .delayed }
+        guard paint.delayMessage != ordinary else { throw Failure.page(#line) }
+        web.load(URLRequest(url: host.home))
+        try await wait { paint.state == .visible && !web.isLoading }
+        guard web.url == host.home, try await web.evaluateJavaScript("document.body.innerText.trim()") as? String == "Visit 3" else {
+            throw Failure.page(#line)
+        }
+        paint.begin()
+        try await wait { paint.state == .delayed }
+        guard paint.delayMessage == ordinary else { throw Failure.page(#line) }
 
         let rulesURL = folder.appending(path: "rules")
         try FileManager.default.createDirectory(at: rulesURL, withIntermediateDirectories: false)
