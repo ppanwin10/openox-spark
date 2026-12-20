@@ -732,7 +732,8 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             ...(window.webkit.messageHandlers.\(Self.speechName) ? { speech(input) { return window.webkit.messageHandlers.\(Self.speechName).postMessage(input); } } : {}),
             ...(window.webkit.messageHandlers.\(NativeKept.handlerName) ? { keptViewer: Object.freeze((() => {
               const ask = (action, extra) => window.webkit.messageHandlers.\(NativeKept.handlerName).postMessage(Object.assign({ action }, extra || {}));
-              return { part(id, index, count, text) { return ask("part", { id: String(id), index: Number(index), count: Number(count), text: String(text) }); },
+              return { \(NativeKept.portable(host) ? "portable: true," : "")
+                part(id, index, count, text) { return ask("part", { id: String(id), index: Number(index), count: Number(count), text: String(text) }); },
                 open(id, opening) { return ask("open", { id: String(id), opening }).then(reply => reply && typeof reply.closed === "string" ? reply.closed : "closed"); },
                 back(on) { return ask("back", { on: on === true }); }, close() { return ask("close"); },
                 line(id, text) { return ask("line", { id: String(id), text: String(text) }); } };

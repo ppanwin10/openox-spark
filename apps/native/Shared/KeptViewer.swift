@@ -32,6 +32,7 @@ final class KeptViewer: Identifiable {
     let name: String
     let words: Words
     let safeSpace: Bool
+    let portable: Bool
     /// What the line says while the Host is away (how many of its Space's changes wait for it), as the Host's page tells it.
     var line: String
     /// The Host is back: the line says so, with Show live.
@@ -71,9 +72,11 @@ final class KeptViewer: Identifiable {
             guard let arguments = source["arguments"] as? [String: Any], let key = KeptViewer.key(arguments), let value = source["value"] else { return nil }
             answers[key] = value
         }
+        portable = opening["portable"] as? Bool == true
+        if portable && (!reads.isEmpty || !sources.isEmpty || page.count > 4 * 1024 * 1024) { return nil }
         self.hostID = hostID
         self.pageID = pageID
-        self.workspace = workspace
+        self.workspace = portable ? nil : workspace
         self.name = String(name.prefix(200))
         self.words = words
         self.safeSpace = opening["safeSpace"] as? Bool == true
@@ -142,6 +145,15 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
     /// A computer's page keeps a full copy; This iPhone's and an away chat's don't.
     static func offered(_ host: HostRecord) -> Bool { host.kind == .remote || host.kind == .thisMac }
 
+    static func portable(_ host: HostRecord) -> Bool {
+        #if os(iOS)
+        host.kind == .remote && host.connectionID != nil && AppModel.nativeWorkspace && WorkspacePaint.enabled &&
+            ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+        #else
+        false
+        #endif
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
         let security = message.frameInfo.securityOrigin
         var components = URLComponents()
@@ -191,7 +203,9 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         incoming = nil
         let page = Data(now.parts.joined().utf8), host = self.host
         Task {
-            guard let rules = await KeptRules.list(),
+            guard let rules = await KeptRules.list(), let workspace, AppModel.shared.webView === workspace,
+                  AppModel.shared.store.selected?.id == host.id, let url = workspace.url, host.owns(url),
+                  opening["portable"] as? Bool != true || Self.portable(host),
                   let viewer = KeptViewer(hostID: host.id, pageID: id, workspace: workspace, page: page, opening: opening, rules: rules,
                                           ended: { replyHandler(["closed": $0.rawValue], nil) }) else {
                 Log.workspace.warning("kept viewer refused host=\(host.address, privacy: .public)")
@@ -324,6 +338,7 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        if viewer.portable { configuration.defaultWebpagePreferences.isLockdownModeEnabled = true }
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(KeptScheme(viewer: viewer), forURLScheme: KeptScheme.scheme)
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false

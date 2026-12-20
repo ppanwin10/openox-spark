@@ -1,7 +1,8 @@
 import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceDataSnapshot, type SpaceNotes, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
 import { Type } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { appShellEnabled, keptPagesEnabled, keptWritesEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled } from "../config";
+import { appShellEnabled, keptPagesEnabled, keptWritesEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled, safeSpaceEnabled } from "../config";
+import { framePolicy, preparePage } from "../file-page";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -92,6 +93,13 @@ export const libraryModule: VMFactory = context => {
   const policy = Approvals.for(context.paths.state);
   const sync = () => context.profile().syncLibrary();
   const changed = () => context.emit({ type: "library" });
+  const portable = async (space: Space) => {
+    const pin = process.env.OPENOX_PORTABLE_SPACE;
+    if (!pin || !keptPagesEnabled() || !nativeAppsEnabled() || !safeSpaceEnabled() || phoneHostEnabled() ||
+      space.missing || !space.entryPath || space.dataGrants?.length || space.connections?.length ||
+      pin !== `${sha256(space.id)}.${sha256(space.fileId)}`) return false;
+    return (await store().listSpaces()).filter(item => item.entryPath === space.entryPath).length === 1;
+  };
   const written = (binding: SpaceScheduleBinding) => spaceDataWritten(context, binding.id, binding.dataFileId);
   /** Decision 0107 (2d-1): the slots a Space's page reads now without a card: each with a current grant on a readable data file, while the page's reads are
    * allowed (the Space's bridge and Space data reads) and its page is no other Space's (the Host refuses an ambiguous page's data). */
@@ -252,6 +260,26 @@ export const libraryModule: VMFactory = context => {
           return json(result, { status: result.replayed ? 200 : 201, headers: { location: `/api/spaces/${result.space.id}` } });
         }
         if (parts.length === 2 && parts[1] === "resources" && request.method === "GET") return json(await context.profile().spaceResources(id));
+        if (parts.length === 2 && parts[1] === "portable" && request.method === "GET") {
+          const space = await store().getSpace(id);
+          if (!space.entryPath || !await portable(space)) throw new HTTPError(404, "Not found");
+          if (!owner || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request))
+            throw new HTTPError(403, "Use a direct paired workspace.");
+          const epoch = context.contentEpoch?.() ?? 0;
+          if (request.headers.get("x-openox-content-epoch") !== String(epoch)) throw new HTTPError(409, "Reopen this workspace.");
+          const profile = context.profile();
+          const body = await preparePage(profile, space.entryPath, request.signal, undefined, async (path, digest) => {
+            const original = await profile.spaceOpening(path, digest);
+            if (original?.id !== id || original.fileId !== space.fileId) throw new HTTPError(409, "The Space changed. Reopen it.");
+            return undefined;
+          }, true);
+          if (!body || Buffer.byteLength(body) > 4 * 1024 * 1024) throw new HTTPError(413, "This page is too large for the separate viewer.");
+          const current = await store().getSpace(id);
+          if (!await portable(current) || current.fileId !== space.fileId || current.entryPath !== space.entryPath ||
+            current.modified !== space.modified || !await context.ownerActive?.(owner) || context.contentBlocked?.() ||
+            context.contentEpoch?.() !== epoch || request.signal.aborted) throw new HTTPError(409, "The Space changed. Reopen it.");
+          return json({ id, fileId: space.fileId, body, policy: framePolicy });
+        }
         if (parts[1] === "data") {
           const slot = parts[2] ?? "";
           if (!/^[a-z][a-z0-9_-]{0,39}$/.test(slot)) throw new HTTPError(400, "Choose a declared data slot.");
@@ -304,7 +332,8 @@ export const libraryModule: VMFactory = context => {
           const space = await store().getSpace(id);
           if (!keptPagesEnabled()) return json(space);
           const slots = await readable(space);
-          return json({ ...space, readable: slots, ...keptWritesEnabled() ? { writable: writable(space, slots) } : {} });
+          return json({ ...space, readable: slots, ...keptWritesEnabled() ? { writable: writable(space, slots) } : {},
+            ...await portable(space) ? { portable: true } : {} });
         }
         if (parts.length === 1 && request.method === "PATCH") {
           const patch = libraryInput(spacePatchSchema, await payload(request)); navigationInput(patch);

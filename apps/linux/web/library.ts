@@ -5,8 +5,8 @@ import { keepFocus, type PageHost } from "./capabilities";
 import { h, icon, pagePreview, type IconName } from "./dom";
 import { fileEmbed, fileIcon, fileURL, hostAwayNow, hostLine, openFile, watchHostAway } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
-import { keptPagesOffered } from "./offline-copy";
-import { previewTile } from "./kept-pages";
+import { keptPagesOffered, keptPageTile, pageShown } from "./offline-copy";
+import { appTile, keptRunsInApp, keptTile, openPortable, portableViewer, previewTile } from "./kept-pages";
 import { manageSpace } from "./space-settings";
 import { spaceIcon } from "./space-icon";
 import { fileRemovalInput, fileRemovalLimits, largeFileRemovalLimits, sameRemovalScope, type FileRemovalLimits, type FileRemovalReceipt, type FileRemovalRequest, type FileRemovalScope, type FileRemovalTarget } from "../../../packages/agent/src/profile/file-removal";
@@ -733,11 +733,23 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
   const heading = h("header", { className: "library-heading" }), status = h("div", { className: "library-status", "aria-live": "polite" });
   const canvas = h("div", { className: "muse-space-canvas", "data-testid": "space-canvas" });
   page.append(heading, status, canvas); context.main.replaceChildren(page);
-  active = { context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
-  fitSpace(page, canvas, active.lifetime.signal);
-  active.lifetime.signal.addEventListener("abort", watchHostAway(away => {
-    if (!away && canvas.querySelector(".kept-open")) refreshLibrary();
+  const lifetime = new AbortController();
+  let portable = false, presenting = false;
+  active = { context, lifetime, refresh: () => void load(), busy: () => saving || issue };
+  fitSpace(page, canvas, lifetime.signal);
+  lifetime.signal.addEventListener("abort", watchHostAway(away => {
+    if (portable || !away && canvas.querySelector(".kept-open")) refreshLibrary();
   }), { once: true });
+  async function present(space: Space, saved: boolean) {
+    if (presenting || !here() || !portable || path !== space.entryPath) return;
+    presenting = true;
+    try {
+      const reason = await openPortable(space, saved, lifetime.signal);
+      if (reason === "live" && here() && portable && !hostAwayNow()) await openPortable(space, false, lifetime.signal);
+    } catch (error) {
+      if (here()) showFailure(error);
+    } finally { presenting = false; }
+  }
   const mutate: Mutation = async (work, saved) => {
     if (saving || issue) return;
     const focused = document.activeElement;
@@ -769,13 +781,19 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
     status.replaceChildren(h("p", { className: "dialog-progress", role: "status", "data-testid": "space-loading" },
       h("span", { className: "spinner", "aria-hidden": "true" }), t("personalLoading")));
     try {
-      const space = await api<Space>(`/api/spaces/${id}`);
+      const space = await api<Space & { portable?: boolean }>(`/api/spaces/${id}`);
       if (!here() || current !== request) return;
+      const wasPortable = portable;
+      portable = space.portable === true && space.id === id && !!space.entryPath && !space.missing && !space.dataGrants?.length &&
+        !space.connections?.length && portableViewer() && location.hash === spaceHash(id);
       const options = h("button", { type: "button", className: "icon-button library-options", "aria-label": t("moreOptions"), "data-testid": "space-menu",
         onclick: () => menu(options, spaceActions(space, mutate, () => { location.hash = libraryHash(); })) }, icon("more"));
       const restoreFocus = keepFocus(heading);
       const manage = () => manageSpace(space.id, () => void load());
-      const reload = () => { if (space.entryPath) canvas.replaceChildren(fileEmbed(space.entryPath, space.name, space.id)); };
+      const reload = () => {
+        if (portable) void present(space, hostAwayNow());
+        else if (space.entryPath) canvas.replaceChildren(fileEmbed(space.entryPath, space.name, space.id));
+      };
       if (richPages()) {
         // Muse's space bar: side chat, name, a menu and close; the page fills the rest.
         const more: HTMLButtonElement = h("button", { type: "button", className: "icon-button", "aria-label": t("moreOptions"), "data-testid": "space-menu",
@@ -805,10 +823,29 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
             });
           }) }, t("spManage")),
           h("button", { type: "button", className: "icon-button library-options", "aria-label": t("pageReload"), disabled: space.missing, "data-testid": "space-refresh",
-            onclick: () => { if (space.entryPath) canvas.replaceChildren(fileEmbed(space.entryPath, space.name, space.id)); } }, icon("reload")), options));
+            onclick: reload }, icon("reload")), options));
       status.replaceChildren();
       restoreFocus();
-      if (path !== space.entryPath || !hostAwayNow() && canvas.querySelector(".kept-open")) {
+      if (portable && space.entryPath) {
+        const first = path === undefined;
+        path = space.entryPath;
+        page.dataset.path = path;
+        if (hostAwayNow()) {
+          const tile = await keptPageTile(path);
+          if (!here() || current !== request || !hostAwayNow()) return;
+          canvas.replaceChildren(tile?.space === id && keptRunsInApp(tile)
+            ? appTile(space.name, tile.at, tile.mark, () => void present(space, true))
+            : keptTile(space.name, hostLine(), true));
+        } else {
+          pageShown(path);
+          const tile = keptTile(space.name, t("spReadOnly"), false);
+          tile.querySelector(".kept-tile-mark")?.replaceChildren(spaceIcon(space, 48, 28));
+          tile.append(h("button", { type: "button", className: "button primary", "data-testid": "portable-open",
+            onclick: () => void present(space, false) }, t("open")));
+          canvas.replaceChildren(tile);
+          if (first && !document.hidden) void present(space, false);
+        }
+      } else if (wasPortable || path !== space.entryPath || !hostAwayNow() && canvas.querySelector(".kept-open")) {
         path = space.entryPath; page.dataset.path = path ?? "";
         canvas.replaceChildren(path ? fileEmbed(path, space.name, space.id) : h("div", { className: "space-missing", "data-testid": "space-missing" },
           icon("warning", 32), h("h2", {}, t("spaceMissing")), h("p", {}, t("spaceMissingBody")),
