@@ -735,6 +735,9 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
   page.append(heading, status, canvas); context.main.replaceChildren(page);
   active = { context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
   fitSpace(page, canvas, active.lifetime.signal);
+  active.lifetime.signal.addEventListener("abort", watchHostAway(away => {
+    if (!away && canvas.querySelector(".kept-open")) refreshLibrary();
+  }), { once: true });
   const mutate: Mutation = async (work, saved) => {
     if (saving || issue) return;
     const focused = document.activeElement;
@@ -805,7 +808,7 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
             onclick: () => { if (space.entryPath) canvas.replaceChildren(fileEmbed(space.entryPath, space.name, space.id)); } }, icon("reload")), options));
       status.replaceChildren();
       restoreFocus();
-      if (path !== space.entryPath) {
+      if (path !== space.entryPath || !hostAwayNow() && canvas.querySelector(".kept-open")) {
         path = space.entryPath; page.dataset.path = path ?? "";
         canvas.replaceChildren(path ? fileEmbed(path, space.name, space.id) : h("div", { className: "space-missing", "data-testid": "space-missing" },
           icon("warning", 32), h("h2", {}, t("spaceMissing")), h("p", {}, t("spaceMissingBody")),

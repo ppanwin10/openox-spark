@@ -3,7 +3,7 @@ import { h, icon } from "./dom";
 import { t } from "./i18n";
 import { keptPagesOffered, keptPageTile, offlineStart, onCopyWiped } from "./offline-copy";
 
-export type SpaceIcon = Pick<Space, "id" | "name" | "iconPath" | "iconRevision"> & Partial<Pick<Space, "entryPath">>;
+export type SpaceIcon = Pick<Space, "id" | "name" | "entryPath" | "iconPath" | "iconRevision">;
 
 export const useKeptArtwork = () => keptPagesOffered() && (offlineStart() || document.documentElement.hasAttribute("data-host-away"));
 

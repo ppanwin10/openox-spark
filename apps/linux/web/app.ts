@@ -91,6 +91,7 @@ import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offl
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
 import { keepSpacePages, keptPagesOffered, knownSpaces } from "./offline-copy";
 import { keptMachine, keptViewerOpen, keptWhen } from "./kept-pages";
+import { useKeptArtwork } from "./space-icon";
 import { askingReadiness, heardReadiness, onReadiness, phoneLine, readiness, runsOn, setReadiness, whereLine, whereState, type Readiness } from "./always-on";
 import { phoneCardItem, phoneCardKey, renderPhoneSetup, type PhoneCardHost, type PhoneCardItem } from "./phone-cards";
 import { combineCardItem, combineCardKey, combineForkOf, combineOn, fromLabel, importedTitle, type CombineCardItem, type CombineHost, type ImportedFrom } from "./combine";
@@ -1637,7 +1638,7 @@ function drawConnection(snapshot = monitor.snapshot()) {
   if (was !== away) awayChanged(away);
   else if (away && !updating) desktopAway(screenNote());
   refreshComputerPage("connection");
-  if (alwaysOn()) refreshAppShell();
+  if (alwaysOn() || was !== away && keptPagesOffered()) refreshAppShell();
 }
 watchConnection(hostAway, quietConnectionError);
 // Decision 0080: the line under the agent's name, the Computer tab's card and scheduled work follow the Host's readiness.
@@ -3577,8 +3578,8 @@ function refreshAppShell(force = false) {
   if (!sidebar) return;
   const ready = alwaysOn() ? readiness() : null, connection = monitor.snapshot();
   const library = desktop && listWidth.matches && state.route.name === "library" ? state.route.section : null;
-  const spaceSignature = (space: Space) => [space.id, space.name, space.revision, space.iconRevision, space.iconRevision && root.hasAttribute("data-host-away")];
-  const signature = JSON.stringify([where, desktop, library, desktop && state.route.name, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)],
+  const spaceSignature = (space: Space) => [space.id, space.name, space.revision, space.iconRevision];
+  const signature = JSON.stringify([where, desktop, library, useKeptArtwork(), desktop && state.route.name, museAgentName(museHost), ready && [ready.computer, ready.label, whereState(ready, connection)],
     state.pinnedSpaces.map(spaceSignature), state.mainSpaceTabs.map(spaceSignature), connectorsPageAvailable(), state.settings?.appNavigation ?? null, localPlacement(), locale]);
   if (!force && signature === shellSignature && sidebar.querySelector(".app-sidebar-scroll, .library-categories")) return;
   // As the rail did on each page, re-read the agent's name and avatar.

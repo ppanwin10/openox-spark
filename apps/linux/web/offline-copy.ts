@@ -1648,7 +1648,7 @@ export async function keepAvatar(url: string) {
   } catch {}
 }
 /** In an offline start, the kept picture. */
-export const copiedAvatar = () => offline ? avatar : undefined;
+export const copiedAvatar = () => offline || preview || offlineShell() && document.documentElement.hasAttribute("data-host-away") ? avatar : undefined;
 /** An offline start: the page shows the copy. */
 export const offlineStart = () => offline;
 /** The page is the Host's one-file page, which opens without the Host. */

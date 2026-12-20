@@ -512,14 +512,14 @@ class CanvasCard extends Embed {
   private showInApp(app: AppKept) {
     if (!this.surface) return;
     this.release();
-    this.awaitingHost = true;
+    this.awaitingHost = !this.dataset.space;
     this.surface.className = "canvas-surface failed kept";
     this.surface.style.height = "";
     const run = this.keptRun;
     this.surface.replaceChildren(appTile(app.name, app.at, app.mark, () => {
       void app.open(!hostAway()).then(reason => {
         if (reason === "live" && this.awaitingHost && !hostAway() && !this.gone) { this.awaitingHost = false; this.load(this.version ?? ""); }
-      }, () => { if (run === this.keptRun && this.awaitingHost && hostAway() && !this.gone) this.showTile(app.name, app.mark); });
+      }, () => { if (run === this.keptRun && this.isConnected && hostAway() && !this.gone) this.showTile(app.name, app.mark); });
     }));
   }
   /** Show live: the page from the Host, in place of what was kept. */
@@ -582,6 +582,7 @@ class CanvasCard extends Embed {
   protected load(version: string) {
     this.show();
     const surface = this.surface!;
+    if (this.dataset.space && !hostAway() && surface.querySelector(".kept-open")) return;
     if (this.warning) this.warning.hidden = true;
     // Decision 0107 (2d-1): a kept page shown as the Host came back stays until Show live.
     if (this.kept && !hostAway()) { this.version = version; this.kept.back(true); return; }
