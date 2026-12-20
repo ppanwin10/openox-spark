@@ -59,6 +59,7 @@ for (const touch of [false, true]) test(`CE-07: ${touch ? "phone" : "desktop"} r
     await card.waitFor();
     await shot(page, `model-denied-${touch ? "zh" : "en"}`);
     expect(await card.getByTestId("run-error-title").innerText()).toBe(touch ? "当前账号无法使用这个模型" : "Your organization blocked this model");
+    expect(await card.getByTestId("retry-reply").count()).toBe(0);
     expect(await card.innerText()).not.toContain("trial-only");
     await activate(page, touch, "run-error-details-toggle");
     expect(await card.innerText()).toContain("trial-only");
@@ -68,7 +69,7 @@ for (const touch of [false, true]) test(`CE-07: ${touch ? "phone" : "desktop"} r
     const saved = await f.json(`/api/conversations/${id}`);
     expect(saved.modelIssue).toBe(touch ? "model_access" : "model_policy");
     expect(saved.blocks.filter((block: { kind: { failure?: boolean } }) => block.kind.failure)).toMatchObject([{ kind: { modelIssue: saved.modelIssue } }]);
-    expect(connections(await settings(f)).find(row => row.connectionId === a).status?.state).not.toBe("keyRefused");
+    expect(connections(await settings(f)).find((row: { connectionId: string }) => row.connectionId === a).status?.state).not.toBe("keyRefused");
     await field.fill("Keep the second question");
     const choose = page.getByTestId("run-error-choose");
     if (touch) expect((await choose.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -81,15 +82,22 @@ for (const touch of [false, true]) test(`CE-07: ${touch ? "phone" : "desktop"} r
     expect(await field.inputValue()).toBe("Keep the second question");
     expect(await chosen(f, id)).toEqual(selection(a));
     await activate(page, touch, "run-error-choose");
-    const alternative = picker.locator(`button[data-testid^="model-option-"][data-connection-id="${a}"][aria-pressed="false"]:enabled`).first();
-    await alternative.click();
+    await picker.getByTestId("model-search").fill("Work gpt-5-mini");
+    const alternative = picker.locator(`[data-testid="model-option-openrouter-openai/gpt-5-mini"][data-connection-id="${a}"]`);
+    expect(await alternative.isEnabled()).toBeTrue();
+    if (touch) await alternative.tap(); else await alternative.click();
     const changed = await f.until(() => chosen(f, id), row => row.modelId !== modelId);
     expect(changed.connectionId).toBe(a);
-    expect(changed.modelId).not.toBe(modelId);
+    expect(changed.modelId).toBe("openai/gpt-5-mini");
     expect(await field.inputValue()).toBe("Keep the second question");
     expect((await settings(f)).defaultModel).toEqual(selection(a));
     expect(calls).toBe(1);
     await activate(page, touch, "send");
+    const second = await f.until(() => f.json(`/api/conversations/${id}`),
+      result => !result.busy && result.messages.filter((msg: { role: string }) => msg.role === "user").length === 2);
+    await shot(page, `after-choice-${touch ? "zh" : "en"}`);
+    expect({ model: second.summary.model.modelId, calls, error: second.error, draft: await field.inputValue() })
+      .toEqual({ model: changed.modelId, calls: 2, error: null, draft: "" });
     await page.getByTestId("agent-message").filter({ hasText: "The new choice answered" }).waitFor();
     expect(calls).toBe(2);
   } finally { await page.context().close(); }
@@ -101,6 +109,7 @@ test("CE-08: distinguish unavailable models, context size, billing and transient
   f.on(openrouter.chat, () => Response.json({ error: { message: error } }, { status: 400 }));
   for (const [detail, issue, title] of [
     ["model_not_found: retired deployment", "model_access", "This account can’t use this model"],
+    ["403 Permission 'aiplatform.endpoints.predict' denied on resource", "model_access", "This account can’t use this model"],
     ["context_length_exceeded: maximum context length", "model_context", "This request is too long"],
     ["Insufficient credits for this request", "model_credits", "The AI service needs a billing review"],
     ["The model is overloaded", "model_busy", "The AI service is busy"],

@@ -24,6 +24,21 @@ const failed = async (f: Fixture, model: Model, plan: () => Response, text = "Pl
 };
 const refusedKey = { en: "Your model sign-in or key was refused. Open Models to sign in again.", "zh-Hans": "模型的登录或密钥被拒绝了。请打开“模型”重新登录。" };
 
+test("CE-08a: a model policy notice opens the failed chat and keeps project details private, with a gate-off control", async () => {
+  for (const enabled of [false, true]) await fixture(async f => {
+    const model = await useModel(f);
+    const refusal = "Organization Policy constraint constraints/vertexai.allowedModels violated for projects/synthetic-example";
+    const chat = await failed(f, model, () => Response.json({ error: { message: refusal } }, { status: 400 }));
+    const list = await f.until(() => failures(f, chat), rows => rows.length > 0);
+    expect(list).toHaveLength(1);
+    expect(list[0].targetUrl).toBe(`/#/c/${chat}`);
+    expect(list[0].body.en).toContain(enabled ? "choose another" : "Something went wrong");
+    expect(JSON.stringify(list[0])).not.toMatch(/synthetic-example|allowedModels|Organization Policy/);
+    expect((await view(f, chat)).modelIssue).toBe(enabled ? "model_policy" : undefined);
+    expect(model.requests).toHaveLength(1);
+  }, { ...on, OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: enabled ? "1" : "0" }, alone);
+}, 45_000);
+
 test("RS-01 with the gate off a chat's view has no start time, the settings no feature, and a request that fails raises no notice", async () => {
   await fixture(async f => {
     const model = await useModel(f);
