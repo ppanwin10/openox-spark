@@ -27,12 +27,12 @@ struct WorkspaceAction: View {
                 if let mark { mark }
                 else { Image(systemName: icon).symbolEffect(.pulse, options: .nonRepeating, value: presses) }
             }
-                .font(.system(size: glyph, weight: .regular))
-                .foregroundStyle(hovered || selected || focused ? Theme.text : Theme.text.opacity(0.84))
-                .frame(width: size, height: size)
-                .background(selected || hovered ? Theme.surface : Color.clear, in: Circle())
-                .frame(minWidth: Theme.buttonHeight, minHeight: Theme.buttonHeight)
-                .contentShape(Rectangle())
+            .font(.system(size: glyph, weight: .regular))
+            .foregroundStyle(hovered || selected || focused ? Theme.text : Theme.text.opacity(0.84))
+            .frame(width: size, height: size)
+            .background(selected || hovered ? Theme.surface : Color.clear, in: Circle())
+            .frame(minWidth: Theme.buttonHeight, minHeight: Theme.buttonHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress())
         .focused($focused)
@@ -127,6 +127,7 @@ struct WorkspaceSpaceMark: View {
     @State private var loaded: (mark: WorkspaceClient.Artwork, image: CGImage)?
 
     var body: some View {
+        let requested = visible ? artwork : nil
         Group {
             if let loaded, loaded.mark == artwork {
                 Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
@@ -140,12 +141,12 @@ struct WorkspaceSpaceMark: View {
             guard let viewport = proxy.bounds(of: .scrollView) else { return true }
             return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
         } action: { visible = $0 }
-        .task(id: visible ? artwork : nil) {
-            guard visible, loaded?.mark != artwork else { return }
+        .task(id: requested) {
+            guard let requested, loaded?.mark != requested else { return }
             do {
-                let image = try await client.spaceIcon(artwork)
+                let image = try await client.spaceIcon(requested)
                 guard !Task.isCancelled else { return }
-                loaded = (artwork, image)
+                loaded = (requested, image)
             } catch {
                 if !Task.isCancelled { Log.workspace.warning("Space icon unavailable; showing the default mark") }
             }
