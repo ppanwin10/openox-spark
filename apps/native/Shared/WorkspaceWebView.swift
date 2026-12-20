@@ -197,8 +197,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         #if os(iOS)
         // Decision 0085: an away chat's page is on the app's scheme too.
         if host.kind == .thisIPhone || host.kind == .away { configuration.setURLSchemeHandler(PhoneScheme.shared, forURLScheme: PhoneCore.scheme) }
-        #endif
         let view = WKWebView(frame: .zero, configuration: configuration)
+        #else
+        let view = AppModel.nativeHostSwitch ? HostShortcutWebView(frame: .zero, configuration: configuration)
+            : WKWebView(frame: .zero, configuration: configuration)
+        #endif
         #if DEBUG && os(macOS)
         view.keepRenderingForAutomation()
         #endif
@@ -806,6 +809,17 @@ extension Color {
     static let workspaceBackground = Color(uiColor: .workspaceBackground)
 }
 #else
+private final class HostShortcutWebView: WKWebView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let model = AppModel.shared
+        if let window, window.isKeyWindow, window.firstResponder === self, window.attachedSheet == nil,
+           model.webView === self, let owner = navigationDelegate as? WorkspaceCoordinator,
+           owner.host.id == model.store.selectedID, let url, owner.host.owns(url),
+           model.performWorkspaceHostShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 extension WorkspaceWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { context.coordinator.makeWebView() }
 

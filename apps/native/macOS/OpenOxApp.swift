@@ -113,8 +113,21 @@ struct HostsToolbarMenu: View {
 }
 
 extension AppModel {
+    fileprivate static let hostShortcuts = "123456789".map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) }
+
     var hostCommandsEnabled: Bool {
         !Self.nativeHostSwitch || (sheet == nil && hostSwitch == nil && !switchingWorkspace && !fullControl)
+    }
+
+    func performWorkspaceHostShortcut(_ event: NSEvent) -> Bool {
+        guard Self.nativeHostSwitch, hostCommandsEnabled, event.type == .keyDown,
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad]) == .command,
+              let text = event.charactersIgnoringModifiers, text.count == 1, let key = text.first,
+              let index = Self.hostShortcuts.firstIndex(where: { $0.key.character == key }),
+              store.hosts.indices.contains(index), let current = store.selected else { return false }
+        let target = store.hosts[index]
+        if !event.isARepeat, target.id != current.id { selectSavedHost(target) }
+        return true
     }
 }
 
@@ -133,7 +146,7 @@ struct HostSwitchItems: View {
                 Text(verbatim: host.kind == .thisMac ? "\(host.name) — \(model.localHost.statusText)" : host.name)
             }
             .disabled(!model.hostCommandsEnabled)
-            .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
+            .keyboardShortcut(AppModel.hostShortcuts.indices.contains(index) ? AppModel.hostShortcuts[index] : nil)
         }
     }
 }
