@@ -112,6 +112,12 @@ struct HostsToolbarMenu: View {
     }
 }
 
+extension AppModel {
+    var hostCommandsEnabled: Bool {
+        !Self.nativeHostSwitch || (sheet == nil && hostSwitch == nil && !switchingWorkspace && !fullControl)
+    }
+}
+
 struct HostSwitchItems: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -119,10 +125,14 @@ struct HostSwitchItems: View {
     var body: some View {
         ForEach(Array(model.store.hosts.enumerated()), id: \.element.id) { index, host in
             // The app keeps running with its window closed; switching from the menu bar shows the chosen Host.
-            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { if $0 { model.selectSavedHost(host); openWindow(id: "main") } })) {
+            Toggle(isOn: Binding(get: { model.store.selectedID == host.id }, set: { on in
+                guard on, model.hostCommandsEnabled else { return }
+                model.selectSavedHost(host)
+                openWindow(id: "main")
+            })) {
                 Text(verbatim: host.kind == .thisMac ? "\(host.name) — \(model.localHost.statusText)" : host.name)
             }
-            .disabled(AppModel.nativeHostSwitch && (model.sheet != nil || model.hostSwitch != nil || model.switchingWorkspace))
+            .disabled(!model.hostCommandsEnabled)
             .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
         }
     }
