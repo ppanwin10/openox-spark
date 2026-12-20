@@ -8,6 +8,17 @@ const pixelLimit = 16_000_000;
 const pngEnd = Buffer.from("0000000049454e44ae426082", "hex");
 const invalid = () => new OxError("invalid_argument", "Artwork was not changed. Choose a complete image up to 2 MiB and 16 megapixels.");
 
+export async function spaceThumbnail(bytes: Buffer) {
+  if (!bytes.length || bytes.length > artworkByteLimit) throw invalid();
+  const { default: sharp } = await import("sharp");
+  try {
+    return await sharp(bytes, { failOn: "warning", limitInputPixels: pixelLimit }).rotate()
+      .resize(96, 96, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+  } catch (cause) {
+    throw Object.assign(new OxError("unavailable", "The Space icon cannot be displayed."), { cause });
+  }
+}
+
 export async function validateArtwork(path: string, record: FileRecord, read: ReadArtwork) {
   if (!artworkPath.test(path) || !record.size || record.size > artworkByteLimit) throw invalid();
   const expected = path.toLowerCase().split(".").pop()!.replace(/^jpg$/, "jpeg");

@@ -234,7 +234,13 @@ nonisolated struct ComputerAPI: Sendable {
         return try await boundedRead(path, limit: 8 * 1024 * 1024, contentEpoch: contentEpoch, picture: "\(ref).\(slot)")
     }
 
-    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int, picture: String? = nil) async throws -> Data {
+    func spaceIcon(_ space: UUID, revision: String, contentEpoch: Int) async throws -> Data {
+        let id = space.uuidString.lowercased()
+        return try await boundedRead("/api/spaces/\(id)/icon?v=\(Self.segment(revision))&native=1",
+                                     limit: 64 * 1024, contentEpoch: contentEpoch, icon: "\(id).\(revision)")
+    }
+
+    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int, picture: String? = nil, icon: String? = nil) async throws -> Data {
         var request = try authorized("GET", path)
         if let picture { request.setValue(picture, forHTTPHeaderField: "X-OpenOx-Feed-Picture") }
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
@@ -247,6 +253,10 @@ nonisolated struct ComputerAPI: Sendable {
         if let picture {
             guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-OpenOx-Feed-Picture") == picture,
                   response.mimeType == "image/png" || response.mimeType == "image/jpeg" else { throw URLError(.badServerResponse) }
+        }
+        if let icon {
+            guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-OpenOx-Space-Icon") == icon,
+                  response.mimeType == "image/png" else { throw URLError(.badServerResponse) }
         }
         guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
         var data = Data()

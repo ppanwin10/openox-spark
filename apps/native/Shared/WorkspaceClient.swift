@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 
 extension ComputerAPI.Failure {
     nonisolated var deliveryUncertain: Bool { status == 0 || status == 408 || status >= 500 }
@@ -230,7 +231,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var main: Int?
         var chats: [Summary]
         var order: Order
-        let spaces: [String: String]
+        let spaces: [String: Space]
         let computerPath: String
         let computerTakeOver: Bool
         var defaultModel: Model?
@@ -282,12 +283,14 @@ nonisolated struct WorkspaceClient: Sendable {
         let quietDiscovery: Bool?
     }
 
+    struct Space: Decodable, Sendable {
+        let id, name: String
+        let iconRevision: String?
+        var key: String { "space:" + id }
+        var icon: Artwork? { iconRevision.map { Artwork(id: id, sha256: $0) } }
+    }
+
     private struct Spaces: Decodable {
-        struct Space: Decodable {
-            let id: String
-            let name: String
-            var key: String { "space:" + id }
-        }
         let main: [Space]
         let sidebar: [Space]
 
@@ -438,7 +441,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let (settings, spaces, order) = try await navigation()
         let (id, items, details) = try await (main.id, list, identity)
         return Index(main: id, chats: items, order: order,
-                     spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0.name) }),
+                     spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
                      computerTakeOver: settings.features?.computerTakeOver == true && settings.features?.computerPage == true,
                      defaultModel: settings.defaultModel, modelChoice: settings.modelChoice == true && settings.modelConnections == true,
@@ -493,6 +496,14 @@ nonisolated struct WorkspaceClient: Sendable {
         let data = try await api.cardImage(url, contentEpoch: epoch)
         try await verifyAccessScope(permissions: false)
         return try Self.decodePicture(data)
+    }
+
+    func spaceIcon(_ mark: Artwork) async throws -> CGImage {
+        guard mark.valid, let id = UUID(uuidString: mark.id), chatScope != nil,
+              api.origin.scheme == "https" || HostAddress.isLoopback(api.origin) else { throw Issue.preview }
+        try Task.checkCancellation()
+        let bytes = try await api.spaceIcon(id, revision: mark.sha256, contentEpoch: epoch)
+        return try Self.decodePicture(bytes, expected: .png, maximumDimension: 96)
     }
 
     func feedPicture(_ entry: Discovery, slot: String) async throws -> CGImage {

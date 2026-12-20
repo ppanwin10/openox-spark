@@ -1,6 +1,7 @@
 import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceDataSnapshot, type SpaceNotes, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
 import { Type } from "typebox";
-import { keptPagesEnabled, keptWritesEnabled, museParityEnabled, publicLookupEnabled } from "../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
+import { appShellEnabled, keptPagesEnabled, keptWritesEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -143,12 +144,12 @@ export const libraryModule: VMFactory = context => {
     const result = await work(); context.logs.info("library", `${call.name} by=agent`); changed(); return result;
   };
   const input = (call: FunctionCall) => { const { purpose: _purpose, id: _id, fileId: _file, ...value } = call.args; return value; };
-  const guard = (route: VMRoute): VMRoute => async (request, url, parts) => {
+  const guard = (route: VMRoute): VMRoute => async (request, url, parts, owner) => {
     if (!enabled) {
       if (!parts.length && request.method === "GET") return json({ available: false });
       throw new HTTPError(503, "Library Spaces are disabled on this Host.");
     }
-    try { return await route(request, url, parts); }
+    try { return await route(request, url, parts, owner); }
     catch (error) {
       if (error instanceof OxError) return json({ error: error.message, code: error.code }, { status: statuses[error.code] ?? 400 });
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -208,13 +209,23 @@ export const libraryModule: VMFactory = context => {
         }
         throw new HTTPError(404, "Not found");
       }),
-      spaces: guard(async (request, url, parts) => {
+      spaces: guard(async (request, url, parts, owner) => {
         const id = parts[0] ?? "";
         if (parts.length === 2 && parts[1] === "icon" && request.method === "GET") {
           const revision = url.searchParams.get("v") ?? "";
           if (!/^[a-f0-9]{64}$/.test(revision)) throw new HTTPError(400, "Expected the current icon revision.");
-          const art = await context.profile().spaceIcon(id, revision);
-          return new Response(art.bytes, { headers: { "content-type": mimeTypeFor(art.path), "cache-control": "no-store",
+          const native = url.searchParams.get("native") === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
+          if (native) {
+            if (!owner || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request))
+              throw new HTTPError(403, "Use a direct paired workspace for this icon.");
+            if (request.headers.get("x-openox-content-epoch") !== String(context.contentEpoch?.() ?? 0))
+              throw new HTTPError(409, "Reopen the original workspace.");
+          }
+          const art = await context.profile().spaceIcon(id, revision, native);
+          if (native && (!owner || !await context.ownerActive?.(owner) || request.signal.aborted || context.contentBlocked?.()))
+            throw new HTTPError(409, "Reopen the original workspace.");
+          return new Response(art.bytes, { headers: { "content-type": native ? "image/png" : mimeTypeFor(art.path), "cache-control": "no-store",
+            ...(native ? { "x-openox-space-icon": `${id}.${revision}` } : {}),
             "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'", "x-content-type-options": "nosniff" } });
         }
         await sync();

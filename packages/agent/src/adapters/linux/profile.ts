@@ -31,7 +31,7 @@ import { computerUseContracts, standaloneFieldInput } from "./computer-use-contr
 import { isSkillResourcePath, parseSkill } from "@openox/protocol/skills";
 import { sqliteDatabase } from "./database";
 import { digest, diskPath, diskProfileFiles } from "./files";
-import type { ReadArtwork } from "./artwork";
+import { spaceThumbnail, type ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
@@ -595,14 +595,16 @@ export class LinuxProfile {
     call.signal.throwIfAborted();
   }
   async syncLibrary() { await this.runtime.files.listFiles(); }
-  async spaceIcon(id: string, revision: string) {
+  async spaceIcon(id: string, revision: string, thumbnail = false) {
     const file = await this.library.iconFile(id);
     if (file.sha256 !== revision) throw new OxError("conflict", "The Space icon changed. Refresh the Space.");
     const bytes = Buffer.from(await this.runtime.files.readRange(file.id, 0, file.size), "base64");
+    if (bytes.length !== file.size || digest(bytes) !== revision) throw new OxError("conflict", "The Space icon changed while it was being read.");
+    const result = thumbnail ? await spaceThumbnail(bytes) : bytes;
     const current = await this.library.iconFile(id);
-    if (current.id !== file.id || current.path !== file.path || current.sha256 !== revision || bytes.length !== file.size || digest(bytes) !== revision)
+    if (current.id !== file.id || current.path !== file.path || current.sha256 !== revision)
       throw new OxError("conflict", "The Space icon changed while it was being read.");
-    return { path: file.path, bytes };
+    return { path: file.path, bytes: result };
   }
   get checkedRemovalAvailable() { return this.runtime.files.checkedRemovalAvailable; }
   async fileRemovalRows<T extends { id: string; path: string | null; size: number | null; sha256: string | null }>(rows: T[]) {

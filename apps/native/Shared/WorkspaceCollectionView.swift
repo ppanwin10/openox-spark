@@ -117,6 +117,15 @@ struct WorkspaceCollectionView: View {
                             ForEach(discovery ? [] : items) { row in
                                 Button { selected = row } label: {
                                     HStack(spacing: 12) {
+                                        if page == .library {
+                                            if let icon = row.spaceIcon {
+                                                WorkspaceSpaceMark(client: client, artwork: icon, size: 36)
+                                            } else {
+                                                Image(systemName: row.missing ? "exclamationmark.triangle" : "globe")
+                                                    .font(.system(size: 24)).frame(width: 36, height: 36)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(verbatim: row.title).font(.headline).lineLimit(2)
                                             if !row.body.isEmpty {

@@ -6,7 +6,7 @@ import type { Page } from "../../../../../apps/linux/node_modules/playwright-cor
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
-import { completions } from "./fixtures/provider-fakes";
+import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
@@ -512,7 +512,7 @@ test("NXW-142/144: Apple Space marks are checked static images; browser artwork 
       expect(bytes.readUInt32BE(16)).toBe(96);
       expect(bytes.readUInt32BE(20)).toBe(96);
     }
-    expect((await f.browse(f.origin + url)).status).toBe(401);
+    expect((await native(f.origin + url)).status).toBe(401);
     expect((await f.api(url, "GET", undefined, { "X-OpenOx-Content-Epoch": String(f.host.contentEpoch + 1) })).status).toBe(409);
     expect((await get(`/api/spaces/${plain.id}/icon?v=${vector.iconRevision}&native=1`)).status).toBe(404);
     for (const touch of [false, true]) {

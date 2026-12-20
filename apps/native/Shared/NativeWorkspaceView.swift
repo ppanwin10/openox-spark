@@ -63,7 +63,7 @@ private struct WorkspaceScreen: View {
                     #endif
                     HStack(spacing: 0) {
                         #if os(macOS)
-                        WorkspaceRail(session: session, index: index) { sheet = .search }
+                        WorkspaceRail(session: session, client: client, index: index) { sheet = .search }
                         Divider()
                         if showList && session.page == nil {
                             WorkspaceChatList(session: session, index: index)

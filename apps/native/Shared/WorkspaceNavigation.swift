@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 #if os(macOS)
 import AppKit
 #endif
@@ -10,6 +11,7 @@ struct WorkspaceAction: View {
     var selected = false
     var size: CGFloat = 36
     var glyph: CGFloat = 17
+    var mark: WorkspaceSpaceMark?
     var action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
@@ -21,9 +23,11 @@ struct WorkspaceAction: View {
             if !reduceMotion { presses += 1 }
             action()
         } label: {
-            Image(systemName: icon)
+            Group {
+                if let mark { mark }
+                else { Image(systemName: icon).symbolEffect(.pulse, options: .nonRepeating, value: presses) }
+            }
                 .font(.system(size: glyph, weight: .regular))
-                .symbolEffect(.pulse, options: .nonRepeating, value: presses)
                 .foregroundStyle(hovered || selected || focused ? Theme.text : Theme.text.opacity(0.84))
                 .frame(width: size, height: size)
                 .background(selected || hovered ? Theme.surface : Color.clear, in: Circle())
@@ -115,10 +119,45 @@ extension View {
     }
 }
 
+struct WorkspaceSpaceMark: View {
+    let client: WorkspaceClient
+    let artwork: WorkspaceClient.Artwork
+    var size: CGFloat = 22
+    @State private var visible = false
+    @State private var loaded: (mark: WorkspaceClient.Artwork, image: CGImage)?
+
+    var body: some View {
+        Group {
+            if let loaded, loaded.mark == artwork {
+                Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
+            } else {
+                Image(systemName: "globe")
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+            return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+        } action: { visible = $0 }
+        .task(id: visible ? artwork : nil) {
+            guard visible, loaded?.mark != artwork else { return }
+            do {
+                let image = try await client.spaceIcon(artwork)
+                guard !Task.isCancelled else { return }
+                loaded = (artwork, image)
+            } catch {
+                if !Task.isCancelled { Log.workspace.warning("Space icon unavailable; showing the default mark") }
+            }
+        }
+    }
+}
+
 private struct WorkspaceDestination {
     let title: String
     let icon: String
     let path: String
+    var artwork: WorkspaceClient.Artwork?
 
     init(_ key: String, in index: WorkspaceClient.Index) {
         switch key {
@@ -129,10 +168,16 @@ private struct WorkspaceDestination {
         case "connectors": (title, icon, path) = (String(localized: "Connectors"), "point.3.connected.trianglepath.dotted", "connectors")
         case "library": (title, icon, path) = (String(localized: "Library"), "square.grid.2x2", "library/spaces")
         default:
-            title = index.spaces[key] ?? String(localized: "Space")
-            icon = "square.stack.3d.up"
+            title = index.spaces[key]?.name ?? String(localized: "Space")
+            icon = "globe"
+            artwork = index.spaces[key]?.icon
             path = "spaces/" + ComputerAPI.segment(String(key.dropFirst("space:".count)))
         }
+    }
+
+    func mark(_ client: WorkspaceClient?) -> WorkspaceSpaceMark? {
+        guard let artwork, let client else { return nil }
+        return WorkspaceSpaceMark(client: client, artwork: artwork)
     }
 
     static let create = "create-space?from=%23%2Flibrary%2Fspaces"
@@ -165,6 +210,7 @@ private struct WorkspaceMoves: View {
 #if os(macOS)
 struct WorkspaceRail: View {
     let session: WorkspaceSession
+    let client: WorkspaceClient
     let index: WorkspaceClient.Index
     let search: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -215,7 +261,7 @@ struct WorkspaceRail: View {
             ForEach(order.all, id: \.self) { key in
                 let item = WorkspaceDestination(key, in: index)
                 let lifted = drag?.key == key && !cancelled
-                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21) {
+                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21, mark: item.mark(client)) {
                     if drag == nil { session.navigate(item.path) }
                 }
                 .frame(width: 78, height: pitch)
@@ -276,7 +322,7 @@ struct WorkspacePhoneTabs: View {
             }.frame(maxWidth: .infinity)
             ForEach(index.order.tabs, id: \.self) { key in
                 let item = WorkspaceDestination(key, in: index)
-                WorkspaceAction(title: item.title, icon: item.icon, id: "tab.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21) {
+                WorkspaceAction(title: item.title, icon: item.icon, id: "tab.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21, mark: item.mark(session.client)) {
                     session.navigate(item.path)
                 }.frame(maxWidth: .infinity)
             }
@@ -313,9 +359,14 @@ struct WorkspacePhonePages: View {
                     if key == index.order.others.first { Divider() }
                     HStack {
                         Button { dismiss(); session.navigate(item.path) } label: {
-                            Label(item.title, systemImage: item.icon)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
+                            Label {
+                                Text(verbatim: item.title)
+                            } icon: {
+                                if let mark = item.mark(session.client) { mark }
+                                else { Image(systemName: item.icon) }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("workspace.page.\(key)")
                         Menu { WorkspaceMoves(key: key, order: index.order, session: session) } label: {
                             Image(systemName: "ellipsis").frame(width: 44, height: 44)
