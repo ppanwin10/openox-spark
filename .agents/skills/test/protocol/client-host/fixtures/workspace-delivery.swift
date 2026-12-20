@@ -19,12 +19,13 @@ struct DeliveryJourney {
               let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(parts[0]), .value: String(parts[1])])
         else { throw HostProbeError.wrongHost }
         let api = ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil)
-        let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection, kind: .thisMac)
+        let kind: HostRecord.Kind = input.action == "preview" ? .remote : .thisMac
+        let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection, kind: kind)
         let index = try await client.index()
         guard index.canSend else { throw WorkspaceClient.Issue.incompatible }
         do {
             switch input.action {
-            case "entry":
+            case "entry", "preview":
                 guard let entry = input.entry else { throw WorkspaceClient.Issue.incompatible }
                 try client.checkRelease(entry, in: index)
                 if let id = entry.id {

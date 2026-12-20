@@ -146,7 +146,7 @@ struct MainWindowJourney {
         await app.chooseNativeMain(true)
         let session = try await native()
         try check(first.window == nil && HostStore().thisMac?.nativeMainConnection == input.connection)
-        session.select(.side(input.side))
+        try check(session.selection == .side(input.side))
         try await until { session.chat?.summary.id == input.side }
         let route = session.route
         session.text = "Keep the lake on the left"

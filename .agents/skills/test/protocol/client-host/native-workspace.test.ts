@@ -850,6 +850,62 @@ const mainShell = () => {
 const releaseWorkspace = (on: boolean) =>
   (window as Window & { openoxReleaseWorkspace?(on: boolean): boolean }).openoxReleaseWorkspace?.(on);
 
+const previewChat = () =>
+  (window as Window & { openoxPreviewChat?(): string | false | null }).openoxPreviewChat?.();
+
+for (const platform of ["ios", "macos"] as const) test(`NXW-139: ${platform} can preview the selected chat without releasing the page`, async () => {
+  await fixture(async f => {
+    const model = await useModel(f), side = await newChat(f);
+    const { id: main } = await f.json<{ id: number }>("/api/conversations/main", "POST", {});
+    for (const id of [side, main]) {
+      await f.json(`/api/conversations/${id}/messages`, "POST", { text: id === side ? "Plan a gallery visit" : "What is open?" });
+      expect((await f.until(() => view(f, id), item => !item.busy)).busy).toBeFalse();
+    }
+    const touch = platform === "ios";
+    const page = await f.open(f.phone, touch ? 390 : 940, { hash: `#/c/${side}`, touch, dark: touch, language: touch ? "zh" : "en" });
+    page.setDefaultTimeout(7_000);
+    await page.getByText("Answer 1", { exact: true }).first().waitFor();
+    expect(await page.evaluate(previewChat)).toBeUndefined();
+    await page.addInitScript(value => Reflect.set(window, "openoxNative", { platform: value, showHosts() {}, previewWorkspace() {} }), platform);
+    await page.reload();
+    await page.getByText("Answer 1", { exact: true }).first().waitFor();
+    const device = await page.evaluate(async () => (await (await fetch("/api/session")).json()).device.id);
+    const scope = { profile: f.host.settings.profile.id, epoch: f.host.contentEpoch, device };
+    const box = page.getByTestId("composer-input");
+    await box.fill("For the web editor only");
+    await page.goto(`${f.origin}/#/settings/general`);
+    await page.getByTestId("open-native-workspace").getByText(touch ? "预览原生工作区" : "Native workspace preview", { exact: true }).waitFor();
+    expect(await page.evaluate(releaseWorkspace, true)).toBeUndefined();
+    const selection = async (id: number | null, main: boolean) => {
+      const raw = await page.evaluate(previewChat);
+      expect(typeof raw).toBe("string");
+      expect(JSON.parse(String(raw))).toEqual({ scope, id, main });
+      expect(await page.evaluate(() => document.documentElement.inert)).toBeFalse();
+    };
+    await selection(side, false);
+    await shot(page, `selected-preview-${platform}`);
+    await page.goBack();
+    await page.getByTestId("settings").waitFor({ state: "detached" });
+    expect(await box.inputValue()).toBe("For the web editor only");
+    await page.goto(`${f.origin}/#/main`);
+    await page.getByText("Answer 2", { exact: true }).first().waitFor();
+    await selection(main, true);
+    await page.goto(`${f.origin}/#/side`);
+    await page.getByTestId("conversation-new-side").waitFor({ state: "attached" });
+    await selection(null, false);
+    const { id: temporary } = await f.json<{ id: number }>("/api/conversations", "POST", { temporary: true });
+    await f.json(`/api/conversations/${temporary}/messages`, "POST", { text: "Private directions" });
+    expect((await f.until(() => view(f, temporary), item => !item.busy)).busy).toBeFalse();
+    await page.goto(`${f.origin}/#/c/${temporary}`);
+    await page.getByText("Answer 3", { exact: true }).first().waitFor();
+    expect(await page.evaluate(previewChat)).toBeFalse();
+    await page.goto(`${f.origin}/#/library/spaces`);
+    await page.locator('[data-page="library"]').waitFor();
+    expect(await page.evaluate(previewChat)).toBeNull();
+    expect(model.requests).toHaveLength(3);
+  }, settings, { name: "preview-entry" });
+}, 45_000);
+
 test("NXW-136: navigation gets current settings without the provider inventory; Models and older clients still get it", async () => {
   for (const fast of [false, true]) await fixture(async f => {
     const model = await useModel(f);
@@ -879,7 +935,7 @@ test("NXW-136: navigation gets current settings without the provider inventory; 
   }, { ...settings, OPENOX_FAST_OPEN: fast ? "1" : "0", OPENOX_CHANGE_FEED: "1" }, { browser: false, name: "native-settings" });
 }, 60_000);
 
-test.if(process.platform === "darwin")("NXW-137/138: the released Mac chat must belong to the same fresh native index and device", async () => {
+test.if(process.platform === "darwin")("NXW-137/138/140: the released or previewed chat must belong to the same fresh native index and device", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-entry-"));
   try {
     await fixture(async f => {
@@ -911,10 +967,11 @@ test.if(process.platform === "darwin")("NXW-137/138: the released Mac chat must 
       expect(await box.inputValue()).toBe("This draft must stay in the page");
       await box.fill("");
       const sideEntry = await take(side, false);
+      expect(await page.evaluate(previewChat)).toBeUndefined();
       const executable = await workspaceCaller(work, "workspace-delivery");
-      const check = async (entry: unknown, cookie = f.mac) => {
+      const check = async (entry: unknown, cookie = f.mac, action = "entry") => {
         const input = { origin: f.origin, cookie, connection: f.host.settings.profile.id, chat: side, request: crypto.randomUUID(),
-          model: (await view(f, side)).summary.model, action: "entry", entry };
+          model: (await view(f, side)).summary.model, action, entry };
         const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 20_000 });
         const result = await new Response(caller.stdout).text();
         expect(await caller.exited).toBe(0);
@@ -925,6 +982,14 @@ test.if(process.platform === "darwin")("NXW-137/138: the released Mac chat must 
       expect(await check({ ...sideEntry, scope: { ...scope, profile: crypto.randomUUID() } })).toBe("replaced");
       expect(await check({ ...sideEntry, scope: { ...scope, epoch: scope.epoch + 1 } })).toBe("replaced");
       expect(await check({ ...sideEntry, main: true })).toBe("replaced");
+      const paired = await f.open(f.phone, 390, { touch: true, hash: `#/c/${side}` });
+      const device = await paired.evaluate(async () => (await (await fetch("/api/session")).json()).device.id);
+      const remote = { ...sideEntry, scope: { ...scope, device } };
+      expect(await check(remote, f.phone, "preview")).toBe(`side:${side}`);
+      expect(await check(remote, f.phone)).toBe("replaced");
+      expect(await check(remote, f.mac, "preview")).toBe("replaced");
+      expect(await check({ ...remote, scope: { ...remote.scope, epoch: scope.epoch + 1 } }, f.phone, "preview")).toBe("replaced");
+      await paired.context().close();
       await page.goto(`${f.origin}/#/main`);
       await page.getByText("Answer 2", { exact: true }).first().waitFor();
       expect(await check(await take(main, true))).toBe(`main:${main}`);
@@ -936,6 +1001,7 @@ test.if(process.platform === "darwin")("NXW-137/138: the released Mac chat must 
       await shot(page, "main-window-entry");
       await f.json(`/api/conversations/${side}`, "PATCH", { archived: true });
       expect(await check(sideEntry)).toBe("replaced");
+      expect(await check(remote, f.phone, "preview")).toBe("replaced");
       expect(model.requests).toHaveLength(2);
     }, { ...settings, OPENOX_FAST_OPEN: "1" }, { name: "native-entry" });
   } finally { await rm(work, { recursive: true, force: true }); }
