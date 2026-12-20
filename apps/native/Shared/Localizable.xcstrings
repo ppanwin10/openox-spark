@@ -9040,6 +9040,26 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开已保存的副本" } }
       }
     },
+    "Back to workspace": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "返回工作区" } }
+      }
+    },
+    "This Space stopped": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这个空间已停止运行" } }
+      }
+    },
+    "Unsaved changes may be lost. You can reopen this Space from your workspace.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未保存的更改可能已丢失。返回工作区后，你可以重新打开这个空间。" } }
+      }
+    },
+    "Unsaved changes may be lost. Close this view to return to your workspace.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未保存的更改可能已丢失。关闭此页面即可返回工作区。" } }
+      }
+    },
     "Still opening your workspace": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在打开工作区" } }

@@ -23,9 +23,9 @@ final class WorkspacePaint {
     @ObservationIgnored private var probe: Task<Void, Never>?
     @ObservationIgnored private var reloaded = false
 
-    static func make() -> WorkspacePaint? {
-        (Bundle.main.object(forInfoDictionaryKey: "OXPhoneRecovery") as? String)?.uppercased() == "YES" ? WorkspacePaint() : nil
-    }
+    static let enabled = (Bundle.main.object(forInfoDictionaryKey: "OXPhoneRecovery") as? String)?.uppercased() == "YES"
+
+    static func make() -> WorkspacePaint? { enabled ? WorkspacePaint() : nil }
 
     func begin(_ view: WKWebView? = nil) {
         probe?.cancel()
@@ -90,12 +90,14 @@ final class WorkspacePaint {
         }
     }
 
-    func detach(_ view: WKWebView) {
-        guard page === view else { return }
+    @discardableResult
+    func detach(_ view: WKWebView) -> Bool {
+        guard page === view else { return false }
         probe?.cancel()
         deadline?.cancel()
         deadline = nil
         page = nil
+        return true
     }
 
     func recoverProcess(_ view: WKWebView) -> Bool {
@@ -142,6 +144,8 @@ private final class SpeechBridge: NSObject, WKScriptMessageHandlerWithReply {
 }
 
 final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    struct StoppedSpace: Error {}
+
     static let bridgeName = "openoxNative"
     private static let speechName = "openoxNativeSpeech"
     private var cancelSpeech: (() -> Void)?
@@ -442,6 +446,13 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         cancelSpeech?()
+        if let paint, !isPopup, let url = webView.url, owns(url), url.path == "/", url.query == nil,
+           url.fragment?.hasPrefix("/spaces/") == true {
+            guard model.webView === webView, model.store.selected?.id == host.id, paint.detach(webView) else { return }
+            Log.workspace.error("Space content process ended; waiting for the user to leave the page")
+            failed(StoppedSpace())
+            return
+        }
         if let paint, !paint.recoverProcess(webView) {
             Log.workspace.error("workspace process recovery stopped before another automatic reload")
             return

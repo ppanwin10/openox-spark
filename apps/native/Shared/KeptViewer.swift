@@ -38,6 +38,7 @@ final class KeptViewer: Identifiable {
     var back: Bool
     /// The page said its start failed (a script stopped): the viewer says so above it.
     var startupError = false
+    var interrupted = false
     let page: Data
     let policy: String
     let rules: WKContentRuleList
@@ -419,7 +420,8 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Log.workspace.error("kept viewer content process ended")
-        viewer.close(.closed)
+        if WorkspacePaint.enabled { viewer.interrupted = true }
+        else { viewer.close(.closed) }
     }
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
@@ -459,14 +461,23 @@ struct KeptViewerView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            if viewer.startupError {
+            if viewer.startupError && !viewer.interrupted {
                 Text(verbatim: viewer.words.startupError).font(.footnote).foregroundStyle(Theme.danger).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.bottom, 8).accessibilityIdentifier("kept.startupError")
             }
             Divider()
-            KeptWebView(viewer: viewer)
-                .ignoresSafeArea(edges: viewer.safeSpace ? [] : .bottom)
-                .accessibilityIdentifier("kept.web")
+            if viewer.interrupted {
+                ContentUnavailableView {
+                    Label(String(localized: "This Space stopped"), systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(String(localized: "Unsaved changes may be lost. Close this view to return to your workspace."))
+                }
+                .accessibilityIdentifier("kept.stopped")
+            } else {
+                KeptWebView(viewer: viewer)
+                    .ignoresSafeArea(edges: viewer.safeSpace ? [] : .bottom)
+                    .accessibilityIdentifier("kept.web")
+            }
         }
         .background(Color.workspaceBackground)
         .accessibilityElement(children: .contain)

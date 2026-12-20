@@ -74,6 +74,7 @@ struct WorkspaceView: View {
         case opening(NavigationRequest?)
         /// Decision 0081: the Host's saved page in place of "Can't reach", with what that would have said should the page be gone.
         case offline(ReachProblem?, String)
+        case stoppedSpace
         case failed(String)
         case unreachable(ReachProblem)
         #if os(macOS)
@@ -119,28 +120,36 @@ struct WorkspaceView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.checking")
             case .ready(let start):
-                WorkspaceWebView(host: host, start: start, failed: { error in
-                    phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
-                }, paint: paint)
+                WorkspaceWebView(host: host, start: start, failed: workspaceFailed, paint: paint)
                     .id(start.id)
                     .ignoresSafeArea(edges: webEdges)
                     .accessibilityIdentifier("workspace.web")
             case .opening(let start):
-                WorkspaceWebView(host: host, start: start, opening: true, failed: { error in
-                    phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
-                }, openingFailed: { openUsualWay() }, paint: paint)
+                WorkspaceWebView(host: host, start: start, opening: true, failed: workspaceFailed, openingFailed: { openUsualWay() }, paint: paint)
                     .ignoresSafeArea(edges: webEdges)
                     .accessibilityIdentifier("workspace.web")
-            case .offline(let problem, let reason):
+            case .offline:
                 ZStack {
-                    WorkspaceWebView(host: host, start: nil, offline: true, failed: { _ in
-                        phase = problem.map { .unreachable($0) } ?? .failed(reason)
-                    }, retry: { asked in checkNow = true; pageAsked = asked; recheck += 1 }, paint: paint)
+                    WorkspaceWebView(host: host, start: nil, offline: true, failed: workspaceFailed,
+                                     retry: { asked in checkNow = true; pageAsked = asked; recheck += 1 }, paint: paint)
                         .accessibilityIdentifier("workspace.web")
                 }
                 .ignoresSafeArea(edges: webEdges)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("workspace.offline")
+            case .stoppedSpace:
+                ScrollView {
+                    MessageView(symbol: "exclamationmark.triangle", title: String(localized: "This Space stopped"),
+                                message: String(localized: "Unsaved changes may be lost. You can reopen this Space from your workspace.")) {
+                        Button(String(localized: "Back to workspace")) { attempt += 1 }
+                            .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.space.back")
+                        Button(String(localized: "Switch Host")) { model.sheet = .hosts }
+                            .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.space.switch")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .defaultScrollAnchor(.center)
+                .accessibilityIdentifier("workspace.space.stopped")
             case .failed(let reason):
                 MessageView(symbol: "wifi.exclamationmark", title: String(localized: "Can't reach \(host.name)"), message: reason) {
                     Button(String(localized: "Try Again")) { attempt += 1 }
@@ -256,6 +265,18 @@ struct WorkspaceView: View {
             default:
                 EmptyView()
             }
+        }
+    }
+
+    private func workspaceFailed(_ error: any Error) {
+        if error is WorkspaceCoordinator.StoppedSpace {
+            model.fullControl = false
+            model.edgeToEdge = false
+            phase = .stoppedSpace
+        } else if case .offline(let problem, let reason) = phase {
+            phase = problem.map { .unreachable($0) } ?? .failed(reason)
+        } else if phase != .stoppedSpace {
+            phase = unavailable(ReachProblem.from(error, origin: host.origin), reason: HostProbe.reachability(error))
         }
     }
 
