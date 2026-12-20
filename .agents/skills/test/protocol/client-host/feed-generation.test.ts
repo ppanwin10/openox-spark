@@ -43,6 +43,37 @@ for (const kind of ["feed", "ideas"] as const) test(`CE-09: ${kind} leads a bloc
   } finally { await page.context().close(); }
 }, discoverySettings, { name: "denied-discovery" }), 45_000);
 
+test.if(process.platform === "darwin")("CE-10: paired Apple readers separate failed model details from chat, Feed and Ideas", async () => {
+  const work = await mkdtemp(join(tmpdir(), "model-recovery-"));
+  try {
+    const app = await workspaceCaller(work, "workspace-discovery");
+    await fixture(async f => {
+      const { chat, post, idea, other, model, list } = await discoveryConversation(f);
+      const before = (await f.json("/api/settings")).defaultModel, count = model.requests.length;
+      const message = "Organization Policy constraint constraints/vertexai.allowedModels violated for projects/trial-only.";
+      model.plan = () => Response.json({ error: { message } }, { status: 400 });
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Check the gallery again" });
+      expect(await f.until(() => view(f, chat), v => !v.busy && !!v.error)).toMatchObject({ busy: false, modelIssue: "model_policy" });
+      for (const kind of ["feed", "ideas"]) {
+        const { generation: { id } } = await f.json(`/api/${kind}/generate`, "POST", { expectedRevision: 1 }, { "idempotency-key": crypto.randomUUID() });
+        expect(await f.until(() => f.json(`/api/${kind}/generations/${id}`), run => run.status === "failed"))
+          .toMatchObject({ id, status: "failed", modelIssue: "model_policy" });
+      }
+      const input = { origin: f.origin, cookie: f.mac, peer: f.phone, connection: f.host.settings.profile.id,
+        chat, post, idea, other, action: "model-denied", words: proposal.action, citation: bulletin.sources[0]!.url, why: bulletin.why };
+      const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
+      const output = await new Response(caller.stdout).text();
+      expect(await caller.exited).toBe(0);
+      expect(output.trim()).toBe(input.action);
+      expect(model.requests).toHaveLength(count + 3);
+      expect((await f.json("/api/settings")).defaultModel).toEqual(before);
+      expect((await view(f, chat)).summary.model).toEqual(before);
+      expect((await list("feed")).map(row => row.id)).toEqual([post]);
+      expect((await list("ideas")).map(row => row.id).sort()).toEqual([idea, other].sort());
+    }, checked, { name: "model-recovery", browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 110_000);
+
 function publish(model: Model, id: string, items: typeof bulletin[]) {
   model.plan = request => {
     if (request.messages.at(-1)?.role !== "user") return completions("Finished.");

@@ -31,6 +31,23 @@ struct DiscoveryJourney {
         }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
+        if input.action == "model-denied" {
+            let ideas = try await peer.discovery(.ideas)
+            let chat = try await client.chat(input.chat)
+            let other = try await peer.chat(input.chat, nativeReplies: true)
+            let catalog = try await client.models()
+            guard let original = chat.summary.model, catalog.current == original, catalog.offers(original),
+                  feed.generation?.run.status == .failed, ideas.generation?.run.status == .failed,
+                  feed.feedPrompt?.review?.model == original, feed.rows.first?.id == input.post,
+                  let block = chat.requests.last?.body.last, block.kind.failure == true,
+                  block == other.requests.last?.body.last else { throw WorkspaceClient.Issue.incompatible }
+            guard let text = block.message, !text.isEmpty, !text.contains("trial-only") else {
+                print("provider details in the reply")
+                return
+            }
+            print(input.action)
+            return
+        }
         if input.action == "review-ideas" {
             let ideas = try await client.discovery(.ideas)
             guard ideas.feedPrompt == nil, let original = ideas.generation, original.run.kind == .ideas,
