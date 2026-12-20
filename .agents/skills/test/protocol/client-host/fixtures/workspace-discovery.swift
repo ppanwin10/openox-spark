@@ -31,7 +31,7 @@ struct DiscoveryJourney {
         }
         let peer = try await paired(input.peer)
         let feed = try await client.discovery(.feed)
-        if input.action == "model-denied" {
+        if input.action == "model-denied" || input.action == "model-changed" {
             let ideas = try await peer.discovery(.ideas)
             let chat = try await client.chat(input.chat)
             let other = try await peer.chat(input.chat, nativeReplies: true)
@@ -47,6 +47,12 @@ struct DiscoveryJourney {
                   feed.generation?.run.modelFailure == .policy, ideas.generation?.run.modelFailure == .policy,
                   feed.generation?.run.error?.contains("trial-only") == true else {
                 print("provider details in the reply")
+                return
+            }
+            let changed = input.action == "model-changed"
+            guard (chat.modelChanged == true) == changed, (other.modelChanged == true) == changed,
+                  (feed.generation?.run.modelChanged == true) == changed, (ideas.generation?.run.modelChanged == true) == changed else {
+                print("unconfirmed selection")
                 return
             }
             print(input.action)

@@ -89,6 +89,10 @@ for (const touch of [false, true]) test(`CE-07: ${touch ? "phone" : "desktop"} r
     const changed = await f.until(() => chosen(f, id), row => row.modelId !== modelId);
     expect(changed.connectionId).toBe(a);
     expect(changed.modelId).toBe("openai/gpt-5-mini");
+    await card.getByTestId("run-error-title").filter({ hasText: touch ? "已为这个对话切换模型" : "This chat now uses a different model" }).waitFor();
+    expect(await choose.count()).toBe(0);
+    expect(await card.innerText()).toContain(touch ? "没有重新发送" : "wasn’t sent again");
+    await shot(page, `choice-confirmed-${touch ? "zh" : "en"}`);
     expect(await field.inputValue()).toBe("Keep the second question");
     expect((await settings(f)).defaultModel).toEqual(selection(a));
     expect(calls).toBe(1);

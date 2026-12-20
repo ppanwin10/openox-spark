@@ -38,12 +38,22 @@ for (const kind of ["feed", "ideas"] as const) test(`CE-09: ${kind} leads a bloc
     await manage.click();
     await page.getByTestId("default-model").waitFor();
     expect((await f.json("/api/settings")).defaultModel).toEqual(before);
+    await page.getByTestId("default-model").click();
+    await page.getByTestId("model-option-deepseek-deepseek-v4-pro").click();
+    const saved = await f.until(() => f.json("/api/settings"), v => v.defaultModel.modelId !== before.modelId);
+    expect(saved.defaultModel).toMatchObject({ connectionId: before.connectionId, modelId: "deepseek-v4-pro" });
+    await page.getByTestId("settings-close").click();
+    await card.getByText(touch ? "默认模型已更改" : "The default model has changed", { exact: true }).waitFor();
+    expect(await manage.count()).toBe(0);
+    await shot(page, `default-changed-${kind}`);
     expect((await f.json(`/api/${kind}`)).generation.id).toBe(generation.id);
+    await f.json("/api/settings/default-model", "PUT", before);
+    expect((await f.json(path)).modelChanged).toBeUndefined();
     expect(model.requests).toHaveLength(1);
   } finally { await page.context().close(); }
 }, discoverySettings, { name: "denied-discovery" }), 45_000);
 
-test.if(process.platform === "darwin")("CE-10: paired Apple readers separate failed model details from chat, Feed and Ideas", async () => {
+test.if(process.platform === "darwin")("CE-10/CE-10a: paired Apple readers separate failed model details from chat, Feed and Ideas", async () => {
   const work = await mkdtemp(join(tmpdir(), "model-recovery-"));
   try {
     const app = await workspaceCaller(work, "workspace-discovery");
@@ -54,20 +64,31 @@ test.if(process.platform === "darwin")("CE-10: paired Apple readers separate fai
       model.plan = () => Response.json({ error: { message } }, { status: 400 });
       await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Check the gallery again" });
       expect(await f.until(() => view(f, chat), v => !v.busy && !!v.error)).toMatchObject({ busy: false, modelIssue: "model_policy" });
+      await f.json(`/api/conversations/${chat}`, "PATCH", { model: { ...before, thinkingLevel: "high" } });
+      expect((await view(f, chat)).modelChanged).toBeUndefined();
+      await f.json(`/api/conversations/${chat}`, "PATCH", { model: { ...before, thinkingLevel: "off" } });
       for (const kind of ["feed", "ideas"]) {
         const { generation: { id } } = await f.json(`/api/${kind}/generate`, "POST", { expectedRevision: 1 }, { "idempotency-key": crypto.randomUUID() });
         expect(await f.until(() => f.json(`/api/${kind}/generations/${id}`), run => run.status === "failed"))
           .toMatchObject({ id, status: "failed", modelIssue: "model_policy" });
       }
-      const input = { origin: f.origin, cookie: f.mac, peer: f.phone, connection: f.host.settings.profile.id,
-        chat, post, idea, other, action: "model-denied", words: proposal.action, citation: bulletin.sources[0]!.url, why: bulletin.why };
-      const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
-      const output = await new Response(caller.stdout).text();
-      expect(await caller.exited).toBe(0);
-      expect(output.trim()).toBe(input.action);
+      for (const action of ["model-denied", "model-changed"]) {
+        if (action === "model-changed") {
+          const next = { ...before, modelId: "deepseek-v4-pro" };
+          await f.json(`/api/conversations/${chat}`, "PATCH", { model: next });
+          await f.json("/api/settings/default-model", "PUT", next);
+        }
+        const input = { origin: f.origin, cookie: f.mac, peer: f.phone, connection: f.host.settings.profile.id,
+          chat, post, idea, other, action, words: proposal.action, citation: bulletin.sources[0]!.url, why: bulletin.why };
+        const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
+        const output = await new Response(caller.stdout).text();
+        expect(await caller.exited).toBe(0);
+        expect(output.trim()).toBe(input.action);
+        const current = (await f.json("/api/settings")).defaultModel;
+        expect(current).toEqual(action === "model-denied" ? before : { ...before, modelId: "deepseek-v4-pro" });
+        expect((await view(f, chat)).summary.model).toEqual(current);
+      }
       expect(model.requests).toHaveLength(count + 3);
-      expect((await f.json("/api/settings")).defaultModel).toEqual(before);
-      expect((await view(f, chat)).summary.model).toEqual(before);
       expect((await list("feed")).map(row => row.id)).toEqual([post]);
       expect((await list("ideas")).map(row => row.id).sort()).toEqual([idea, other].sort());
     }, checked, { name: "model-recovery", browser: false });
