@@ -222,8 +222,12 @@ private struct WorkspaceScreen: View {
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: Theme.buttonHeight, height: Theme.buttonHeight).contentShape(Circle())
             }
+            #if os(macOS)
+            .workspaceValueMenu()
+            #else
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            #endif
             .fixedSize()
             .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
             WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {

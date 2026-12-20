@@ -153,6 +153,7 @@ struct WorkspaceAgentPanel: View {
                 } label: {
                     Image(systemName: tab.symbol).font(.system(size: 16))
                         .symbolEffect(.pulse, options: .nonRepeating, value: !reduced && active)
+                        .accessibilityHidden(true)
                         .foregroundStyle(active || hovered == tab ? Theme.text : Theme.secondaryText)
                         .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                         .contentShape(Rectangle())

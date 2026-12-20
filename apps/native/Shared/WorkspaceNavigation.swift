@@ -25,7 +25,7 @@ struct WorkspaceAction: View {
         } label: {
             Group {
                 if let mark { mark }
-                else { Image(systemName: icon).symbolEffect(.pulse, options: .nonRepeating, value: presses) }
+                else { Image(systemName: icon).symbolEffect(.pulse, options: .nonRepeating, value: presses).accessibilityHidden(true) }
             }
             .font(.system(size: glyph, weight: .regular))
             .foregroundStyle(hovered || selected || focused ? Theme.text : Theme.text.opacity(0.84))
