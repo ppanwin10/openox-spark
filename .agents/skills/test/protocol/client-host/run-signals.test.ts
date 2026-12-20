@@ -36,6 +36,12 @@ test("CE-08a: a model policy notice opens the failed chat and keeps project deta
     expect(JSON.stringify(list[0])).not.toMatch(/synthetic-example|allowedModels|Organization Policy/);
     expect((await view(f, chat)).modelIssue).toBe(enabled ? "model_policy" : undefined);
     expect(model.requests).toHaveLength(1);
+    if (enabled) {
+      const other = await failed(f, model, () => Response.json({ error: { message: "403 Forbidden on a document" } }, { status: 403 }));
+      const next = await f.until(() => failures(f, other), rows => rows.length > 0);
+      expect(next).toHaveLength(1);
+      expect(next[0].body.en).toContain("Something went wrong");
+    }
   }, { ...on, OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: enabled ? "1" : "0" }, alone);
 }, 45_000);
 

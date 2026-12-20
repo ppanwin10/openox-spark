@@ -95,10 +95,13 @@ for (const touch of [false, true]) test(`CE-07: ${touch ? "phone" : "desktop"} r
     await activate(page, touch, "send");
     const second = await f.until(() => f.json(`/api/conversations/${id}`),
       result => !result.busy && result.messages.filter((msg: { role: string }) => msg.role === "user").length === 2);
-    await shot(page, `after-choice-${touch ? "zh" : "en"}`);
     expect({ model: second.summary.model.modelId, calls, error: second.error, draft: await field.inputValue() })
       .toEqual({ model: changed.modelId, calls: 2, error: null, draft: "" });
     await page.getByTestId("agent-message").filter({ hasText: "The new choice answered" }).waitFor();
+    await shot(page, `after-choice-${touch ? "zh" : "en"}`);
+    expect(await card.count()).toBe(1);
+    expect(await choose.count()).toBe(0);
+    expect(await card.innerText()).not.toContain("trial-only");
     expect(calls).toBe(2);
   } finally { await page.context().close(); }
 }, enabled), 55_000);
@@ -126,13 +129,44 @@ test("CE-08: distinguish unavailable models, context size, billing and transient
       await page.getByTestId("run-error-title").first().waitFor({ timeout: 8000 });
       expect(await page.getByTestId("run-error-title").last().innerText()).toBe(title);
       if (issue === "model_context") {
+        await page.getByTestId("composer-input").fill("Shorter version");
         await page.getByTestId("run-error-new-chat").click();
         await page.waitForURL(url => url.hash === "#/side");
+        await page.getByTestId("run-error-new-chat").waitFor({ state: "detached" });
         expect(await page.getByTestId("composer-input").inputValue()).toBe("");
+        await page.goBack();
+        await page.getByTestId("run-error-new-chat").waitFor();
+        expect(await page.getByTestId("composer-input").inputValue()).toBe("Shorter version");
       }
     } finally { await page.context().close(); }
   }
 }, enabled), 75_000);
+
+test("CE-08b: an unrelated refusal and a usage restriction are not bad credentials", () => fixture(async f => {
+  const { a, b } = await pair(f);
+  let message = "";
+  f.on(openrouter.chat, () => Response.json({ error: { message } }, { status: 403 }));
+  for (const [failure, connection, issue, status] of [
+    ["A document could not be read: 403 Forbidden", a, undefined, undefined],
+    ["Quota exceeded for this service", a, "provider_limit", "limit"],
+    ["Invalid API key", b, "provider_auth", "keyRefused"],
+  ] as const) {
+    message = failure;
+    const { id } = await f.json("/api/conversations", "POST", { model: selection(connection) });
+    await f.json(`/api/conversations/${id}/messages`, "POST", { text: "Review the gallery" });
+    const view = await f.until(() => f.json(`/api/conversations/${id}`), result => !result.busy && !!result.error);
+    expect(view.error).toContain(failure);
+    expect(view.modelIssue).toBe(issue);
+    expect(connections(await settings(f)).find((row: { connectionId: string }) => row.connectionId === connection).status?.state).toBe(status);
+    const page = await f.open(f.mac, 840, { hash: `#/c/${id}` });
+    try {
+      const title = page.getByTestId("run-error-title");
+      await title.waitFor({ timeout: 8000 });
+      expect((await title.innerText()).includes("refused the key")).toBe(status === "keyRefused");
+      if (!issue) expect(await page.getByTestId("run-error-models").count()).toBe(0);
+    } finally { await page.context().close(); }
+  }
+}, enabled), 55_000);
 
 test.if(process.platform === "darwin")("NXW-52–56: two paired Swift callers and the browser see the same names, status, levels and use", async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-models-"));
@@ -404,8 +438,12 @@ test("MCA-07 refuse Work, keep the draft and require an explicit context choice 
     await warning.getByTestId("dialog-action-continue").click();
     expect(await f.until(() => chosen(f, id), model => model.connectionId === b)).toEqual(selection(b));
     expect(calls).toEqual([`Bearer ${work}`]);
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("keep my draft");
     await page.getByTestId("send").click();
     await page.getByTestId("agent-message").filter({ hasText: "Personal reply" }).waitFor();
+    await page.reload();
+    await page.getByTestId("run-error-title").waitFor();
+    expect(await page.getByTestId("run-error-title").innerText()).not.toContain("Personal");
     expect(calls).toEqual([`Bearer ${work}`, `Bearer ${personal}`]);
     expect((await settings(f)).defaultModel).toEqual(selection(a));
   }, enabled);
