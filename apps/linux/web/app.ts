@@ -3283,6 +3283,7 @@ function renderWorkbench(element: HTMLElement, route: WorkbenchRoute) {
     { label: t("appEditInChat"), icon: "chat", testID: "space-edit-chat", run: () => startDiscussion(route) }, ...spaceMoves(shellHost, shellWhere(), space)] : undefined);
   else if (route.name === "goals") void renderGoals(context, route.id);
   else renderDiscovery(context, route.name, route.id, {
+    modelConnections: state.settings?.modelConnections === true,
     discuss: item => {
       const text = item ? route.name === "ideas" ? item.action ?? item.body : t("discoveryDiscussionDraft", { name: item.name, body: item.body,
         sources: item.sources.map(source => `${source.name}: ${source.url}`).join("\n") }) : "";
@@ -5481,7 +5482,9 @@ function renderConversation(initial = false) {
     // Decision 0076: a card waiting across requests isn't redrawn as the chat starts and stops working (a redraw reloads its page preview, and WebKit then moves the list).
     const waitingCard = handoffs() && kind.type === "confirm" && !!(kind as PromptKind).promptId;
     // Decision 0105 (step 3, 3c): a waiting card's answer can wait here only while the copy holds its chat, so the card is drawn again when that changes.
+    const activeFailure = index > turnStart && !view.busy;
     const signature = content + (state.expanded.has(block.id) ? "+" : "") + (liveTrace ? "~" : "") + (kind.type === "confirm" ? String(pending) + (codingAskOn() ? ":roomy" : "") : "")
+      + (kind.modelIssue && activeFailure ? `:recover:${JSON.stringify(view.summary.model)}` : "")
       + (kind.type === "confirm" && (kind as PromptKind).promptId ? `:keeps:${cardsKeptIn(view.summary.id)}` : "")
       + (museMode() && !waitingCard ? `:actions:${view.messageActions?.revision ?? "unready"}:${view.busy}` : "")
       + (kind.type === "userText" ? `${editable}:${view.summary.id}` : "") + (kind.type === "thinking" ? `@${block.createdAt}` : "")
@@ -5497,7 +5500,7 @@ function renderConversation(initial = false) {
       state.optimistic.element.classList.remove("appear");
     }
     const cachedUser = museMode() && kind.type === "userText" && blockCache.get(block.id)?.content === content ? blockCache.get(block.id) : undefined;
-    const element = cachedUser ? cachedUser.element : kind.type === "agentContent" ? cachedBlock(block, signature, previous => agentContent(block, previous, resolve, pending))
+    const element = cachedUser ? cachedUser.element : kind.type === "agentContent" ? cachedBlock(block, signature, previous => agentContent(block, previous, resolve, pending, activeFailure))
       : cachedBlock(block, signature, () => blockElement(block, resolve, pending, liveTrace, editable));
     if (museMode() && kind.type === "userText") {
       blockCache.set(block.id, { signature, element, content });
@@ -6081,26 +6084,25 @@ function downloadedTextCard(path: string) {
   return card;
 }
 
-function runFailure(message: string, issue?: string) {
+function runFailure(message: string, issue?: string, active = true) {
   const unverified = message.includes("No source-bound reply was finalized");
   const settings = state.settings, current = chatModel().current, source = settings ? providerFor(settings, current) : undefined;
-  const provider = settings?.providerSignIn && source?.account ? source : undefined;
-  // Decision 0090 (slice C2, gate on): a key or a server that failed is named, as its Models row names it.
-  const failing = settings?.modelChoice && !provider ? source : undefined;
-  // Rich pages: a recognised model problem says what it is and offers its fix (Open Models).
-  const known = !unverified && richPagesOn() ? explain(new Error(message), { modelIssue: settings?.modelConnections ? issue : undefined,
-    ...provider ? { account: connectionName(settings!, provider) } : failing ? { connection: { name: connectionName(settings!, failing), local: failing.custom } } : {} }) : undefined;
+  const failing = settings?.modelConnections && (!active || !source || !connectionIssue(source)) ? undefined : source;
+  const account = settings?.providerSignIn && failing?.account ? failing : undefined;
+  const known = !unverified && richPagesOn() ? explain(new Error(message), { modelIssue: settings?.modelConnections ? issue ?? null : undefined,
+    ...account ? { account: connectionName(settings!, account) } : settings?.modelChoice && failing ?
+      { connection: { name: connectionName(settings, failing), local: failing.custom } } : {} }) : undefined;
   const model = known && (known.fix === "models" || ["rateLimited", "modelBusy", "modelContext"].includes(known.cause)) ? known : undefined;
   const guided = model && settings?.modelConnections && !!issue;
-  const choose = guided && model.cause !== "modelContext" && settings.providers.some(item => selectable(settings, item)
-    && !connectionIssue(item) && (item !== source || item.models.some(entry => entry.id !== current?.modelId)));
   const details = h("details", { className: "toast-details", "data-testid": "run-error-details" },
     h("summary", { "data-testid": "run-error-details-toggle" }, t("technicalDetails")), h("pre", { className: "request-detail" }, message));
+  if (guided && !active) return h("div", { className: "muse-run-problem model-recovery", "data-testid": "run-error" },
+    h("p", { className: "request-title", "data-testid": "run-error-title" }, model.title), details);
+  const choose = guided && model.cause !== "modelContext" && settings.providers.some(item => selectable(settings, item)
+    && !connectionIssue(item) && (item !== source || item.models.some(entry => entry.id !== current?.modelId)));
   return h("div", { className: `muse-run-problem${guided ? " model-recovery" : ""}`, "data-testid": "run-error", role: "alert" },
     h("p", { className: "request-title", "data-testid": "run-error-title" }, model ? model.title : t(unverified ? "sourceUnverifiedTitle" : "replyFailedTitle")),
-    h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody"),
-      !guided && model && settings?.modelConnections ? " " : null, !guided && model && settings?.modelConnections ? h("button", { type: "button", className: "link-button", "data-testid": "run-error-choose",
-        onclick: chooseAnotherModel }, t("modelChooseAnother")) : null),
+    h("p", { className: "request-note" }, model ? model.body : t(unverified ? "sourceUnverifiedBody" : "replyFailedBody")),
     guided ? null : details,
     choose ? h("button", { type: "button", className: "button primary small", "data-testid": "run-error-choose",
       onclick: chooseAnotherModel }, t("errSwitchModel")) : null,
@@ -6108,11 +6110,11 @@ function runFailure(message: string, issue?: string) {
       onclick: () => go("#/side") }, t("newChat")) : null,
     model?.fix === "models" && !(choose && (model.cause === "modelPolicy" || model.cause === "modelAccess")) ?
       h("button", { type: "button", className: `button ${guided && !choose ? "primary" : "secondary"} small`, "data-testid": "run-error-models",
-      onclick: () => settings?.modelConnections ? openModelConnection(source) : runFix("models") }, t("errOpenModels")) : null,
+        onclick: () => settings?.modelConnections ? openModelConnection(failing) : runFix("models") }, t("errOpenModels")) : null,
     guided ? details : null);
 }
 
-function agentContent(block: Block, previous: HTMLElement | undefined, resolve: Resolve, pending: boolean) {
+function agentContent(block: Block, previous: HTMLElement | undefined, resolve: Resolve, pending: boolean, activeFailure: boolean) {
   const kind = block.kind;
   const items = (kind.items as Item[] | undefined) ?? [];
   const root = previous ?? h("div", {});
@@ -6125,10 +6127,8 @@ function agentContent(block: Block, previous: HTMLElement | undefined, resolve: 
       return root;
     }
     const issue = typeof kind.modelIssue === "string" ? kind.modelIssue : undefined;
-    if (root.dataset.modelIssue !== issue || root.querySelector("[data-testid=run-error-details] pre")?.textContent !== failure) {
-      if (issue) root.dataset.modelIssue = issue; else delete root.dataset.modelIssue;
-      root.replaceChildren(runFailure(failure, issue));
-    }
+    if (issue || root.querySelector(".model-recovery") || root.querySelector("[data-testid=run-error-details] pre")?.textContent !== failure)
+      root.replaceChildren(runFailure(failure, issue, activeFailure));
     return root;
   }
   items.forEach((item, index) => {

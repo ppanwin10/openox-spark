@@ -133,18 +133,22 @@ const authRejected = (error: unknown) => /\((?:400|401|403)\)|invalid_grant|inva
 /** Decision 0090 (slice C): what the evidence says about a connection. Only what a reply, Check now or a server's own answer showed; never a guess and never from a timer. */
 export type ConnectionState = "working" | "keyRefused" | "unreachable" | "limit" | "serverDown";
 export type ConnectionStatus = { state: ConnectionState; at: number; modelId?: string; thinkingLevel?: ModelChoice["thinkingLevel"] };
+const rejectedKey = /\b401\b|unauthori[sz]ed|authentication|invalid[ _-]?(?:api[ _-]?)?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/i;
+const rejectedSignIn = /\b401\b|unauthori[sz]ed|invalid[ _-]?(?:api[ _-]?key|token|grant)|authentication|sign in again|token (?:expired|revoked)/i;
+const unreachable = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|socket|unable to connect|connection (?:refused|reset|error)|getaddrinfo|timed? ?out/i;
 /** What a failed reply's or request's own words say. */
 export const failureState = (text: string): "keyRefused" | "limit" | "unreachable" | undefined =>
-  /\b401\b|\b403\b|unauthori[sz]ed|authentication|invalid[ _-]?(?:api[ _-]?)?key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/i.test(text) ? "keyRefused"
+  /\b403\b/.test(text) || rejectedKey.test(text) ? "keyRefused"
     : /\b402\b|\b429\b|rate.?limit|quota|insufficient|credit balance|billing|too many requests/i.test(text) ? "limit"
-      : /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|network|socket|unable to connect|connection (?:refused|reset|error)|getaddrinfo|timed? ?out/i.test(text) ? "unreachable" : undefined;
+      : unreachable.test(text) || /network/i.test(text) ? "unreachable" : undefined;
 /** A sign-in or key the provider refused, including an account's token that could not be refreshed: one meaning for "Sign in again" (Models) and for the notice of a failed request. */
-export const signInRefused = (text: string) => /\b401\b|\b403\b|unauthori[sz]ed|invalid[ _-]?(?:api[ _-]?key|token|grant)|authentication|sign in again|token (?:expired|revoked)/i.test(text);
+export const signInRefused = (text: string) => /\b403\b/.test(text) || rejectedSignIn.test(text);
 
+const modelRecoveryEnabled = () => modelConnectionsEnabled() && richAnswersEnabled();
 export function modelIssue(message: unknown) {
-  if (!message || typeof message !== "string" || !modelConnectionsEnabled() || !richAnswersEnabled()) return;
+  if (!message || typeof message !== "string" || !modelRecoveryEnabled()) return;
   const text = message.slice(0, 8192);
-  if (/source-bound|unsupported public draft|^Stopped\.$/i.test(text)) return;
+  if (/source-bound|source scope|public lookup was not verified|unsupported public draft|^Stopped\.$/i.test(text)) return;
   if (/vertexai\.allowedModels\b|organi[sz]ation(?:al)? policy.{0,160}\b(?:disallowed|blocked|disabled) model\b/i.test(text) ||
     /\bmodel\b.{0,100}\b(?:blocked|not allowed|disabled) (?:by|for) (?:your |the )?(?:organi[sz]ation|administrator|policy)\b/i.test(text)) return "model_policy";
   if (/\b(?:model_not_found|deploymentnotfound|model_access_denied|unsupported_model)\b|aiplatform\.endpoints\.predict.{0,40}\bdenied\b/i.test(text) ||
@@ -154,10 +158,17 @@ export function modelIssue(message: unknown) {
   if (/\b402\b|insufficient[_ ](?:quota|credits?|balance|funds)|credit balance|billing[_ ](?:disabled|not enabled|hard limit|hard_limit_reached)|payment required/i.test(text)) return "model_credits";
   if (/\b529\b|overloaded|model is busy|temporarily unavailable/i.test(text)) return "model_busy";
   if (/no default model|no model is configured|add a model provider|configure an available default model/i.test(text)) return "model_missing";
-  const state = failureState(text);
-  if (state === "keyRefused" || signInRefused(text)) return "provider_auth";
-  if (state === "limit" || /resource_exhausted/i.test(text)) return "provider_limit";
-  if (state === "unreachable") return "model_server_offline";
+  if (/\b429\b|rate.?limit|quota|resource_exhausted|too many requests/i.test(text)) return "provider_limit";
+  if (rejectedKey.test(text) || rejectedSignIn.test(text)) return "provider_auth";
+  if (unreachable.test(text) || /network (?:error|request failed|connection)|networkerror/i.test(text)) return "model_server_offline";
+}
+
+export function modelFailure(text: string) {
+  if (!modelRecoveryEnabled()) return { issue: undefined, state: failureState(text), signIn: signInRefused(text) };
+  const issue = modelIssue(text);
+  const state: ConnectionState | undefined = issue === "provider_auth" ? "keyRefused"
+    : issue === "provider_limit" || issue === "model_credits" ? "limit" : issue === "model_server_offline" ? "unreachable" : undefined;
+  return { issue, state, signIn: state === "keyRefused" };
 }
 
 /** A bad key gets 401 or 403, and from Google and xAI a 400 (a plain list request has nothing else to be wrong). */
@@ -497,11 +508,11 @@ export class Providers {
       if (!this.credentials.bindings?.find(connection.provider, connection.id) || message.stopReason === "aborted") return;
       const failed = message.stopReason === "error", error = message.errorMessage ?? "";
       const previous = this.account(ref), before = this.status(ref);
-      const issue = failed ? modelIssue(error) : undefined;
-      if (issue === "model_policy" || issue === "model_access" || issue === "model_context" || issue === "model_busy") return;
+      const failure = failed ? modelFailure(error) : undefined;
+      if (failure && !failure.state && modelRecoveryEnabled()) return;
       if (previous && !failed) this.clearSignInAgain(ref);
-      else if (previous && issue !== "model_credits" && signInRefused(error)) this.markSignInAgain(ref);
-      const state = issue === "model_credits" ? "limit" : failed ? failureState(error) : "working";
+      else if (previous && failure?.signIn) this.markSignInAgain(ref);
+      const state = failure ? failure.state : "working";
       if (state) this.setStatus(ref, state === "unreachable" && isLocalProvider(connection.provider) ? "serverDown" : state, Date.now(), { modelId, thinkingLevel });
       if (this.status(ref)?.state !== before?.state || before?.modelId !== modelId || before?.thinkingLevel !== thinkingLevel || this.account(ref) !== previous || failed && previous) this.onStatus?.();
     });

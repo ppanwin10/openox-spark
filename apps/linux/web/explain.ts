@@ -94,10 +94,11 @@ const namedTitles: Partial<Record<Cause, (local: boolean) => StringKey>> = {
 export const needsModelChange = (issue: unknown) => issue === "model_policy" || issue === "model_access" ||
   issue === "model_credits" || issue === "model_context" || issue === "provider_auth" || issue === "model_missing";
 
-export function explain(error: unknown, options: { account?: string; connection?: { name: string; local: boolean }; modelIssue?: unknown } = {}): Explained {
+export function explain(error: unknown, options: { account?: string; connection?: { name: string; local: boolean }; modelIssue?: string | null } = {}): Explained {
   const raw = error instanceof Error ? error.message : String(error ?? "");
   const issue = typeof options.modelIssue === "string" && Object.hasOwn(codes, options.modelIssue) ? codes[options.modelIssue] : undefined;
-  const cause = issue ?? causeOf(error);
+  const inferred = issue ?? causeOf(error);
+  const cause = options.modelIssue === null && ["keyRejected", "rateLimited", "modelOffline"].includes(inferred) ? "generic" : inferred;
   // Decision 0064 (C4, C10): while the Host is away, the status at the top has the cause and the fix; this only says what it means here, with no raw text.
   const away = document.documentElement.dataset.hostAway;
   if (away && (cause === "offline" || cause === "restarting")) {
@@ -108,6 +109,7 @@ export function explain(error: unknown, options: { account?: string; connection?
     return { cause: "keyRejected", title: t("errSignInTitle", { name: options.account }), body: t("errSignInBody", { name: options.account }), fix: "models", detail: raw };
   const named = options.connection && namedTitles[cause];
   if (options.connection && named) return { cause, title: t(named(options.connection.local), { name: options.connection.name }), body: t(copy[cause][1]), fix: copy[cause][2], detail: raw };
+  if (issue === "keyRejected") return { cause, title: t("errAuthTitle"), body: t("errAuthBody"), fix: "models", detail: raw };
   const [title, body, fix] = copy[cause], detail = hostText(raw);
   // Keep a Host sentence that already reads well in the user's language: it says more than a generic line.
   const readable = !!raw && raw.length <= 160 && !internal.test(raw) && (locale.startsWith("en") || detail !== raw);
