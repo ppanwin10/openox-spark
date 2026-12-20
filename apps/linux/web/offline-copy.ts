@@ -1504,13 +1504,16 @@ export async function keptSpacePage(path: string): Promise<KeptPage | null> {
  * memory only; null when there's none); null when the page isn't kept. Decision 0107 (2d-2): its Space, and whether it was kept with the bridge the Host last
  * named (its settings as kept, or as last read here: a copy cleared and kept again holds them only once they're read again; an app's viewer runs only such a
  * page, and its policy, if it sandboxes the page without its origin). */
-export async function keptPageTile(path: string): Promise<{ at: number; mark: Blob | null; space: string; current: boolean; policy: string } | null> {
+export async function keptPageTile(path: string, artwork?: { id: string; revision: string }): Promise<{ at: number; mark: Blob | null; space: string; current: boolean; policy: string } | null> {
   if (pagesOffered !== true || !possible() || localStorage.getItem(marker) !== "1") return null;
+  const run = generation;
   try {
     return await withDatabase(async db => {
       const key = await cryptoKey(db, false), kept = key ? (await storedFiles(db, key)).get(pageKey(path)) : undefined;
       if (!key || !kept?.page) return null;
+      if (artwork && (kept.page.space !== artwork.id || kept.page.mark?.revision !== artwork.revision)) return null;
       const mark = kept.page.mark, plain = mark?.parts.length ? await openParts(db, key, { ...kept, parts: mark.parts }) : null;
+      if (generation !== run || !pagesOffered) return null;
       const bridge = bridgeOf(entries.get("/api/settings")?.body) || lastBridge || "";
       return { at: readAt(kept, kept.page.space), mark: plain && mark ? new Blob(plain, { type: mark.type }).slice(0, mark.size, mark.type) : null, space: kept.page.space,
         current: !!bridge && kept.page.bridge === bridge, policy: kept.page.policy };

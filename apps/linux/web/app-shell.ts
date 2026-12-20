@@ -3,7 +3,7 @@ import { menu, nativeShell, sheet, toast, type MenuItem } from "./client";
 import { appShellOn, haptic, liftMenu, polished, type LiftChoice } from "./overlay-kit";
 import { h, icon, type IconName } from "./dom";
 import { spacedLatin, t } from "./i18n";
-import { spaceIcon } from "./space-icon";
+import { spaceIcon, useKeptArtwork } from "./space-icon";
 import { withRailTooltip } from "./rail-tooltip";
 
 /** Decision 0056: the Muse app shell. One sidebar (Tabs, then the rest of the pages and the Spaces, then Side chats) and a floating tab bar on every client. Decision 0063:
@@ -518,8 +518,10 @@ export function updateTabbar(current: HTMLElement | null, host: ShellHost, where
   const tabs = bar.querySelectorAll<HTMLAnchorElement>(".app-tab");
   items.forEach((item, index) => {
     const tab = tabs[index]!, revision = item.space?.iconRevision;
-    if (!tab.firstChild || tab.dataset.iconRevision !== revision) {
+    const kept = !!revision && useKeptArtwork();
+    if (!tab.firstChild || tab.dataset.iconRevision !== revision || tab.hasAttribute("data-kept-icon") !== kept) {
       tab.replaceChildren(item.glyph(23));
+      tab.toggleAttribute("data-kept-icon", kept);
       if (revision) tab.dataset.iconRevision = revision; else delete tab.dataset.iconRevision;
     }
     if (item.selected) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current");

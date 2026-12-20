@@ -4481,6 +4481,9 @@ button.away-banner-text { cursor: pointer; }
 :root[data-safe-space] .shell.app-shell .muse-space-page.rich > .muse-space-canvas {
   inset: var(--space-top, var(--app-top)) env(safe-area-inset-right, 0px) var(--space-bottom, var(--app-bottom)) env(safe-area-inset-left, 0px); }
 :root[data-safe-space] .shell.app-shell .muse-space-page.rich > .muse-space-canvas[data-insets] { top: 0; bottom: 0; }
+:root[data-safe-space] .shell.app-shell .muse-space-page.rich > .library-status:not(:empty) {
+  top: var(--space-top, var(--app-top)); max-height: calc(100% - var(--space-top, var(--app-top)) - var(--space-bottom, var(--app-bottom)));
+  overflow-y: auto; overscroll-behavior: contain; }
 :root[data-safe-space] .shell.app-shell .muse-space-page.rich :is(.kept-line, .space-asks) { margin-top: 0; }
 :root[data-safe-space] .shell.app-shell .muse-space-page.rich .space-asks:not([hidden]) { flex: none; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; }
 :root[data-safe-space] .shell.app-shell .main:not(.empty) .chat-stage .transcript { padding-top: max(calc(var(--app-top) + 6px), var(--app-visible-top, 0px)); }
@@ -4490,6 +4493,7 @@ button.away-banner-text { cursor: pointer; }
 :root[data-safe-space] .shell.app-shell .main > .run-card { top: calc(var(--app-top) + var(--app-status-height, 0px) + 6px); }
 :root[data-safe-space] .shell.app-shell .main:has(> .browser-panel[data-pill]:not([hidden])) > .run-card { top: calc(var(--app-top) + var(--app-status-height, 0px) + 76px); }
 @media (pointer: coarse), (hover: none) {
+  :root[data-safe-space] :is(.kept-tile, .kept-line, .muse-space-page .library-status) .button,
   :root[data-safe-space] .request-card :is(.request-options, .button-row, .request-custom) .button,
   :root[data-safe-space] .request-card .request-custom input, :root[data-safe-space] .space-asks .button {
     height: auto; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }

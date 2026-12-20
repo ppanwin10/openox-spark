@@ -698,8 +698,8 @@ function fitSpace(page: HTMLElement, canvas: HTMLElement, signal: AbortSignal) {
     }
     const bar = shell.querySelector(".app-tabbar")?.getBoundingClientRect();
     if (bar?.height) bottom = Math.max(bottom, bounds.bottom - bar.top + 8);
-    canvas.style.setProperty("--space-top", `${Math.ceil(top)}px`);
-    canvas.style.setProperty("--space-bottom", `${Math.ceil(bottom)}px`);
+    page.style.setProperty("--space-top", `${Math.ceil(top)}px`);
+    page.style.setProperty("--space-bottom", `${Math.ceil(bottom)}px`);
     const fills = !!aware && canvas.contains(aware) && !canvas.querySelector(".kept-line, .space-asks:not([hidden]), .canvas-questions:not(:empty)");
     canvas.toggleAttribute("data-insets", fills);
     if (aware && canvas.contains(aware)) {

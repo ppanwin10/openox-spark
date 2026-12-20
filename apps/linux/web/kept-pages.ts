@@ -126,7 +126,7 @@ export function keptBackInApp(on: boolean) { if (inApp) void appViewer()?.back(o
 onCopyWiped(() => { if (inApp) void appViewer()?.close().catch(() => {}); });
 /** Decision 0107 (2d-3): while the app's viewer shows a kept page, nothing waiting goes to the Host (its questions would be under the viewer); and the page's
  * data reads and saves come from the app (`openoxKeptCall`, the viewer's id with the call), answered here from the copy and what waits, one at a time. */
-export const keptViewerOpen = () => inApp !== null;
+export const keptViewerOpen = (space?: string) => inApp !== null && (space === undefined || inApp.space === space);
 async function keptAppCall(call: unknown): Promise<KeptResult | null> {
   const { viewer, function: name, arguments: args } = (call && typeof call === "object" ? call : {}) as { viewer?: unknown; function?: unknown; arguments?: unknown };
   const shown = inApp;

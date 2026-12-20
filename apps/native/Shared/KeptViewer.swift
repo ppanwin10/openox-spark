@@ -444,9 +444,15 @@ struct KeptViewerView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button(viewer.words.done) { viewer.close(.done) }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("kept.done")
+                Button { viewer.close(.done) } label: {
+                    Text(verbatim: viewer.words.done)
+                        #if os(iOS)
+                        .frame(minWidth: viewer.safeSpace ? 44 : nil, minHeight: viewer.safeSpace ? 44 : nil)
+                        .contentShape(Rectangle())
+                        #endif
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("kept.done")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: viewer.name).font(.headline).foregroundStyle(Theme.text).lineLimit(1).accessibilityIdentifier("kept.name")
                     Text(verbatim: viewer.back ? viewer.words.back : viewer.line).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2)
@@ -456,6 +462,9 @@ struct KeptViewerView: View {
                 if viewer.back {
                     Button(viewer.words.showLive) { viewer.close(.live) }
                         .buttonStyle(.borderedProminent)
+                        #if os(iOS)
+                        .controlSize(viewer.safeSpace ? .large : .regular)
+                        #endif
                         .accessibilityIdentifier("kept.showLive")
                 }
             }
