@@ -1839,7 +1839,7 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
   return app;
 }
 
-test.if(process.platform === "darwin")("NXW-74b/89c: switching checks the open Feed form and a Mac draft after handoff to the full workspace", async () => {
+test.if(process.platform === "darwin")("NXW-74b/89c, NXW-76c/d: Mac Host commands respect sheets, the open Feed form and parked drafts", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-selection-"));
   try {
     const app = await macWorkspaceCaller(work, "workspace-selection");

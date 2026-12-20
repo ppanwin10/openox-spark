@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 @testable import WorkspaceApp
 
 @main
@@ -25,9 +26,42 @@ struct SelectionJourney {
         let store = model.store
         guard AppModel.macNativeMain, AppModel.nativeHostSwitch, AppModel.nativeDiscovery, store.hosts.isEmpty,
               model.localHost.home.resolvingSymlinksInPath().path == folder.path else { throw Failure.isolation }
+        func settled() async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while let request = model.hostSwitch, request.warning == nil {
+                guard .now < deadline else { throw Failure.timeout }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.webView == nil, !app.isActive, app.windows.isEmpty else { throw Failure.isolation }
+        }
+
         let local = model.localHost.record(in: store)
-        let remote = store.upsert(origin: URL(string: "http://127.0.0.1:13218")!, name: "Desk", kind: .remote, connectionID: UUID().uuidString)
         store.select(local.id)
+        let remote = store.upsert(origin: URL(string: "http://127.0.0.1:13218")!, name: "Desk", kind: .remote, connectionID: UUID().uuidString)
+        if #available(macOS 14.4, *) {
+            store.select(remote.id)
+            let menu = NSHostingMenu(rootView: HostSwitchItems().environment(model))
+            let first = try command("1", code: 18)
+            guard menu.performKeyEquivalent(with: first) else { throw Failure.command }
+            try await settled()
+            guard store.selectedID == local.id, HostStore().selectedID == local.id else { throw Failure.command }
+            guard menu.performKeyEquivalent(with: try command("2", code: 19)) else { throw Failure.command }
+            try await settled()
+            guard store.selectedID == remote.id, HostStore().selectedID == remote.id else { throw Failure.command }
+
+            let ready = NSHostingMenu(rootView: HostSwitchItems().environment(model))
+            ready.update()
+            guard ready.items.first?.isEnabled == true else { throw Failure.setup }
+            model.sheet = .hosts
+            _ = ready.performKeyEquivalent(with: first)
+            try await settled()
+            guard model.sheet == .hosts, model.hostSwitch == nil, store.selectedID == remote.id,
+                  HostStore().selectedID == remote.id else { throw Failure.behindSheet }
+            model.sheet = nil
+            ready.performActionForItem(at: 0)
+            try await settled()
+            guard store.selectedID == local.id, HostStore().selectedID == local.id else { throw Failure.command }
+        }
         try store.rememberNativeMain("fixture", for: local.id)
         model.prepareMainWorkspace(for: local)
         guard let session = model.mainWorkspace, model.usesNativeMain else { throw Failure.setup }
@@ -47,15 +81,6 @@ struct SelectionJourney {
         session.select(.main)
         model.showFullWorkspace()
         guard !model.usesNativeMain, model.preview == nil else { throw Failure.handoff }
-
-        func settled() async throws {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while let request = model.hostSwitch, request.warning == nil {
-                guard .now < deadline else { throw Failure.timeout }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            guard model.webView == nil, !app.isActive, app.windows.isEmpty else { throw Failure.isolation }
-        }
 
         model.selectSavedHost(remote)
         try await settled()
@@ -90,5 +115,12 @@ struct SelectionJourney {
         print("reviewed")
     }
 
-    enum Failure: Error { case isolation, setup, openEditor, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped }
+    private static func command(_ text: String, code: UInt16) throws -> NSEvent {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                                          characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) else { throw Failure.setup }
+        return event
+    }
+
+    enum Failure: Error { case isolation, setup, command, behindSheet, openEditor, handoff, timeout, parkedDraftSkipped, staleReview, lostDraft, previewSkipped }
 }
