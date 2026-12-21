@@ -47,6 +47,7 @@ export function taskWhen(task: ScheduledTask) {
 }
 /** Shorter time for list rows: the next time it runs. */
 export function taskNext(task: ScheduledTask) {
+  if (task.kind === "schedule" && task.schedule.state === "paused") return `${status(task)} · ${taskWhen(task)}`;
   const at = task.kind === "reminder" ? millis(task.todo.dueAt) : millis(task.schedule.nextFireAt);
   if (at === null) return taskWhen(task);
   const zone = zoneOf(task), year = new Date().getFullYear() === new Date(at).getFullYear();

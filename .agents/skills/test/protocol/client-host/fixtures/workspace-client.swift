@@ -272,7 +272,7 @@ struct WorkspaceJourney {
         }
         precondition(renamed)
         try await client.markRead(id)
-        _ = try await client.scheduleEntries()
+        _ = try await client.scheduledTasks(includeReminders: initial.proactiveAgent)
         _ = try await client.approvalHistory()
         _ = try await client.identityEntries()
         _ = try await client.inboxEntries()

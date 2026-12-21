@@ -246,6 +246,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let finishedLine, runLimits, permissions: Bool
         var richGoals = false
         var approvalHistory = false
+        var richPages = false
+        var proactiveAgent = false
     }
 
     private struct Settings: Decodable {
@@ -254,6 +256,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let appShell: Bool?
             let permissions: Bool?
             let approvalHistory: Bool?
+            let proactiveAgent: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
@@ -459,7 +462,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true,
                      permissions: settings.features?.permissions == true,
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
-                     approvalHistory: settings.features?.approvalHistory == true)
+                     approvalHistory: settings.features?.approvalHistory == true,
+                     richPages: settings.features?.richPages == true, proactiveAgent: settings.features?.proactiveAgent == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
@@ -664,7 +668,7 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     enum Tab: String, CaseIterable, Identifiable, Sendable {
-        case activity, approvals, identity, inbox
+        case activity, approvals, identity
         var id: String { rawValue }
     }
 
@@ -677,25 +681,24 @@ nonisolated struct WorkspaceClient: Sendable {
         var sourceTitle: String?
     }
 
-    private static func scheduleStatus(_ key: String) -> String {
-        switch key {
-        case "active": String(localized: "Active")
-        case "running": String(localized: "Running")
-        case "paused": String(localized: "Paused")
-        case "completed": String(localized: "Completed")
-        case "expired": String(localized: "Expired")
-        case "cancelled": String(localized: "Cancelled")
-        default: key
-        }
+    struct PageCheck: Decodable, Identifiable, Equatable, Sendable {
+        let id, name: String
+        let enabled: Bool
+        let lastError: String?
     }
 
-    func scheduleEntries() async throws -> [PanelItem] {
-        struct Schedule: Decodable { let id, name, state: String; let summary: String? }
-        struct Activity: Decodable { let schedules: [Schedule] }
-        let page: Activity = try await get("schedules")
-        return page.schedules.map {
-            PanelItem(id: $0.id, title: $0.name, detail: [$0.summary, Self.scheduleStatus($0.state)].compactMap { $0 }.joined(separator: " · "))
+    func pageChecks() async throws -> [PageCheck] {
+        struct Page: Decodable {
+            let available: Bool
+            let watches: [PageCheck]?
+            let warning: String?
         }
+        let page: Page = try await get("watches")
+        if !page.available && page.watches == nil && page.warning == nil { return [] }
+        guard page.available, page.warning == nil, let rows = page.watches, rows.count <= 20,
+              Set(rows.map(\.id)).count == rows.count,
+              rows.allSatisfy({ UUID(uuidString: $0.id) != nil && !$0.name.isEmpty }) else { throw Issue.incompatible }
+        return rows
     }
 
     func identityEntries() async throws -> [PanelItem] {

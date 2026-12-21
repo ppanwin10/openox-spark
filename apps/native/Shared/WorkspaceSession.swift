@@ -70,6 +70,7 @@ final class WorkspaceSession {
     private(set) var chatRequest = 0
     private(set) var panelRevision = 0
     private(set) var approvalRevision = 0
+    private(set) var taskRevision = 0
     private(set) var updateCounts: [Int: Int]?
     private(set) var chatUpdates: WorkspaceClient.ChatDisplay?
     private(set) var countsUnavailable = false
@@ -850,7 +851,11 @@ final class WorkspaceSession {
                         await refreshUpdateCounts(client)
                     }
                 case "approvalHistory": approvalRevision += 1
-                case "todos", "schedules", "review", "approvals": panelRevision += 1
+                case "todos", "schedules":
+                    panelRevision += 1
+                    taskRevision += 1
+                case "watches": taskRevision += 1
+                case "review", "approvals": panelRevision += 1
                 default: break
                 }
             }

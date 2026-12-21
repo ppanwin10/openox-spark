@@ -143,9 +143,9 @@ private struct GoalDetail: View {
     let session: WorkspaceSession
     let client: WorkspaceClient
     let edit, handoff: () -> Void
-    @State private var tasks: [WorkspaceClient.GoalTask]?
+    @State private var tasks: [WorkspaceClient.ScheduledTask]?
     @State private var problem: String?
-    @State private var task: WorkspaceClient.GoalTask?
+    @State private var task: WorkspaceClient.ScheduledTask?
     @State private var retry = 0
 
     var body: some View {
@@ -207,36 +207,12 @@ private struct GoalDetail: View {
             }
         }
         .sheet(item: $task) { item in
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(verbatim: item.stateTitle).foregroundStyle(Theme.secondaryText)
-                    Spacer()
-                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "goal-task-close", size: 44) {
-                        task = nil
-                    }.keyboardShortcut(.cancelAction)
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(verbatim: item.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        if item.when != nil { Text(verbatim: item.time).accessibilityIdentifier("workspace.goal-task-time") }
-                        if let summary = item.summary, !summary.isEmpty { Text(verbatim: summary).foregroundStyle(Theme.secondaryText) }
-                        Text(String(localized: "Run history")).font(.headline).padding(.top, 12)
-                        if item.history.isEmpty { Text(String(localized: "No runs yet.")).foregroundStyle(Theme.secondaryText) }
-                        ForEach(Array(item.history.enumerated()), id: \.offset) { _, run in
-                            Text(verbatim: "\(Date(timeIntervalSince1970: run.at / 1000).formatted()) · \(run.label)")
-                        }
-                        Text(String(localized: "Manage this task in the full workspace.")).font(.callout).foregroundStyle(Theme.secondaryText)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }.padding(20)
-            #if os(macOS)
-            .frame(width: 460, height: 350)
-            #endif
+            WorkspaceTaskDetail(item: item)
         }
     }
 }
 
-private extension WorkspaceClient.GoalTask.Run {
+extension WorkspaceClient.ScheduledTask.Run {
     var label: String {
         switch outcome {
         case "failed": String(localized: "Failed")
@@ -247,11 +223,13 @@ private extension WorkspaceClient.GoalTask.Run {
     }
 }
 
-private extension WorkspaceClient.GoalTask {
+extension WorkspaceClient.ScheduledTask {
     var stateTitle: String {
         switch state {
         case "paused": String(localized: "Paused")
         case "running": String(localized: "Running")
+        case "completed": String(localized: "Completed")
+        case "expired": String(localized: "Expired")
         case "pending", "active": String(localized: "Scheduled")
         default: state
         }
@@ -261,8 +239,7 @@ private extension WorkspaceClient.GoalTask {
         var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
         if let timeZone, let zone = TimeZone(identifier: timeZone) {
             style.timeZone = zone
-            let name = zone.localizedName(for: .shortGeneric, locale: .current) ?? timeZone
-            return "\(when.formatted(style)) · \(name)"
+            return "\(when.formatted(style)) · \(Self.zoneName(zone))"
         }
         return when.formatted(style)
     }

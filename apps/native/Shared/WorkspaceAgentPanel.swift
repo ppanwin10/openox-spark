@@ -6,7 +6,6 @@ private extension WorkspaceClient.Tab {
         case .activity: String(localized: "Activity")
         case .approvals: String(localized: "Approvals")
         case .identity: String(localized: "Identity")
-        case .inbox: String(localized: "Inbox")
         }
     }
     var symbol: String {
@@ -14,22 +13,6 @@ private extension WorkspaceClient.Tab {
         case .activity: "list.bullet"
         case .approvals: "checkmark.shield"
         case .identity: "touchid"
-        case .inbox: "envelope"
-        }
-    }
-    var heading: String {
-        switch self {
-        case .activity: String(localized: "Scheduled tasks")
-        case .approvals: String(localized: "Recent decisions")
-        case .identity, .inbox: title
-        }
-    }
-    var empty: String {
-        switch self {
-        case .activity: String(localized: "No scheduled tasks")
-        case .approvals: String(localized: "No approval history")
-        case .identity: String(localized: "No guidance yet")
-        case .inbox: String(localized: "No notifications")
         }
     }
 }
@@ -45,7 +28,6 @@ struct WorkspaceAgentPanel: View {
     @FocusState private var focus: WorkspaceClient.Tab?
     @State private var page: Page = .loading
     @State private var retry = 0
-    @State private var expanded = true
     @State private var editing: WorkspaceClient.PanelItem?
     @State private var editingAgent: WorkspaceClient.AgentProfile?
     @State private var showingSkills = false
@@ -92,6 +74,13 @@ struct WorkspaceAgentPanel: View {
                         Button(String(localized: "Try Again")) { Task { await session.loadPortrait(using: client) } }
                             .accessibilityIdentifier("workspace.retry-portrait")
                     }
+                    if selected == .activity {
+                        WorkspaceAgentWork(client: client, session: session, index: index) { path in
+                            guard phase == .active, session.uses(client), !session.sending else { return }
+                            close()
+                            session.openFull(path)
+                        }
+                    }
                     if selected == .approvals {
                         WorkspaceApprovalHistory(client: client, session: session, index: index) { approval = $0 }
                             .id("\(session.reload)-\(session.approvalRevision)")
@@ -101,6 +90,7 @@ struct WorkspaceAgentPanel: View {
                 }
                 .padding(16)
             }
+            .id(selected)
         }
         .background(Color.workspaceBackground)
         #if os(iOS)
@@ -138,13 +128,12 @@ struct WorkspaceAgentPanel: View {
         }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
-            if current != .inbox { page = .loading }
+            if current != .activity { page = .loading }
             do {
                 let records: [WorkspaceClient.PanelItem]
                 switch current {
-                case .activity: records = try await client.scheduleEntries()
+                case .activity: records = try await client.inboxEntries()
                 case .identity: records = try await client.identityEntries()
-                case .inbox: records = try await client.inboxEntries()
                 case .approvals: return
                 }
                 guard !Task.isCancelled, selected == current else { return }
@@ -152,6 +141,7 @@ struct WorkspaceAgentPanel: View {
             } catch {
                 guard !Task.isCancelled, selected == current else { return }
                 page = .error(error.localizedDescription)
+                session.accessFailed(error, from: client)
             }
         }
     }
@@ -205,7 +195,6 @@ struct WorkspaceAgentPanel: View {
                 Button {
                     guard !active else { return }
                     page = .loading
-                    expanded = true
                     visibleUpdates = 30
                     withAnimation(reduced ? nil : .smooth(duration: 0.27)) { selected = tab }
                 } label: {
@@ -254,52 +243,38 @@ struct WorkspaceAgentPanel: View {
         case .content(let entries) where selected == .identity:
             identity(entries)
         case .content(let entries):
-            let updates = selected == .inbox && entries.first?.update != nil
             VStack(alignment: .leading, spacing: 12) {
-                Button {
-                    withAnimation(reduced ? nil : .smooth(duration: 0.38)) { expanded.toggle() }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(selected.heading).font(.headline)
-                            if updates {
-                                let count = entries.filter { $0.update?.unread == true }.count
-                                Text(String(localized: "Unread updates: \(count.formatted())")).font(.callout)
-                                    .foregroundStyle(Theme.secondaryText).accessibilityIdentifier("workspace.updates-count")
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.bold()).rotationEffect(.degrees(expanded ? 90 : 0))
-                    }.frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
+                layout {
+                    Text(String(localized: "Updates")).font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.section.updates")
+                    if entries.first?.update != nil {
+                        let count = entries.filter { $0.update?.unread == true }.count
+                        Text(String(localized: "Unread updates: \(count.formatted())")).font(.footnote)
+                            .foregroundStyle(Theme.secondaryText).accessibilityIdentifier("workspace.updates-count")
+                    }
                 }
-                .buttonStyle(WorkspacePress())
-                .accessibilityIdentifier("workspace.section.\(selected.rawValue)")
-                if expanded {
-                    if entries.isEmpty { Text(selected.empty).foregroundStyle(Theme.secondaryText) }
-                    if updates {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(entries.prefix(visibleUpdates)) { entry in
-                                if let item = entry.update {
-                                    Button { update = item } label: {
-                                        WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle)
-                                    }
-                                    .buttonStyle(WorkspacePress())
-                                    .accessibilityIdentifier("workspace.update.\(item.id)")
-                                    Divider()
-                                }
+                if entries.isEmpty {
+                    Text(String(localized: "No activity updates yet.")).font(.callout).foregroundStyle(Theme.secondaryText)
+                }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(entries.prefix(visibleUpdates)) { entry in
+                        if let item = entry.update {
+                            Button { update = item } label: {
+                                WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle)
                             }
-                            if entries.count > visibleUpdates {
-                                Button { visibleUpdates += 30 } label: {
-                                    Text(String(localized: "Load more"))
-                                        .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
-                                }
-                                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.updates-more")
-                            }
+                            .buttonStyle(WorkspacePress())
+                            .accessibilityIdentifier("workspace.update.\(item.id)")
+                        } else { row(entry).padding(.vertical, 8) }
+                        Divider()
+                    }
+                    if entries.count > visibleUpdates {
+                        Button { visibleUpdates += 30 } label: {
+                            Text(String(localized: "Load more"))
+                                .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                         }
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 16) {
-                            ForEach(entries) { entry in row(entry) }
-                        }
+                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.updates-more")
                     }
                 }
             }
@@ -309,7 +284,7 @@ struct WorkspaceAgentPanel: View {
 
     private func row(_ entry: WorkspaceClient.PanelItem) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: selected.symbol).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            Image(systemName: "tray").font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 40, height: 40)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)

@@ -127,17 +127,34 @@ extension WorkspaceClient {
         return try await checkedGoal(TrackedGoal(saved, scope: original.scope))
     }
 
-    nonisolated struct GoalTask: Identifiable, Equatable, Sendable {
+    nonisolated struct ScheduledTask: Identifiable, Equatable, Sendable {
+        enum Group: CaseIterable, Sendable { case reminders, daily, weekly }
         let id, name, state: String
         let reminder: Bool
+        let group: Group
         let when: Date?
         let timeZone, summary: String?
         let history: [Run]
 
-        struct Run: Decodable, Equatable, Sendable { let at: Double; let outcome: String }
+        static func zoneName(_ zone: TimeZone) -> String {
+            zone.localizedName(for: .shortGeneric, locale: .current) ?? zone.identifier
+        }
+
+        struct Run: Decodable, Equatable, Sendable {
+            let at: Double
+            let outcome: String
+            let asleepAt: Double?
+        }
     }
 
-    nonisolated func goalTasks(_ original: TrackedGoal) async throws -> [GoalTask] {
+    nonisolated func goalTasks(_ original: TrackedGoal) async throws -> [ScheduledTask] {
+        guard chatScope == original.scope else { throw Issue.replaced }
+        let tasks = try await scheduledTasks(includeReminders: true, linked: original.goal)
+        try await checkedGoal(original)
+        return tasks
+    }
+
+    nonisolated func scheduledTasks(includeReminders: Bool, linked: Goal? = nil) async throws -> [ScheduledTask] {
         struct Reminder: Decodable {
             let id, title: String
             let completed: Bool
@@ -153,19 +170,23 @@ extension WorkspaceClient {
 
                 func description() throws -> String? {
                     switch type {
-                    case "once": return nil
+                    case "once":
+                        guard fireAt != nil else { throw Issue.incompatible }
+                        return nil
                     case "interval":
                         guard let seconds, seconds > 0 else { throw Issue.incompatible }
                         let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide))
                         return String(localized: "Every \(interval)")
                     case "daily", "weekly":
                         guard let hour, let minute, (0..<24).contains(hour), (0..<60).contains(minute),
-                              let timeZone, TimeZone(identifier: timeZone) != nil else { throw Issue.incompatible }
-                        let clock = String(format: "%02d:%02d", hour, minute)
-                        if type == "daily" { return String(localized: "Daily at \(clock) · \(timeZone)") }
+                              let timeZone, let zone = TimeZone(identifier: timeZone) else { throw Issue.incompatible }
+                        let wallTime = Date(timeIntervalSince1970: TimeInterval((hour * 60 + minute) * 60))
+                        let clock = wallTime.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: .gmt))
+                        let zoneName = ScheduledTask.zoneName(zone)
+                        if type == "daily" { return String(localized: "Daily at \(clock) · \(zoneName)") }
                         guard let weekday, (1...7).contains(weekday) else { throw Issue.incompatible }
                         let name = Calendar.current.weekdaySymbols[weekday - 1]
-                        return String(localized: "Every \(name) at \(clock) · \(timeZone)")
+                        return String(localized: "Every \(name) at \(clock) · \(zoneName)")
                     default: throw Issue.incompatible
                     }
                 }
@@ -174,30 +195,51 @@ extension WorkspaceClient {
             let goal: Link?
             let nextFireAt: Double?
             let recurrence: Recurrence
-            let runs: [GoalTask.Run]?
+            let runs: [ScheduledTask.Run]?
+            let lastRunAt: Double?
+            let lastOutcome: String?
+
+            var group: ScheduledTask.Group {
+                if recurrence.type == "once" { return .reminders }
+                if recurrence.type == "weekly" || recurrence.type == "interval" && (recurrence.seconds ?? 0) > 86_400 { return .weekly }
+                return .daily
+            }
         }
-        struct Reminders: Decodable { let todos: [Reminder] }
+        struct Reminders: Decodable { let todos: [Reminder]; let warning: String? }
         struct Schedules: Decodable { let schedules: [Schedule] }
-        guard chatScope == original.scope else { throw Issue.replaced }
-        async let todos: Reminders = get("todos")
         async let schedules: Schedules = get("schedules")
-        let (reminders, work) = try await (todos, schedules)
-        try await checkedGoal(original)
-        let linked = original.goal
-        let pending = try (linked.todoIds ?? []).compactMap { id -> GoalTask? in
-            guard let row = reminders.todos.first(where: { $0.id == id }), !row.completed, row.reminder == "pending",
-                  let due = row.dueAt else { return nil }
-            return try GoalTask(id: row.id, name: row.title, state: "pending", reminder: true, when: TrackedGoal.date(due),
-                                timeZone: row.timeZone, summary: nil, history: [])
+        var tasks: [ScheduledTask] = []
+        if includeReminders {
+            let reminders: Reminders = try await get("todos")
+            guard reminders.warning == nil, reminders.todos.count <= 500 else { throw Issue.incompatible }
+            let rows = if let linked {
+                (linked.todoIds ?? []).compactMap { id in reminders.todos.first { $0.id == id } }
+            } else { reminders.todos }
+            for row in rows where !row.completed && row.reminder == "pending" {
+                guard let due = row.dueAt, let zone = row.timeZone, TimeZone(identifier: zone) != nil else { throw Issue.incompatible }
+                tasks.append(try ScheduledTask(id: row.id, name: row.title, state: "pending", reminder: true, group: .reminders,
+                                               when: TrackedGoal.date(due), timeZone: zone, summary: nil, history: []))
+            }
+            if linked == nil { tasks.sort { ($0.when ?? .distantFuture) < ($1.when ?? .distantFuture) } }
         }
-        let active = try work.schedules.compactMap { row -> GoalTask? in
-            guard row.goal?.id == original.id || linked.scheduleIds?.contains(row.id) == true,
-                  row.state != "completed", row.state != "expired" else { return nil }
+        let work = try await schedules
+        guard work.schedules.count <= 100 else { throw Issue.incompatible }
+        for row in work.schedules {
+            if let linked {
+                guard row.goal?.id == linked.id || linked.scheduleIds?.contains(row.id) == true,
+                      row.state != "completed", row.state != "expired" else { continue }
+            }
+            var runs = row.runs ?? []
+            if runs.isEmpty, let at = row.lastRunAt, let outcome = row.lastOutcome {
+                runs = [.init(at: at, outcome: outcome, asleepAt: nil)]
+            }
+            guard ["active", "running", "paused", "completed", "expired"].contains(row.state), runs.count <= 20 else {
+                throw Issue.incompatible
+            }
             let next = (row.nextFireAt ?? row.recurrence.fireAt).map { Date(timeIntervalSince1970: $0 / 1000) }
-            return try GoalTask(id: row.id, name: row.name, state: row.state, reminder: false, when: next,
-                                timeZone: row.recurrence.timeZone, summary: row.recurrence.description(), history: row.runs ?? [])
+            tasks.append(try ScheduledTask(id: row.id, name: row.name, state: row.state, reminder: false, group: row.group, when: next,
+                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.description(), history: runs))
         }
-        let tasks = pending + active
         guard Set(tasks.map(\.id)).count == tasks.count, tasks.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
         return tasks
     }
