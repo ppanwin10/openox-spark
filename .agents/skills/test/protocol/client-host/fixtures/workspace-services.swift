@@ -20,6 +20,14 @@ struct ServiceJourney {
         let phone = try await paired(input.cookie), mac = try await paired(input.peer)
         let index = try await phone.index()
         guard index.nativeChatServices else { throw WorkspaceClient.Issue.incompatible }
+        let draft = try await phone.chatServices(in: nil)
+        guard let staged = draft.first(where: { $0.domain == input.domain }) else { throw WorkspaceClient.Issue.incompatible }
+        let bound = try await phone.bindServices([staged], to: input.chat)
+        precondition(bound.count == 1 && bound[0].conversation == input.chat && bound[0].identity == staged.identity)
+        do {
+            _ = try await mac.bindServices([staged], to: input.chat)
+            preconditionFailure("Bound a borrowed draft to another device")
+        } catch WorkspaceClient.Issue.replaced {}
         let list = try await phone.chatServices(in: input.chat)
         let suggestions = WorkspaceClient.ChatService.suggestions(list, matching: "")
         precondition(suggestions.count == 40 && suggestions.first?.domain == input.domain)
@@ -37,6 +45,10 @@ struct ServiceJourney {
         } catch WorkspaceClient.Issue.incompatible {}
         let attached = try await phone.setService(chosen, attached: true, in: input.chat)
         precondition(attached.map(\.domain) == [input.domain])
+        do {
+            _ = try await phone.bindServices([staged], to: input.chat)
+            preconditionFailure("Bound a draft to a conversation that already had services")
+        } catch WorkspaceClient.Issue.incompatible {}
         let peer = try await mac.chatServices(in: input.chat)
         precondition(WorkspaceClient.ChatService.suggestions(peer, matching: input.domain).isEmpty)
         let other = try await mac.chatServices(in: input.other, attachedOnly: true)
