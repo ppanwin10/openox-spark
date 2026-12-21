@@ -547,7 +547,7 @@ test("NXW-57/58: only the exact active update can acquire a shared read time; ca
   }, updateOptions, { browser: false, name: "native-updates" });
 }, 60_000);
 
-test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, original sources and browser share one read without consuming a later notice", async () => {
+test.if(process.platform === "darwin")("NXW-59–61 / NXW-171–173: paired Activity preserves the original tasks and shares just one update read", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-updates-"));
   try {
     const executable = await workspaceCaller(work, "workspace-updates");
@@ -563,11 +563,21 @@ test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, origi
       };
       const id = await create(`/#/c/${chat}`), later = await create(`/#/c/${chat}`);
       const task = await create(`/#/todos/${todo.id}`), schedule = await create("/#/schedules");
+      const add = async (day: number) => (await f.host.profile.todos.create({ title: `Visit ${day}`,
+        dueAt: `2035-05-0${day}T16:00:00Z`, timeZone: "America/Los_Angeles" }, crypto.randomUUID())).todo;
+      const last = await add(8), first = await add(6), done = await add(7);
+      await f.json(`/api/todos/${done.id}`, "PATCH", { completed: true, expectedRevision: done.revision });
+      const paused = async (type: "daily" | "weekly") => (await f.json<{ schedule: { id: string } }>("/api/schedules", "POST", {
+        name: `Train ${type}`, prompt: "Check the train.", enabled: false,
+        recurrence: { type, hour: 7, minute: 15, timeZone: "UTC", ...type === "weekly" ? { weekday: 5 } : {} },
+      }, { "idempotency-key": crypto.randomUUID() })).schedule.id;
+      const watch = await f.host.profile.watches.create({ name: "Garden hours", url: "https://example.org/", intervalMinutes: 60, enabled: false }, crypto.randomUUID());
+      const activity = { reminders: [first.id, last.id], daily: await paused("daily"), weekly: await paused("weekly"), watch: watch.watch.id };
       const invalid = await Promise.all([`/#/c/0${chat}`, `/#/c/${chat}?other=1`, "/#/c/9007199254740992", "/#//example.invalid",
         `/#/todos/${todo.id}/extra`, "/#/settings/models"].map(create));
       const run = async (action: string) => {
         const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id,
-          chat, id, later, task, todo: todo.id, schedule, invalid, action };
+          chat, id, later, task, todo: todo.id, schedule, invalid, action, activity };
         const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
         const answer = await new Response(child.stdout).text();
         expect(await child.exited).toBe(0);
@@ -576,6 +586,7 @@ test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, origi
       process.env.OPENOX_NATIVE_UPDATES = "0";
       await run("disabled");
       process.env.OPENOX_NATIVE_UPDATES = "1";
+      process.env.OPENOX_PROACTIVE_AGENT = "1";
       await run("read");
       const confirmed = await store.get(id);
       expect(confirmed.readAt).toBeString();
@@ -583,6 +594,18 @@ test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, origi
       expect((await store.get(later)).readAt).toBeNull();
       const page = await f.open(f.mac, 390, { hash: "#/goals", touch: true });
       await page.getByTestId("agent-presence-avatar").tap();
+      await page.getByTestId("muse-tasks-all").waitFor();
+      expect(await page.getByTestId("muse-task-count").innerText()).toBe("4 scheduled tasks");
+      expect(await page.locator("#muse-task-list .scheduled-task-row").count()).toBe(3);
+      expect(await page.getByTestId(`muse-watch-${activity.watch}`).innerText()).toContain("Paused");
+      await page.getByTestId("muse-tasks-all").click();
+      await page.getByTestId(`task-row-${activity.weekly}`).click();
+      expect(await page.getByTestId("task-status").innerText()).toBe("Paused");
+      await page.getByTestId("task-close").click();
+      await page.getByTestId("task-dialog").waitFor({ state: "detached" });
+      await page.getByTestId("tasks-all-close").click();
+      await page.getByTestId("tasks-all-dialog").waitFor({ state: "detached" });
+      expect((await store.get(later)).readAt).toBeNull();
       await page.getByTestId(`muse-attention-${id}`).waitFor();
       expect(await page.getByTestId(`muse-attention-${id}`).locator(".unread").count()).toBe(0);
       expect(await page.getByTestId(`muse-attention-${later}`).locator(".unread").count()).toBe(1);
@@ -596,9 +619,11 @@ test.if(process.platform === "darwin")("NXW-59–61: paired Swift details, origi
       await f.host.profile.todos.delete(todo.id, todo.revision);
       await run("removed");
       expect((await store.get(task)).readAt).toBeNull();
+      expect((await f.json<{ schedules: { state: string }[] }>("/api/schedules")).schedules.map(row => row.state)).toEqual(["paused", "paused"]);
+      expect((await f.host.profile.watches.get(activity.watch)).lastOutcome).toBe("never");
       expect(model.requests).toHaveLength(0);
       expect(f.opened).toHaveLength(0);
-    }, updateOptions, { name: "native-updates" });
+    }, { ...updateOptions, OPENOX_PROACTIVE_AGENT: "0" }, { name: "native-updates" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 

@@ -7,6 +7,12 @@ struct UpdateJourney {
         let cookie, peer, connection, id, later, task, todo, schedule, action: String
         let chat: Int
         let invalid: [String]
+        let activity: Activity?
+    }
+
+    struct Activity: Decodable {
+        let reminders: [String]
+        let daily, weekly, watch: String
     }
 
     static func main() async throws {
@@ -21,6 +27,18 @@ struct UpdateJourney {
         let client = try await paired(input.cookie)
         let list = try await client.inboxEntries()
         precondition(list.count == input.invalid.count + 4)
+        if let activity = input.activity {
+            let index = try await client.index()
+            let work = try await client.scheduledTasks(includeReminders: index.proactiveAgent)
+            let pending = input.action == "disabled" ? [] : activity.reminders
+            precondition(work.filter(\.reminder).map(\.id) == pending)
+            precondition(work.count == pending.count + 2)
+            precondition(work.first { $0.id == activity.daily }?.group == .daily)
+            precondition(work.first { $0.id == activity.weekly }?.group == .weekly)
+            precondition(work.filter { !$0.reminder }.allSatisfy { $0.state == "paused" && $0.history.isEmpty })
+            let checks = try await client.pageChecks()
+            precondition(checks.count == 1 && checks[0].id == activity.watch && !checks[0].enabled)
+        }
         if input.action == "disabled" {
             precondition(list.allSatisfy { $0.update == nil })
             print(input.action)
