@@ -475,6 +475,9 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | VT-31a | Combine the desktop shell with local speech; repeat Settings on compact touch. | The whole Voice label and mic fit with padding before Send, even when empty. Setup guidance stays legible. Main chat keeps its name through Start. |
 | VT-31b | During work, enter a two-line draft in a short landscape window with reduced motion. Open Voice and choose Talk. | The menu clears the draft, keeps all 44 pt actions and explains correction of the current task. Dismiss without sending or stopping it. |
 | VT-32 | Start in a workspace with no Main chat or on a new side chat. Inspect both options before choosing. Start and Send. Repeat with an intervening message from elsewhere. | Browsing creates nothing. Start binds an empty chat with its selected model before listening. Never steer the intervening task. The first sent phrase appears once, separate from the saved draft. |
+| VT-45 | Inspect Automatic with a legacy bridge, one language or both installed on a paired Apple device. Repeat with the mixed trial off and in an ordinary browser. | Only the compatible installed pair advertises Mandarin and English together. No recording, service change or download during inspection. |
+| VT-46 | Compare overlapping, adjacent and single-language final readings of the same bounded audio. Include a short English label inside Mandarin. | Keep original words once, in time order. Do not join two full transcriptions or silently substitute a different engine. |
+| VT-47 | Start, interrupt and finish bilingual dictation and Talk. Review the result, original draft and destination. | Insert only finalized speech; send only the reviewed phrase explicitly. No capture after cancellation, provider fallback or stale delivery. |
 
 ## Feature map
 
@@ -5141,6 +5144,9 @@ Behind `OPENOX_MUSE_APP_SHELL`:
 **Execution:**
 - **AS-31/32, AS-33 (with the gate off too) and AS-34** (Chromium, `app-shell.test.ts`, phone and desktop, screenshots reviewed): pass. A mutation that removes the scroll guard is caught.
 - **AS-36** (a mock app bridge in Chromium): the sheet's choices call the app's pickers and never open a file chooser. Upload, progress, the 1 GiB refusal with the file let go, and no-camera all behave as described.
+- **AS-36a**: Return from full-screen camera or photo selection on iPhone. Keep the same live workspace, original chat and unsent text. No second launch or lost file on dismissal. Cancel adds nothing.
+- **AS-36b**: Compare Camera, Photos and Files in the paired iPhone workspace and SwiftUI trial. Unreadable selections are not cancellation. A late pick cannot attach to a different chat, Profile or device.
+- **AS-36c**: Confirm actual upload, removable chip and explicit Send on a disposable Host. Verify the submitted original file path, not only the file count. Check browser, Mac and recovery controls.
 - **AS-35g** (`linux-host-uploads.test.ts`): Library removes a 40 MiB attachment with the gate on; with the gate off the 32 MiB bounds stand.
 - **iPhone Simulator journey** with build 9, recorded (session evidence `journey-as5`), English light and Chinese dark: all 28 checks pass.
   - Covered: no movement when dragging past the end with the keyboard up; a slow drag up the chat still scrolling while typing; the "+" sheet with the keyboard down, and a tap outside bringing the keyboard back; the Files and Photos pickers opening straight from the sheet; a photo uploaded from disk and stored by the Host; the long-press menu on a reply and on your own message; Copy.

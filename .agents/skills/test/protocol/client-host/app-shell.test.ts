@@ -311,11 +311,11 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           return { status: response.status, body: await response.text() };
         };
         const picker = files ? {
-          pick(kind: string) {
+          async pick(kind: string) {
             calls.picks.push(kind);
-            const next = queue.length ? queue.shift()! : [];
+            const next = queue.length ? await queue.shift() : [];
             for (const file of next ?? []) known.set(file.id, file.text ?? "");
-            return Promise.resolve(next && next.map(({ text: _, ...file }) => file));
+            return next && next.map(({ text: _, ...file }) => file);
           },
           upload,
           discard(id: string) { kept.delete(id); calls.discards.push(id); return Promise.resolve(true); },
@@ -3052,6 +3052,77 @@ test("App shell AS-36 in the iPhone app (build 9) the \"+\" sheet's choices open
     await page.context().close();
   });
 }, 120_000);
+
+test("App shell AS-36b a delayed photo cannot move into another chat", async () => {
+  await fixture(true, async ({ ids, open }) => {
+    const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true, nativeFiles: true });
+    const box = page.getByTestId("composer-input");
+    await box.fill("Original draft");
+    await page.evaluate(() => {
+      Reflect.get(window, "__picks").push(new Promise(resolve => Reflect.set(window, "finishPick", () =>
+        resolve([{ id: "late", name: "Later.jpg", size: 5, type: "image/jpeg", text: "Later" }]))));
+    });
+    await page.getByTestId("attach").tap();
+    await page.getByTestId("plus-photos").tap();
+    await until(async () => (await calls(page)).picks.length === 1, "photo picker opened");
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[1]);
+    await until(async () => await box.inputValue() === "", "second chat");
+    await box.fill("Separate draft");
+    await page.evaluate(() => Reflect.get(window, "finishPick")());
+    await until(async () => {
+      const { discards, uploads } = await calls(page);
+      return !!(discards.length || uploads.length);
+    }, "picker settled");
+    const { discards, uploads } = await calls(page);
+    expect({ discards, uploads }).toEqual({ discards: ["late"], uploads: [] });
+    await page.getByTestId("toast-error").filter({ hasText: "Choose the file again" }).waitFor();
+    expect(await box.inputValue()).toBe("Separate draft");
+    expect(await page.getByTestId("attachment-chip").count()).toBe(0);
+    await shot(page, "as36b-changed-chat");
+    await page.evaluate(id => { location.hash = `#/c/${id}`; }, ids.sides[0]);
+    await until(async () => await box.inputValue() === "Original draft", "original chat");
+    expect(await page.getByTestId("attachment-chip").count()).toBe(0);
+  });
+}, 90_000);
+
+test("App shell AS-36c remove, cancel and reselect send exactly the reviewed attachment", async () => {
+  await fixture(true, async ({ ids, open, api }) => {
+    const chat = ids.sides[0]!, page = await open(390, { hash: `#/c/${chat}`, native: true, nativeFiles: true });
+    const box = page.getByTestId("composer-input"), chip = page.getByTestId("attachment-chip");
+    await box.fill("Review this picture");
+    await page.evaluate(() => {
+      const photo = (name: string) => [{ id: name, name: `${name}.jpg`, type: "image/jpeg", text: name, size: name.length }];
+      Reflect.get(window, "__picks").push(photo("First"), [], photo("Chosen"));
+    });
+    const submitted: string[][] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/messages")) submitted.push(request.postDataJSON().attachments);
+    });
+    const pick = async (source: string) => {
+      await page.getByTestId("attach").tap();
+      await page.getByTestId(`plus-${source}`).tap();
+      await page.getByTestId("plus-sheet").waitFor({ state: "detached" });
+    };
+    await pick("camera");
+    await chip.filter({ hasText: "First.jpg" }).waitFor();
+    await page.getByTestId("remove-attachment").tap();
+    await pick("photos");
+    expect(await chip.count()).toBe(0);
+    await pick("photos");
+    await chip.filter({ hasText: "Chosen.jpg" }).waitFor();
+    expect(await chip.count()).toBe(1);
+    expect(await box.inputValue()).toBe("Review this picture");
+    expect((await calls(page)).uploads).toEqual(["First", "Chosen"]);
+    expect(submitted).toEqual([]);
+    await shot(page, "as36c-review");
+    await page.getByTestId("send").tap();
+    await until(async () => (await userTexts(api, chat)).some(text => text.includes("Review this picture")), "message stored");
+    const path = `conversations/${chat}/Chosen.jpg`;
+    expect(submitted).toEqual([[path]]);
+    expect(await (await api(`/api/files/content?path=${encodeURIComponent(path)}&download=1`)).text()).toBe("Chosen");
+    expect(await chip.count()).toBe(0);
+  });
+}, 90_000);
 
 // Decision 0061: the overlay kit and the chat rules (plans/personal-agent/app-shell-interaction-rules.md in the business repo).
 const twoModels = (host: Host, modelBase: string) => host.setCustomProvider({ name: "Fixture", baseUrl: modelBase, models: ["gemini-3.8-pro-preview-0925", "fixture-small"], images: true });
