@@ -10,6 +10,7 @@ import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
+import type { ApprovalReceipt } from "../../../../../packages/agent/src/adapters/linux/approval-history";
 
 const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_VOICE_INPUT: "1", OPENOX_LOCAL_SPEECH: "1",
@@ -307,6 +308,49 @@ const updateDraft = (targetUrl: string, id: string = crypto.randomUUID()) => ({
   id, targetUrl, tag: "workspace-update", urgency: "normal" as const, occurredAt: new Date().toISOString(),
   title: { en: "Trip notes", "zh-Hans": "行程笔记" }, body: { en: "The station changed.", "zh-Hans": "出发车站有变。" },
 });
+
+test.if(process.platform === "darwin")("NXW-167–169: paired Approvals keep original decisions, cursor and chat ownership", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-approvals-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-approvals");
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f), history = f.host.profile.approvalHistory;
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Review the route." });
+      expect((await f.until(() => view(f, chat), current => !current.busy)).busy).toBeFalse();
+      const decisions = ["approved", "alwaysApproved", "allowedByPolicy", "denied", "cancelled", "blockedByPolicy"] as const;
+      const scopes = ["once", "action", "task", "fallback", "default", "source"] as const;
+      const record = (n: number) => history.record({ action: n % 2 ? "ox.goal.list" : "browserAccess", label: `Access ${n}`,
+        origin: n % 2 ? "conversation" : "page", conversationId: n % 2 ? chat : null, source: n % 2 ? null : "https://example.org",
+        decision: decisions[n % 6]!, scope: scopes[n % 6]! }, crypto.randomUUID());
+      const run = async (check: string, ids: string[] = []) => {
+        const proc = Bun.spawn([executable], { stdin: new Blob([JSON.stringify({ origin: f.origin, connection: f.host.settings.profile.id,
+          cookie: f.phone, chat, ids, check })]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
+        const result = await new Response(proc.stdout).text();
+        expect(await proc.exited).toBe(0);
+        expect(result.trim()).toBe(check);
+      };
+      await run("empty");
+      for (let i = 0; i < 32; i++) await record(i);
+      const list = history.list.bind(history);
+      let reads = 0;
+      try {
+        history.list = async () => { if (++reads === 2) await record(32); return list(); };
+        await run("stale");
+        history.list = async () => (await list()).map(row => ({ ...row, source: "https://example.org/private/path" }));
+        await run("invalid");
+      } finally { history.list = list; }
+      const records = async () => (await f.json<{ records: ApprovalReceipt[] }>("/api/approvals/history?limit=60")).records;
+      const before = await records(), ids = before.map(row => row.id);
+      expect(ids).toHaveLength(33);
+      await run("current", ids);
+      await f.json(`/api/conversations/${chat}`, "PATCH", { archived: true });
+      await run("archived", ids);
+      expect(await records()).toEqual(before);
+      expect(model.requests).toHaveLength(1);
+      expect(f.opened).toEqual([]);
+    }, settings, { browser: false, name: "native-approvals" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
 
 test("NXW-67/68: only a direct caller can acknowledge the original chat snapshot, never a later or cancelled item", async () => {
   await fixture(async f => {

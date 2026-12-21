@@ -1,0 +1,52 @@
+import Foundation
+
+@main
+struct ApprovalJourney {
+    struct Input: Decodable {
+        let origin: URL
+        let connection, cookie, check: String
+        let chat: Int
+        let ids: [String]
+    }
+
+    static func main() async throws {
+        let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        guard HostAddress.isLoopback(input.origin) else { throw HostProbeError.wrongHost }
+        let pair = input.cookie.split(separator: "=", maxSplits: 1)
+        let cookie = HTTPCookie(properties: [.originURL: input.origin, .path: "/", .name: String(pair[0]), .value: String(pair[1])])!
+        let client = try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil),
+                                                       expectedConnection: input.connection)
+        let index = try await client.index()
+        precondition(index.approvalHistory)
+        if input.check == "invalid" {
+            do { _ = try await client.approvalHistory(); preconditionFailure("Accepted a private path") }
+            catch WorkspaceClient.Issue.incompatible {}
+        } else {
+            let first = try await client.approvalHistory()
+            if input.check == "empty" {
+                precondition(first.records.isEmpty && first.total == 0 && first.cursor == nil)
+            } else if input.check == "stale" {
+                do { _ = try await client.approvalHistory(after: first); preconditionFailure("Appended a changed history") }
+                catch let error as ComputerAPI.Failure where error.status == 409 {}
+            } else {
+                precondition(first.records.count == 30 && first.cursor != nil)
+                let all = try await client.approvalHistory(after: first)
+                precondition(all.records.map(\.id) == input.ids && all.cursor == nil && all.total == input.ids.count)
+                precondition(Set(all.records.map(\.decision)).count == 6 && Set(all.records.map(\.scope)).count == 6)
+                guard let chat = all.records.first(where: { $0.conversationId == input.chat }),
+                      let page = all.records.first(where: { $0.conversationId == nil }) else { throw WorkspaceClient.Issue.incompatible }
+                precondition(page.source == "https://example.org" && chat.source == nil && chat.action == "ox.goal.list")
+                precondition(page.context(in: index).chat == nil)
+                if input.check == "archived" {
+                    precondition(chat.context(in: index).chat == nil)
+                    do { _ = try await client.approvalChat(chat); preconditionFailure("Opened the archived original") }
+                    catch WorkspaceClient.Issue.replaced {}
+                } else {
+                    let original = try await client.approvalChat(chat)
+                    precondition(original == input.chat && chat.context(in: index).chat == original)
+                }
+            }
+        }
+        print(input.check)
+    }
+}
