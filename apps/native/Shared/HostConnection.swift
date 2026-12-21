@@ -41,6 +41,7 @@ nonisolated struct HostSession: Decodable, Sendable {
     let device: Device?
     let host: Descriptor
     let localEntry: Bool?
+    let hostConsole: Bool?
 }
 
 nonisolated enum HostProbeError: LocalizedError {

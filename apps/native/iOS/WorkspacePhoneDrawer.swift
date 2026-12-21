@@ -235,7 +235,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
             Group {
                 if let mark { mark }
                 else if let key, !key.hasPrefix("space:") {
-                    TabGlyph(key: key).stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                    TabGlyph(key: key).stroke(style: .navigation(22))
                 } else { Image(systemName: symbol).font(.system(size: 17)) }
             }
             .frame(width: 22, height: 22).accessibilityHidden(true)

@@ -356,6 +356,7 @@ nonisolated struct WorkspaceClient: Sendable {
     let device: String?
     let epoch: Int
     let nativeSideChats, offlineCopy: Bool
+    let localConsole: Bool
 
     var chatScope: HostRecord.ChatScope? {
         guard let device, !device.isEmpty else { return nil }
@@ -406,7 +407,8 @@ nonisolated struct WorkspaceClient: Sendable {
         guard settings.profile.id == session.host.connectionId, !settings.profile.id.isEmpty else { throw HostProbeError.wrongHost }
         guard settings.features?.appShell == true, settings.contentEpoch >= 0 else { throw Issue.incompatible }
         return Self(api: api, connection: settings.profile.id, device: session.device?.id, epoch: settings.contentEpoch,
-                    nativeSideChats: settings.features?.nativeSideChats == true, offlineCopy: settings.features?.offlineCopy == true)
+                    nativeSideChats: settings.features?.nativeSideChats == true, offlineCopy: settings.features?.offlineCopy == true,
+                    localConsole: kind == .thisMac && session.device?.id == "local-host" && session.hostConsole == true)
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T {

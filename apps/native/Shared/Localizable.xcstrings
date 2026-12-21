@@ -7655,6 +7655,31 @@
         }
       }
     },
+    "More options": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更多选项" } }
+      }
+    },
+    "Keyboard shortcuts": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "键盘快捷键" } }
+      }
+    },
+    "Report an issue": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "报告问题" } }
+      }
+    },
+    "A support submission channel is not configured for this preview. Nothing will be sent.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此预览尚未配置反馈提交渠道，不会发送任何报告。" } }
+      }
+    },
+    "Open Host console": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开主机管理台" } }
+      }
+    },
     "Start a conversation": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "开始对话" } }

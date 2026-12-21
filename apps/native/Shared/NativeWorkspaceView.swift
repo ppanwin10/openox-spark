@@ -47,6 +47,9 @@ private struct WorkspaceScreen: View {
     #if os(iOS)
     @State private var plus: WorkspacePlusAction?
     @State private var keyboardVisible = false
+    #else
+    @State private var railHelp: WorkspaceRailHelp?
+    @State private var railHint: String?
     #endif
     @State private var drawerOpen = false
     @State private var panel = false
@@ -68,8 +71,9 @@ private struct WorkspaceScreen: View {
                     let column = desktop && session.page == nil
                     let reviewingSide = session.sideEditor?.modal == false
                     let showList = geometry.size.width >= 1024 && (!hideList || column && reviewingSide)
-                    let canOverlay = column && geometry.size.width < 1024
+                    let canOverlay = desktop && (!column || geometry.size.width < 1024)
                     let overlaid = canOverlay && (drawerOpen || reviewingSide)
+                    let commandsCovered = sheet != nil || selecting != nil || railHelp != nil || reviewingSide || AppModel.shared.sheet != nil
                     let showPanel = panel && geometry.size.width >= 1080
                     #else
                     let showList = false
@@ -77,9 +81,13 @@ private struct WorkspaceScreen: View {
                     #endif
                     HStack(spacing: 0) {
                         #if os(macOS)
-                        WorkspaceRail(session: session, client: client, index: index) { sheet = .search }
+                        WorkspaceRail(session: session, client: client, index: index, desktop: desktop, hint: $railHint,
+                                      available: { !drawerOpen && sheet == nil && railHelp == nil && selecting == nil },
+                                      agent: { openRailAgent(width: geometry.size.width) },
+                                      help: { railHelp = $0 }, search: { sheet = .search })
                             .overlay(alignment: .trailing) { if desktop { rule } }
                             .padding(.trailing, column && showList ? 238 : 0)
+                            .disabled(desktop && (commandsCovered || session.railBlocked))
                         if !desktop { Divider() }
                         if !desktop && showList && session.page == nil {
                             WorkspaceChatList(session: session, index: index)
@@ -106,7 +114,7 @@ private struct WorkspaceScreen: View {
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
                                 WorkspaceChat(session: session, narrow: geometry.size.width < 374, desktop: desktop,
-                                              covered: sheet != nil || selecting != nil || overlaid || reviewingSide || AppModel.shared.sheet != nil,
+                                              covered: commandsCovered || overlaid,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
                                 #endif
                             }
@@ -132,9 +140,15 @@ private struct WorkspaceScreen: View {
                     .allowsHitTesting(!overlaid)
                     .accessibilityHidden(overlaid)
                     .overlay(alignment: .leading) {
-                        if column { desktopChats(index, visible: showList || overlaid, overlaid: overlaid) }
+                        if desktop { desktopChats(index, visible: column && showList || overlaid, overlaid: overlaid) }
                     }
                     .onChange(of: canOverlay) { _, available in drawerOpen = available && reviewingSide }
+                    .onKeyPress(.escape) {
+                        guard desktop, !commandsCovered, !overlaid, railHint != nil else { return .ignored }
+                        railHint = nil
+                        return .handled
+                    }
+                    .sheet(item: $railHelp) { item in WorkspaceRailHelpView(item: item) }
                     #endif
                     .workspaceHints(reduced: reduced)
                     #if os(iOS)
@@ -322,12 +336,14 @@ private struct WorkspaceScreen: View {
 
     private func openChats(width: CGFloat) {
         #if os(macOS)
-        if session.page != nil { session.showChat(); return }
-        if width >= 1024 { hideList.toggle(); return }
-        if width >= 768, session.index?.desktopShell == true, session.index?.richPages == true {
+        if width >= 768, session.index?.desktopShell == true, session.index?.richPages == true,
+           session.page != nil || width < 1024 {
+            railHint = nil
             drawerOpen.toggle()
             return
         }
+        if session.page != nil { session.showChat(); return }
+        if width >= 1024 { hideList.toggle(); return }
         #else
         if width < 900 && session.index?.richPages == true { drawerOpen = true; return }
         #endif
@@ -335,6 +351,13 @@ private struct WorkspaceScreen: View {
     }
 
     #if os(macOS)
+    private func openRailAgent(width: CGFloat) {
+        guard session.page != nil, !session.railBlocked else { return }
+        session.select(.main)
+        if width >= 1080 { panel = true }
+        else { sheet = .agent }
+    }
+
     private func closeChats() {
         if session.sideEditor == nil { drawerOpen = false }
     }
@@ -403,6 +426,7 @@ private struct WorkspaceScreen: View {
     @ViewBuilder private func header(_ index: WorkspaceClient.Index, width: CGFloat) -> some View {
         #if os(iOS)
         let centered = session.page == nil && width >= 360 && !textSize.isAccessibilitySize
+        let trailingAgent = !centered
         let computer = session.page == nil && index.computerTakeOver && session.host.kind == .remote
         let separateTitle = width < 390 || textSize > .large || computer || centered && session.selection != .main
         let nameWidth = min(150, max(76, width - 316))
@@ -416,6 +440,7 @@ private struct WorkspaceScreen: View {
         #else
         let separateTitle = false
         let centered = false
+        let trailingAgent = !index.desktopShell || !index.richPages || width < 768 || session.page == nil
         #endif
         HStack(spacing: 6) {
             WorkspaceAction(title: String(localized: "Chats"), icon: "sidebar.left", id: "chats") {
@@ -439,7 +464,7 @@ private struct WorkspaceScreen: View {
             Spacer(minLength: 0)
             if (session.loading || session.saving) && !centered { ProgressView().controlSize(.small) }
             menu(index)
-            if !centered {
+            if trailingAgent {
                 WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {
                     openAgent(width: width)
                 }
