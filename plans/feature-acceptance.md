@@ -459,9 +459,11 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-261 | Compare long lists, large text, marked input, same-row return and earlier Hosts. | Keep the last row reachable, the original draft and the earlier presentation when not offered. |
 | NXW-262 | Match 1280 × 820 and 768 × 560, both themes and the earlier Mac control. | Original 22 pt marks in 44 pt controls, no divider before a regular page. |
 | NXW-263 | Select Chat from Side, a page and current Main with independent drafts. | Return to Main without submitting, losing the Side or resetting the same Main. |
+| NXW-263a | Return to Main with a missing receipt on Side, then review the Side again. | Same-Host navigation works, Host switch stays held. A stale command cannot act through another sheet. |
 | NXW-264 | Move into full Tabs and back. Compare real Space and peer order changes. | Show the divider before the first Space, not at the tabs limit. One original save per move, stale order refused. |
 | NXW-265 | Compare short and full heights, non-chat portrait and long list. | Reach Create above fixed More, preserve window controls and keyboard access. |
 | NXW-266 | Hover, press, focus, dismiss and cancel a drag. | Anchor the hint to the target, show the Search shortcut, prevent stale actions and respect reduced motion. |
+| NXW-266a | Compare the settled Search hint in both themes and leave during the delay. | Reference fill within five levels, left edge at x=71 and no late hint. |
 | NXW-267 | Exercise More, keyboard guide, report notice, Host offers and Settings. | Only offered actions. No message or report sent and no shortcut behind a modal surface. |
 | NXW-268 | Choose a Library section and inspect Agent on non-chat pages. | Original portrait and selection family, no second Agent or lost draft. |
 | NXW-269 | On the phone move Connectors and compare the drawer and tabs. | Original marks and selected weight without changing hit targets, order or motion. |
