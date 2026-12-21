@@ -1,6 +1,111 @@
 import Foundation
 
 extension WorkspaceClient {
+    nonisolated struct ApprovalRecord: Identifiable, Sendable {
+        enum Decision: String, Decodable, Sendable {
+            case approved, alwaysApproved, allowedByPolicy, denied, cancelled, blockedByPolicy
+        }
+        enum Scope: String, Decodable, Sendable {
+            case action, source, `default`, fallback, once, task
+        }
+        let id, label, action: String
+        let decision: Decision
+        let scope: Scope
+        let recordedAt: Date
+        let source: String?
+        let conversationId: Int?
+        let workspace: HostRecord.ChatScope
+
+        var chatGrant: Bool {
+            conversationId != nil && scope == .task && action == "ox.code.run" &&
+                label == "Run a command in a shared folder · this chat" && (decision == .approved || decision == .allowedByPolicy)
+        }
+
+        func context(in index: Index) -> (label: String, chat: Int?) {
+            guard let id = conversationId else { return (String(localized: "Page"), nil) }
+            guard let row = index.chats.first(where: { $0.id == id && $0.visible }) else {
+                return (String(localized: "Original chat unavailable"), nil)
+            }
+            if id == index.main { return (String(localized: "Main chat"), id) }
+            return (row.title.isEmpty ? String(localized: "Untitled") : row.title, id)
+        }
+    }
+
+    nonisolated struct ApprovalHistory: Sendable {
+        let records: [ApprovalRecord]
+        let total: Int
+        let cursor: String?
+    }
+
+    nonisolated func approvalHistory(after previous: ApprovalHistory? = nil) async throws -> ApprovalHistory {
+        struct Page: Decodable {
+            struct Entry: Decodable {
+                let id, label, action, recordedAt, origin: String
+                let decision: ApprovalRecord.Decision
+                let scope: ApprovalRecord.Scope
+                let source: String?
+                let conversationId: Int?
+
+                enum Key: CodingKey { case id, label, action, recordedAt, origin, decision, scope, source, conversationId }
+                init(from decoder: Decoder) throws {
+                    let values = try decoder.container(keyedBy: Key.self)
+                    id = try values.decode(String.self, forKey: .id)
+                    label = try values.decode(String.self, forKey: .label)
+                    action = try values.decode(String.self, forKey: .action)
+                    recordedAt = try values.decode(String.self, forKey: .recordedAt)
+                    origin = try values.decode(String.self, forKey: .origin)
+                    decision = try values.decode(ApprovalRecord.Decision.self, forKey: .decision)
+                    scope = try values.decode(ApprovalRecord.Scope.self, forKey: .scope)
+                    source = try values.decode(String?.self, forKey: .source)
+                    conversationId = try values.decode(Int?.self, forKey: .conversationId)
+                }
+            }
+            let available: Bool
+            let records: [Entry]
+            let total: Int
+            let nextCursor: String?
+        }
+        guard let chatScope else { throw Issue.replaced }
+        if let previous {
+            guard previous.cursor != nil, previous.records.first?.workspace == chatScope else { throw Issue.replaced }
+        }
+        let suffix = previous?.cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? ""
+        let page: Page = try await get("approvals/history?limit=30" + suffix)
+        let count = (previous?.records.count ?? 0) + page.records.count
+        guard page.available, (0...5000).contains(page.total), page.records.count <= 30, count <= page.total,
+              previous == nil || previous?.total == page.total, page.total == 0 || !page.records.isEmpty,
+              (page.nextCursor != nil) == (count < page.total) else { throw Issue.incompatible }
+        if let cursor = page.nextCursor {
+            guard cursor != previous?.cursor, cursor.range(of: #"^[A-Za-z0-9_-]{1,512}$"#, options: .regularExpression) != nil else {
+                throw Issue.incompatible
+            }
+        }
+        var records = previous?.records ?? []
+        var seen = Set(records.map(\.id))
+        for row in page.records {
+            guard UUID(uuidString: row.id) != nil, seen.insert(row.id).inserted, !row.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  row.label.unicodeScalars.count <= 200, row.action.utf8.count <= 160,
+                  row.action.range(of: #"^(browserAccess|serviceAction|ox(\.[A-Za-z][A-Za-z0-9]*)+)$"#, options: .regularExpression) != nil,
+                  row.origin == (row.conversationId == nil ? "page" : "conversation"),
+                  row.conversationId.map({ (0...9_007_199_254_740_991).contains($0) }) ?? true else { throw Issue.incompatible }
+            if let source = row.source {
+                guard source.utf8.count <= 300, let url = URL(string: source), HostAddress.origin(of: url)?.absoluteString == source else {
+                    throw Issue.incompatible
+                }
+            }
+            let date = try Date.ISO8601FormatStyle(includingFractionalSeconds: row.recordedAt.contains(".")).parse(row.recordedAt)
+            records.append(ApprovalRecord(id: row.id, label: row.label, action: row.action, decision: row.decision,
+                                          scope: row.scope, recordedAt: date, source: row.source,
+                                          conversationId: row.conversationId, workspace: chatScope))
+        }
+        return ApprovalHistory(records: records, total: page.total, cursor: page.nextCursor)
+    }
+
+    nonisolated func approvalChat(_ record: ApprovalRecord) async throws -> Int? {
+        guard record.workspace == chatScope, let id = record.conversationId else { throw Issue.replaced }
+        return try await chatList().first(where: { $0.id == id })?.id
+    }
+
     nonisolated struct DeviceList: Decodable, Sendable {
         struct Device: Decodable, Identifiable, Sendable {
             enum Kind: String, Decodable { case browser, cli, local }

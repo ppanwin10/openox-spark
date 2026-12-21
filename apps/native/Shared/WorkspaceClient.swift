@@ -245,6 +245,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
         let finishedLine, runLimits, permissions: Bool
         var richGoals = false
+        var approvalHistory = false
     }
 
     private struct Settings: Decodable {
@@ -252,6 +253,7 @@ nonisolated struct WorkspaceClient: Sendable {
         struct Features: Decodable {
             let appShell: Bool?
             let permissions: Bool?
+            let approvalHistory: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
@@ -456,7 +458,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      chatSettings: settings.features?.chatSettings == true,
                      finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true,
                      permissions: settings.features?.permissions == true,
-                     richGoals: settings.features?.richPages == true && settings.features?.goals == true)
+                     richGoals: settings.features?.richPages == true && settings.features?.goals == true,
+                     approvalHistory: settings.features?.approvalHistory == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
@@ -674,45 +677,34 @@ nonisolated struct WorkspaceClient: Sendable {
         var sourceTitle: String?
     }
 
-    private static func status(_ key: String) -> String {
+    private static func scheduleStatus(_ key: String) -> String {
         switch key {
         case "active": String(localized: "Active")
         case "running": String(localized: "Running")
         case "paused": String(localized: "Paused")
         case "completed": String(localized: "Completed")
         case "expired": String(localized: "Expired")
-        case "approved": String(localized: "Approved")
-        case "alwaysApproved": String(localized: "Always approved")
-        case "allowedByPolicy": String(localized: "Allowed by policy")
-        case "denied": String(localized: "Denied")
         case "cancelled": String(localized: "Cancelled")
-        case "blockedByPolicy": String(localized: "Blocked by policy")
         default: key
         }
     }
 
-    func panel(_ tab: Tab) async throws -> [PanelItem] {
-        switch tab {
-        case .activity:
-            struct Schedule: Decodable { let id, name, state: String; let summary: String? }
-            struct Activity: Decodable { let schedules: [Schedule] }
-            let page: Activity = try await get("schedules")
-            return page.schedules.map { PanelItem(id: $0.id, title: $0.name, detail: [$0.summary, Self.status($0.state)].compactMap { $0 }.joined(separator: " · ")) }
-        case .approvals:
-            struct Entry: Decodable { let id, label, decision: String }
-            struct History: Decodable { let records: [Entry] }
-            let page: History = try await get("approvals/history?limit=30")
-            return page.records.map { PanelItem(id: $0.id, title: $0.label, detail: Self.status($0.decision)) }
-        case .identity:
-            struct Memory: Decodable { let text: String; let revision: String? }
-            struct Review: Decodable { let memory: Memory }
-            async let identity: Identity = get("identity")
-            async let review: Review = get("review")
-            let (soul, memory) = try await (identity.soul, review.memory)
-            return [PanelItem(id: "soul", title: String(localized: "Soul"), detail: soul.text ?? "", revision: soul.revision),
-                    PanelItem(id: "memory", title: String(localized: "Memory"), detail: memory.text, revision: memory.revision)]
-        case .inbox:
-            return try await inboxEntries()
+    func scheduleEntries() async throws -> [PanelItem] {
+        struct Schedule: Decodable { let id, name, state: String; let summary: String? }
+        struct Activity: Decodable { let schedules: [Schedule] }
+        let page: Activity = try await get("schedules")
+        return page.schedules.map {
+            PanelItem(id: $0.id, title: $0.name, detail: [$0.summary, Self.scheduleStatus($0.state)].compactMap { $0 }.joined(separator: " · "))
         }
+    }
+
+    func identityEntries() async throws -> [PanelItem] {
+        struct Memory: Decodable { let text: String; let revision: String? }
+        struct Review: Decodable { let memory: Memory }
+        async let identity: Identity = get("identity")
+        async let review: Review = get("review")
+        let (soul, memory) = try await (identity.soul, review.memory)
+        return [PanelItem(id: "soul", title: String(localized: "Soul"), detail: soul.text ?? "", revision: soul.revision),
+                PanelItem(id: "memory", title: String(localized: "Memory"), detail: memory.text, revision: memory.revision)]
     }
 }

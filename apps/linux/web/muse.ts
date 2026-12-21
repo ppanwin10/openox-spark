@@ -883,6 +883,8 @@ function receiptContext(row: ApprovalReceipt, host: MuseHost) {
 function receiptDetail(row: ApprovalReceipt, host: MuseHost) {
   const view = sheet({ testID: "muse-history-detail", label: t("museHistoryDecision"), onClose: refreshMuseAgent });
   const field = (label: string, value: string, id: string) => [h("dt", {}, label), h("dd", { "data-testid": id }, value)];
+  const chatGrant = row.origin === "conversation" && row.scope === "task" && row.action === "ox.code.run"
+    && row.label === "Run a command in a shared folder · this chat" && (row.decision === "approved" || row.decision === "allowedByPolicy");
   const link = row.origin === "conversation" && row.conversationId !== null && host.conversations().some(chat => chat.id === row.conversationId)
     ? h("button", { type: "button", className: "button secondary", "data-testid": "muse-receipt-chat", onclick: () => { view.close(); host.openChat(row.conversationId!); } },
       icon("chat", 16), t("museHistoryOpenChat")) : null;
@@ -893,7 +895,7 @@ function receiptDetail(row: ApprovalReceipt, host: MuseHost) {
     ...field(t("museHistoryTime"), when(row.recordedAt), "muse-receipt-time"),
     ...field(t("museHistoryAction"), row.action, "muse-receipt-action"),
     ...field(t("museHistorySource"), row.source ?? t("builtIntoOx"), "muse-receipt-source"),
-    ...field(t("museHistoryScope"), t(scopes[row.scope]), "muse-receipt-scope"),
+    ...field(t("museHistoryScope"), t(chatGrant ? "museScopeChat" : scopes[row.scope]), "muse-receipt-scope"),
     ...field(t("museHistoryContext"), receiptContext(row, host), "muse-receipt-context")),
     h("p", { className: "muted small", "data-testid": "muse-receipt-note" }, t("museHistoryDecisionNote")), link));
 }

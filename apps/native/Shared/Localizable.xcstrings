@@ -905,6 +905,286 @@
         }
       }
     },
+    "Action": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
+          }
+        }
+      }
+    },
+    "Action policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作规则"
+          }
+        }
+      }
+    },
+    "An authorization decision doesn’t confirm that the action ran. Permission rules and history are separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权决定不代表操作已经执行。审批记录与权限规则分开管理。"
+          }
+        }
+      }
+    },
+    "Approval history": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "审批记录"
+          }
+        }
+      }
+    },
+    "Approval history changed. Reload the latest decisions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "审批记录已更新，请重新加载。"
+          }
+        }
+      }
+    },
+    "Authorization decision": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权决定"
+          }
+        }
+      }
+    },
+    "Browser access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器访问"
+          }
+        }
+      }
+    },
+    "Built in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置功能"
+          }
+        }
+      }
+    },
+    "Built-in default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置默认规则"
+          }
+        }
+      }
+    },
+    "Context": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文"
+          }
+        }
+      }
+    },
+    "Couldn’t load approval history.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载审批记录。"
+          }
+        }
+      }
+    },
+    "Decision": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "决定"
+          }
+        }
+      }
+    },
+    "Default policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认规则"
+          }
+        }
+      }
+    },
+    "List goals": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看目标"
+          }
+        }
+      }
+    },
+    "No decisions recorded yet. Existing permission rules aren’t added to history.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有审批记录。已有的权限规则不会自动记入审批记录。"
+          }
+        }
+      }
+    },
+    "Page": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页"
+          }
+        }
+      }
+    },
+    "Policy scope": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规则适用范围"
+          }
+        }
+      }
+    },
+    "Read Agent identity": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取助理身份"
+          }
+        }
+      }
+    },
+    "Recorded at": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记录时间"
+          }
+        }
+      }
+    },
+    "Run a command in a shared folder · this chat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在共享文件夹中运行命令 · 本次对话"
+          }
+        }
+      }
+    },
+    "Service action": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务操作"
+          }
+        }
+      }
+    },
+    "Show more (%@ of %@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载更多（已显示 %@ 项，共 %@ 项）"
+          }
+        }
+      }
+    },
+    "Source": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源"
+          }
+        }
+      }
+    },
+    "Source policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源规则"
+          }
+        }
+      }
+    },
+    "This call only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本次调用"
+          }
+        }
+      }
+    },
+    "This chat only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅当前对话"
+          }
+        }
+      }
+    },
+    "This Host doesn’t provide approval history. Manage permission rules separately in Settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台主机不提供审批记录。你可以在设置中单独管理权限规则。"
+          }
+        }
+      }
+    },
+    "This task only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅当前任务"
+          }
+        }
+      }
+    },
     "Approvals": {
       "localizations": {
         "zh-Hans": {

@@ -377,11 +377,13 @@ test("NXW-167a/170: a chat approval is not described as task-only in decision de
           await page.getByTestId(`muse-receipt-${item.id}`).click();
           const scope = page.getByTestId("muse-receipt-scope");
           await scope.waitFor();
-          expect(await scope.innerText()).toBe(index === 0 ? phone ? "仅当前对话" : "This chat only" : phone ? "仅当前任务" : "This task only");
+          const labels = phone ? ["仅当前对话", "仅当前任务"] : ["This chat only", "This task only"];
+          expect(await scope.innerText()).toBe(labels[index === 0 ? 0 : 1]);
           expect(await page.getByTestId("muse-receipt-action").innerText()).toBe(item.action);
           expect(await page.getByTestId("muse-receipt-note").innerText()).toContain(phone ? "不代表" : "does not confirm");
           if (!index) await shot(page, phone ? "approval-chat-phone" : "approval-chat-mac");
           await page.getByTestId("muse-history-detail-close").click();
+          await scope.waitFor({ state: "detached" });
         }
       } finally { await page.context().close(); }
     }

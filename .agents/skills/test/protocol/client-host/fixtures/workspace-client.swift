@@ -272,7 +272,10 @@ struct WorkspaceJourney {
         }
         precondition(renamed)
         try await client.markRead(id)
-        for tab in WorkspaceClient.Tab.allCases { _ = try await client.panel(tab) }
+        _ = try await client.scheduleEntries()
+        _ = try await client.approvalHistory()
+        _ = try await client.identityEntries()
+        _ = try await client.inboxEntries()
         try await messages(client, peer: peer, input: input, model: route)
         try await documents(client, peer: peer)
         try await models(client, peer: peer, chat: input.side, original: route)
@@ -421,13 +424,13 @@ struct WorkspaceJourney {
     }
 
     static func editors(_ client: WorkspaceClient, peer: WorkspaceClient) async throws {
-        let entries = try await client.panel(.identity)
+        let entries = try await client.identityEntries()
         guard let soul = entries.first(where: { $0.id == "soul" }), let memory = entries.first(where: { $0.id == "memory" }) else {
             throw WorkspaceClient.Issue.incompatible
         }
         try await client.saveIdentity(soul, text: "Explain the options briefly.")
         try await client.saveIdentity(memory, text: "Prefer the river trail.")
-        let updated = try await peer.panel(.identity)
+        let updated = try await peer.identityEntries()
         precondition(updated.contains { $0.id == "memory" && $0.detail == "Prefer the river trail." })
         do {
             try await peer.saveIdentity(memory, text: "Stale memory")

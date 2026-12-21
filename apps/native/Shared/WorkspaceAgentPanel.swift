@@ -51,6 +51,7 @@ struct WorkspaceAgentPanel: View {
     @State private var showingSkills = false
     @State private var skills: [WorkspaceClient.Collection.Row]?
     @State private var skillsFailed = false
+    @State private var approval: WorkspaceClient.ApprovalRecord?
     @State private var update: WorkspaceClient.AgentUpdate?
     @State private var source: WorkspaceClient.UpdateSource?
     @State private var visibleUpdates = 30
@@ -91,7 +92,12 @@ struct WorkspaceAgentPanel: View {
                         Button(String(localized: "Try Again")) { Task { await session.loadPortrait(using: client) } }
                             .accessibilityIdentifier("workspace.retry-portrait")
                     }
-                    content
+                    if selected == .approvals {
+                        WorkspaceApprovalHistory(client: client, session: session, index: index) { approval = $0 }
+                            .id("\(session.reload)-\(session.approvalRevision)")
+                    } else {
+                        content
+                    }
                 }
                 .padding(16)
             }
@@ -121,6 +127,9 @@ struct WorkspaceAgentPanel: View {
             .frame(width: 500, height: 540)
             #endif
         }
+        .sheet(item: $approval, onDismiss: finishUpdate) { record in
+            WorkspaceApprovalDetail(record: record, client: client, session: session) { source = .chat($0) }
+        }
         .sheet(item: $update, onDismiss: finishUpdate) { item in
             WorkspaceUpdateView(original: item, client: client, session: session, latest: {
                 guard case .content(let entries) = page else { return nil }
@@ -131,7 +140,13 @@ struct WorkspaceAgentPanel: View {
             let current = selected
             if current != .inbox { page = .loading }
             do {
-                let records = try await client.panel(current)
+                let records: [WorkspaceClient.PanelItem]
+                switch current {
+                case .activity: records = try await client.scheduleEntries()
+                case .identity: records = try await client.identityEntries()
+                case .inbox: records = try await client.inboxEntries()
+                case .approvals: return
+                }
                 guard !Task.isCancelled, selected == current else { return }
                 page = .content(records)
             } catch {

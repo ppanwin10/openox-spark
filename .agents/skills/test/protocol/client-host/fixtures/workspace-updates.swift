@@ -19,7 +19,7 @@ struct UpdateJourney {
                                                      expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie)
-        let list = try await client.panel(.inbox)
+        let list = try await client.inboxEntries()
         precondition(list.count == input.invalid.count + 4)
         if input.action == "disabled" {
             precondition(list.allSatisfy { $0.update == nil })
@@ -61,7 +61,7 @@ struct UpdateJourney {
             let marked = try await client.markUpdate(detail)
             let checked = try await client.updateDetail(detail)
             precondition(!marked.unread && checked.readAt == marked.readAt && marked.delivery == .accepted)
-            let other = try await peer.panel(.inbox)
+            let other = try await peer.inboxEntries()
             precondition(other.first(where: { $0.id == input.id })?.update?.readAt == marked.readAt)
             precondition(other.first(where: { $0.id == input.later })?.update?.unread == true)
         }

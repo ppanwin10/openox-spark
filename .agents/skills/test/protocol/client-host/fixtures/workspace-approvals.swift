@@ -40,8 +40,8 @@ struct ApprovalJourney {
                 precondition(page.context(in: index).chat == nil)
                 if input.check == "archived" {
                     precondition(chat.context(in: index).chat == nil)
-                    do { _ = try await client.approvalChat(chat); preconditionFailure("Opened the archived original") }
-                    catch WorkspaceClient.Issue.replaced {}
+                    let original = try await client.approvalChat(chat)
+                    precondition(original == nil)
                 } else {
                     let original = try await client.approvalChat(chat)
                     precondition(original == input.chat && chat.context(in: index).chat == original)
