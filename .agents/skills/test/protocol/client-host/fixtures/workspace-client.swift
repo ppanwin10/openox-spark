@@ -134,6 +134,7 @@ struct WorkspaceJourney {
             let parts = body.compactMap { value.target(for: $0) }
             precondition(parts.count == 2, "The second answer part must retain its own actions")
             precondition(parts[0].ref.source != parts[1].ref.source && value.requests.count == 1)
+            precondition(value.requests[0].replyText == "Visit the museum.\n\nStop at the pier.")
             let quote = try await client.source(parts[1].ref)
             precondition(quote.excerpt == "Stop at the pier.")
             try await client.react("❤️", to: parts[1], in: value)
@@ -320,6 +321,7 @@ struct WorkspaceJourney {
         precondition(view.blocks.filter(\.fromPerson).map(\.kind.files) == [[second.path]])
         guard let answer = view.blocks.last(where: { $0.kind.type == "agentContent" }),
               let target = view.target(for: answer) else { throw WorkspaceClient.Issue.incompatible }
+        precondition(view.requests.last?.replyText == "Answer 5")
         let quote = try await client.source(target.ref)
         precondition(quote.excerpt == "Answer 5")
         try await client.react("👍", to: target, in: view)
