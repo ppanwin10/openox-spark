@@ -7695,6 +7695,11 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "之后的消息会移除，已执行的操作不会撤销。" } }
       }
     },
+    "The original chat is no longer available. Your text is here for review.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "原对话已不可用。你可以在这里查看暂存的文字。" } }
+      }
+    },
     "Review the saved text before replacing another conversation.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先查看暂存的文字，再替换其他对话。" } }

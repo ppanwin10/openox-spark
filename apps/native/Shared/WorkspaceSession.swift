@@ -595,6 +595,19 @@ final class WorkspaceSession {
         notice = nil
     }
 
+    private func preserveReplacedEdit(in snapshot: WorkspaceClient.Index, client: WorkspaceClient) -> Bool {
+        guard let edit = messageEdit, pendingRerun == nil, unverifiedText == nil,
+              edit.choice.review.id == chatID, let id = chatID, let scope = client.chatScope,
+              scope.profile == edit.choice.review.scope.connection, scope.device == edit.choice.review.scope.device,
+              scope.epoch == edit.choice.review.scope.epoch, snapshot.main != id,
+              selection == .main || snapshot.main == index?.main && !snapshot.chats.contains(where: { $0.id == id }) else { return false }
+        let draft = drafts.removeValue(forKey: selection)
+        unverifiedText = UnverifiedText(draft: draft?.text, edit: edit.text)
+        resetChat(.new)
+        notice = String(localized: "The original chat is no longer available. Your text is here for review.")
+        return true
+    }
+
     func rerun(_ action: Rerun) async {
         let checking = pendingRerun == action
         guard let client, uses(client), let chat, chatID == action.choice.review.id,
@@ -1015,7 +1028,8 @@ final class WorkspaceSession {
                 guard snapshot.main == savedChat.main, snapshot.main == savedChat.chat.summary.id ||
                     snapshot.chats.contains(where: { $0.id == savedChat.chat.summary.id }) else { throw WorkspaceClient.Issue.replaced }
             }
-            if let main = index?.main, main != snapshot.main { throw WorkspaceClient.Issue.replaced }
+            let preserved = preserveReplacedEdit(in: snapshot, client: next)
+            if let main = index?.main, main != snapshot.main, !preserved { throw WorkspaceClient.Issue.replaced }
             if index?.main == nil, let main = snapshot.main, drafts[.main]?.services.isEmpty == false {
                 uncheckedServices.insert(main)
             }
@@ -1230,7 +1244,11 @@ final class WorkspaceSession {
         do {
             try await Task.sleep(for: .milliseconds(250))
             let rows = try await client.chatList()
-            guard !Task.isCancelled, uses(client), revision == sideRevision, index != nil, pendingRerun == nil, !sending else { return }
+            guard !Task.isCancelled, uses(client), revision == sideRevision, index != nil, pendingRerun == nil else { return }
+            if let edit = messageEdit, !rows.contains(where: { $0.id == edit.choice.review.id && ($0.mainChat == true) == (selection == .main) }) {
+                await connect()
+                return
+            }
             try replaceChats(rows)
         } catch {
             guard !Task.isCancelled, uses(client), revision == sideRevision else { return }
