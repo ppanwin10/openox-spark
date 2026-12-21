@@ -44,9 +44,20 @@ import Foundation
         let pinned = try await row(first, input.id)
         precondition(pinned.favorite)
         try await first.changeSideChat(pinned, .archive)
+        let original = try await first.chat(input.other)
+        guard let answer = original.requests.first?.body.first, let target = original.target(for: answer),
+              let choice = original.branch(for: target), original.requests.count == 2 else { throw WorkspaceClient.Issue.incompatible }
+        do {
+            _ = try await second.branch(choice, in: original)
+            preconditionFailure("Branched using another device’s review")
+        } catch WorkspaceClient.Issue.replaced {}
+        let created = try await first.branch(choice, in: original)
+        let copy = try await second.chat(created)
+        precondition(copy.requests.count == 1 && copy.requests[0].replyText == "Answer 2")
+        precondition(copy.summary.mainChat != true && copy.summary.model == original.summary.model)
         try await second.changeSideChat(row(second, input.other), .delete)
         let remaining = try await first.chatList()
-        precondition(remaining.isEmpty)
+        precondition(remaining.map(\.id) == [created])
         print("Side actions verified")
     }
 }

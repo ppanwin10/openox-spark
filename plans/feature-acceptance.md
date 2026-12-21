@@ -410,7 +410,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-225 | Branch a checked Main and Side reply with files, a service and an existing reaction. | Correct request boundary and pinned route. No new answer, copied reaction or authority. |
 | NXW-226 | Vary the direct offer, source, device, epoch, chat, original request, peer changes and work in progress. | Off, stale and ineligible choices never fork, resend, stop work or fall back to the browser mutation. |
 | NXW-227 | Interrupt the acknowledgement, check the exact operation as its owner, repeat and restart. | One new Side. No guessing from names, stale proof or automatic second write. |
+| NXW-227a | Interrupt the fork owner after creation but before the receipt. | Report an uncertain result. No second fork on the same review, even without a receipt. |
 | NXW-228 | Press the earlier reply over a phone draft, cancel, type, confirm, return. Compare More and Mac controls. | The reviewed Side contains the prefix, not the draft. The original retains its words, quote and later turn. |
+| NXW-228a | Give the earlier answer a direct offer. Hold it on the paired phone and interrupt the paired Swift caller’s acknowledgement. | A real selectable Branch action, not just an offer. One write and one lookup by its owner, no action using a peer’s review. |
 | NXW-229 | Change the source on a peer during review. Separately lose the response with and without a readable result. | Reject stale work, open only a proven destination, otherwise show recovery in the original chat without resending. |
 | NXW-230 | Compare English/light, Chinese/dark, long text, large type, the off path and original message and Side actions. | Reachable controls and clear focus return. Keep mounted Mac, signed input and physical-device results separate. |
 

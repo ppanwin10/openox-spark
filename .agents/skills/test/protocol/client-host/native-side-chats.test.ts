@@ -144,6 +144,21 @@ test("NXW-225/227: a checked branch copies only the chosen turn, never its recei
   expect(model.requests).toHaveLength(2);
 }, branches, { name: "branch-results", browser: false }), 60_000);
 
+test("NXW-227a: an interruption after the fork but before its receipt is uncertain, not invalid input", () => fixture(async f => {
+  const model = await useModel(f), id = await ask(f, "Original"), key = crypto.randomUUID();
+  const branch = firstBranch(await detail(f, id)), original = f.host.profile.branch.bind(f.host.profile);
+  f.host.profile.branch = async (...args) => {
+    await original(...args);
+    throw new Error("Interrupted after fork");
+  };
+  try { expect((await fork(f, id, branch, key)).status).toBe(503); }
+  finally { f.host.profile.branch = original; }
+  expect((await f.api(`${branchPath(id)}/${key}`)).status).toBe(404);
+  expect((await fork(f, id, branch, key)).status).toBe(409);
+  expect(await list(f)).toHaveLength(2);
+  expect(model.requests).toHaveLength(1);
+}, branches, { name: "branch-unknown", browser: false }), 30_000);
+
 test("NXW-226: refuse stale, wrong-part and occupied chat branches without sending or forking", () => fixture(async f => {
   const model = await useModel(f), id = await ask(f, "First"), other = await ask(f, "First");
   await ask(f, "Second", id);
@@ -418,16 +433,22 @@ test("NXW-128c: the paired renderer recognizes only its own departure, without h
   } finally { await page.context().close(); }
 }, enabled, { name: "side-return" }), 60_000);
 
-test.if(process.platform === "darwin")("NXW-124/127: paired Swift edits check stale peers, a lost response and actual departure", async () => {
+test.if(process.platform === "darwin")("NXW-124/127, NXW-228a: paired Swift edits and a branch check stale peers, lost responses and actual departure", async () => {
   const work = await mkdtemp(join(tmpdir(), "side-chat-caller-"));
   try {
     const app = await workspaceCaller(work, "workspace-side-chats");
     await fixture(async f => {
       const model = await useModel(f), id = await ask(f, "Class timetable"), other = await ask(f, "Museum");
+      await ask(f, "Later question", other);
       const before = model.requests.length, writes: string[] = [];
+      const operations: string[] = [];
       const handler = f.host.withContentRequest.bind(f.host);
       f.host.withContentRequest = async <T>(req: Request, mutation: boolean, next: () => Promise<T>) => {
         const result = await handler(req, mutation, next);
+        if (new URL(req.url).pathname.startsWith(branchPath(other))) {
+          operations.push(req.method);
+          if (mutation) throw new HTTPError(503, "Lost response after Branch");
+        }
         if (mutation && new URL(req.url).pathname.endsWith("/side")) {
           writes.push(req.method);
           if (writes.length === 1) throw new HTTPError(503, "Lost response after rename");
@@ -440,10 +461,15 @@ test.if(process.platform === "darwin")("NXW-124/127: paired Swift edits check st
       expect(await child.exited).toBe(0);
       expect(output.trim()).toBe("Side actions verified");
       expect(writes).toEqual(["PATCH", "PATCH", "PATCH", "DELETE"]);
+      expect(operations).toEqual(["POST", "GET"]);
+      const remaining = await list(f);
+      expect(remaining).toHaveLength(1);
+      const kept = await detail(f, remaining[0]!.id);
+      expect(kept.blocks.map(block => block.kind)).toMatchObject([{ text: "Museum" }, { items: [{ text: "Answer 2" }] }]);
       expect((await view(f, id)).summary).toMatchObject({ title: "Pottery · 周四", archived: true, favorite: true });
       expect((await f.api(path(other))).status).toBe(404);
       expect((await f.json("/api/conversations/main")).id).toBeNull();
       expect(model.requests).toHaveLength(before);
-    }, enabled, { name: "side-paired", browser: false });
+    }, branches, { name: "side-paired", browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
