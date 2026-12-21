@@ -320,6 +320,7 @@ struct WorkspaceJourney {
             view = try await peer.chat(chat)
         }
         precondition(view.blocks.filter(\.fromPerson).map(\.kind.files) == [[second.path]])
+        precondition(view.conversationFiles == [second.path])
         guard let answer = view.blocks.last(where: { $0.kind.type == "agentContent" }),
               let target = view.target(for: answer) else { throw WorkspaceClient.Issue.incompatible }
         precondition(view.requests.last?.replyText == "Answer 5")

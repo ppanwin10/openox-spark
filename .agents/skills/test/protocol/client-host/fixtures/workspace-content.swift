@@ -5,7 +5,7 @@ struct ContentJourney {
     struct Input: Decodable {
         let origin: URL
         let cookie, connection, path: String
-        let id, inactive: Int
+        let id, inactive, files: Int
     }
 
     static func main() async throws {
@@ -16,6 +16,12 @@ struct ContentJourney {
         let client = try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil),
                                                        expectedConnection: input.connection)
         let chat = try await client.chat(input.id, nativeReplies: true)
+        precondition(chat.conversationFiles.isEmpty)
+        let files = try await client.chat(input.files)
+        let expected = ["Walk.txt", "drafts-near/Map.txt", "Summary.txt"].map { "conversations/\(input.files)/" + $0 }
+        precondition(files.conversationFiles == expected)
+        let originalText = try await client.document(expected[2])
+        precondition(originalText.text == "Meet at 11.")
         guard let original = chat.blocks.first(where: \.fromPerson), original.answer == nil,
               let block = chat.blocks.flatMap(\.visibleParts).first(where: { $0.answer != nil }),
               let parts = block.answer?.parts, parts.count == 7,

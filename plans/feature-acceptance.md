@@ -398,6 +398,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-217a | Locate the exposed strip in the accessibility tree while the drawer is open. Activate its real hit point. | One labelled Close sidebar inside the modal region. The covered page and its Send control remain inactive. |
 | NXW-217b | Sample the first close, selected row in both themes and the last Side at maximum text. | Keep the drawer painted until covered. No clipped last title, extra contrast layer or inaccessible Arrange command. |
 | NXW-217c | Refuse the original move once, then choose the move again and restore the previous order. | Show the error on the open drawer and recover the original order without an automatic retry. Only deliberate saves change the Host. |
+| NXW-218 | Compare a stored attachment with an empty and unsaved chat on both Apple clients and web. | A centered Files control with the original count only on the matching chat. Keep the original file and caption together. |
+| NXW-219 | Write, edit, copy, move and remove fixture documents through a real scripted turn, including a failed action and a repeated file. | The ordered file list follows successful original steps. No prose, hidden paths, stale names, prefixes or other chat. |
+| NXW-220 | Above a draft inspect Files, cancel, open text and close. Interrupt one read then retry. | No eager content request. Original bytes, truthful failure and deliberate retry, same draft, no send. |
+| NXW-221 | Combine multiple entries with an attached service, image and same basename in another folder. | Distinct targets, separate service actions and stable filenames. No transfer to a different selection or profile. |
+| NXW-222 | Check large text, both languages and appearances, short and long chat and the original off path. | Legible count and last row, reachable viewer, clear composer and draft return. |
+| NXW-223 | Repeat stock photo replacement and linked viewer checks. | The original selected bytes alone reach the scripted request. No automatic upload, preview, media playback or new permission. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

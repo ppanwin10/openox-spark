@@ -1076,7 +1076,7 @@ test("NXW-39: an ordinary suggested reply belongs to one current assistant part"
   }, contentOptions, { browser: false, name: "native-reply" });
 }, 45_000);
 
-test.if(process.platform === "darwin")("NXW-37/38/40–42: read original answer components and a bounded picture with another client", async () => {
+test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219: read original answer components, a bounded picture and the chat file list with another client", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-content-"));
   try {
     await fixture(async f => {
@@ -1112,8 +1112,38 @@ test.if(process.platform === "darwin")("NXW-37/38/40–42: read original answer 
       expect(await page.getByTestId("ox-card").innerText()).toContain("third-party");
       expect(Buffer.from(await (await f.api("/api/files/content?path=" + encodeURIComponent(path))).arrayBuffer())).toEqual(trail);
       await shot(page, "content-before");
+      const files = await newChat(f);
+      const compose = model.plan;
+      model.plan = request => request.messages.at(-1)?.role === "user" && lastUser(request) === "Prepare the walk"
+        ? callTool("execute", { purpose: "Organize notes", source: `
+            await ox.fs.write({ purpose: "Write the walk", path: "Walk.txt", content: "Meet at 10." });
+            await ox.fs.edit({ purpose: "Change the hour", path: "Walk.txt", edits: [{ oldText: "10", newText: "11" }] });
+            await ox.fs.copy({ purpose: "Keep a draft", from: "Walk.txt", to: "Draft.txt" });
+            await ox.fs.write({ purpose: "Keep the map", path: "drafts-near/Map.txt", content: "River" });
+            await ox.fs.move({ purpose: "Name the summary", from: "Draft.txt", to: "Summary.txt" });
+            await ox.fs.write({ purpose: "Make a scratch file", path: "drafts/temp.txt", content: "scratch" });
+            await ox.fs.rm({ purpose: "Remove scratch", path: "drafts", recursive: true });
+            return await ox.fs.move({ purpose: "No source", from: "Missing.txt", to: "Not written.txt" }).catch(() => "Missing");
+          ` }) : completions("A mention of Example.txt isn't an attachment.");
+      await f.json(`/api/conversations/${files}/messages`, "POST", { text: "Prepare the walk" });
+      const generated = await f.until(() => view(f, files), item => !item.busy || !!item.pendingPrompt);
+      expect(generated.busy).toBeFalse();
+      expect(generated.error).toBeNull();
+      expect(generated.pendingPrompt).toBeUndefined();
+      expect(model.requests).toHaveLength(4);
+      model.plan = compose;
+      const filePage = await f.open(f.mac, 1140, { hash: `#/c/${files}` });
+      try {
+        filePage.setDefaultTimeout(6_000);
+        await filePage.getByTestId("files-chip").click();
+        const filesMenu = filePage.getByTestId("files-chip-item");
+        await filesMenu.first().waitFor();
+        expect(await filesMenu.allInnerTexts()).toEqual(["Walk.txt", "Map.txt", "Summary.txt"]);
+        await filesMenu.last().click();
+        await filePage.getByTestId("file-body").getByText("Meet at 11.", { exact: true }).waitFor();
+      } finally { await filePage.context().close(); }
       const executable = await workspaceCaller(work, "workspace-content");
-      const input = { origin: f.origin, cookie: f.phone, connection: f.host.settings.profile.id, id, inactive, path };
+      const input = { origin: f.origin, cookie: f.phone, connection: f.host.settings.profile.id, id, inactive, path, files };
       const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
       const result = await new Response(child.stdout).text();
       expect(await child.exited).toBe(0);
@@ -1122,8 +1152,8 @@ test.if(process.platform === "darwin")("NXW-37/38/40–42: read original answer 
       await page.reload();
       await page.getByTestId("ox-choice").filter({ hasText: "Museum garden" }).and(page.locator('[data-selected="true"]')).waitFor();
       expect(await page.getByTestId("ox-choice").first().getAttribute("aria-disabled")).toBe("true");
-      expect(model.requests).toHaveLength(3);
-      expect(lastUser(model.requests[2]!)).toBe("Museum garden");
+      expect(model.requests).toHaveLength(5);
+      expect(lastUser(model.requests.at(-1)!)).toBe("Museum garden");
       expect(f.opened).toEqual([]);
       await shot(page, "content-chosen");
     }, contentOptions, { name: "native-content" });
