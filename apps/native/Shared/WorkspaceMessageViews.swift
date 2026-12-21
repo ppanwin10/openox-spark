@@ -50,24 +50,36 @@ struct WorkspaceActivity: View {
 struct WorkspaceQueueOptions: View {
     let session: WorkspaceSession
     let target: String
+    var inline = false
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         if session.quote != nil || session.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
             Text(String(localized: "Replies and skills can be sent after this task finishes.")).font(.callout)
+        } else if inline {
+            if session.canSend {
+                sendAfter.font(.system(size: 13)).foregroundStyle(Theme.workspaceSecondary)
+                    .padding(.horizontal, 8).padding(.bottom, 2)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         } else if !session.text.isEmpty || !session.files.isEmpty {
             let layout = type >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
                 Label(String(localized: "Send to task"), systemImage: "arrow.up.circle")
                     .foregroundStyle(Theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button { Task { await session.submit(target: target, steer: false) } } label: {
-                    Text(String(localized: "Send after it finishes"))
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspacePress()).disabled(!session.canSend).accessibilityIdentifier("workspace.send-after")
+                sendAfter
             }.font(.callout)
         }
+    }
+
+    private var sendAfter: some View {
+        Button { Task { await session.submit(target: target, steer: false) } } label: {
+            Text(String(localized: "Send after it finishes"))
+                .padding(.horizontal, inline ? 2 : 0)
+                .frame(minHeight: inline ? 26 : 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).disabled(!session.canSend).accessibilityIdentifier("workspace.send-after")
     }
 }
 

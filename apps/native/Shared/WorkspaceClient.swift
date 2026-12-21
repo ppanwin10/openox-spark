@@ -201,6 +201,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let nativeReplies: Bool?
         var queued: [Queued]?
         let queueTarget: String?
+        let steerable: Bool?
         let error: String?
         let modelIssue: String?
         let modelChanged: Bool?
@@ -251,6 +252,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var richGoals = false
         var approvalHistory = false
         var richPages = false
+        var desktopShell = false
         var clearStatus = false
         var runSignals = false
         var proactiveAgent = false
@@ -261,7 +263,7 @@ nonisolated struct WorkspaceClient: Sendable {
     private struct Settings: Decodable {
         struct Profile: Decodable { let id: String }
         struct Features: Decodable {
-            let appShell: Bool?
+            let appShell, desktopShell: Bool?
             let permissions: Bool?
             let approvalHistory: Bool?
             let proactiveAgent: Bool?
@@ -474,7 +476,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      permissions: settings.features?.permissions == true,
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
                      approvalHistory: settings.features?.approvalHistory == true,
-                     richPages: settings.features?.richPages == true, clearStatus: settings.features?.clearStatus == true,
+                     richPages: settings.features?.richPages == true, desktopShell: settings.features?.desktopShell == true,
+                     clearStatus: settings.features?.clearStatus == true,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
                      nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)

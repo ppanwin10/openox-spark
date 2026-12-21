@@ -63,6 +63,8 @@ private struct WorkspaceScreen: View {
             } else if let index = session.index, let client = session.client {
                 GeometryReader { geometry in
                     #if os(macOS)
+                    let desktop = index.richPages && index.desktopShell && geometry.size.width >= 768
+                    let rule = Theme.desktopRule.frame(width: 1).allowsHitTesting(false)
                     let showList = geometry.size.width >= 1024 && !hideList
                     let showPanel = panel && geometry.size.width >= 1080
                     #else
@@ -72,11 +74,13 @@ private struct WorkspaceScreen: View {
                     HStack(spacing: 0) {
                         #if os(macOS)
                         WorkspaceRail(session: session, client: client, index: index) { sheet = .search }
-                        Divider()
+                            .overlay(alignment: .trailing) { if desktop { rule } }
+                        if !desktop { Divider() }
                         if showList && session.page == nil {
                             WorkspaceChatList(session: session, index: index)
                                 .frame(width: 238)
-                            Divider()
+                                .overlay(alignment: .trailing) { if desktop { rule } }
+                            if !desktop { Divider() }
                         }
                         #endif
                         VStack(spacing: 0) {
@@ -97,7 +101,7 @@ private struct WorkspaceScreen: View {
                                 WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil || selecting != nil || drawerOpen,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil || selecting != nil,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, desktop: desktop, covered: sheet != nil || selecting != nil,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
                                 #endif
                             }
@@ -110,9 +114,10 @@ private struct WorkspaceScreen: View {
                         }
                         #if os(macOS)
                         if showPanel && session.page == nil {
-                            Divider()
+                            if !desktop { Divider() }
                             WorkspaceAgentPanel(client: client, index: index, session: session) { panel = false }
                                 .frame(width: 359)
+                                .overlay(alignment: .leading) { if desktop { rule } }
                                 .transition(.opacity)
                         }
                         #endif
@@ -720,6 +725,15 @@ private struct WorkspaceResults: View {
 private struct WorkspaceChat: View {
     @Bindable var session: WorkspaceSession
     let narrow: Bool
+    #if os(macOS)
+    let desktop: Bool
+    @ScaledMetric(relativeTo: .body) private var messageSize: CGFloat = 15
+    @State private var addHovered = false
+    @State private var voiceHovered = false
+    private var matchedBox: Bool { desktop }
+    #else
+    private var matchedBox: Bool { session.index?.richPages == true }
+    #endif
     let covered: Bool
     let chooseModel: (_ recovering: Bool) -> Void
     @Binding var pressed: WorkspacePressedMessage?
@@ -767,6 +781,22 @@ private struct WorkspaceChat: View {
     private var reviewingDiscussion: Bool {
         if case .discussion = session.selection { return true }
         return false
+    }
+
+    private var composerTask: WorkspaceClient.Chat? {
+        guard matchedBox, session.delivery == nil, session.messageEdit == nil, session.pendingRerun == nil,
+              session.outbox == nil, let chat = session.chat, chat.summary.id == session.chatID,
+              chat.busy, chat.pendingPrompt == nil, chat.runStartedAt != nil else { return nil }
+        return chat
+    }
+
+    private var inlineQueue: Bool {
+        #if os(macOS)
+        desktop && typeSize < .xxLarge && session.chat?.steerable == true && session.chat?.queued?.count != 5 &&
+            session.delivery == nil && session.outbox == nil
+        #else
+        false
+        #endif
     }
 
     var body: some View {
@@ -1084,12 +1114,13 @@ private struct WorkspaceChat: View {
                     Text(String(localized: "Working…")).font(.callout)
                 }
                 Spacer()
-                if chat.runStartedAt != nil {
+                if chat.runStartedAt == nil { fullButton }
+                else if composerTask == nil {
                     Button { Task { await session.respond(to: chat) } } label: {
                         Text(String(localized: "Stop")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress()).disabled(session.sending).accessibilityIdentifier("workspace.stop")
-                } else { fullButton }
+                }
             }
         }
         if let error = chat.footerError {
@@ -1260,8 +1291,9 @@ private struct WorkspaceChat: View {
                 fullButton
             } else if session.chat?.queued?.count == 5 {
                 Text(String(localized: "Five messages are waiting. Cancel one or wait for the task to catch up.")).font(.callout)
-            } else if let target, session.delivery == nil {
+            } else if let target, session.delivery == nil, !inlineQueue {
                 WorkspaceQueueOptions(session: session, target: target)
+                    .disabled(chatCovered)
             } else if session.delivery == nil && !session.routeReady && (session.chatID == nil || session.chat != nil) {
                 sendGuidance
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -1279,8 +1311,17 @@ private struct WorkspaceChat: View {
         .frame(maxWidth: 768).padding(.horizontal, 10).padding(.bottom, 8)
         .padding(.top, session.index?.richPages == true && session.chat != nil ? 0 : 8)
         #else
-        .frame(maxWidth: 768).padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: 768).padding(.horizontal, 16)
+        .padding(.top, desktop ? 8 : 12).padding(.bottom, desktop ? 16 : 12)
         #endif
+    }
+
+    private var messagePrompt: String {
+        guard matchedBox, let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") ??
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleName")) as? String, !name.isEmpty else {
+            return String(localized: "Message")
+        }
+        return String(localized: "Message \(name)")
     }
 
     private func messageBox(target: String?, review: Bool) -> some View {
@@ -1289,44 +1330,30 @@ private struct WorkspaceChat: View {
         #if os(iOS)
         let card = review || typeSize >= .xxLarge || expandedDraft == session.selection
         let layout = card ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
-        let send = session.sending || session.delivery != nil || !session.files.isEmpty || session.text.contains { !$0.isWhitespace }
+        let actionSpacing: CGFloat = 8
+        let send = composerTask != nil || session.sending || session.delivery != nil || !session.files.isEmpty || session.text.contains { !$0.isWhitespace }
         #else
-        let layout = narrow || review || typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
-            AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
-        let visibleLines = review && !editing && typeSize < .xxLarge ? 10 : 6
+        let stacked = narrow || review || typeSize >= .xxLarge
+        let actionSpacing: CGFloat = desktop ? 4 : 8
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) :
+            AnyLayout(HStackLayout(alignment: desktop ? .center : .bottom, spacing: actionSpacing))
         #endif
-        return layout {
+        let row = layout {
             #if os(iOS)
             phoneEditor(card: card).disabled(disabled)
             #else
-            TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : visibleLines))
-                .font(.body)
-                .focused($editing)
-                .disabled(disabled)
-                .padding(.leading, 13)
-                .padding(.top, 8).padding(.bottom, 12)
-                .padding(.trailing, review ? 13 : 0)
-                .frame(maxWidth: .infinity, minHeight: max(44, Theme.buttonHeight))
-                .contentShape(Rectangle())
-                .onTapGesture { editing = true }
-                .accessibilityIdentifier("workspace.message")
-                .onSubmit {
-                    guard !chatCovered else { return }
-                    if services.accept(in: session, resume: { editing = true }) { return }
-                    Task { await session.submit(target: target) }
-                }
+            if tools && desktop && !stacked { attachmentAction }
+            macEditor(target: target, review: review).disabled(disabled)
             #endif
-            HStack(spacing: 8) {
+            HStack(spacing: actionSpacing) {
                 #if os(macOS)
-                if tools { attachmentAction }
+                if tools && (!desktop || stacked) { attachmentAction }
                 #endif
                 if session.index?.voiceInput == true && tools { voiceMenu }
                 #if os(iOS)
-                if send { sendAction(target).transition(.scale(scale: 0.4).combined(with: .opacity)) }
+                if send { primaryAction(target).transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 #else
-                sendAction(target)
+                primaryAction(target)
                 #endif
             }
             #if os(iOS)
@@ -1343,27 +1370,60 @@ private struct WorkspaceChat: View {
             editing && !chatCovered && services.accept(in: session, resume: { editing = true }) ? .handled : .ignored
         }
         #if os(iOS)
-        .overlay(alignment: .bottomLeading) { if tools { attachmentAction } }
-        .padding(.leading, 4).padding(.trailing, 8)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-            shape.fill(Color(light: 0xFFFFFF, dark: 0x2A2A2E))
-                .shadow(color: Color.black.opacity(0.1), radius: 12, y: 5)
-                .overlay { shape.strokeBorder(editing ? Theme.accent.opacity(0.6) : Theme.outline, lineWidth: editing ? 1 : 0.5) }
-        }
+        return row
+            .overlay(alignment: .bottomLeading) { if tools { attachmentAction } }
+            .padding(.leading, 4).padding(.trailing, 8)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+                shape.fill(Color(light: 0xFFFFFF, dark: 0x2A2A2E))
+                    .shadow(color: Color.black.opacity(0.1), radius: 12, y: 5)
+                    .overlay { shape.strokeBorder(editing ? Theme.accent.opacity(0.6) : Theme.outline, lineWidth: editing ? 1 : 0.5) }
+            }
         #else
-        .padding(6)
-        .background(Color(light: 0xF2F2F3, dark: 0x323232), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        let shape = RoundedRectangle(cornerRadius: desktop ? 29 : 28, style: desktop ? .circular : .continuous)
+        return VStack(spacing: 0) {
+            row.frame(minHeight: desktop ? 58 : nil)
+            if let target, inlineQueue {
+                WorkspaceQueueOptions(session: session, target: target, inline: true).disabled(chatCovered)
+            }
+        }
+        .padding(.horizontal, desktop ? 12 : 6).padding(.vertical, desktop && !stacked ? 0 : 6)
+        .background(Color(light: desktop ? 0xF1F1F1 : 0xF2F2F3, dark: 0x323232), in: shape)
         .overlay {
-            if editing { RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.accent.opacity(0.6), lineWidth: 1).allowsHitTesting(false) }
+            if editing && !desktop { shape.stroke(Theme.accent.opacity(0.6), lineWidth: 1).allowsHitTesting(false) }
         }
         #endif
     }
 
+    #if os(macOS)
+    private func macEditor(target: String?, review: Bool) -> some View {
+        let visibleLines = desktop || review && !editing && typeSize < .xxLarge ? 10 : 6
+        let prompt = desktop ? Text(verbatim: messagePrompt).foregroundColor(Theme.workspaceSecondary) : nil
+        return TextField(String(localized: "Message"), text: $session.text, prompt: prompt, axis: .vertical)
+            .textFieldStyle(.plain)
+            .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : visibleLines))
+            .font(desktop ? .system(size: messageSize) : .body)
+            .lineSpacing(desktop ? 4 : 0)
+            .focused($editing)
+            .padding(.leading, desktop ? 4 : 13)
+            .padding(.top, desktop ? 13 : 8).padding(.bottom, desktop ? 13 : 12)
+            .padding(.trailing, desktop ? 4 : review ? 13 : 0)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+            .onTapGesture { editing = true }
+            .accessibilityIdentifier("workspace.message")
+            .onSubmit {
+                guard !chatCovered else { return }
+                if services.accept(in: session, resume: { editing = true }) { return }
+                Task { await session.submit(target: target) }
+            }
+    }
+    #endif
+
     private var attachmentAction: some View {
-        let title = String(localized: "Attach files")
+        let title = matchedBox ? String(localized: "Add attachment") : String(localized: "Attach files")
         #if os(iOS)
-        return WorkspaceAction(title: title, icon: "plus", id: "attach", size: 44) {
+        return WorkspaceAction(title: title, icon: "plus", id: "attach", size: 44, template: matchedBox ? "ChatPlus" : nil) {
             fileTarget = session.destination
             plus = .menu
         }
@@ -1396,10 +1456,17 @@ private struct WorkspaceChat: View {
                 .accessibilityIdentifier("workspace.attach.model")
             }
         } label: {
-            Image(systemName: "paperclip").font(.system(size: 17)).foregroundStyle(Theme.text.opacity(0.84))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            if desktop {
+                Image("ChatPlus").foregroundStyle(Theme.text)
+                    .frame(width: 34, height: 34)
+                    .background(addHovered ? Color.primary.opacity(0.06) : .clear, in: Circle()).contentShape(Rectangle())
+            } else {
+                Image(systemName: "paperclip").font(.system(size: 17)).foregroundStyle(Theme.text.opacity(0.84))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
         }
         .workspaceValueMenu().fixedSize().help(title).accessibilityLabel(title).accessibilityIdentifier("workspace.attach")
+        .onHover { addHovered = $0 }
         .disabled(chatCovered || session.sending || session.loading)
         #endif
     }
@@ -1412,7 +1479,40 @@ private struct WorkspaceChat: View {
     }
     #endif
 
-    private func sendAction(_ target: String?) -> some View {
+    @ViewBuilder private func primaryAction(_ target: String?) -> some View {
+        let enabled = session.canSend
+        if let task = composerTask, !session.sending, !enabled {
+            Button {
+                Task { await session.respond(to: task) }
+            } label: {
+                disc(stop: true)
+            }
+            .id(task.runStartedAt)
+            .help(String(localized: "Stop")).accessibilityLabel(String(localized: "Stop"))
+            .accessibilityIdentifier("workspace.stop")
+            .buttonStyle(WorkspacePress()).disabled(chatCovered || session.loading)
+        } else {
+            sendAction(target, enabled: enabled)
+        }
+    }
+
+    private func disc(stop: Bool) -> some View {
+        #if os(iOS)
+        let size: CGFloat = 36
+        #else
+        let size: CGFloat = 32
+        #endif
+        return Image(stop ? "ChatStop" : "ChatSend")
+            .frame(width: size, height: size)
+            .foregroundStyle(.white)
+            .background(Color(light: 0x2559B8, dark: 0x4591F7), in: Circle())
+            #if os(iOS)
+            .frame(width: 44, height: 44)
+            #endif
+            .contentShape(Rectangle())
+    }
+
+    private func sendAction(_ target: String?, enabled: Bool) -> some View {
         let label = session.delivery != nil ? String(localized: "Check delivery") :
             target == nil ? String(localized: "Send") : String(localized: "Send to task")
         return Button {
@@ -1426,15 +1526,17 @@ private struct WorkspaceChat: View {
                 Text(verbatim: label).font(.callout.weight(.medium)).padding(.horizontal, 14)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule()).contentShape(Rectangle())
+            } else if matchedBox {
+                disc(stop: false).opacity(enabled ? 1 : 0.5)
             } else {
                 Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))
                     .frame(width: 36, height: 36)
                     #if os(iOS)
                     .foregroundStyle(Color.white)
-                    .background(session.canSend ? Color(light: 0x2559B8, dark: 0x4591F7) : Theme.secondaryText, in: Circle())
+                    .background(enabled ? Color(light: 0x2559B8, dark: 0x4591F7) : Theme.secondaryText, in: Circle())
                     #else
-                    .foregroundStyle(session.canSend ? Color.workspaceBackground : Theme.secondaryText)
-                    .background(session.canSend ? Theme.text : Color.workspaceBackground, in: Circle())
+                    .foregroundStyle(enabled ? Color.workspaceBackground : Theme.secondaryText)
+                    .background(enabled ? Theme.text : Color.workspaceBackground, in: Circle())
                     #endif
                     .frame(width: 44, height: 44).contentShape(Circle())
             }
@@ -1444,7 +1546,7 @@ private struct WorkspaceChat: View {
         .accessibilityIdentifier("workspace.send")
         .buttonStyle(WorkspacePress())
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(chatCovered || !session.canSend)
+        .disabled(chatCovered || !enabled)
     }
 
     #if os(iOS)
@@ -1467,9 +1569,13 @@ private struct WorkspaceChat: View {
             .padding(.horizontal, 5).padding(.vertical, 9)
             .overlay {
                 if value.isEmpty {
-                    Text(verbatim: label).foregroundStyle(Theme.secondaryText).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 5).accessibilityHidden(true).allowsHitTesting(false)
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: messagePrompt).fixedSize()
+                        Text(verbatim: label)
+                    }
+                    .foregroundStyle(Theme.secondaryText).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 5).accessibilityHidden(true).allowsHitTesting(false)
                 }
                 TextEditor(text: $session.text)
                     .scrollContentBackground(.hidden)
@@ -1524,11 +1630,17 @@ private struct WorkspaceChat: View {
         Button { choosingVoice = true } label: { voiceLabel }
             .buttonStyle(WorkspacePress())
             .disabled(session.sending)
+            .onHover { voiceHovered = $0 }
+            .help(desktop ? String(localized: "Voice input options") : String(localized: "Voice"))
             .accessibilityIdentifier("workspace.voice")
             .popover(isPresented: $choosingVoice, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 4) { voiceChoices }
-                    .buttonStyle(.borderless)
-                    .padding(12)
+                if desktop {
+                    VStack(alignment: .leading, spacing: 0) { voiceChoices }
+                        .buttonStyle(WorkspacePress()).frame(width: 280).padding(8)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) { voiceChoices }
+                        .buttonStyle(.borderless).padding(12)
+                }
             }
         #else
         Menu { voiceChoices } label: { voiceLabel }
@@ -1538,10 +1650,11 @@ private struct WorkspaceChat: View {
         #endif
     }
 
-    private var voiceLabel: some View {
+    @ViewBuilder private var voiceLabel: some View {
         #if os(iOS)
         HStack(spacing: 5) {
-            Image(systemName: "mic").accessibilityHidden(true)
+            if matchedBox { Image("ChatMic").accessibilityHidden(true) }
+            else { Image(systemName: "mic").accessibilityHidden(true) }
             Text(String(localized: "Voice"))
         }
         .font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
@@ -1549,29 +1662,60 @@ private struct WorkspaceChat: View {
         .lineLimit(1).fixedSize()
         .padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
         #else
-        Label(String(localized: "Voice"), systemImage: "waveform")
-            .font(.callout.weight(.medium)).labelStyle(.titleAndIcon)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .lineLimit(1).fixedSize()
-            .padding(.horizontal, 14).frame(minHeight: 36).background(Color.workspaceBackground, in: Capsule())
-            .frame(minHeight: 44).contentShape(Rectangle())
+        if desktop {
+            HStack(spacing: 5) {
+                Image("ChatMic").accessibilityHidden(true)
+                Text(String(localized: "Voice")).font(.system(size: 14, weight: .medium))
+            }
+            .foregroundStyle(Theme.text).lineLimit(1).fixedSize()
+            .padding(.horizontal, 12).frame(minHeight: 36)
+            .background(voiceHovered || choosingVoice ? Color.primary.opacity(0.06) : .clear, in: Capsule())
+            .contentShape(Rectangle())
+        } else {
+            Label(String(localized: "Voice"), systemImage: "waveform")
+                .font(.callout.weight(.medium)).labelStyle(.titleAndIcon)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, 14).frame(minHeight: 36).background(Color.workspaceBackground, in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
         #endif
     }
 
     @ViewBuilder private var voiceChoices: some View {
-        voiceChoice(String(localized: "Speech to text"), "text.cursor", "dictation") { voice = .dictation }
-        if session.index?.talk == true && session.stagedServices.isEmpty && !session.needsServiceCheck {
-            voiceChoice(String(localized: "Talk"), "waveform", "talk") { voice = .talk }
+        voiceChoice(String(localized: "Speech to text"), matchedBox ? "pencil" : "text.cursor", "dictation",
+                    hint: String(localized: "Add words to your draft.")) { voice = .dictation }
+        if session.index?.talk == true && session.stagedServices.isEmpty && !session.needsServiceCheck &&
+            (!matchedBox || session.chat?.pendingPrompt == nil && (session.chatID != nil || session.index?.localSpeech == true)) {
+            voiceChoice(String(localized: "Talk"), matchedBox ? "bubble.left" : "waveform", "talk",
+                        hint: session.chat?.busy == true ? String(localized: "Review a change to the current task.") :
+                            String(localized: "Review and send an instruction.")) { voice = .talk }
         }
+        if matchedBox { Divider() }
         voiceChoice(String(localized: "Voice settings"), "gearshape", "voice-settings") { voiceSettings = true }
     }
 
-    private func voiceChoice(_ label: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {
+    private func voiceChoice(_ label: String, _ symbol: String, _ id: String, hint: String? = nil, action: @escaping () -> Void) -> some View {
         Button { choosingVoice = false; action() } label: {
+            #if os(macOS)
+            if desktop {
+                HStack(spacing: 12) {
+                    Image(systemName: symbol).frame(width: 16).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: label).font(.system(size: 15, weight: .medium))
+                        if let hint { Text(verbatim: hint).font(.system(size: 13)).foregroundStyle(Theme.workspaceSecondary) }
+                    }
+                    .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            } else {
+                Label(label, systemImage: symbol).frame(width: 176, height: 36, alignment: .leading).contentShape(Rectangle())
+            }
+            #else
             Label(label, systemImage: symbol)
-                #if os(macOS)
-                .frame(width: 176, height: 36, alignment: .leading).contentShape(Rectangle())
-                #endif
+            if matchedBox, let hint { Text(verbatim: hint) }
+            #endif
         }
         .accessibilityIdentifier("workspace.\(id)")
     }

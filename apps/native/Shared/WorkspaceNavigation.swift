@@ -12,6 +12,7 @@ struct WorkspaceAction: View {
     var size: CGFloat = 36
     var glyph: CGFloat = 17
     var mark: WorkspaceSpaceMark?
+    var template: String?
     var action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
@@ -25,6 +26,7 @@ struct WorkspaceAction: View {
         } label: {
             Group {
                 if let mark { mark }
+                else if let template { Image(template).accessibilityHidden(true) }
                 else { Image(systemName: icon).symbolEffect(.pulse, options: .nonRepeating, value: presses).accessibilityHidden(true) }
             }
             .font(.system(size: glyph, weight: .regular))

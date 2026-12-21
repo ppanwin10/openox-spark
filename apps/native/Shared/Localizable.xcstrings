@@ -7655,6 +7655,36 @@
         }
       }
     },
+    "Message %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "给 %@ 发消息" } }
+      }
+    },
+    "Add attachment": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加附件" } }
+      }
+    },
+    "Voice input options": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "语音输入选项" } }
+      }
+    },
+    "Add words to your draft.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "把说的话插入消息草稿。" } }
+      }
+    },
+    "Review and send an instruction.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "说出要做的事，核对后发给助手。" } }
+      }
+    },
+    "Review a change to the current task.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "核对后给当前任务补充指令。" } }
+      }
+    },
     "Read aloud": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "朗读" } }
