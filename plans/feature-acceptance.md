@@ -342,6 +342,10 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-173 | Open Activity and the original update detail in the same panel. Check lists, direct gate off, read, cancellation, peer and removed sources. | Preserve access without a separate Inbox tab. Only checked visible detail can acknowledge its one entry, never a sibling. Keep the draft on return. |
 | NXW-174 | Fail one Activity list and retry. Switch tabs during loading; change the work on a peer. | No invented empty count, stale selection, cross-tab read or hidden independent list. |
 | NXW-175 | Compare ordinary Mac and phone Activity with WebKit and Chromium, English/light and Chinese/dark, long content and larger text. | Activity, Approvals and Identity when no browser is offered, one selected tab, grouped rows, accessible detail and close. |
+| NXW-176 | Open the ellipsis beside one of two notices for the same Side chat. Open a reminder row. | Detail opens without changing chats. Only the explicitly viewed notice can receive a receipt. |
+| NXW-177 | With chat acknowledgements off, follow the sibling row from a drafted Main chat. Return. | Direct original Side, no detail or new update receipt. Main retains the draft. With chat acknowledgements on, NXW-67–71 still govern. |
+| NXW-178 | Fail a source read, hold the retry while switching tabs and try a missing, malformed or cancelled source. | Stay on the current surface, show an actionable failure and discard stale results. No substitute chat, silent handoff or detail read. |
+| NXW-179 | Compare checked and legacy lists on Mac and phone in both languages and at large text. | Separate row and detail controls with readable source, status and time. At least 44 pt on iPhone. No actions on legacy rows. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

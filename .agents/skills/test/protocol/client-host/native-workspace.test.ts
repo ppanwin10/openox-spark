@@ -547,7 +547,7 @@ test("NXW-57/58: only the exact active update can acquire a shared read time; ca
   }, updateOptions, { browser: false, name: "native-updates" });
 }, 60_000);
 
-test.if(process.platform === "darwin")("NXW-59–61 / NXW-171–173: paired Activity preserves the original tasks and shares just one update read", async () => {
+test.if(process.platform === "darwin")("NXW-59–61 / NXW-171–173 / NXW-176–178: paired Activity preserves original task and chat links and shares just one update read", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-updates-"));
   try {
     const executable = await workspaceCaller(work, "workspace-updates");

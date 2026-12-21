@@ -40,7 +40,7 @@ struct UpdateJourney {
             precondition(checks.count == 1 && checks[0].id == activity.watch && !checks[0].enabled)
         }
         if input.action == "disabled" {
-            precondition(list.allSatisfy { $0.update == nil })
+            precondition(list.allSatisfy { $0.update == nil && $0.linkedChat == nil })
             print(input.action)
             return
         }
@@ -50,6 +50,8 @@ struct UpdateJourney {
         }
         let original = try entry(input.id), task = try entry(input.task)
         let later = try entry(input.later)
+        let links = list.compactMap(\.linkedChat)
+        precondition(links == (input.action == "removed" ? [] : [input.chat, input.chat]))
         if input.action == "removed" {
             precondition(!original.unread && !later.unread)
             for row in [original, task] {
