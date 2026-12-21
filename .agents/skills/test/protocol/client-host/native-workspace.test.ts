@@ -20,7 +20,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30: paired chat, files, decisions, models, editors, local choice and access", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251: paired chat, files, decisions, models, editors, desktop task controls and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = await workspaceCaller(work, "workspace-client");
@@ -183,7 +183,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       } finally { Reflect.deleteProperty(f.host, "contentEpoch"); }
       expect(model.requests).toHaveLength(10);
       expect(f.opened).toEqual([]);
-    }, settings, { name: "native-workspace" });
+    }, { ...settings, OPENOX_DESKTOP_SHELL: "1" }, { name: "native-workspace" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 

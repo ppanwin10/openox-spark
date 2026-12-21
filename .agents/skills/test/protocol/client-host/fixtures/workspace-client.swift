@@ -411,7 +411,14 @@ struct WorkspaceJourney {
         var earlier = options
         earlier.runSignals = false
         precondition(chat.presence(in: earlier)?.start == nil)
-        guard let target = chat.queueTarget, let model = chat.summary.model else { throw WorkspaceClient.Issue.incompatible }
+        guard options.desktopShell, chat.steerable == true, let started = chat.runStartedAt,
+              let target = chat.queueTarget, let model = chat.summary.model else { throw WorkspaceClient.Issue.incompatible }
+        do {
+            try await client.stop(id, started: started - 1)
+            preconditionFailure("Stopped a different run")
+        } catch WorkspaceClient.Issue.replaced {}
+        let running = try await peer.chat(id)
+        precondition(running.busy && running.runStartedAt == started && running.queueTarget == target)
         let speech = try await client.startTalk(in: id, model: model, task: target, activity: nil)
         precondition(speech.target == .task && speech.state == .ready)
         let spoken = try await client.sendTalk("Withdraw before delivery", turn: speech)
