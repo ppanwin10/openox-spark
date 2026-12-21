@@ -5,6 +5,7 @@ import Foundation
         let origin: URL
         let cookie, peer, connection: String
         let id, other: Int
+        let rerun: Bool?
     }
 
     static func main() async throws {
@@ -19,6 +20,27 @@ import Foundation
         }
         let first = try await paired(input.cookie)
         let second = try await paired(input.peer)
+        if input.rerun == true {
+            let main = try await first.chat(input.id), side = try await second.chat(input.other)
+            guard let answer = main.requests.first?.body.first, let assistant = main.target(for: answer),
+                  let question = side.requests.first?.header, let sender = side.target(for: question),
+                  let regenerate = main.rerun(for: assistant), let edit = side.rerun(for: sender) else {
+                throw WorkspaceClient.Issue.incompatible
+            }
+            do {
+                _ = try await second.rerun(regenerate, in: main, text: nil, request: UUID())
+                preconditionFailure("Another device used this review")
+            } catch WorkspaceClient.Issue.replaced {}
+            let replaced = try await first.rerun(regenerate, in: main, text: nil, request: UUID())
+            let edited = try await second.rerun(edit, in: side, text: "Museum on Sunday", request: UUID())
+            precondition(replaced.submitted && replaced.main && !replaced.edited && replaced.id != input.id)
+            precondition(edited.submitted && !edited.main && edited.edited && edited.id != input.other)
+            let rows = try await first.chatList()
+            precondition(rows.first { $0.id == edited.id }?.model == side.summary.model)
+            precondition(rows.first { $0.id == replaced.id }?.mainChat == true)
+            print("Replacements verified")
+            return
+        }
         func row(_ client: WorkspaceClient, _ id: Int) async throws -> WorkspaceClient.Summary {
             guard let result = try await client.chatList().first(where: { $0.id == id }), result.sideActions != nil else {
                 throw WorkspaceClient.Issue.incompatible

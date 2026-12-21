@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HTTPError } from "../../../../../apps/linux/src/http";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 import { discoverySettings } from "./fixtures/discovery-records";
 import { lastUser, newChat, useModel, view } from "./fixtures/held-model";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { native } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 
 const enabled = { ...discoverySettings, OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_SIDE_CHATS: "1", OPENOX_NATIVE_RERUNS: "1",
   OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHILE_WORKING: "1", OPENOX_STEER_RUN: "1", OPENOX_OFFLINE_COPY: "1",
@@ -213,3 +218,37 @@ test("NXW-233: the original browser mutation cannot handle a checked replacement
   expect((await f.api(path(id) + "/reruns", "POST", { entry: chat.blocks[0]!.kind.entry })).status).toBe(404);
   expect(model.requests).toHaveLength(1);
 }, { ...enabled, OPENOX_NATIVE_RERUNS: "0" }, { name: "rerun-off", browser: false }), 30_000);
+
+test.if(process.platform === "darwin")("NXW-236: paired Mac and phone edit and regenerate once, even with interrupted acknowledgements", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-rerun-"));
+  try {
+    const app = await workspaceCaller(work, "workspace-side-chats");
+    await fixture(async f => {
+      const model = await useModel(f), id = await main(f), other = await newChat(f);
+      await say(f, id, "Riverside");
+      await say(f, id, "Later Main");
+      await say(f, other, "Museum");
+      const seen: string[] = [];
+      const original = f.host.withContentRequest.bind(f.host);
+      f.host.withContentRequest = async <T>(req: Request, mutation: boolean, run: () => Promise<T>) => {
+        const response = await original(req, mutation, run);
+        if (new URL(req.url).pathname.includes("/reruns")) {
+          seen.push(req.method);
+          if (mutation) throw new HTTPError(503, "Interrupted after admission");
+        }
+        return response;
+      };
+      const input = { origin: f.origin, cookie: f.mac, peer: f.phone, connection: f.host.profile.id, id, other, rerun: true };
+      const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
+      const output = await new Response(caller.stdout).text();
+      expect(await caller.exited).toBe(0);
+      expect(output.trim()).toBe("Replacements verified");
+      expect(seen).toEqual(["POST", "GET", "POST", "GET"]);
+      const list = await rows(f);
+      expect(list).toHaveLength(2);
+      expect(words(await settled(f, list.find(row => row.mainChat)!.id))).toEqual(["Riverside", "Answer 4"]);
+      expect(words(await settled(f, list.find(row => !row.mainChat)!.id))).toEqual(["Museum on Sunday", "Answer 5"]);
+      expect(model.requests.slice(3).map(lastUser)).toEqual(["Riverside", "Museum on Sunday"]);
+    }, enabled, { name: "rerun-paired", browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
