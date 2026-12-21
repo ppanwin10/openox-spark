@@ -97,6 +97,7 @@ struct WorkspaceJourney {
             let target = try await client.searchTarget(hit)
             let anchor = try target.messageMatch(for: hit)
             precondition(anchor.location(in: latest) == .historical)
+            precondition(anchor.liveRequests(in: latest).isEmpty)
             precondition(anchor.block.message == "Earliest café meeting" && anchor.match == "Earliest café")
             precondition(latest.blocks.last?.message == "Later note 624")
             let second = UUID()
@@ -104,6 +105,8 @@ struct WorkspaceJourney {
             guard let recent = last.items.first else { throw WorkspaceClient.Issue.incompatible }
             let newest = try await client.searchTarget(recent).messageMatch(for: recent)
             precondition(newest.location(in: latest) == .current(newest.block.id))
+            let visible = newest.liveRequests(in: latest).compactMap(\.header)
+            precondition(visible.count == 40 && visible.first?.message == "Later note 585" && visible.last?.message == "Later note 624")
             precondition(newest.location(in: anchor.window) == nil, "A later result was treated as older history")
             do {
                 _ = try target.messageMatch(for: recent)
@@ -236,6 +239,10 @@ struct WorkspaceJourney {
         precondition(anchor.block.message == "Existing side chat" && anchor.match == "Existing side")
         precondition(anchor.location(in: original) == .current(anchor.block.id))
         precondition(anchor.location(in: chat) == nil)
+        let context = anchor.liveRequests(in: original)
+        precondition(context.count == 1 && context[0].header?.message == "Existing side chat")
+        precondition(context[0].body.isEmpty && context[0].steps.isEmpty && context[0].decisions.isEmpty)
+        precondition(original.blocks.last?.message == "Answer 1" && anchor.liveRequests(in: chat).isEmpty)
         try await client.releaseSearch(searchID)
         do {
             _ = try await client.searchTarget(hit.id)

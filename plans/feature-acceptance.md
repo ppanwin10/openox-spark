@@ -482,6 +482,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-281a | Compare two real windows in the same 625-entry Side and deliberately exchange references. | A missing later entry is not earlier history. Reject mismatched references; never substitute another message or use its actions. |
 | NXW-282a | Request the original download, cancel the save panel, then try changed and expired references. | One direct content request per export, no second metadata read, name-based lookup or write on cancel. |
 | NXW-284a | Clear a held query, replace a file during an open and confirm marked Pinyin while a result is selected. | Only a deliberate new selection may open, and only the revised original after retry. |
+| NXW-286/287 | Choose a question with a later answer and return through a held live read. Inspect an older window in the same Side. | End at the checked entry. Only verified current rows have controls. No later answer, approval or receipt before live return. Preserve the draft. |
+| NXW-288/289 | Compare short and long original text and a stale picture or recording. | A fitted, highlighted literal result or a bounded scroll to the original words. No path-based substitute or unrequested file export. Ordinary attachment controls remain. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
