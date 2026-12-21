@@ -441,8 +441,10 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-247b | Remove the chat during speech generation. Separately play a multi-chunk answer. | Refuse late content. Play valid chunks once in order, without automatic replay. |
 | NXW-248 | Compare the native Mac and web composer at 1280 × 820 with an empty field, draft and Files. | Center a 768 × 58 box at y=746, plus first and 32 pt accent Send last. Check actual ink and disabled state. |
 | NXW-249 | Repeat with two lines, compact width and a docked panel. | Keep 16 pt below, 8 pt to Files, readable input and aligned actions with no tab inset. |
+| NXW-249a | Inspect the entire mounted Mac, not just the input crop. | A 64 pt two-line field and vertical column rules inside the 78, 238 and 359 pt widths. No horizontal line through content. |
 | NXW-250 | Open then cancel Add and Voice. Compare model, files, dictation, Talk and settings choices. | The original choices remain actionable, with no capture, upload or send on open. |
 | NXW-251 | Compare an empty working chat, waiting text and editing. | Only explicit Stop on the original run interrupts it. Queued text uses Send; keyboard and check delivery never stop or duplicate. |
+| NXW-251a | Peer starts a task with a phone draft present. Send after, cancel, clear, then stop the task. | One queued message restored without inference. Only explicit Stop interrupts the exact original run. |
 | NXW-252 | Compare editing, quoting, uncertain delivery and the original disabled trial. | Preserve drafts and explicit checks, never send or change routes on dismissal. |
 | NXW-253 | Compare English and Chinese prompt and message baselines with adjacent controls. | Center text vertically and use the existing localized app display name. |
 | NXW-254 | Repeat phone attachments, Return, expansion and submission. | Unchanged 44 pt touch actions, hidden idle Send, no submission on Return or duplicate attachment. |
