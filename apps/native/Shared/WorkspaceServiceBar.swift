@@ -18,7 +18,7 @@ final class WorkspaceServiceMenu {
     }
 
     func query(in session: WorkspaceSession) -> String? {
-        guard session.offersServices, !session.needsServiceCheck, session.text != dismissed else { return nil }
+        guard session.messageEdit == nil, session.pendingRerun == nil, session.offersServices, !session.needsServiceCheck, session.text != dismissed else { return nil }
         return Service.mention(in: session.text)
     }
 
@@ -137,7 +137,7 @@ struct WorkspaceServiceBar: View {
             } else if let query {
                 picker(query)
             }
-            if !files.isEmpty || !attached.isEmpty && !session.needsServiceCheck {
+            if session.messageEdit != nil || !files.isEmpty || !attached.isEmpty && !session.needsServiceCheck {
                 ViewThatFits(in: .horizontal) {
                     chips.fixedSize(horizontal: true, vertical: false)
                     ScrollView(.horizontal) { chips }.scrollIndicators(.hidden)
@@ -208,6 +208,23 @@ struct WorkspaceServiceBar: View {
             if !files.isEmpty, let chat = session.chatID {
                 WorkspaceChatFiles(paths: files, chat: chat, session: session, presented: $choosingFile, openFile: openFile)
                     .disabled(covered && !choosingFile || session.sending)
+            }
+            if session.messageEdit != nil {
+                Button { session.cancelEdit() } label: {
+                    HStack(spacing: 6) {
+                        Image("ChatEdit").resizable().frame(width: 14, height: 14)
+                        Text(String(localized: "Editing message")).font(.subheadline.weight(.medium))
+                        Image(systemName: "xmark").font(.system(size: 12))
+                    }
+                    .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
+                    .background(Theme.surface, in: Capsule())
+                    .overlay { Capsule().strokeBorder(Theme.outline) }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(WorkspacePress())
+                .accessibilityLabel(String(localized: "Cancel editing"))
+                .accessibilityIdentifier("workspace.cancel-edit")
+                .disabled(covered || session.sending || session.pendingRerun != nil)
             }
             ForEach(attached) { entry in
                 HStack(spacing: 6) {

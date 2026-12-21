@@ -24,6 +24,11 @@ final class WorkspaceSession {
         let id: Int?
         let model: WorkspaceClient.Model
     }
+    struct Rerun: Equatable {
+        let choice: WorkspaceClient.TurnChoice
+        let request = UUID()
+        var text: String?
+    }
 
     let host: HostRecord
     private(set) var client: WorkspaceClient?
@@ -52,7 +57,10 @@ final class WorkspaceSession {
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
     var generationDecision: WorkspaceClient.Generation.Decision?
-    var branchReview: WorkspaceClient.Branch?
+    var branchReview: WorkspaceClient.TurnChoice?
+    private(set) var messageEdit: Rerun?
+    var rerunReview: Rerun?
+    private(set) var pendingRerun: Rerun?
     private(set) var chat: WorkspaceClient.Chat? {
         didSet { chatFiles = chat?.conversationFiles ?? [] }
     }
@@ -175,15 +183,17 @@ final class WorkspaceSession {
         }.sorted { $0.path < $1.path }
     }
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
-    var hasDraft: Bool { drafts[selection] != nil }
+    var hasDraft: Bool { drafts[selection] != nil || messageEdit != nil }
     var hasMainRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
-    var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
+    var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty || messageEdit != nil || pendingRerun != nil }
     var holdsHostSwitch: Bool {
         sending || saving || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
-            sideEditor != nil || branchReview != nil || drafts.values.contains { $0.delivery != nil }
+            sideEditor != nil || branchReview != nil || rerunReview != nil || messageEdit != nil || pendingRerun != nil ||
+            drafts.values.contains { $0.delivery != nil }
     }
     var canChooseModel: Bool {
-        !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
+        !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && messageEdit == nil &&
+            pendingRerun == nil && index?.modelChoice == true &&
             (chatID == nil || chat != nil && chat?.busy == false && chat?.needsAttention == false)
     }
 
@@ -224,10 +234,11 @@ final class WorkspaceSession {
         notice = nil
     }
     var text: String {
-        get { drafts[selection]?.text ?? "" }
+        get { messageEdit?.text ?? drafts[selection]?.text ?? "" }
         set {
-            guard !sending, delivery == nil else { return }
-            updateDraft { $0.text = newValue }
+            guard !sending, delivery == nil, pendingRerun == nil, rerunReview == nil else { return }
+            if messageEdit != nil { messageEdit?.text = newValue }
+            else { updateDraft { $0.text = newValue } }
         }
     }
     var files: [WorkspaceClient.Attachment] { drafts[selection]?.files ?? [] }
@@ -239,7 +250,8 @@ final class WorkspaceSession {
             (drafts[selection] == nil || drafts[selection]?.model == route)
     }
     var canSend: Bool {
-        guard !offline, !sending, !loading, problem == nil, chatProblem == nil else { return false }
+        guard !offline, !sending, !loading, problem == nil, chatProblem == nil, pendingRerun == nil else { return false }
+        if let messageEdit { return canRerun(messageEdit) }
         if delivery != nil { return chatID != nil }
         guard outbox == nil, !needsServiceCheck, stagedServices.isEmpty || chatID == nil && offersServices else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -258,7 +270,7 @@ final class WorkspaceSession {
     }
 
     var canKeepMessage: Bool {
-        guard offline, !sending, !loading, routeReady, !needsServiceCheck, stagedServices.isEmpty, quote == nil, delivery == nil,
+        guard offline, messageEdit == nil, pendingRerun == nil, !sending, !loading, routeReady, !needsServiceCheck, stagedServices.isEmpty, quote == nil, delivery == nil,
               chat?.busy == false, chat?.needsAttention == false, outbox == nil else { return false }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !words.hasPrefix("/") && words.utf16.count <= 100_000 && (!words.isEmpty || !files.isEmpty)
@@ -336,7 +348,7 @@ final class WorkspaceSession {
         } catch { operationFailed(error) }
     }
     var destination: Destination? {
-        guard routeReady, let route, !sending, !loading, delivery == nil, chatProblem == nil,
+        guard messageEdit == nil, pendingRerun == nil, routeReady, let route, !sending, !loading, delivery == nil, chatProblem == nil,
               problem == nil, page == nil, !expired else { return nil }
         return Destination(selection: selection, id: chatID, model: route)
     }
@@ -467,7 +479,7 @@ final class WorkspaceSession {
         catch { operationFailed(error) }
     }
 
-    func canBranch(_ choice: WorkspaceClient.Branch) -> Bool {
+    func canBranch(_ choice: WorkspaceClient.TurnChoice) -> Bool {
         guard let client, uses(client), client.nativeSideChats, client.matchesAccessHost(host),
               index?.richPages == true, destination?.id == choice.review.id, !saving, outbox == nil,
               sideEditor == nil, client.device == choice.review.scope.device,
@@ -475,7 +487,7 @@ final class WorkspaceSession {
         return chat.branch(for: target) == choice
     }
 
-    func branch(_ choice: WorkspaceClient.Branch) async {
+    func branch(_ choice: WorkspaceClient.TurnChoice) async {
         guard let client, let chat, canBranch(choice), !Task.isCancelled else {
             notice = String(localized: "This chat changed or has work in progress. Review it again.")
             return
@@ -511,14 +523,122 @@ final class WorkspaceSession {
         }
     }
 
+    func canRerun(_ action: Rerun) -> Bool {
+        let choice = action.choice
+        guard let client, uses(client), client.nativeSideChats, client.matchesAccessHost(host),
+              client.device == choice.review.scope.device, index?.richPages == true, routeReady,
+              !sending, !loading, !saving, sideEditor == nil, pendingRerun == nil, page == nil,
+              chatProblem == nil, problem == nil, chatID == choice.review.id, delivery == nil, outbox == nil,
+              !needsServiceCheck, files.isEmpty, quote == nil, stagedServices.isEmpty,
+              drafts[selection]?.afterMessage == nil, drafts[selection]?.subject == nil,
+              let chat, (selection == .main) == (chat.summary.mainChat == true),
+              let target = chat.messageActions?.targets[choice.source], chat.rerun(for: target) == choice else { return false }
+        if let text = action.text {
+            return target.role == "user" && text.utf16.count <= 100_000 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return target.role == "assistant" && messageEdit == nil
+    }
+
+    func reviewRequest(_ choice: WorkspaceClient.TurnChoice, editing text: String?) {
+        let action = Rerun(choice: choice, text: text)
+        guard messageEdit == nil, canRerun(action) else {
+            notice = String(localized: "Finish the current draft or check this chat before trying again.")
+            return
+        }
+        notice = nil
+        if text == nil { rerunReview = action }
+        else { messageEdit = action }
+    }
+
+    func cancelEdit() {
+        guard !sending, pendingRerun == nil else { return }
+        messageEdit = nil
+        rerunReview = nil
+        notice = nil
+    }
+
+    func rerun(_ action: Rerun) async {
+        let checking = pendingRerun == action
+        guard let client, uses(client), let chat, chatID == action.choice.review.id,
+              !sending, !saving, !loading, page == nil, !Task.isCancelled,
+              checking || canRerun(action) && (action.text == nil || messageEdit == action) else {
+            notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            return
+        }
+        let original = selection
+        sending = true
+        sideRevision += 1
+        chatRequest += 1
+        notice = nil
+        defer {
+            sending = false
+            sideRevision += 1
+            if pendingRerun == nil && chatID == action.choice.review.id { chatRequest += 1 }
+        }
+        var hold: WorkspaceOutbox.SideHold?
+        var replacement: Int?
+        do {
+            if !checking {
+                hold = try await WorkspaceOutbox.holdSideChat(in: self, client: client, chat: chat.summary.id, replacing: true)
+                guard hold != nil else {
+                    notice = String(localized: "Check this chat for drafts and waiting messages in both workspaces first.")
+                    return
+                }
+            }
+            guard uses(client), selection == original, !Task.isCancelled else { throw CancellationError() }
+            pendingRerun = action
+            let result = if checking {
+                try await client.replacement(action.choice, request: action.request, main: original == .main, edited: action.text != nil)
+            } else {
+                try await client.rerun(action.choice, in: chat, text: action.text, request: action.request)
+            }
+            let next = try await client.chat(result.id)
+            guard uses(client), selection == original, !Task.isCancelled, next.summary.model == chat.summary.model,
+                  (next.summary.mainChat == true) == result.main, sideClear(result.id) else {
+                throw WorkspaceClient.Issue.rerunUnconfirmed
+            }
+            let destination: Selection = result.main ? .main : .side(result.id)
+            if result.main { index?.main = result.id }
+            else { drafts[destination] = drafts.removeValue(forKey: original) }
+            index?.chats.removeAll { $0.id == chat.summary.id || $0.id == result.id }
+            index?.chats.insert(next.summary, at: 0)
+            replacement = result.id
+            pendingRerun = nil
+            resetChat(destination)
+            self.chat = next
+            if !result.submitted {
+                notice = String(localized: "This chat was replaced, but delivery wasn’t confirmed. Check the conversation before sending again.")
+                if let text = action.text { notice = (notice ?? "") + "\n" + text }
+            }
+        } catch {
+            if uses(client) {
+                accessFailed(error, from: client)
+                if !checking, let failure = error as? ComputerAPI.Failure, (400..<500).contains(failure.status), failure.status != 408 {
+                    pendingRerun = nil
+                    notice = failure.status == 409 ? String(localized: "This chat changed or has work in progress. Review it again.") : failure.localizedDescription
+                } else if pendingRerun == nil {
+                    notice = String(localized: "Couldn’t check this page. Keep using the full workspace.")
+                } else {
+                    notice = WorkspaceClient.Issue.rerunUnconfirmed.localizedDescription
+                }
+            }
+        }
+        do { try await hold?.finish(changed: replacement != nil, replacement: replacement) }
+        catch {
+            if uses(client) { notice = String(localized: "Couldn’t update the full workspace. Reopen it to check the conversation.") }
+        }
+    }
+
     func select(_ next: Selection) {
-        guard !sending, !offline else { return }
+        guard !sending, !offline, pendingRerun == nil else { return }
         page = nil
         resetChat(next)
     }
 
     private func resetChat(_ next: Selection) {
         branchReview = nil
+        messageEdit = nil
+        rerunReview = nil
         if selection != next { outbox = nil }
         selection = next
         searchSource = nil
@@ -531,7 +651,9 @@ final class WorkspaceSession {
     }
 
     func navigate(_ path: String) {
-        guard !sending else { return }
+        guard !sending, pendingRerun == nil else { return }
+        messageEdit = nil
+        rerunReview = nil
         guard let next = WorkspaceClient.Page.allCases.first(where: { $0.path == path }) else { openFull(path); return }
         page = next
         notice = nil
@@ -848,6 +970,7 @@ final class WorkspaceSession {
             }
             let snapshot = try await next.index()
             guard !Task.isCancelled, current else { return }
+            if pendingRerun != nil { return }
             if let savedChat {
                 guard snapshot.main == savedChat.main, snapshot.main == savedChat.chat.summary.id ||
                     snapshot.chats.contains(where: { $0.id == savedChat.chat.summary.id }) else { throw WorkspaceClient.Issue.replaced }
@@ -1067,7 +1190,7 @@ final class WorkspaceSession {
         do {
             try await Task.sleep(for: .milliseconds(250))
             let rows = try await client.chatList()
-            guard !Task.isCancelled, uses(client), revision == sideRevision, index != nil else { return }
+            guard !Task.isCancelled, uses(client), revision == sideRevision, index != nil, pendingRerun == nil, !sending else { return }
             try replaceChats(rows)
         } catch {
             guard !Task.isCancelled, uses(client), revision == sideRevision else { return }
@@ -1196,6 +1319,9 @@ final class WorkspaceSession {
         }
         generationDecision = nil
         if expired {
+            messageEdit = nil
+            rerunReview = nil
+            pendingRerun = nil
             sideEditor = nil
             sideNotice = nil
             goalReview = nil
@@ -1241,7 +1367,7 @@ final class WorkspaceSession {
     }
 
     func readChat() async {
-        guard !offline else { return }
+        guard !offline, pendingRerun == nil else { return }
         guard let client, let id = chatID else { chat = nil; return }
         let request = chatRequest
         var snapshot: WorkspaceClient.ChatSnapshot?
@@ -1325,6 +1451,10 @@ final class WorkspaceSession {
     }
 
     func submit(target: String? = nil, steer: Bool = true, retry: UUID? = nil) async {
+        if let messageEdit {
+            if canRerun(messageEdit), target == nil, retry == nil { rerunReview = messageEdit }
+            return
+        }
         guard current, canSend, let client, let draft = drafts[selection], let model = draft.model else { return }
         if let retry, retry != retryRequest || target != nil {
             notice = WorkspaceClient.Issue.unconfirmed.localizedDescription

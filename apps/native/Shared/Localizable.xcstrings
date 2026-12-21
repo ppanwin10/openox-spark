@@ -7655,6 +7655,66 @@
         }
       }
     },
+    "Edit message": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑消息" } }
+      }
+    },
+    "Editing message": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在编辑消息" } }
+      }
+    },
+    "Cancel editing": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消编辑" } }
+      }
+    },
+    "Send this edited message?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "发送编辑后的消息？" } }
+      }
+    },
+    "Regenerate reply": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新生成回复" } }
+      }
+    },
+    "Regenerate": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新生成" } }
+      }
+    },
+    "Regenerate this reply?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新生成这条回复？" } }
+      }
+    },
+    "This chat will continue from that request. Later messages will be removed from the chat. Actions already taken won’t be undone.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将从这条提问重新开始，之后的消息会从当前对话中移除。已经执行的操作不会撤销。" } }
+      }
+    },
+    "Couldn’t confirm the replacement. Checking won’t send another message.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认对话是否已替换。核对结果不会再次发送消息。" } }
+      }
+    },
+    "This chat was replaced, but delivery wasn’t confirmed. Check the conversation before sending again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "对话已替换，但无法确认消息是否已送达。请先查看对话，再决定是否重发。" } }
+      }
+    },
+    "Finish the current draft or check this chat before trying again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先处理当前草稿或核对对话，再试一次。" } }
+      }
+    },
+    "Couldn’t update the full workspace. Reopen it to check the conversation.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法更新完整工作区。请重新打开工作区，查看当前对话。" } }
+      }
+    },
     "Branch from this reply": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "从这条回复分支" } }

@@ -215,6 +215,24 @@ private struct WorkspaceScreen: View {
         } message: { _ in
             Text(String(localized: "A new Side chat opens with the conversation up to this reply. The original stays unchanged."))
         }
+        .onChange(of: session.rerunReview.map(session.canRerun)) { _, current in
+            if current == false {
+                session.rerunReview = nil
+                session.notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            }
+        }
+        .alert(session.rerunReview?.text == nil ? String(localized: "Regenerate this reply?") : String(localized: "Send this edited message?"),
+               isPresented: Binding(get: { session.rerunReview != nil }, set: { if !$0 { session.rerunReview = nil } }),
+               presenting: session.rerunReview) { review in
+            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.rerun-cancel")
+            Button(review.text == nil ? String(localized: "Regenerate") : String(localized: "Send"), role: .destructive) {
+                guard scenePhase == .active else { return }
+                Task { await session.rerun(review) }
+            }
+            .accessibilityIdentifier("workspace.rerun-confirm")
+        } message: { _ in
+            Text(String(localized: "This chat will continue from that request. Later messages will be removed from the chat. Actions already taken won’t be undone."))
+        }
         .sheet(item: $session.editingFeed) { prompt in
             WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
         }
@@ -245,7 +263,7 @@ private struct WorkspaceScreen: View {
             if scenePhase == .active && session.index != nil && !session.offline { await session.followChanges() }
         }
         .onChange(of: scenePhase) { old, phase in
-            if phase != .active { session.branchReview = nil }
+            if phase != .active { session.branchReview = nil; session.rerunReview = nil }
             if phase == .active && old != .active && !session.loading { session.reload += 1 }
         }
     }
@@ -257,6 +275,7 @@ private struct WorkspaceScreen: View {
         pressed = nil
         selecting = nil
         session.branchReview = nil
+        session.rerunReview = nil
     }
 
     private func chooseModel(recovering: Bool) {
@@ -740,7 +759,7 @@ private struct WorkspaceChat: View {
         #else
         if choosingFiles { return true }
         #endif
-        return covered || pressed != nil || session.branchReview != nil || update != nil || file != nil || choosingChatFile ||
+        return covered || pressed != nil || session.branchReview != nil || session.rerunReview != nil || update != nil || file != nil || choosingChatFile ||
             voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
@@ -849,6 +868,9 @@ private struct WorkspaceChat: View {
             }
         }
         .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
+        .onChange(of: session.messageEdit?.choice) { _, choice in
+            if choice != nil && !chatCovered { editing = true }
+        }
         .onChange(of: session.selection) { _, _ in
             following = true
             choosingChatFile = false
@@ -1077,7 +1099,7 @@ private struct WorkspaceChat: View {
             let item: WorkspacePressedMessage? = if let target, let revision = chat.messageActions?.revision {
                 WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: message,
                                         export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText,
-                                        branch: chat.branch(for: target))
+                                        branch: chat.branch(for: target), rerun: chat.rerun(for: target))
             } else { nil }
             WorkspaceMessageRow(session: session, block: block, message: message, item: item,
                                 pressed: $pressed, selecting: $selecting)
@@ -1179,7 +1201,7 @@ private struct WorkspaceChat: View {
     }
 
     private var composer: some View {
-        let target = session.chat?.queueTarget
+        let target = session.messageEdit == nil ? session.chat?.queueTarget : nil
         return VStack(spacing: 8) {
             if let notice = session.notice, session.delivery != nil {
                 Text(verbatim: notice).font(.callout).textSelection(.enabled)
@@ -1189,6 +1211,11 @@ private struct WorkspaceChat: View {
                     .accessibilityIdentifier("workspace.composer-notice")
             } else if let notice = session.notice {
                 Text(verbatim: notice).font(.callout).textSelection(.enabled)
+            }
+            if let pending = session.pendingRerun, !session.sending {
+                Button(String(localized: "Check now")) { Task { await session.rerun(pending) } }
+                    .font(.callout.weight(.medium)).frame(minHeight: 44)
+                    .accessibilityIdentifier("workspace.rerun-check")
             }
             if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
             if let state = session.outbox {
@@ -1215,7 +1242,7 @@ private struct WorkspaceChat: View {
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil ||
+            if session.messageEdit != nil || session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil ||
                 session.index?.richPages == true && !session.chatFiles.isEmpty {
                 WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered,
                                     choosingFile: $choosingChatFile, openFile: openFile)
@@ -1232,7 +1259,8 @@ private struct WorkspaceChat: View {
     }
 
     private func messageBox(target: String?, review: Bool) -> some View {
-        let disabled = chatCovered || session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil)
+        let disabled = chatCovered || session.sending || session.delivery != nil || session.pendingRerun != nil || (session.chatID != nil && session.chat == nil)
+        let tools = session.delivery == nil && session.messageEdit == nil && session.pendingRerun == nil
         #if os(iOS)
         let card = review || typeSize >= .xxLarge || expandedDraft == session.selection
         let layout = card ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
@@ -1267,9 +1295,9 @@ private struct WorkspaceChat: View {
             #endif
             HStack(spacing: 8) {
                 #if os(macOS)
-                if session.delivery == nil { attachmentAction }
+                if tools { attachmentAction }
                 #endif
-                if session.index?.voiceInput == true && session.delivery == nil { voiceMenu }
+                if session.index?.voiceInput == true && tools { voiceMenu }
                 #if os(iOS)
                 if send { sendAction(target).transition(.scale(scale: 0.4).combined(with: .opacity)) }
                 #else
@@ -1290,7 +1318,7 @@ private struct WorkspaceChat: View {
             editing && !chatCovered && services.accept(in: session, resume: { editing = true }) ? .handled : .ignored
         }
         #if os(iOS)
-        .overlay(alignment: .bottomLeading) { if session.delivery == nil { attachmentAction } }
+        .overlay(alignment: .bottomLeading) { if tools { attachmentAction } }
         .padding(.leading, 4).padding(.trailing, 8)
         .background {
             let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
@@ -1425,7 +1453,7 @@ private struct WorkspaceChat: View {
                     .accessibilityIdentifier("workspace.message")
             }
             .font(.body)
-            .padding(.leading, card || session.delivery != nil ? 8 : 50)
+            .padding(.leading, card || session.delivery != nil || session.messageEdit != nil || session.pendingRerun != nil ? 8 : 50)
             .padding(.trailing, card ? 4 : 0)
             .frame(minHeight: 44)
             .frame(height: card ? nil : Theme.buttonHeight)

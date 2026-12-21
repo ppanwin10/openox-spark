@@ -72,15 +72,28 @@ extension WorkspaceClient {
         let limited: Bool?
     }
 
-    nonisolated struct BranchOffer: Decodable, Sendable {
+    nonisolated struct TurnOffer: Decodable, Sendable {
         let review: SideReview
         let entries: [String: Int]
     }
 
-    nonisolated struct Branch: Codable, Equatable, Sendable {
+    nonisolated struct TurnChoice: Codable, Equatable, Sendable {
         let review: SideReview
         let entry: Int
         let source: String
+    }
+
+    nonisolated struct Replacement: Decodable, Sendable {
+        let requestId: UUID
+        let choice: TurnChoice
+        let id: Int
+        let main, edited, submitted: Bool
+
+        func checked(_ original: TurnChoice, request: UUID, main: Bool, edited: Bool) throws -> Self {
+            guard requestId == request, choice == original, id > 0, id != original.review.id,
+                  self.main == main, self.edited == edited else { throw Issue.rerunUnconfirmed }
+            return self
+        }
     }
 
     nonisolated struct Quote: Codable, Equatable, Sendable {
@@ -198,10 +211,10 @@ extension WorkspaceClient {
         return result
     }
 
-    nonisolated func branch(_ choice: Branch, in chat: Chat) async throws -> Int {
+    nonisolated func branch(_ choice: TurnChoice, in chat: Chat) async throws -> Int {
         struct Receipt: Decodable {
             let requestId: UUID
-            let branch: Branch
+            let branch: TurnChoice
             let id: Int
         }
         try checkScope(choice.review.scope)
@@ -225,6 +238,36 @@ extension WorkspaceClient {
         do { return try verify(try await get(path + "/" + request.uuidString.lowercased())) }
         catch let failure as ComputerAPI.Failure where failure.status == 401 || failure.status == 403 { throw failure }
         catch { throw Issue.branchUnconfirmed }
+    }
+
+    nonisolated func rerun(_ choice: TurnChoice, in chat: Chat, text: String?, request: UUID) async throws -> Replacement {
+        struct Input: Encodable { let choice: TurnChoice; let text: String? }
+        try checkScope(choice.review.scope)
+        guard nativeSideChats, let target = chat.messageActions?.targets[choice.source],
+              target.role == (text == nil ? "assistant" : "user"), chat.rerun(for: target) == choice else { throw Issue.incompatible }
+        try validate(target.ref, in: chat.summary.id)
+        if let text {
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf16.count <= 100_000 else { throw Issue.incompatible }
+        }
+        let main = chat.summary.mainChat == true
+        do {
+            let result: Replacement = try await write("POST", "conversations/\(chat.summary.id)/reruns",
+                                                      Input(choice: choice, text: text), request: request)
+            return try result.checked(choice, request: request, main: main, edited: text != nil)
+        } catch {
+            guard (error as? ComputerAPI.Failure)?.deliveryUncertain == true || error is DecodingError ||
+                    error as? Issue == .rerunUnconfirmed else { throw error }
+        }
+        return try await replacement(choice, request: request, main: main, edited: text != nil)
+    }
+
+    nonisolated func replacement(_ choice: TurnChoice, request: UUID, main: Bool, edited: Bool) async throws -> Replacement {
+        try checkScope(choice.review.scope)
+        do {
+            let result: Replacement = try await get("conversations/\(choice.review.id)/reruns/\(request.uuidString.lowercased())")
+            return try result.checked(choice, request: request, main: main, edited: edited)
+        } catch let error as ComputerAPI.Failure where error.status == 401 || error.status == 403 { throw error }
+        catch { throw Issue.rerunUnconfirmed }
     }
 
     nonisolated func react(_ emoji: String, to target: MessageTarget, in chat: Chat) async throws {
@@ -367,14 +410,22 @@ extension WorkspaceClient.Chat {
         return target
     }
 
-    nonisolated func branch(for target: WorkspaceClient.MessageTarget) -> WorkspaceClient.Branch? {
+    nonisolated func branch(for target: WorkspaceClient.MessageTarget) -> WorkspaceClient.TurnChoice? {
+        target.role == "assistant" ? choice(for: target, offer: nativeBranches) : nil
+    }
+
+    nonisolated func rerun(for target: WorkspaceClient.MessageTarget) -> WorkspaceClient.TurnChoice? {
+        choice(for: target, offer: nativeReruns)
+    }
+
+    private nonisolated func choice(for target: WorkspaceClient.MessageTarget, offer: WorkspaceClient.TurnOffer?) -> WorkspaceClient.TurnChoice? {
         let ref = target.ref
         guard !busy, !summary.busy, !needsAttention, summary.visible, summary.model?.pinned == true,
-              target.role == "assistant", messageActions?.targets[ref.source] == target,
-              let offer = nativeBranches, offer.review.id == summary.id, ref.conversationId == summary.id,
+              messageActions?.targets[ref.source] == target,
+              let offer, offer.review.id == summary.id, ref.conversationId == summary.id,
               offer.review.scope.connection == ref.profileId, offer.review.scope.epoch == ref.epoch,
               offer.review.revision.utf8.count == 64, let entry = offer.entries[ref.source], entry >= 0 else { return nil }
-        return WorkspaceClient.Branch(review: offer.review, entry: entry, source: ref.source)
+        return WorkspaceClient.TurnChoice(review: offer.review, entry: entry, source: ref.source)
     }
 
     nonisolated var decision: WorkspaceClient.Block? {

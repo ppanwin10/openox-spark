@@ -6,10 +6,13 @@ struct WorkspacePressedMessage: Identifiable {
     let revision: Int
     let text: String
     let export: String
-    var branch: WorkspaceClient.Branch?
+    var branch, rerun: WorkspaceClient.TurnChoice?
     var frame = CGRect.zero
 
     var mine: Bool { target.role == "user" }
+    var rerunTitle: String { mine ? String(localized: "Edit message") : String(localized: "Regenerate reply") }
+    var rerunIcon: String { mine ? "ChatEdit" : "ChatRegenerate" }
+    var rerunAction: String { mine ? "edit" : "regenerate" }
 
     func current(in session: WorkspaceSession) -> Bool {
         let ref = target.ref
@@ -18,7 +21,8 @@ struct WorkspacePressedMessage: Identifiable {
               client.connection == ref.profileId, client.epoch == ref.epoch,
               let actions = session.chat?.messageActions else { return false }
         return actions.revision == revision && actions.targets[ref.source] == target &&
-            (branch == nil || session.chat?.branch(for: target) == branch)
+            (branch == nil || session.chat?.branch(for: target) == branch) &&
+            (rerun == nil || session.chat?.rerun(for: target) == rerun)
     }
 
     func reply(in session: WorkspaceSession) {
@@ -252,6 +256,16 @@ struct WorkspaceMessageRow: View {
                 .disabled(!session.canBranch(branch))
                 .accessibilityIdentifier("workspace.branch.\(item.id)")
             }
+            if let choice = item.rerun {
+                Button {
+                    revealed = false
+                    session.reviewRequest(choice, editing: item.mine ? item.text : nil)
+                } label: {
+                    Label(item.rerunTitle, image: item.rerunIcon)
+                }
+                .disabled(session.messageEdit != nil || session.pendingRerun != nil || session.sending)
+                .accessibilityIdentifier("workspace.\(item.rerunAction).\(item.id)")
+            }
         }
     }
 }
@@ -404,6 +418,12 @@ struct WorkspaceMessagePress: View {
                     dismiss()
                     session.branchReview = branch
                 }.disabled(!session.canBranch(branch))
+            }
+            if let rerun = item.rerun {
+                choice(item.rerunTitle, icon: Image(item.rerunIcon), id: item.rerunAction) {
+                    dismiss()
+                    session.reviewRequest(rerun, editing: item.mine ? item.text : nil)
+                }.disabled(session.messageEdit != nil || session.pendingRerun != nil)
             }
         }
         .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : item.branch == nil ? 200 : 226)

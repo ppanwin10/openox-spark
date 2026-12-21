@@ -40,16 +40,19 @@ enum WorkspaceOutbox {
         let scope: HostRecord.ChatScope
         let request = UUID().uuidString.lowercased()
 
-        func finish(changed: Bool) async throws {
+        func finish(changed: Bool, replacement: Int? = nil) async throws {
             guard let page else { return }
             guard page === WorkspaceOutbox.workspace(host, scope: scope, allowLocal: true) else { throw WorkspaceClient.Issue.replaced }
-            let released = try await page.callAsyncJavaScript("return window.openoxFinishSideChat(request, changed)",
-                                                             arguments: ["request": request, "changed": changed], in: nil, contentWorld: .page)
+            var arguments: [String: Any] = ["request": request, "changed": changed]
+            if let replacement { arguments["replacement"] = replacement }
+            let script = replacement == nil ? "return window.openoxFinishSideChat(request, changed)" :
+                "return window.openoxFinishSideChat(request, changed, replacement)"
+            let released = try await page.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page)
             guard released as? Bool == true else { throw WorkspaceClient.Issue.incompatible }
         }
     }
 
-    static func holdSideChat(in session: WorkspaceSession, client: WorkspaceClient, chat: Int) async throws -> SideHold? {
+    static func holdSideChat(in session: WorkspaceSession, client: WorkspaceClient, chat: Int, replacing: Bool = false) async throws -> SideHold? {
         let app = AppModel.shared
         guard session.uses(client), let scope = client.chatScope, app.filesInFlight == 0, app.navigation == nil,
               app.popup == nil, app.keptViewer == nil, app.download == nil, app.hostSwitch == nil else { return nil }
@@ -63,8 +66,9 @@ enum WorkspaceOutbox {
               page.microphoneCaptureState == .none, page.cameraCaptureState == .none else { return nil }
         let hold = SideHold(page: page, host: session.host, scope: scope)
         let input: [String: Any] = ["profile": scope.profile, "device": scope.device, "epoch": scope.epoch, "chat": chat, "request": hold.request]
-        let clear = try await page.callAsyncJavaScript("return window.openoxSideChatReady ? await window.openoxSideChatReady(input) : false",
-                                                      arguments: ["input": input], in: nil, contentWorld: .page)
+        let script = replacing ? "return window.openoxRerunReady ? await window.openoxRerunReady(input) : false" :
+            "return window.openoxSideChatReady ? await window.openoxSideChatReady(input) : false"
+        let clear = try await page.callAsyncJavaScript(script, arguments: ["input": input], in: nil, contentWorld: .page)
         guard clear as? Bool == true else { return nil }
         guard session.uses(client), page === workspace(session.host, scope: scope, allowLocal: true), !page.isLoading,
               page.url == url, app.navigation == nil, app.filesInFlight == 0, app.hostSwitch == nil else {
