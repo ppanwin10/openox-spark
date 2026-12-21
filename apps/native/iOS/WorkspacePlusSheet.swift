@@ -92,7 +92,7 @@ struct WorkspacePlusSheet: View {
             }
             VStack(spacing: 0) {
                 row(.files, String(localized: "Add files"), "paperclip", enabled: canAttach)
-                if session.index?.talk == true && session.index?.voiceInput == true {
+                if session.index?.talk == true && session.index?.voiceInput == true && session.stagedServices.isEmpty && !session.needsServiceCheck {
                     row(.talk, String(localized: "Talk"), "mic", enabled: session.destination != nil && session.chat?.pendingPrompt == nil)
                 }
                 row(.videos, String(localized: "Add videos"), "play.circle", enabled: canAttach)

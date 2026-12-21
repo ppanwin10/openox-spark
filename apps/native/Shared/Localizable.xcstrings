@@ -1285,6 +1285,36 @@
         }
       }
     },
+    "Only the services shown are attached. Choose any missing services again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次对话只添加了下方显示的服务。缺少的服务请重新选择。"
+          }
+        }
+      }
+    },
+    "Message not sent. Check the services in this chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息尚未发送。请先核对这次对话的服务。"
+          }
+        }
+      }
+    },
+    "File not uploaded. Check the services in this chat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件尚未上传。请先核对这次对话的服务。"
+          }
+        }
+      }
+    },
     "Service change not confirmed.": {
       "localizations": {
         "zh-Hans": {

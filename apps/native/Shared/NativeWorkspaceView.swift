@@ -991,7 +991,7 @@ private struct WorkspaceChat: View {
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if session.offersServices {
+            if session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil {
                 WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered)
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
@@ -1280,7 +1280,7 @@ private struct WorkspaceChat: View {
 
     @ViewBuilder private var voiceChoices: some View {
         voiceChoice(String(localized: "Speech to text"), "text.cursor", "dictation") { voice = .dictation }
-        if session.index?.talk == true {
+        if session.index?.talk == true && session.stagedServices.isEmpty && !session.needsServiceCheck {
             voiceChoice(String(localized: "Talk"), "waveform", "talk") { voice = .talk }
         }
         voiceChoice(String(localized: "Voice settings"), "gearshape", "voice-settings") { voiceSettings = true }

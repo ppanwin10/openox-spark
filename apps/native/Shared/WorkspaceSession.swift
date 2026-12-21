@@ -7,15 +7,17 @@ final class WorkspaceSession {
     enum Selection: Hashable { case main, new, side(Int), discussion(String) }
     enum Delivery { case check(UUID), retry(UUID), checkQueue(UUID) }
     enum ReadProblem { case unavailable, uncertain(WorkspaceClient.ChatRead), unread }
+    private enum ServiceIssue: Error { case review }
     private struct Draft {
         var text: String
         let model: WorkspaceClient.Model?
         var files: [WorkspaceClient.Attachment] = []
+        var services: [WorkspaceClient.ChatService] = []
         var quote: WorkspaceClient.Quote?
         var afterMessage: WorkspaceClient.MessageRef?
         var delivery: Delivery?
         var subject: String?
-        var isEmpty: Bool { text.isEmpty && files.isEmpty && quote == nil && delivery == nil }
+        var isEmpty: Bool { text.isEmpty && files.isEmpty && services.isEmpty && quote == nil && delivery == nil }
     }
     struct Destination: Equatable {
         let selection: Selection
@@ -210,7 +212,8 @@ final class WorkspaceSession {
                 chosenModels[selection] = choice
             }
             if let draft = drafts[selection] {
-                drafts[selection] = Draft(text: draft.text, model: choice, files: draft.files, quote: draft.quote, subject: draft.subject)
+                drafts[selection] = Draft(text: draft.text, model: choice, files: draft.files, services: draft.services,
+                                          quote: draft.quote, subject: draft.subject)
             }
         }
         notice = nil
@@ -223,6 +226,7 @@ final class WorkspaceSession {
         }
     }
     var files: [WorkspaceClient.Attachment] { drafts[selection]?.files ?? [] }
+    var stagedServices: [WorkspaceClient.ChatService] { drafts[selection]?.services ?? [] }
     var quote: WorkspaceClient.Quote? { drafts[selection]?.quote }
     var delivery: Delivery? { drafts[selection]?.delivery }
     var routeReady: Bool {
@@ -232,7 +236,7 @@ final class WorkspaceSession {
     var canSend: Bool {
         guard !offline, !sending, !loading, problem == nil, chatProblem == nil else { return false }
         if delivery != nil { return chatID != nil }
-        guard outbox == nil, !needsServiceCheck else { return false }
+        guard outbox == nil, !needsServiceCheck, stagedServices.isEmpty || chatID == nil && offersServices else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard routeReady, !files.isEmpty || !trimmed.isEmpty else { return false }
         if let chat, chat.busy {
@@ -249,7 +253,7 @@ final class WorkspaceSession {
     }
 
     var canKeepMessage: Bool {
-        guard offline, !sending, !loading, routeReady, !needsServiceCheck, quote == nil, delivery == nil,
+        guard offline, !sending, !loading, routeReady, !needsServiceCheck, stagedServices.isEmpty, quote == nil, delivery == nil,
               chat?.busy == false, chat?.needsAttention == false, outbox == nil else { return false }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !words.hasPrefix("/") && words.utf16.count <= 100_000 && (!words.isEmpty || !files.isEmpty)
@@ -346,7 +350,7 @@ final class WorkspaceSession {
 
     var offersServices: Bool {
         guard index?.nativeChatServices == true, let client, uses(client), client.matchesAccessHost(host) else { return false }
-        return chatID != nil && chat?.summary.id == chatID
+        return chatID == nil || chat?.summary.id == chatID
     }
 
     var needsServiceCheck: Bool { chatID.map(uncheckedServices.contains) == true }
@@ -355,19 +359,35 @@ final class WorkspaceSession {
         guard uses(client), id == chatID else { throw WorkspaceClient.Issue.replaced }
         let current = try await client.chatServices(in: id, attachedOnly: true)
         guard uses(client), id == chatID, !Task.isCancelled else { throw WorkspaceClient.Issue.replaced }
+        if !stagedServices.isEmpty {
+            let missing = stagedServices.contains { item in !current.contains { $0.identity == item.identity && $0.domain == item.domain } }
+            updateDraft { $0.services.removeAll() }
+            notice = missing ? String(localized: "Only the services shown are attached. Choose any missing services again.") : nil
+        }
         uncheckedServices.remove(id)
         return current
     }
 
+    func removeStagedService(_ item: WorkspaceClient.ChatService) {
+        guard !sending, delivery == nil, !needsServiceCheck else { return }
+        updateDraft { $0.services.removeAll { $0 == item } }
+    }
+
     func changeService(_ item: WorkspaceClient.ChatService, draft: String) async throws -> [WorkspaceClient.ChatService] {
-        guard offersServices, let client, let id = chatID, item.conversation == id, !needsServiceCheck,
+        guard offersServices, let client, item.conversation == chatID, !needsServiceCheck,
               destination != nil, !saving, outbox == nil, text == draft else { throw WorkspaceClient.Issue.incompatible }
+        try client.checkScope(item.scope)
         if !item.attached {
-            guard let query = WorkspaceClient.ChatService.mention(in: draft) else { throw WorkspaceClient.Issue.incompatible }
+            guard let query = WorkspaceClient.ChatService.mention(in: draft),
+                  !stagedServices.contains(where: { $0.domain == item.domain }) else { throw WorkspaceClient.Issue.incompatible }
             var before = draft.dropLast(query.count + 1)
             if before.last == " " { before = before.dropLast() }
-            text = String(before)
+            updateDraft {
+                $0.text = String(before)
+                if item.conversation == nil { $0.services.append(item) }
+            }
         }
+        guard let id = chatID else { return [] }
         sending = true
         defer { sending = false }
         do {
@@ -394,7 +414,7 @@ final class WorkspaceSession {
 
     func attach(_ urls: [URL], to target: Destination) async {
         guard current, let client, !urls.isEmpty else { return }
-        guard target == destination else { notice = WorkspaceClient.Issue.route.localizedDescription; return }
+        guard target == destination, !needsServiceCheck else { notice = WorkspaceClient.Issue.route.localizedDescription; return }
         guard files.count + urls.count <= WorkspaceClient.Attachment.limit else {
             notice = WorkspaceClient.Issue.attachment.localizedDescription
             return
@@ -413,6 +433,8 @@ final class WorkspaceSession {
                 guard current, !expired, chatID == id else { return }
                 updateDraft(model: target.model) { $0.files.append(file) }
             }
+        } catch ServiceIssue.review {
+            notice = String(localized: "File not uploaded. Check the services in this chat.")
         } catch {
             if Task.isCancelled { notice = String(localized: "Upload stopped. Check the chat’s files before trying again.") }
             else { operationFailed(error) }
@@ -781,6 +803,9 @@ final class WorkspaceSession {
                     snapshot.chats.contains(where: { $0.id == savedChat.chat.summary.id }) else { throw WorkspaceClient.Issue.replaced }
             }
             if let main = index?.main, main != snapshot.main { throw WorkspaceClient.Issue.replaced }
+            if index?.main == nil, let main = snapshot.main, drafts[.main]?.services.isEmpty == false {
+                uncheckedServices.insert(main)
+            }
             if let entry {
                 try next.checkEntry(entry, in: snapshot, for: host.kind)
                 selection = entry.main ? .main : entry.id.map(Selection.side) ?? .new
@@ -1211,7 +1236,7 @@ final class WorkspaceSession {
     }
 
     var canChooseReply: Bool {
-        AppModel.nativeRichContent && current && !offline && !saving && destination != nil && !hasDraft &&
+        AppModel.nativeRichContent && current && !offline && !saving && destination != nil && !hasDraft && !needsServiceCheck &&
             outbox == nil && chat?.busy == false && chat?.needsAttention == false
     }
 
@@ -1287,6 +1312,8 @@ final class WorkspaceSession {
             guard uses(client) else { return }
             drafts[selection] = nil
             notice = WorkspaceClient.Issue.unanswered.localizedDescription
+        } catch ServiceIssue.review {
+            notice = String(localized: "Message not sent. Check the services in this chat.")
         } catch is DecodingError {
             notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
         } catch {
@@ -1298,8 +1325,14 @@ final class WorkspaceSession {
     }
 
     private func reserve(using model: WorkspaceClient.Model, client: WorkspaceClient) async throws -> Int {
-        if let chatID { return chatID }
+        guard !needsServiceCheck else { throw WorkspaceClient.Issue.unconfirmed }
+        if let chatID {
+            guard stagedServices.isEmpty else { throw WorkspaceClient.Issue.incompatible }
+            return chatID
+        }
         let before = selection
+        let staged = stagedServices
+        guard staged.isEmpty || offersServices else { throw WorkspaceClient.Issue.incompatible }
         let id = try await client.reserve(main: before == .main, model: model)
         guard current, !expired, selection == before, self.client?.epoch == client.epoch else { throw WorkspaceClient.Issue.replaced }
         chosenModels[before] = nil
@@ -1308,11 +1341,39 @@ final class WorkspaceSession {
             selection = .side(id)
             drafts[selection] = drafts.removeValue(forKey: before)
         }
+        if !staged.isEmpty { try await applyServices(staged, to: id, model: model, client: client) }
         return id
     }
 
+    private func applyServices(_ staged: [WorkspaceClient.ChatService], to id: Int,
+                               model: WorkspaceClient.Model, client: WorkspaceClient) async throws {
+        do {
+            let reserved = try await client.chat(id)
+            guard !reserved.busy, !reserved.needsAttention, reserved.summary.model == model, reserved.blocks.isEmpty else {
+                throw WorkspaceClient.Issue.route
+            }
+            let bound = try await client.bindServices(staged, to: id)
+            var confirmed: [WorkspaceClient.ChatService] = []
+            for item in bound {
+                guard uses(client), chatID == id, staged == stagedServices else { throw WorkspaceClient.Issue.replaced }
+                confirmed = try await client.setService(item, attached: true, in: id)
+            }
+            guard uses(client), chatID == id, Set(confirmed.map(\.identity)) == Set(staged.map(\.identity)) else {
+                throw WorkspaceClient.Issue.unconfirmed
+            }
+            updateDraft { $0.services.removeAll() }
+            serviceRevision += 1
+        } catch {
+            guard uses(client), chatID == id else { throw error }
+            if (error as? ComputerAPI.Failure)?.status == 401 { throw error }
+            uncheckedServices.insert(id)
+            throw ServiceIssue.review
+        }
+    }
+
     func prepareTalk(for destination: Destination, task: String?) async throws -> Int {
-        guard current, !offline, outbox == nil, !sending, !needsServiceCheck, let client, let route, routeReady, delivery == nil,
+        guard current, !offline, outbox == nil, !sending, !needsServiceCheck, stagedServices.isEmpty,
+              let client, let route, routeReady, delivery == nil,
               self.destination == destination, chat?.needsAttention != true, (chat?.busy == true) == (task != nil),
               task == nil || index?.checkedTalk == true && chat?.queueTarget == task else { throw WorkspaceClient.Issue.route }
         sending = true

@@ -61,6 +61,20 @@ extension WorkspaceClient {
         }
     }
 
+    nonisolated func bindServices(_ pending: [ChatService], to id: Int) async throws -> [ChatService] {
+        for item in pending { try checkScope(item.scope) }
+        guard !pending.isEmpty, Set(pending.map(\.domain)).count == pending.count else { throw Issue.incompatible }
+        let current = try await chatServices(in: id)
+        guard !current.contains(where: \.attached) else { throw Issue.incompatible }
+        return try pending.map { original in
+            guard original.conversation == nil, !original.attached,
+                  let item = current.first(where: { $0.domain == original.domain && $0.identity == original.identity }) else {
+                throw Issue.incompatible
+            }
+            return item
+        }
+    }
+
     nonisolated func setService(_ item: ChatService, attached: Bool, in id: Int) async throws -> [ChatService] {
         struct Edit: Encodable {
             let nativeEdit: NativeScope

@@ -49,21 +49,29 @@ final class WorkspaceServiceMenu {
     }
 
     func read(_ session: WorkspaceSession, choosing: Bool, checking: Bool = false) async {
-        guard let client = session.client, let id = session.chatID, session.offersServices, phase != .changing,
+        guard let client = session.client, session.offersServices, phase != .changing,
               !session.needsServiceCheck || checking else { return }
+        let id = session.chatID
+        let selection = session.selection
+        if !choosing && id == nil {
+            entries = []
+            phase = .ready
+            return
+        }
         phase = .loading
         do {
-            let result = if checking {
+            let result = if checking, let id {
                 try await session.checkServices(in: id, using: client)
             } else {
                 try await client.chatServices(in: id, attachedOnly: !choosing)
             }
-            guard !Task.isCancelled, session.uses(client), id == session.chatID, phase == .loading else { return }
-            entries = result
+            guard !Task.isCancelled, session.uses(client), id == session.chatID, selection == session.selection, phase == .loading else { return }
+            let staged = Set(session.stagedServices.map(\.domain))
+            entries = result.filter { !staged.contains($0.domain) }
             selected = 0
             phase = .ready
         } catch {
-            guard !Task.isCancelled, session.uses(client), id == session.chatID, phase == .loading else { return }
+            guard !Task.isCancelled, session.uses(client), id == session.chatID, selection == session.selection, phase == .loading else { return }
             session.accessFailed(error, from: client)
             phase = .failed
         }
@@ -94,7 +102,10 @@ struct WorkspaceServiceBar: View {
     @State private var retry = 0
 
     private var query: String? { editing && !covered ? menu.query(in: session) : nil }
-    private var attached: [Service] { menu.entries.filter { $0.conversation == session.chatID && $0.attached } }
+    private var attached: [Service] {
+        if session.chatID == nil { return session.stagedServices }
+        return menu.entries.filter { $0.conversation == session.chatID && $0.attached }
+    }
     private var request: String { "\(session.chatID ?? -1)-\(session.serviceRevision)-\(session.reload)-\(query != nil)-\(retry)" }
 
     var body: some View {
@@ -193,7 +204,8 @@ struct WorkspaceServiceBar: View {
                     Text(verbatim: entry.name).lineLimit(1).font(.footnote.weight(.semibold)).frame(maxWidth: 160)
                     WorkspaceAction(title: String(localized: "Remove \(entry.name)"), icon: "xmark",
                                     id: "service.remove.\(entry.domain)", size: 44, glyph: 12) {
-                        menu.change(entry, in: session) {}
+                        if entry.conversation == nil { session.removeStagedService(entry) }
+                        else { menu.change(entry, in: session) {} }
                     }
                     .disabled(menu.phase != .ready || session.destination == nil)
                 }
