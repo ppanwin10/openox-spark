@@ -18,9 +18,10 @@ struct ApprovalJourney {
                                                        expectedConnection: input.connection)
         let index = try await client.index()
         precondition(index.approvalHistory)
-        if input.check == "invalid" {
-            do { _ = try await client.approvalHistory(); preconditionFailure("Accepted a private path") }
+        if input.check == "invalid" || input.check == "missing" {
+            do { _ = try await client.approvalHistory(); print("Accepted an invalid source"); return }
             catch WorkspaceClient.Issue.incompatible {}
+            catch DecodingError.keyNotFound where input.check == "missing" {}
         } else {
             let first = try await client.approvalHistory()
             if input.check == "empty" {

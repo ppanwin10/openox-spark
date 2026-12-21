@@ -338,6 +338,8 @@ test.if(process.platform === "darwin")("NXW-167–169: paired Approvals keep ori
         await run("stale");
         history.list = async () => (await list()).map(row => ({ ...row, source: "https://example.org/private/path" }));
         await run("invalid");
+        history.list = async () => (await list()).map(row => { const copy = { ...row }; Reflect.deleteProperty(copy, "source"); return copy; });
+        await run("missing");
       } finally { history.list = list; }
       const records = async () => (await f.json<{ records: ApprovalReceipt[] }>("/api/approvals/history?limit=60")).records;
       const before = await records(), ids = before.map(row => row.id);
@@ -351,6 +353,43 @@ test.if(process.platform === "darwin")("NXW-167–169: paired Approvals keep ori
     }, settings, { browser: false, name: "native-approvals" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
+
+test("NXW-167a/170: a chat approval is not described as task-only in decision details", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Which route?" });
+    expect((await f.until(() => view(f, chat), current => !current.busy)).busy).toBeFalse();
+    const history = f.host.profile.approvalHistory;
+    const label = "Run a command in a shared folder";
+    const record = (action: string, title: string) => history.record({ action, label: title, conversationId: chat, origin: "conversation",
+      source: null, scope: "task", decision: "approved" }, crypto.randomUUID());
+    const records = [await record("ox.code.run", `${label} · this chat`), await record("ox.code.run", label),
+      await record("serviceAction", `${label} · this chat`)];
+    const before = await history.list();
+    for (const phone of [false, true]) {
+      const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1280, { touch: phone, dark: phone, language: phone ? "zh" : "en", hash: `#/c/${chat}` });
+      page.setDefaultTimeout(8_000);
+      try {
+        const tab = page.getByTestId("muse-agent-approvals");
+        if (!await tab.isVisible()) await page.getByTestId("agent-presence-avatar").click();
+        await tab.click();
+        for (const [index, item] of records.entries()) {
+          await page.getByTestId(`muse-receipt-${item.id}`).click();
+          const scope = page.getByTestId("muse-receipt-scope");
+          await scope.waitFor();
+          expect(await scope.innerText()).toBe(index === 0 ? phone ? "仅当前对话" : "This chat only" : phone ? "仅当前任务" : "This task only");
+          expect(await page.getByTestId("muse-receipt-action").innerText()).toBe(item.action);
+          expect(await page.getByTestId("muse-receipt-note").innerText()).toContain(phone ? "不代表" : "does not confirm");
+          if (!index) await shot(page, phone ? "approval-chat-phone" : "approval-chat-mac");
+          await page.getByTestId("muse-history-detail-close").click();
+        }
+      } finally { await page.context().close(); }
+    }
+    expect(await history.list()).toEqual(before);
+    expect(model.requests).toHaveLength(1);
+    expect(f.opened).toEqual([]);
+  }, { ...settings, OPENOX_AGENT_PRESENCE: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" });
+}, 60_000);
 
 test("NXW-67/68: only a direct caller can acknowledge the original chat snapshot, never a later or cancelled item", async () => {
   await fixture(async f => {
