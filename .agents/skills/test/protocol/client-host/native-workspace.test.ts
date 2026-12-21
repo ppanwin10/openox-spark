@@ -303,6 +303,52 @@ test.if(process.platform === "darwin")("NXW-62/63: the paired viewer plays only 
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+const serviceOptions = { ...settings, OPENOX_NATIVE_CHAT_SERVICES: "1", OPENOX_DESKTOP_SHELL: "1" };
+
+test("NXW-185/187: checked composer service changes apply once to the reviewed chat and keep ordinary web behavior", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f), other = await newChat(f);
+    const domain = "en.wikipedia.org", path = `/api/services/${domain}/attach`;
+    const list = `/api/services?conversation=${chat}`, review = `${list}&native=1`;
+    const ordinary = await f.json(list);
+    expect(ordinary.nativeServices).toBeUndefined();
+    expect(ordinary.services).toContainEqual(expect.objectContaining({ domain, available: true, attached: false }));
+    const before = await f.json(review);
+    expect(before.nativeServices).toMatchObject({ connection: f.host.settings.profile.id, epoch: f.host.contentEpoch });
+    const row = (page: typeof before) => page.services.find((entry: { domain: string }) => entry.domain === domain);
+    const body = { nativeEdit: before.nativeServices, conversation: chat, attached: true, expectedProof: row(before).proof };
+    const put = (change: object) => f.api(path, "PUT", { ...body, ...change });
+    expect((await put({ extra: 1 })).status).toBe(400);
+    for (const patch of [{ epoch: f.host.contentEpoch + 1 }, { device: "other" }, { connection: crypto.randomUUID() }]) {
+      expect((await put({ nativeEdit: { ...body.nativeEdit, ...patch } })).status).toBe(409);
+    }
+    expect((await put({ conversation: other })).status).toBe(409);
+    expect((await f.api("/api/services/github.com/attach", "PUT", body)).status).toBe(409);
+    process.env.OPENOX_NATIVE_CHAT_SERVICES = "0";
+    expect((await f.json(review)).nativeServices).toBeUndefined();
+    expect((await put({})).status).toBe(403);
+    process.env.OPENOX_NATIVE_CHAT_SERVICES = "1";
+    expect(await f.host.attachedServices(chat)).toEqual([]);
+    const responses = await Promise.all([put({}), put({})]);
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
+    expect(await f.host.attachedServices(other)).toEqual([]);
+    expect((await f.host.attachedServices(chat)).map(item => item.domain)).toEqual([domain]);
+    const after = await f.json(`${review}&attached=1`);
+    expect(after.services).toHaveLength(1);
+    expect(row(after)).toMatchObject({ domain, saved: true, attached: true });
+    expect((await put({ attached: false })).status).toBe(409);
+    expect((await put({ attached: false, expectedProof: row(after).proof })).status).toBe(200);
+    expect(row(await f.json(list))).toMatchObject({ attached: false, saved: true });
+    expect((await f.api(path, "POST", { conversation: chat })).status).toBe(200);
+    expect((await f.api(`${path}?conversation=${chat}`, "DELETE")).status).toBe(200);
+    await f.json(`/api/conversations/${chat}`, "PATCH", { archived: true });
+    expect((await put({})).status).toBe(409);
+    expect(await f.host.attachedServices(chat)).toEqual([]);
+    expect(model.requests).toHaveLength(0);
+    expect(f.opened).toHaveLength(0);
+  }, serviceOptions, { browser: false, name: "native-chat-services" });
+}, 60_000);
+
 const updateOptions = { ...settings, OPENOX_NATIVE_UPDATES: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 const updateDraft = (targetUrl: string, id: string = crypto.randomUUID()) => ({
   id, targetUrl, tag: "workspace-update", urgency: "normal" as const, occurredAt: new Date().toISOString(),

@@ -352,6 +352,13 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-183 | Choose Talk and Model from plus and then close. Check busy and changed destinations. | Original chat and model, no recording or account change. Busy model controls explain why they cannot save. |
 | NXW-184 | Compare compact English and Chinese captures, motion, largest text and the anchored desktop menu. | Bottom and safe-area coverage, scalable text, reachable controls and original Mac field geometry. |
 | NXW-184a | Compare actual bottom-edge and grouped action pixels on the paired phone before and after switching appearance. | In the same theme, the sheet and its action group each match their own reference surface, including below the home indicator. |
+| NXW-185 | Try native service attachment with the gate off, mismatched caller, chat, epoch, stale review and competing requests. | Only the reviewed direct caller can change the original attachment once. No change to ordinary web behavior. |
+| NXW-186 | Open Services from plus or type a terminal @. Search name or domain, including empty results and an email address. | At most 40 available suggestions, saved first, excluding attached entries. Preserve the draft and no writes on browse. |
+| NXW-187 | Attach a service to one saved chat. Check the other paired client, scripted model context and the other chat. Remove the chip. | Only the intended conversation gets the service. Removing a chip leaves the saved preference and credentials alone. No service dispatch. |
+| NXW-188 | Fail a read, then lose a response after publication. Change the attachment on a peer, switch chats and return. | Check current state without replaying a change. No stale chip or lost draft. |
+| NXW-189 | Compare phone and desktop, both languages, keyboard, larger text, icons and removal. | Same actions, service identity and destination, accessible labels and return. |
+| NXW-190 | Stage and remove services before the first message or file; switch chats, reserve and return. | No chat on selection. Move only the original draft, attach once on reservation, start clean next time. |
+| NXW-191 | Change a staged service or route, or lose an attachment receipt. | Hold the message and original draft for review. No silent substitution, retry or Send. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
