@@ -132,6 +132,7 @@ test("VT-45/47 Automatic reviews Mandarin and English together without a languag
         await page.getByTestId("talk-finish").click();
         const words = page.getByTestId("talk-words");
         const final = "打开 Settings，然后 select Voice。";
+        await words.waitFor();
         expect(await words.inputValue()).toBe(final);
         expect(model.requests).toHaveLength(before);
         await shot(page, `vt47-review-${phone ? "phone" : "mac"}`);
