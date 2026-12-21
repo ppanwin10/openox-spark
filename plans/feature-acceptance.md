@@ -406,6 +406,13 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-223 | Repeat stock photo replacement and linked viewer checks. | The original selected bytes alone reach the scripted request. No automatic upload, preview, media playback or new permission. |
 | NXW-223a | Open the same single Unicode file from the paired conversation. Compare the inline chip, Files control, viewer and composer gap with the full workspace. | The menu sits above the original composer, not in the draft or another chat. A decoded array without a working visible action is not a pass. |
 | NXW-223b | Open one and ten phone file choices with a draft and repeat at large type. | At least 44 pt hit heights. The files stay above their chip where space permits. Escape or an outside tap retains text; opening the last file reads the intended original only. |
+| NXW-224 | In the full workspace cancel and confirm Branch on an earlier reply, then return to the original. | The new Side ends at that answer. The original retains both turns and the draft. No model call. |
+| NXW-225 | Branch a checked Main and Side reply with files, a service and an existing reaction. | Correct request boundary and pinned route. No new answer, copied reaction or authority. |
+| NXW-226 | Vary the direct offer, source, device, epoch, chat, original request, peer changes and work in progress. | Off, stale and ineligible choices never fork, resend, stop work or fall back to the browser mutation. |
+| NXW-227 | Interrupt the acknowledgement, check the exact operation as its owner, repeat and restart. | One new Side. No guessing from names, stale proof or automatic second write. |
+| NXW-228 | Press the earlier reply over a phone draft, cancel, type, confirm, return. Compare More and Mac controls. | The reviewed Side contains the prefix, not the draft. The original retains its words, quote and later turn. |
+| NXW-229 | Change the source on a peer during review. Separately lose the response with and without a readable result. | Reject stale work, open only a proven destination, otherwise show recovery in the original chat without resending. |
+| NXW-230 | Compare English/light, Chinese/dark, long text, large type, the off path and original message and Side actions. | Reachable controls and clear focus return. Keep mounted Mac, signed input and physical-device results separate. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

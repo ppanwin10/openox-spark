@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { HTTPError } from "../../../../../apps/linux/src/http";
+import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 import { callTool, newChat, useModel, view } from "./fixtures/held-model";
 import { discoverySettings } from "./fixtures/discovery-records";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
@@ -30,6 +31,167 @@ async function ask(f: Fixture, text: string, id?: number) {
   expect(await f.until(() => view(f, chat), item => !item.busy || item.pendingPrompt)).toMatchObject({ busy: false, error: null });
   return chat;
 }
+
+const branches = { ...enabled, OPENOX_NATIVE_BRANCHES: "1" };
+const branchPath = (id: number) => `${path(id)}/branches`;
+type BranchView = {
+  nativeBranches?: { review: Review & { id: number }; entries: Record<string, number> };
+  messageActions: MessageActionsView;
+  blocks: { kind: { type: string; entry?: number; text?: string; files?: string[]; items?: { text?: string }[] } }[];
+};
+const detail = (f: Fixture, id: number) => f.json<BranchView>(`${path(id)}?side=1`);
+function firstBranch(chat: BranchView) {
+  const offer = chat.nativeBranches;
+  expect(offer).toBeDefined();
+  const source = Object.values(chat.messageActions.targets).find(target => target.role === "assistant")!.ref.source;
+  const entry = chat.blocks.find(block => block.kind.type === "userText")!.kind.entry!;
+  expect(offer!.entries[source]).toBe(entry);
+  return { review: offer!.review, source, entry };
+}
+const fork = (f: Fixture, id: number, branch: object, key: string = crypto.randomUUID()) =>
+  f.api(branchPath(id), "POST", branch, { "idempotency-key": key });
+
+test("NXW-224: Branch in the full workspace opens the selected prefix and leaves the original draft", () => fixture(async f => {
+  const model = await useModel(f);
+  const { id } = await f.json<{ id: number }>("/api/conversations/main", "POST", {});
+  await ask(f, "Check the garden route.", id);
+  await ask(f, "Then plan lunch.", id);
+  for (const width of [402, 1280]) {
+    const phone = width === 402;
+    const page = await f.open(phone ? f.phone : f.mac, width, { touch: phone, dark: !phone, language: phone ? "en" : "zh" });
+    try {
+      const input = page.getByTestId("composer-input"), first = page.getByText("Answer 1", { exact: true }).first();
+      const later = page.getByText("Answer 2", { exact: true }).first();
+      await later.waitFor();
+      await input.fill("Keep this draft");
+      const open = async (capture = false) => {
+        const more = page.getByTestId("agent-message").filter({ hasText: "Answer 1" }).getByTestId("message-more");
+        if (phone) {
+          if (!await more.isVisible()) await first.tap();
+        } else await first.hover();
+        if (phone) await more.tap(); else await more.click();
+        const branch = page.getByTestId("branch-reply");
+        await branch.waitFor({ timeout: 5_000 });
+        if (capture) await shot(page, `branch-menu-${width}`);
+        await branch.click();
+        await page.getByTestId("dialog-confirm").waitFor();
+      };
+      const before = await list(f);
+      await open(true);
+      await shot(page, `branch-confirm-${width}`);
+      await page.getByTestId("dialog-cancel").click();
+      expect(await input.inputValue()).toBe("Keep this draft");
+      expect(await list(f)).toHaveLength(before.length);
+      await open();
+      await page.getByTestId("dialog-confirm").click();
+      await page.waitForURL(/#\/c\/\d+$/);
+      await later.waitFor({ state: "hidden" });
+      await first.waitFor();
+      expect(await input.inputValue()).toBe("");
+      expect(await list(f)).toHaveLength(before.length + 1);
+      await shot(page, `branch-side-${width}`);
+      await page.goto(`${f.origin}/#/main`);
+      await later.waitFor();
+      expect(await input.inputValue()).toBe("Keep this draft");
+      await shot(page, `branch-return-${width}`);
+    } finally { await page.context().close(); }
+  }
+  expect(model.requests).toHaveLength(2);
+}, branches, { name: "branch-web" }), 90_000);
+
+test("NXW-225/227: a checked branch copies only the chosen turn, never its receipts, and has an owner-only result", () => fixture(async f => {
+  const model = await useModel(f);
+  const { id } = await f.json<{ id: number }>("/api/conversations/main", "POST", {});
+  const file = `conversations/${id}/Notes.txt`;
+  expect((await f.api(`/api/files/content?path=${encodeURIComponent(file)}`, "PUT", "Lunch at noon")).ok).toBeTrue();
+  await f.json(`${path(id)}/messages`, "POST", { text: "First route", attachments: [file] });
+  expect(await f.until(() => view(f, id), value => !value.busy)).toMatchObject({ busy: false, error: null });
+  await ask(f, "Later turn", id);
+  await f.json("/api/services/en.wikipedia.org/attach", "POST", { conversation: id });
+  const initial = await detail(f, id), original = firstBranch(initial), reaction = crypto.randomUUID();
+  const ref = initial.messageActions.targets[original.source]!.ref;
+  await f.json(`${path(id)}/reactions`, "POST", { ref, emoji: "👍", expectedRevision: initial.messageActions.revision, requestId: reaction });
+  expect((await fork(f, id, original)).status).toBe(409);
+  const branch = firstBranch(await detail(f, id)), key = crypto.randomUUID();
+  const result = await fork(f, id, branch, key);
+  expect(result.status).toBe(201);
+  const created = await result.json() as { id: number };
+  expect(created).toEqual({ id: expect.any(Number), requestId: key, branch });
+  expect(created.id).not.toBe(id);
+  const receipt = `${branchPath(id)}/${key}`;
+  expect(await f.json(receipt)).toEqual(created);
+  expect((await native(f.origin + receipt, { headers: { origin: f.origin, cookie: f.phone } })).status).toBe(404);
+  expect((await fork(f, id, branch, key)).status).toBe(200);
+  expect((await fork(f, id, branch)).status).toBe(409);
+  expect((await fork(f, id, { ...branch, entry: branch.entry + 1 }, key)).status).toBe(409);
+  const copy = await detail(f, created.id), kept = await detail(f, id);
+  expect(copy.blocks.map(item => item.kind)).toMatchObject([{ text: "First route", files: [file] }, { items: [{ text: "Answer 1" }] }]);
+  expect(kept.blocks.filter(item => item.kind.type === "userText").map(item => item.kind.text)).toEqual(["First route", "Later turn"]);
+  expect(kept.messageActions.targets[branch.source]?.emoji).toBe("👍");
+  expect(Object.values(copy.messageActions.targets).every(target => target.emoji === null && target.ref.conversationId === created.id)).toBeTrue();
+  expect((await f.api(`${path(created.id)}/reactions/${reaction}`)).status).toBe(404);
+  expect((await view(f, created.id)).summary.model).toEqual((await view(f, id)).summary.model);
+  expect((await f.json(`/api/services?conversation=${created.id}`)).services).toContainEqual(expect.objectContaining({ domain: "en.wikipedia.org", attached: true }));
+  expect(await list(f)).toHaveLength(2);
+  const side = firstBranch(copy);
+  expect((await fork(f, created.id, side)).status).toBe(201);
+  expect((await f.json("/api/conversations/main")).id).toBe(id);
+  const older = firstBranch(await detail(f, id));
+  await f.restart();
+  expect((await f.api(receipt)).status).toBe(404);
+  expect((await fork(f, id, older)).status).toBe(409);
+  expect(await list(f)).toHaveLength(3);
+  expect(model.requests).toHaveLength(2);
+}, branches, { name: "branch-results", browser: false }), 60_000);
+
+test("NXW-226: refuse stale, wrong-part and occupied chat branches without sending or forking", () => fixture(async f => {
+  const model = await useModel(f), id = await ask(f, "First"), other = await ask(f, "First");
+  await ask(f, "Second", id);
+  const chat = await detail(f, id), branch = firstBranch(chat);
+  const { scope } = branch.review, sender = Object.values(chat.messageActions.targets).find(target => target.role === "user")!;
+  expect((await view(f, id)).nativeBranches).toBeUndefined();
+  expect((await fork(f, other, branch)).status).toBe(409);
+  for (const changed of [{ ...scope, device: "other" }, { ...scope, connection: crypto.randomUUID() }, { ...scope, epoch: scope.epoch + 1 }]) {
+    expect((await fork(f, id, { ...branch, review: { ...branch.review, scope: changed } })).status).toBe(409);
+  }
+  expect((await fork(f, id, { ...branch, text: "Never rerun" })).status).toBe(400);
+  expect((await fork(f, id, { ...branch, source: sender.ref.source })).status).toBe(409);
+  const later = chat.blocks.filter(item => item.kind.type === "userText").at(-1)!.kind.entry;
+  expect((await fork(f, id, { ...branch, entry: later })).status).toBe(409);
+  await f.host.withChatWrite(id, true, async () => {
+    expect((await fork(f, id, branch)).status).toBe(409);
+    return new Response();
+  });
+  expect((await fork(f, id, branch)).status).toBe(409);
+  const beforeRename = firstBranch(await detail(f, id));
+  await f.json(path(id), "PATCH", { title: "Changed on another device" });
+  expect((await fork(f, id, beforeRename)).status).toBe(409);
+  const beforeWork = firstBranch(await detail(f, id));
+  model.hold();
+  try {
+    await f.json(`${path(id)}/messages`, "POST", { text: "Still working" });
+    expect(await f.until(async () => model.active, n => n === 1)).toBe(1);
+    expect((await detail(f, id)).nativeBranches).toBeUndefined();
+    expect((await fork(f, id, beforeWork)).status).toBe(409);
+    expect(model.active).toBe(1);
+    await f.json(`${path(id)}/messages`, "POST", { queue: crypto.randomUUID(), text: "Later" });
+    await f.json(`${path(id)}/stop`, "POST", {});
+    expect(await f.until(() => view(f, id), v => !v.busy && v.queued[0]?.held)).toMatchObject({ busy: false, queued: [{ held: true }] });
+    expect((await detail(f, id)).nativeBranches).toBeUndefined();
+    expect((await fork(f, id, beforeWork)).status).toBe(409);
+  } finally { model.release(); }
+  expect(await list(f)).toHaveLength(2);
+  expect(model.requests).toHaveLength(4);
+}, branches, { name: "branch-refused", browser: false }), 60_000);
+
+test("NXW-226: no branch offer or checked write on a Side-only Host", () => fixture(async f => {
+  const model = await useModel(f), id = await ask(f, "First");
+  const chat = await detail(f, id);
+  expect(chat.nativeBranches).toBeUndefined();
+  expect((await fork(f, id, { entry: chat.blocks[0]?.kind.entry })).status).toBe(404);
+  expect(await list(f)).toHaveLength(1);
+  expect(model.requests).toHaveLength(1);
+}, { ...enabled, OPENOX_NATIVE_BRANCHES: "0" }, { name: "branch-legacy", browser: false }), 30_000);
 
 test("NXW-123/124: checked Side edits keep the original displayed title, scope and active owner", () => fixture(async f => {
   const model = await useModel(f), first = await ask(f, "Museum"), second = await ask(f, "Museum");
