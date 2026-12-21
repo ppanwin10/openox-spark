@@ -448,6 +448,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-252 | Compare editing, quoting, uncertain delivery and the original disabled trial. | Preserve drafts and explicit checks, never send or change routes on dismissal. |
 | NXW-253 | Compare English and Chinese prompt and message baselines with adjacent controls. | Center text vertically and use the existing localized app display name. |
 | NXW-254 | Repeat phone attachments, Return, expansion and submission. | Unchanged 44 pt touch actions, hidden idle Send, no submission on Return or duplicate attachment. |
+| NXW-254a | Reopen and clear a draft at maximum Chinese text. | Either the full localized prompt or the complete field purpose fits, without ellipsis or shrinking input. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
