@@ -568,6 +568,7 @@ private struct WorkspaceChat: View {
     @FocusState private var editing: Bool
     @State private var resumeEditing: WorkspaceSession.Destination?
     @State private var reviewWaiting = false
+    @State private var services = WorkspaceServiceMenu()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var chatCovered: Bool {
@@ -652,10 +653,13 @@ private struct WorkspaceChat: View {
             case .photos: chooseMedia(.photos)
             case .videos: chooseMedia(.videos)
             case .files: chooseMedia(.files)
+            case .services where session.offersServices && !session.needsServiceCheck:
+                services.start(in: session)
+                resumeEditing = session.destination
             case .talk where session.index?.talk == true && session.index?.voiceInput == true &&
                 fileTarget != nil && session.chat?.pendingPrompt == nil: voice = .talk
             case .model where session.index?.modelChoice == true: chooseModel(false)
-            case .talk, .model: session.notice = WorkspaceClient.Issue.route.localizedDescription
+            case .talk, .model, .services: session.notice = WorkspaceClient.Issue.route.localizedDescription
             }
         }
         #else
@@ -680,7 +684,7 @@ private struct WorkspaceChat: View {
             }
         }
         .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
-        .onChange(of: session.selection) { _, _ in following = true; resumeEditing = nil }
+        .onChange(of: session.selection) { _, _ in following = true; resumeEditing = nil; services = WorkspaceServiceMenu() }
     }
 
     @ViewBuilder private func updateDetail(_ item: WorkspaceClient.AgentUpdate) -> some View {
@@ -987,6 +991,9 @@ private struct WorkspaceChat: View {
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if session.offersServices {
+                WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered)
+            }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
             messageBox(target: target, review: reviewingDiscussion || session.hasMainRequest)
         }
@@ -1025,7 +1032,11 @@ private struct WorkspaceChat: View {
                 .contentShape(Rectangle())
                 .onTapGesture { editing = true }
                 .accessibilityIdentifier("workspace.message")
-                .onSubmit { Task { await session.submit(target: target) } }
+                .onSubmit {
+                    guard !chatCovered else { return }
+                    if services.accept(in: session, resume: { editing = true }) { return }
+                    Task { await session.submit(target: target) }
+                }
             #endif
             HStack(spacing: 8) {
                 #if os(macOS)
@@ -1045,6 +1056,12 @@ private struct WorkspaceChat: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .fixedSize(horizontal: false, vertical: true)
+        .onKeyPress(.escape) { editing && !chatCovered ? services.dismiss(in: session) : .ignored }
+        .onKeyPress(.upArrow) { editing && !chatCovered ? services.move(-1, in: session) : .ignored }
+        .onKeyPress(.downArrow) { editing && !chatCovered ? services.move(1, in: session) : .ignored }
+        .onKeyPress(.tab) {
+            editing && !chatCovered && services.accept(in: session, resume: { editing = true }) ? .handled : .ignored
+        }
         #if os(iOS)
         .overlay(alignment: .bottomLeading) { if session.delivery == nil { attachmentAction } }
         .padding(.leading, 4).padding(.trailing, 8)
@@ -1080,6 +1097,14 @@ private struct WorkspaceChat: View {
                     .accessibilityIdentifier("workspace.attach.files")
             }
             .disabled(session.destination == nil || session.files.count >= WorkspaceClient.Attachment.limit)
+            if session.offersServices {
+                Button(String(localized: "Services"), systemImage: "powerplug") {
+                    services.start(in: session)
+                    editing = true
+                }
+                .disabled(session.destination == nil || session.needsServiceCheck)
+                .accessibilityIdentifier("workspace.attach.services")
+            }
             if session.index?.modelChoice == true {
                 Divider()
                 Button {

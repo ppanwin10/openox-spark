@@ -71,6 +71,8 @@ final class WorkspaceSession {
     private(set) var panelRevision = 0
     private(set) var approvalRevision = 0
     private(set) var taskRevision = 0
+    private(set) var serviceRevision = 0
+    private var uncheckedServices = Set<Int>()
     private(set) var updateCounts: [Int: Int]?
     private(set) var chatUpdates: WorkspaceClient.ChatDisplay?
     private(set) var countsUnavailable = false
@@ -230,7 +232,7 @@ final class WorkspaceSession {
     var canSend: Bool {
         guard !offline, !sending, !loading, problem == nil, chatProblem == nil else { return false }
         if delivery != nil { return chatID != nil }
-        guard outbox == nil else { return false }
+        guard outbox == nil, !needsServiceCheck else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard routeReady, !files.isEmpty || !trimmed.isEmpty else { return false }
         if let chat, chat.busy {
@@ -247,7 +249,7 @@ final class WorkspaceSession {
     }
 
     var canKeepMessage: Bool {
-        guard offline, !sending, !loading, routeReady, quote == nil, delivery == nil,
+        guard offline, !sending, !loading, routeReady, !needsServiceCheck, quote == nil, delivery == nil,
               chat?.busy == false, chat?.needsAttention == false, outbox == nil else { return false }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !words.hasPrefix("/") && words.utf16.count <= 100_000 && (!words.isEmpty || !files.isEmpty)
@@ -340,6 +342,43 @@ final class WorkspaceSession {
     func detach(_ file: WorkspaceClient.Attachment) {
         guard !sending, delivery == nil else { return }
         updateDraft { $0.files.removeAll { $0 == file } }
+    }
+
+    var offersServices: Bool {
+        guard index?.nativeChatServices == true, let client, uses(client), client.matchesAccessHost(host) else { return false }
+        return chatID != nil && chat?.summary.id == chatID
+    }
+
+    var needsServiceCheck: Bool { chatID.map(uncheckedServices.contains) == true }
+
+    func checkServices(in id: Int, using client: WorkspaceClient) async throws -> [WorkspaceClient.ChatService] {
+        guard uses(client), id == chatID else { throw WorkspaceClient.Issue.replaced }
+        let current = try await client.chatServices(in: id, attachedOnly: true)
+        guard uses(client), id == chatID, !Task.isCancelled else { throw WorkspaceClient.Issue.replaced }
+        uncheckedServices.remove(id)
+        return current
+    }
+
+    func changeService(_ item: WorkspaceClient.ChatService, draft: String) async throws -> [WorkspaceClient.ChatService] {
+        guard offersServices, let client, let id = chatID, item.conversation == id, !needsServiceCheck,
+              destination != nil, !saving, outbox == nil, text == draft else { throw WorkspaceClient.Issue.incompatible }
+        if !item.attached {
+            guard let query = WorkspaceClient.ChatService.mention(in: draft) else { throw WorkspaceClient.Issue.incompatible }
+            var before = draft.dropLast(query.count + 1)
+            if before.last == " " { before = before.dropLast() }
+            text = String(before)
+        }
+        sending = true
+        defer { sending = false }
+        do {
+            let result = try await client.setService(item, attached: !item.attached, in: id)
+            guard uses(client), id == chatID else { throw WorkspaceClient.Issue.replaced }
+            return result
+        } catch {
+            if uses(client) { uncheckedServices.insert(id) }
+            accessFailed(error, from: client)
+            throw error
+        }
     }
 
     func cancelReply() {
@@ -827,6 +866,7 @@ final class WorkspaceSession {
                 case "devices":
                     reload += 1
                 case "computer": computerRevision += 1
+                case "services" where page == nil && index?.nativeChatServices == true: serviceRevision += 1
                 case "settings", "identity", "library", "discovery", "goals", "services", "skills":
                     pending?.cancel()
                     pending = Task {
@@ -1088,6 +1128,7 @@ final class WorkspaceSession {
             editingFeed = nil
             feedAttempt = nil
             drafts.removeAll()
+            uncheckedServices.removeAll()
             updateCounts = nil
             readProblems.removeAll()
             chatUpdates = nil
@@ -1271,7 +1312,7 @@ final class WorkspaceSession {
     }
 
     func prepareTalk(for destination: Destination, task: String?) async throws -> Int {
-        guard current, !offline, outbox == nil, !sending, let client, let route, routeReady, delivery == nil,
+        guard current, !offline, outbox == nil, !sending, !needsServiceCheck, let client, let route, routeReady, delivery == nil,
               self.destination == destination, chat?.needsAttention != true, (chat?.busy == true) == (task != nil),
               task == nil || index?.checkedTalk == true && chat?.queueTarget == task else { throw WorkspaceClient.Issue.route }
         sending = true
@@ -1286,7 +1327,7 @@ final class WorkspaceSession {
     }
 
     func sendTalk(_ words: String, id: Int, model: WorkspaceClient.Model, request: UUID) async throws {
-        guard current, !offline, outbox == nil, !sending, let client, id == chatID, model == route, delivery == nil else { throw WorkspaceClient.Issue.route }
+        guard current, !offline, outbox == nil, !sending, !needsServiceCheck, let client, id == chatID, model == route, delivery == nil else { throw WorkspaceClient.Issue.route }
         sending = true
         defer { sending = false; chatRequest += 1 }
         let latest = try await client.chat(id)

@@ -1265,6 +1265,36 @@
         }
       }
     },
+    "Services": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务"
+          }
+        }
+      }
+    },
+    "No services found": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到服务"
+          }
+        }
+      }
+    },
+    "Service change not confirmed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未确认本次服务更改是否生效。"
+          }
+        }
+      }
+    },
     "Add files": {
       "localizations": {
         "zh-Hans": {

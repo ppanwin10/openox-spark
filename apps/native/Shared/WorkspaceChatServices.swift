@@ -6,7 +6,6 @@ extension WorkspaceClient {
         let conversation: Int?
         let domain, name, identity, proof: String
         let saved, attached: Bool
-        let faviconUrl: String?
         var id: String { domain }
 
         static func mention(in text: String) -> String? {
@@ -38,7 +37,7 @@ extension WorkspaceClient {
                 let domain, name: String
                 let available, saved: Bool
                 let attached: Bool?
-                let identity, proof, faviconUrl: String?
+                let identity, proof: String?
             }
             let nativeServices: NativeScope
             let conversation: Int?
@@ -58,7 +57,7 @@ extension WorkspaceClient {
                   let identity = row.identity, let proof = row.proof, identity.utf8.count == 64, proof.utf8.count == 64,
                   identity.allSatisfy(\.isHexDigit), proof.allSatisfy(\.isHexDigit) else { throw Issue.incompatible }
             return ChatService(scope: page.nativeServices, conversation: id, domain: row.domain, name: row.name,
-                               identity: identity, proof: proof, saved: row.saved, attached: row.attached == true, faviconUrl: row.faviconUrl)
+                               identity: identity, proof: proof, saved: row.saved, attached: row.attached == true)
         }
     }
 

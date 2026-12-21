@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum WorkspacePlusAction: String {
-    case menu, camera, photos, files, talk, videos, model
+    case menu, camera, photos, files, talk, videos, services, model
 }
 
 struct WorkspacePlusSheet: View {
@@ -96,6 +96,9 @@ struct WorkspacePlusSheet: View {
                     row(.talk, String(localized: "Talk"), "mic", enabled: session.destination != nil && session.chat?.pendingPrompt == nil)
                 }
                 row(.videos, String(localized: "Add videos"), "play.circle", enabled: canAttach)
+                if session.offersServices {
+                    row(.services, String(localized: "Services"), "powerplug", enabled: session.destination != nil && !session.needsServiceCheck)
+                }
                 if session.index?.modelChoice == true {
                     row(.model, String(localized: "Model"), "sparkles", detail: modelName)
                 }
