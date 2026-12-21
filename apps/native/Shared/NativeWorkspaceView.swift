@@ -902,16 +902,27 @@ private struct WorkspaceChat: View {
                 failure(issue, detail: error, id: "reply", chat: chat, latest: true)
             } else { Text(verbatim: error).font(.callout).textSelection(.enabled) }
         }
+        if session.index?.richPages == true, chat.messageActions?.limited == true {
+            Text(String(localized: "Some message actions are unavailable due to size or reference limits."))
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("workspace.message-actions-limited")
+        }
     }
 
     @ViewBuilder private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat, replyText: String) -> some View {
         let target = chat.target(for: block)
         let answer = AppModel.nativeRichContent ? block.answer : nil
-        if session.index?.richPages == true, let target, let revision = chat.messageActions?.revision, answer == nil,
-           block.fromPerson || (!replyText.isEmpty && block.kind.items?.first?.text == message && !WorkspaceText.containsLink(message)) {
-            let item = WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: message,
-                                               export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText)
-            WorkspaceMessageRow(session: session, item: item, pressed: $pressed, selecting: $selecting)
+        let ordinary = block.fromPerson ? block.kind.skill == nil || target != nil :
+            target != nil && answer == nil && !replyText.isEmpty && block.kind.items?.first?.text == message
+        if session.index?.richPages == true, ordinary, block.fromPerson || !WorkspaceText.containsLink(message) {
+            let item: WorkspacePressedMessage? = if let target, let revision = chat.messageActions?.revision {
+                WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: message,
+                                        export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText)
+            } else { nil }
+            WorkspaceMessageRow(session: session, block: block, message: message, item: item,
+                                pressed: $pressed, selecting: $selecting)
         } else {
             standardBubble(message, block: block, chat: chat, target: target, answer: answer)
         }

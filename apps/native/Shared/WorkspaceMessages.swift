@@ -64,6 +64,7 @@ extension WorkspaceClient {
     nonisolated struct MessageActions: Decodable, Sendable {
         let revision: Int
         let targets: [String: MessageTarget]
+        let limited: Bool?
     }
 
     nonisolated struct Quote: Codable, Equatable, Sendable {

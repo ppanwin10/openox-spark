@@ -41,7 +41,8 @@ struct WorkspacePressedMessage: Identifiable {
 }
 
 private struct MessageText: View {
-    let item: WorkspacePressedMessage
+    let text: String
+    let mine: Bool
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var sentSize: CGFloat = 15
     @ScaledMetric(relativeTo: .body) private var replySize: CGFloat = 16
@@ -50,21 +51,21 @@ private struct MessageText: View {
     private let sender = Color(light: 0x2559B8, dark: 0x0474EA)
     #endif
 
-    var fill: Color { item.mine ? sender : Color(light: 0xE9EAEB, dark: 0x1F1F20) }
-    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: item.mine ? 24 : 22) }
+    var fill: Color { mine ? sender : Color(light: 0xE9EAEB, dark: 0x1F1F20) }
+    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: mine ? 24 : 22) }
 
     var body: some View {
-        WorkspaceText(text: item.text, markdown: !item.mine)
+        WorkspaceText(text: text, markdown: !mine)
             #if os(iOS)
-            .font(.system(size: item.mine ? sentSize : replySize)).lineSpacing(4).foregroundStyle(Theme.text)
+            .font(.system(size: mine ? sentSize : replySize)).lineSpacing(4).foregroundStyle(Theme.text)
             #else
-            .font(.system(size: 17)).lineSpacing(2).foregroundStyle(item.mine ? Color.white : Theme.text)
+            .font(.system(size: 17)).lineSpacing(2).foregroundStyle(mine ? Color.white : Theme.text)
             .textSelection(.enabled)
             #endif
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 11).padding(.horizontal, item.mine ? 14 : 15)
+            .padding(.vertical, 11).padding(.horizontal, mine ? 14 : 15)
             #if os(iOS)
-            .frame(minHeight: item.mine ? 47 : 46)
+            .frame(minHeight: mine ? 47 : 46)
             #else
             .frame(minHeight: 46)
             #endif
@@ -75,7 +76,9 @@ private struct MessageText: View {
 
 struct WorkspaceMessageRow: View {
     let session: WorkspaceSession
-    let item: WorkspacePressedMessage
+    let block: WorkspaceClient.Block
+    let message: String
+    let item: WorkspacePressedMessage?
     @Binding var pressed: WorkspacePressedMessage?
     @Binding var selecting: WorkspacePressedMessage?
     @State private var revealed = false
@@ -86,13 +89,13 @@ struct WorkspaceMessageRow: View {
     private var actions: Bool { revealed || focused || voiceOver }
 
     var body: some View {
-        let alignment: Alignment = item.mine ? .trailing : .leading
-        VStack(alignment: item.mine ? .trailing : .leading, spacing: 0) {
+        let alignment: Alignment = block.fromPerson ? .trailing : .leading
+        VStack(alignment: block.fromPerson ? .trailing : .leading, spacing: 0) {
             text
-                .accessibilityIdentifier("workspace.message.\(item.id)")
-                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == item.id ? [.result: $0] : [:] }
-                .opacity(pressed?.id == item.id ? 0 : 1)
-            if let agent = item.target.agentEmoji {
+                .accessibilityIdentifier("workspace.message.\(block.id)")
+                .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
+                .opacity(pressed?.id == block.id ? 0 : 1)
+            if let agent = item?.target.agentEmoji {
                 Text(verbatim: agent).font(.body)
                     .frame(minWidth: 44, minHeight: 28)
                     .background(Color(light: 0xFFFFFF, dark: 0x1F1F20), in: Capsule())
@@ -102,37 +105,40 @@ struct WorkspaceMessageRow: View {
                     .accessibilityLabel(String(localized: "Agent reaction: \(agent)"))
             }
             #if os(macOS)
-            if actions || item.target.emoji != nil { controls }
+            if actions || item?.target.emoji != nil { controls }
             else { Color.clear.frame(width: actionSize, height: actionSize).allowsHitTesting(false).accessibilityHidden(true) }
             #else
-            if actions || item.target.emoji != nil { controls.padding(.top, 4) }
+            if actions || item?.target.emoji != nil { controls.padding(.top, 4) }
             #endif
         }
         #if os(macOS)
         .onHover { revealed = $0 }
         .focusable().focused($focused).focusSection()
         .contextMenu {
-            Button(String(localized: "Reply"), systemImage: "arrowshape.turn.up.left") { item.reply(in: session) }
-                .disabled(session.destination == nil)
-                .accessibilityIdentifier("workspace.reply.\(item.id)")
-            Menu(String(localized: "React")) { reactions }.disabled(session.sending)
-                .accessibilityIdentifier("workspace.reactions.\(item.id)")
+            if let item {
+                Button(String(localized: "Reply"), systemImage: "arrowshape.turn.up.left") { item.reply(in: session) }
+                    .disabled(session.destination == nil)
+                    .accessibilityIdentifier("workspace.reply.\(item.id)")
+                Menu(String(localized: "React")) { reactions(item) }.disabled(session.sending)
+                    .accessibilityIdentifier("workspace.reactions.\(item.id)")
+            }
             more
         }
         #endif
         .animation(reduced ? nil : .easeOut(duration: 0.12), value: actions)
         .containerRelativeFrame(.horizontal, alignment: alignment) { width, _ in
             let column = max(0, min(700, width - 32))
-            return item.mine ? column * (width <= 700 ? 0.85 : 0.7) : min(602, column)
+            return block.fromPerson ? column * (width <= 700 ? 0.85 : 0.7) : min(602, column)
         }
         .frame(maxWidth: .infinity, alignment: alignment)
         .onChange(of: session.sending) { _, sending in if sending { revealed = false } }
     }
 
-    private var text: some View {
-        MessageText(item: item)
-            #if os(iOS)
-            .overlay {
+    @ViewBuilder private var text: some View {
+        let label = MessageText(text: message, mine: block.fromPerson)
+        #if os(iOS)
+        if let item {
+            label.overlay {
                 GeometryReader { proxy in
                     Color.clear.contentShape(Rectangle())
                         .gesture(LongPressGesture(minimumDuration: 0.48, maximumDistance: 8)
@@ -152,12 +158,31 @@ struct WorkspaceMessageRow: View {
                 }
             }
             .accessibilityAction(named: String(localized: "Message actions")) { revealed = true }
-            #endif
+        } else {
+            label.textSelection(.enabled).onTapGesture { revealed.toggle() }
+                .accessibilityAction(named: String(localized: "Copy")) { session.copyMessage(message) }
+        }
+        #else
+        label
+        #endif
     }
 
-    private var controls: some View {
+    @ViewBuilder private var controls: some View {
+        if let item {
+            checkedControls(item)
+        } else {
+            Button { session.copyMessage(message); revealed = false } label: {
+                Image(systemName: "doc.on.doc").font(.system(size: 17)).foregroundStyle(Theme.secondaryText)
+                    .frame(width: actionSize, height: actionSize).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.copy.\(block.id)")
+            .accessibilityLabel(String(localized: "Copy")).help(String(localized: "Copy"))
+        }
+    }
+
+    private func checkedControls(_ item: WorkspacePressedMessage) -> some View {
         HStack(spacing: 2) {
-            Menu { reactions } label: {
+            Menu { reactions(item) } label: {
                 Group {
                     if let emoji = item.target.emoji {
                         Text(verbatim: emoji).frame(minWidth: 32, minHeight: 28)
@@ -197,7 +222,7 @@ struct WorkspaceMessageRow: View {
         #endif
     }
 
-    @ViewBuilder private var reactions: some View {
+    @ViewBuilder private func reactions(_ item: WorkspacePressedMessage) -> some View {
         ForEach(Array(WorkspaceClient.reactions.enumerated()), id: \.offset) { index, emoji in
             Button { revealed = false; item.react(emoji, in: session) } label: {
                 if item.target.emoji == emoji { Label(String(localized: "Remove \(emoji)"), systemImage: "minus.circle") }
@@ -208,12 +233,14 @@ struct WorkspaceMessageRow: View {
     }
 
     @ViewBuilder private var more: some View {
-        Button(String(localized: "Copy"), systemImage: "doc.on.doc") { session.copyMessage(item.export) }
-            .accessibilityIdentifier("workspace.copy.\(item.id)")
-        Button(String(localized: "Select"), systemImage: "crop") { selecting = item }
-            .accessibilityIdentifier("workspace.select.\(item.id)")
-        ShareLink(item: item.export) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
-            .accessibilityIdentifier("workspace.share.\(item.id)")
+        Button(String(localized: "Copy"), systemImage: "doc.on.doc") { session.copyMessage(item?.export ?? message) }
+            .accessibilityIdentifier("workspace.copy.\(block.id)")
+        if let item {
+            Button(String(localized: "Select"), systemImage: "crop") { selecting = item }
+                .accessibilityIdentifier("workspace.select.\(item.id)")
+            ShareLink(item: item.export) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
+                .accessibilityIdentifier("workspace.share.\(item.id)")
+        }
     }
 }
 
@@ -275,7 +302,7 @@ struct WorkspaceMessagePress: View {
             let top = max(12, min(start, 12 + room - preview))
             ZStack(alignment: item.mine ? .topTrailing : .topLeading) {
                 Button(action: dismiss) {
-                    Color.black.opacity(scheme == .dark ? 0.5 : 0.32).ignoresSafeArea().contentShape(Rectangle())
+                    Color.black.opacity(presented ? (scheme == .dark ? 0.5 : 0.32) : 0).ignoresSafeArea().contentShape(Rectangle())
                 }
                     .buttonStyle(.plain).keyboardShortcut(.cancelAction)
                     .accessibilityLabel(String(localized: "Close")).accessibilityIdentifier("workspace.press-dismiss")
@@ -291,7 +318,6 @@ struct WorkspaceMessagePress: View {
                 .offset(y: presented ? top : start)
                 .accessibilityAddTraits(.isModal)
             }
-            .opacity(presented ? 1 : 0)
             .onChange(of: menuHeight) { _, height in
                 if height > 0 { withAnimation(reduced ? nil : .smooth(duration: 0.36)) { presented = true } }
             }
@@ -302,8 +328,8 @@ struct WorkspaceMessagePress: View {
 
     private func content(preview: CGFloat) -> some View {
         VStack(alignment: item.mine ? .trailing : .leading, spacing: 8) {
-            reactions
-            let text = MessageText(item: item)
+            reactions.opacity(presented ? 1 : 0)
+            let text = MessageText(text: item.text, mine: item.mine)
             if preview < item.frame.height {
                 ScrollView {
                     text.padding(.bottom, 24)
@@ -322,7 +348,7 @@ struct WorkspaceMessagePress: View {
             } else {
                 text.frame(width: item.frame.width).allowsHitTesting(false)
             }
-            menu
+            menu.opacity(presented ? 1 : 0)
         }
         .frame(maxWidth: .infinity, alignment: item.mine ? .trailing : .leading)
         .disabled(session.sending || !item.current(in: session))

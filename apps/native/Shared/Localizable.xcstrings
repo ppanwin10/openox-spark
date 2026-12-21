@@ -8395,6 +8395,16 @@
         }
       }
     },
+    "Some message actions are unavailable due to size or reference limits.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息过大或引用过多，部分消息操作不可用。"
+          }
+        }
+      }
+    },
     "Some sources couldn’t be loaded.": {
       "localizations": {
         "zh-Hans": {
