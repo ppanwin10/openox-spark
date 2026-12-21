@@ -363,6 +363,11 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-191 | Change a staged service or route, or lose an attachment receipt. | Hold the message and original draft for review. No silent substitution, retry or Send. |
 | NXW-191a | Stage and remove a service, then type an @ mention into an unsaved multiline Side. Visit Main, return and submit. Drop the first service result after it reaches the new chat. | No reservation on selection. Check now reads once, without sending. Deliberate Send uses that same chat and service once. The next New draft is clean and Main retains only its own words. |
 | NXW-191b | Compare the notice after an attachment failure with the actual request log before any message POST. | Report only the uncertain service change and that the message was not sent. Never direct the person to check a message that does not exist. |
+| NXW-192 | Compare the same five compact destinations in the full and native workspaces. Tap each. | Main plus up to four arranged entries; no extra More. Original drawer and all other pages remain reachable. |
+| NXW-193 | Select Library and then Documents on each client. Visit New and return to a drafted Main. | Library remains selected for all its sections. New and Side do not select the phone’s Main tab. The Mac Chat rail represents all chats. |
+| NXW-194 | On a peer, move Connectors into Tabs, remove all after Main and restore one. | Follow the actual Host order, no bar for Main alone, no local rewrite, existing chat preserved. |
+| NXW-195 | Record the marker moving across actual phone tabs in both appearances, larger type and reduced motion. | Single sliding selection or no glide with reduced motion. At least 44 pt targets within the compact bar. |
+| NXW-196 | Return to Message, type, open a sheet and compare actual keyboard insets. | Keep the newest reply and composer clear. Hide for a software keyboard, not focus alone. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
