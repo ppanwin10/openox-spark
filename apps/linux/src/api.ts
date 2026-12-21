@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
-import type { BranchChoice, Host, SideChange, SideReview } from "./host";
+import type { Host, SideChange, SideReview, TurnChoice } from "./host";
 import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { chatSettingsEnabled, nativeBranchesEnabled, nativeChatServicesEnabled, nativeModelSettingsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
+import { chatSettingsEnabled, nativeBranchesEnabled, nativeChatServicesEnabled, nativeModelSettingsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -344,6 +344,7 @@ function workspaceSettings(host: Host) {
       ...(checkedTalkEnabled() ? { checkedTalk: true } : {}),
       ...(feedPicturesEnabled() ? { feedPictures: true } : {}),
       ...(nativeSideChatsEnabled() ? { nativeSideChats: true } : {}),
+      ...(nativeRerunsEnabled() ? { nativeReruns: true } : {}),
       ...(nativeChatServicesEnabled() ? { nativeChatServices: true } : {}),
       ...(localSpeechEnabled() ? { localSpeech: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
@@ -389,24 +390,36 @@ async function checkChatCaller(host: Host, request: Request, owner: string, scop
   }
 }
 
-async function branches(host: Host, request: Request, url: URL, parts: string[], id: number, owner: string) {
-  if (!nativeBranchesEnabled() || url.search || !Number.isSafeInteger(id)) throw new HTTPError(404, "Not found");
-  if (!directSideChats(request)) throw new HTTPError(403, "Use a direct paired workspace to branch.");
+async function turnAction(host: Host, request: Request, url: URL, parts: string[], id: number, owner: string) {
+  const rerun = parts[1] === "reruns", enabled = rerun ? nativeRerunsEnabled : nativeBranchesEnabled;
+  if (!enabled() || url.search || !Number.isSafeInteger(id)) throw new HTTPError(404, "Not found");
+  if (!directSideChats(request)) throw new HTTPError(403, "Use a direct paired workspace for this action.");
   if (request.method === "GET" && parts.length === 3 && queueID(parts[2])) {
-    const result = host.branchReceipt(id, owner, parts[2]);
-    if (!result) throw new HTTPError(404, "Branch result unavailable.");
+    const result = rerun ? host.rerunReceipt(id, owner, parts[2]) : host.branchReceipt(id, owner, parts[2]);
+    if (!result) throw new HTTPError(404, "Conversation result unavailable.");
     return json(result);
   }
   if (request.method !== "POST" || parts.length !== 2) throw new HTTPError(404, "Not found");
-  const branch = await payload<BranchChoice>(request, 4096), key = request.headers.get("idempotency-key");
-  if (!queueID(key) || !validChatReview(branch?.review) || Object.keys(branch).length !== 3 ||
-      !Number.isSafeInteger(branch.entry) || branch.entry < 0 || typeof branch.source !== "string" || branch.source.length > 80) {
-    throw new HTTPError(400, "Choose an original reply to branch from.");
+  const body = rerun ? await payload<{ choice: TurnChoice; text?: string }>(request, messageActionLimits.messageBodyBytes) : undefined;
+  const choice = rerun ? body?.choice : await payload<TurnChoice>(request, 4096), key = request.headers.get("idempotency-key");
+  if (!queueID(key) || !choice || !validChatReview(choice.review) || Object.keys(choice).length !== 3 ||
+      !Number.isSafeInteger(choice.entry) || choice.entry < 0 || typeof choice.source !== "string" || choice.source.length > 80 ||
+      body && Object.keys(body).some(name => name !== "choice" && name !== "text")) {
+    throw new HTTPError(400, "Choose an original conversation turn.");
   }
-  const { result, status } = await host.branchChat(id, branch, key, async () => {
-    await checkChatCaller(host, request, owner, branch.review.scope);
-    if (!nativeBranchesEnabled() || branch.review.id !== id) throw new HTTPError(409, "Review the original chat again.");
-  });
+  if (body?.text !== undefined && (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 || !body.text.isWellFormed())) {
+    throw new HTTPError(400, "Write a message of up to 100,000 characters.");
+  }
+  const verify = async () => {
+    await checkChatCaller(host, request, owner, choice.review.scope);
+    if (!enabled() || choice.review.id !== id) throw new HTTPError(409, "Review the original chat again.");
+  };
+  const zone = rerun ? clientTimeZone(request) : undefined;
+  const { result, status } = rerun ? await host.rerunChat(id, choice, key, body?.text, verify, async (created, text, expectedModel) => {
+    const accepted = await messageSubmission(host, request, created, { text, expectedModel, requestId: key }, owner, zone,
+      undefined, () => enabled() && !request.signal.aborted && host.contentEpoch === choice.review.scope.epoch);
+    if (accepted.status !== 202) throw new HTTPError(503, "Check the original submission.");
+  }) : await host.branchChat(id, choice, key, verify);
   return json(result, { status });
 }
 
@@ -490,7 +503,7 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   const id = conversationID(parts[0]!);
   const action = parts[1];
   if (action === "side" && parts.length === 2) return changeSideChat(host, request, url, id, owner);
-  if (action === "branches") return branches(host, request, url, parts, id, owner);
+  if (action === "branches" || action === "reruns") return turnAction(host, request, url, parts, id, owner);
   const relayed = requestChannels.has(request);
   // Decisions 0118 and 0119: "Approve for this chat" and "Always approve" are given at home or at the computer, as a permission is changed (the relay refuses that too), and not through the relay. They are refused before the chat is marked as
   // relay work, as nothing was answered: the card goes on waiting for an answer at home. What is compared is what the card will read, as the respond route below gives it to the card, so a list or a space around the text does not get past.
@@ -627,7 +640,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
       const native = url.searchParams.get("native") === "1";
       const side = (native || url.searchParams.get("side") === "1") && directSideChats(request);
       const view = { ...original, ...native && canSendNativeReply(request) ? { nativeReplies: true } : {},
-        ...side && nativeBranchesEnabled() ? { nativeBranches: host.branchReview(original, owner) } : {},
+        ...side && nativeBranchesEnabled() ? { nativeBranches: host.turnReview(original, owner, "branch") } : {},
+        ...side && nativeRerunsEnabled() ? { nativeReruns: host.turnReview(original, owner, "rerun") } : {},
         ...side ? { summary: { ...original.summary, sideActions: host.sideReview(original.summary, owner) } } : {} };
       // Decision 0105: the page asks for its view without the messages list it never reads; every other caller gets the whole view.
       if (fastOpenEnabled() && request.headers.get("x-openox-view") === "page") { const { messages: _, ...page } = view; return json(page); }
@@ -1325,7 +1339,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "conversations") {
       try {
         const run = () => conversations(host, request, url, rest, device.id);
-        if (nativeSideChatsEnabled() && request.method !== "GET" && rest[1] !== "side" && rest[1] !== "branches" && rest[1] !== "read" && /^\d+$/.test(rest[0] ?? "")) {
+        if (nativeSideChatsEnabled() && request.method !== "GET" && !["side", "branches", "reruns", "read"].includes(rest[1] ?? "") && /^\d+$/.test(rest[0] ?? "")) {
           return await host.withChatWrite(conversationID(rest[0]!), rest[1] === "attachments", run);
         }
         return await run();

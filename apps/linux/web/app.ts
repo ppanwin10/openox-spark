@@ -4906,6 +4906,12 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   }
   if (editing) {
     if (!text) return;
+    if (state.settings?.features?.nativeReruns) {
+      if (await ask({ title: t("editAgainTitle"), message: t("regenerateBody"), confirm: t("send"), destructive: true }) !== "confirm") return;
+      if (state.sending || state.route !== origin || editingHere() !== editing || isBusy() || composerRefs?.textarea.value.trim() !== text) {
+        toast(t("sendAgainChanged"), "error"); return;
+      }
+    }
     state.sending = true;
     state.editing = null;
     composerRefs.textarea.value = "";
@@ -5752,15 +5758,23 @@ function holdWorkspace(dialog?: HTMLDialogElement) {
 
 let sideHold: { request: string; chat: number; current: () => boolean; release: () => void } | undefined;
 
-function finishSideChat(request: string, changed: boolean) {
+function finishSideChat(request: string, changed: boolean, replacement?: number) {
   const held = sideHold;
   if (!held || held.request !== request || typeof changed !== "boolean") return false;
+  if (replacement !== undefined && (!changed || !state.settings?.features?.nativeReruns ||
+    !Number.isSafeInteger(replacement) || replacement <= 0 || replacement === held.chat)) return false;
   sideHold = undefined;
   held.release();
   if (!held.current()) return false;
   if (changed) {
     viewCache.delete(held.chat);
-    leftChat(held.chat);
+    if (replacement === undefined) leftChat(held.chat);
+    else {
+      if (held.chat === state.mainChatID) state.mainChatID = replacement;
+      state.conversations = state.conversations.filter(item => item.id !== held.chat);
+      scheduleList();
+      if (shownId() === held.chat) go(replacement === state.mainChatID ? "#/main" : `#/c/${replacement}`, true);
+    }
   } else if (shownId() === held.chat) scheduleView(0);
   return true;
 }
@@ -6782,6 +6796,8 @@ Object.defineProperty(window, "openoxKeepCopy", { value: () => keepCopyNow(), wr
 if (window.top === window && nativeShell()?.previewWorkspace) {
   Object.defineProperty(window, "openoxKeepMessage", { value: keepNativeMessage, writable: false, configurable: false });
   Object.defineProperty(window, "openoxSideChatReady", { value: sideChatReady, writable: false, configurable: false });
+  Object.defineProperty(window, "openoxRerunReady", { value: (input: Parameters<typeof sideChatReady>[0]) =>
+    state.settings?.features?.nativeReruns === true && sideChatReady(input), writable: false, configurable: false });
   Object.defineProperty(window, "openoxFinishSideChat", { value: finishSideChat, writable: false, configurable: false });
   if (nativeShell()?.savedChat === true && offlineShell()) {
     Object.defineProperty(window, "openoxSavedChat", { value: savedNativeChat, writable: false, configurable: false });

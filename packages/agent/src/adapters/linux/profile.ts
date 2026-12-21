@@ -2453,19 +2453,26 @@ export class LinuxProfile {
     });
   }
 
-  rerun(id: number, entryID: number, text?: string) {
+  rerun(id: number, entryID: number, text?: string, admit?: (entry: number, last: number) => Promise<void>) {
     return this.serialized(async () => {
       await this.mutable(id);
-      return this.holding(id, () => this.rerunHeld(id, entryID, text));
+      return this.holding(id, () => this.rerunHeld(id, entryID, text, admit));
     });
   }
 
-  private async rerunHeld(id: number, entryID: number, text?: string) {
+  private async rerunHeld(id: number, entryID: number, text?: string, admit?: (entry: number, last: number) => Promise<void>) {
     const turn = await this.turnOf(id, entryID);
     const source = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
-    const skill = text === undefined ? (await this.messageMarks(id)).get(turn.entry)?.skill : undefined;
+    const note = text === undefined || admit ? (await this.messageMarks(id)).get(turn.entry) : undefined;
+    const skill = text === undefined ? note?.skill : undefined;
     const prompt = text === undefined ? turn.input.text : text.trim();
     if (text !== undefined && !prompt) throw new Error("Write a message");
+    if (admit) {
+      if (!prompt || turn.reply || note || turn.input.files.length || prompt.length > 100_000) {
+        throw new OxError("conflict", "Choose an ordinary text request.");
+      }
+      await admit(turn.entry, turn.last.id);
+    }
     let created: number;
     if (turn.before) created = await this.forkAt(id, turn.before.id, { keepFamily: true });
     else {

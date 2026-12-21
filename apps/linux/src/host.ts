@@ -70,8 +70,9 @@ const describe = (error: unknown) => error instanceof Error ? error.stack ?? err
 export type ChatChange = { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean };
 export type SideChange = { title: string } | { favorite: boolean } | { archived: true } | { deleted: true };
 export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
-export type BranchChoice = { review: SideReview; entry: number; source: string };
-type BranchReceipt = { requestId: string; branch: BranchChoice; id: number };
+export type TurnChoice = { review: SideReview; entry: number; source: string };
+type BranchReceipt = { requestId: string; branch: TurnChoice; id: number };
+type RerunReceipt = { requestId: string; choice: TurnChoice; id: number; main: boolean; edited: boolean; submitted: boolean };
 const sideConflict = () => new HTTPError(409, "This chat changed or has work in progress. Review it again.");
 /** Decision 0062: what of a chat's pin, archive and recall this Host doesn't offer, as the chat menu's route says it (undefined: it offers them). */
 export const chatChangeUnavailable = (change: { favorite?: unknown; archived?: unknown; recall?: unknown }) =>
@@ -521,6 +522,7 @@ export class Host {
           this.contentPhase = "open";
           if (this.contentEpoch !== epoch) {
             this.branchReceipts.clear();
+            this.rerunReceipts.clear();
             this.emit({ type: "content", epoch: this.contentEpoch });
           }
         } catch {
@@ -581,6 +583,7 @@ export class Host {
   private readonly chatWriters = new Map<number | null, number>();
   private readonly chatVersions = new Map<number, string>();
   private readonly branchReceipts = new Map<string, BranchReceipt>();
+  private readonly rerunReceipts = new Map<string, { result: RerunReceipt; digest: string }>();
   private fileVersion = crypto.randomUUID();
   private editingChat?: number;
 
@@ -623,9 +626,9 @@ export class Host {
     });
   }
 
-  branchReview(view: Awaited<ReturnType<LinuxProfile["view"]>>, device: string) {
+  turnReview(view: Awaited<ReturnType<LinuxProfile["view"]>>, device: string, action: "branch" | "rerun") {
     const { summary, messageActions } = view;
-    if (view.busy || !summary.model?.connectionId || !messageActions) return;
+    if (view.busy || !summary.model?.connectionId || !messageActions || this.answersWaiting(summary.id)) return;
     const review = this.chatReview(summary, device);
     if (!review) return;
     const entries: Record<string, number> = {};
@@ -636,6 +639,12 @@ export class Host {
       if (kind.run) entry = undefined;
       if (kind.type === "userText" && !kind.steer) {
         entry = !kind.schedule && !kind.generationRequest && typeof kind.entry === "number" ? kind.entry : undefined;
+        if (action === "rerun") {
+          if (entry === undefined || kind.skill || kind.reply || !Array.isArray(kind.files) || kind.files.length ||
+              typeof kind.source !== "string" || messageActions.targets[kind.source]?.role !== "user" ||
+              typeof kind.text !== "string" || !kind.text.trim() || kind.text.length > 100_000) entry = undefined;
+          else entries[kind.source] = entry;
+        }
       }
       if (entry === undefined || kind.type !== "agentContent" || kind.failure || !Array.isArray(kind.items)) continue;
       for (const item of kind.items) {
@@ -646,7 +655,7 @@ export class Host {
     }
     const sources = Object.keys(entries);
     if (!sources.length) return;
-    const revision = sha256(JSON.stringify([review.revision, summary.mainChat, messageActions.revision, entries,
+    const revision = sha256(JSON.stringify([action, review.revision, summary.mainChat, messageActions.revision, entries,
       sources.map(source => messageActions.targets[source]!.ref.revision)]));
     return { review: { ...review, revision }, entries };
   }
@@ -657,7 +666,22 @@ export class Host {
       review.scope.epoch === this.contentEpoch) return result;
   }
 
-  branchChat(id: number, branch: BranchChoice, key: string, verifyCaller: () => Promise<void>) {
+  private async checkTurn(id: number, choice: TurnChoice, request: number, last: number, action: "branch" | "rerun",
+    role: "user" | "assistant", verifyCaller: () => Promise<void>) {
+    const { review, source, entry } = choice, part = Number(source.split(":")[0]);
+    if (request !== entry || !Number.isSafeInteger(part) || part < entry || part > last) throw sideConflict();
+    const held = await this.profile.view(id);
+    if (action === "rerun" && (await this.profile.workingChildren(id)).length) throw sideConflict();
+    await verifyCaller();
+    const current = this.turnReview({ ...held, busy: false, summary: { ...held.summary, busy: false } }, review.scope.device, action);
+    if (!current || current.review.revision !== review.revision || current.entries[source] !== entry ||
+        held.messageActions?.targets[source]?.role !== role || !held.summary.model ||
+        queueRouteKey(this.providers.validChoice(held.summary.model)) !== queueRouteKey(held.summary.model)) throw sideConflict();
+    this.chatVersions.set(id, crypto.randomUUID());
+    return { model: held.summary.model, main: held.summary.mainChat === true };
+  }
+
+  branchChat(id: number, branch: TurnChoice, key: string, verifyCaller: () => Promise<void>) {
     return this.editChat(id, async () => {
       const { review, source, entry } = branch;
       await verifyCaller();
@@ -670,14 +694,7 @@ export class Host {
       if (this.profile.busy(id)) throw sideConflict();
       let admitted = false;
       const created = await this.profile.branch(id, entry, async (request, last) => {
-        const part = Number(source.split(":")[0]);
-        if (request !== entry || !Number.isSafeInteger(part) || part < entry || part > last) throw sideConflict();
-        const held = await this.profile.view(id);
-        await verifyCaller();
-        const current = this.branchReview({ ...held, busy: false, summary: { ...held.summary, busy: false } }, review.scope.device);
-        if (!current || current.review.revision !== review.revision || current.entries[source] !== entry ||
-            !held.summary.model || queueRouteKey(this.providers.validChoice(held.summary.model)) !== queueRouteKey(held.summary.model)) throw sideConflict();
-        this.chatVersions.set(id, crypto.randomUUID());
+        await this.checkTurn(id, branch, request, last, "branch", "assistant", verifyCaller);
         admitted = true;
       }).catch((error: unknown) => {
         if (!admitted) throw error;
@@ -690,6 +707,48 @@ export class Host {
       this.branchReceipts.set(key, result);
       this.logs.info("conversation", `branch conversation=${id} entry=${entry} into=${created} checked=1`);
       return { result, status: 201 };
+    });
+  }
+
+  rerunReceipt(id: number, device: string, key: string) {
+    const result = this.rerunReceipts.get(key)?.result, review = result?.choice.review;
+    if (review?.id === id && review.scope.device === device && review.scope.connection === this.profile.id &&
+      review.scope.epoch === this.contentEpoch) return result;
+  }
+
+  rerunChat(id: number, choice: TurnChoice, key: string, text: string | undefined, verifyCaller: () => Promise<void>,
+    submit: (created: number, prompt: string, model: ModelChoice) => Promise<void>) {
+    return this.editChat(id, async () => {
+      const edited = text !== undefined, digest = sha256(canonicalJSON([choice, text ?? null]));
+      await verifyCaller();
+      const saved = this.rerunReceipts.get(key);
+      if (saved) {
+        if (saved.digest !== digest || !this.rerunReceipt(id, choice.review.scope.device, key)) throw sideConflict();
+        return { result: saved.result, status: 200 };
+      }
+      if (this.profile.busy(id)) throw sideConflict();
+      let checked: { model: ModelChoice; main: boolean } | undefined;
+      try {
+        const created = await this.profile.rerun(id, choice.entry, text, async (request, last) => {
+          checked = await this.checkTurn(id, choice, request, last, "rerun", edited ? "user" : "assistant", verifyCaller);
+        });
+        if (!checked) throw sideConflict();
+        const result: RerunReceipt = { requestId: key, choice, id: created.id, main: checked.main, edited, submitted: false };
+        if (this.rerunReceipts.size >= 128) this.rerunReceipts.delete(this.rerunReceipts.keys().next().value!);
+        this.rerunReceipts.set(key, { result, digest });
+        this.chatVersions.delete(id);
+        this.editingChat = created.id;
+        if (!edited && this.relayChats.has(id)) this.relayChats.add(created.id);
+        await verifyCaller();
+        await submit(created.id, created.text, checked.model);
+        result.submitted = true;
+        this.logs.info("conversation", `rerun conversation=${id} entry=${choice.entry} into=${created.id} edited=${edited} checked=1`);
+        return { result, status: 202 };
+      } catch (error) {
+        if (!checked) throw error;
+        this.logs.warning("conversation", `rerun unconfirmed conversation=${id} entry=${choice.entry}: ${describe(error)}`);
+        throw new HTTPError(503, "Check the replacement and its original submission before sending again.");
+      }
     });
   }
 
