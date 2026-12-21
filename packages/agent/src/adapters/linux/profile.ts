@@ -60,7 +60,7 @@ import type { SoulSnapshot } from "./identity-contracts";
 import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
-import { localMessageEntry, originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
+import { localMessageEntry, messageContent, originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
 import { isSteerMessage, steerContent, steerKind } from "./steer";
 import { reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { chatContextOwner, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
@@ -3136,7 +3136,10 @@ export class LinuxProfile {
       };
       let result: Awaited<ReturnType<ProfileRuntime["run"]>>;
       if (submission) {
-        const admission = await this.messageActionsOwner().admit(conversation, id, text, files, requestId, submission, turnState as unknown as JsonObject, local, contextOwner);
+        const folder = `conversations/${id}/`;
+        const images = this.options.richAnswers && !local
+          ? await this.attachedImages(files.filter(path => path.startsWith(folder) && !path.includes("/", folder.length))) : [];
+        const admission = await this.messageActionsOwner().admit(conversation, id, text, files, images, requestId, submission, turnState as unknown as JsonObject, local, contextOwner);
         admitted = true;
         submission.admitted({ requestId: admission.requestId, status: admission.status, replayed: admission.replayed, inputApplied: admission.inputApplied });
         if (admission.replayed) return { outcome: "cancelled" };
@@ -3152,7 +3155,6 @@ export class LinuxProfile {
             : this.options.personalInitiative && origin && "schedule" in origin ? origin.schedule : text;
           if (!presentation.title) presentation.title = titleFrom(titled) || "New conversation";
         }, context);
-        const content = files.length ? `${text}\n\n${files.map(path => `[Attachment: ${path}]`).join("\n")}` : text;
         if (!await this.runtime.conversations.visible(this.reference(id))) throw new Error("Conversation not found");
         if (local) {
           await conversation.submit({ type: "write", requestId, entry: localMessageEntry(text, local) }, context);
@@ -3167,7 +3169,7 @@ export class LinuxProfile {
         const reply = origin && "reply" in origin ? origin.reply : undefined;
         const images = this.options.richAnswers ? await this.attachedImages(files) : [];
         result = await this.runtime.run(this.reference(id), { type: "input", requestId,
-          content: reply ? [{ type: "text", text: content }, { type: "text", text: reply.quote }, ...images] : images.length ? [{ type: "text", text: content }, ...images] : content,
+          content: messageContent(text, files, images, reply?.quote),
           ...(reply ? { entry: { kind: "ox.user.reply", data: { openoxInput: { version: 1, reply: reply.ref } } } }
             : contextOwner ? { entry: { kind: "ox.user.input", data: { contextOwner } } } : {}) }).finally(() => {
           if (origin && !("reply" in origin)) void this.settleMark(id, requestId).catch(error => this.options.onReport?.(error));
