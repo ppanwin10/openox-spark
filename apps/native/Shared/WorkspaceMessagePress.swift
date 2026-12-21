@@ -122,7 +122,7 @@ struct WorkspaceMessageRow: View {
         .focusable().focused($focused).focusSection()
         .contextMenu {
             if let item {
-                Button(String(localized: "Reply"), systemImage: "arrowshape.turn.up.left") { item.reply(in: session) }
+                Button { item.reply(in: session) } label: { Label(String(localized: "Reply"), image: "ChatReply") }
                     .disabled(session.destination == nil)
                     .accessibilityIdentifier("workspace.reply.\(item.id)")
                 Menu(String(localized: "React")) { reactions(item) }.disabled(session.sending)
@@ -178,7 +178,7 @@ struct WorkspaceMessageRow: View {
             checkedControls(item)
         } else {
             Button { session.copyMessage(message); revealed = false } label: {
-                Image(systemName: "doc.on.doc").font(.system(size: 17)).foregroundStyle(Theme.secondaryText)
+                Image("ChatCopy").resizable().frame(width: 18, height: 18).foregroundStyle(Theme.secondaryText)
                     .frame(width: actionSize, height: actionSize).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.copy.\(block.id)")
@@ -204,7 +204,7 @@ struct WorkspaceMessageRow: View {
             .help(String(localized: "React"))
             if actions {
                 Button { revealed = false; item.reply(in: session) } label: {
-                    Image(systemName: "arrowshape.turn.up.left").frame(width: actionSize, height: actionSize).contentShape(Rectangle())
+                    Image("ChatReply").resizable().frame(width: 18, height: 18).frame(width: actionSize, height: actionSize).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(session.destination == nil)
                 .accessibilityLabel(String(localized: "Reply")).accessibilityIdentifier("workspace.message-reply.\(item.id)")
@@ -239,13 +239,13 @@ struct WorkspaceMessageRow: View {
     }
 
     @ViewBuilder private var more: some View {
-        Button(String(localized: "Copy"), systemImage: "doc.on.doc") { session.copyMessage(item?.export ?? message) }
+        Button { session.copyMessage(item?.export ?? message) } label: { Label(String(localized: "Copy"), image: "ChatCopy") }
             .accessibilityIdentifier("workspace.copy.\(block.id)")
         if let item {
             WorkspaceReadAction(session: session, target: item.target, answer: item.export, id: block.id)
-            Button(String(localized: "Select"), systemImage: "crop") { selecting = item }
+            Button { selecting = item } label: { Label(String(localized: "Select"), image: "ChatSelect") }
                 .accessibilityIdentifier("workspace.select.\(item.id)")
-            ShareLink(item: item.export) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
+            ShareLink(item: item.export) { Label(String(localized: "Share"), image: "ChatShare") }
                 .accessibilityIdentifier("workspace.share.\(item.id)")
             if let branch = item.branch {
                 Button {
@@ -406,13 +406,13 @@ struct WorkspaceMessagePress: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
-            choice(String(localized: "Reply"), icon: Image(systemName: "arrowshape.turn.up.left"), id: "reply") {
+            choice(String(localized: "Reply"), icon: Image("ChatReply"), id: "reply") {
                 dismiss()
                 item.reply(in: session)
             }.disabled(session.destination == nil)
-            choice(String(localized: "Copy"), icon: Image(systemName: "doc.on.doc"), id: "copy") { session.copyMessage(item.export); dismiss() }
-            choice(String(localized: "Select"), icon: Image(systemName: "crop"), id: "select", action: select)
-            ShareLink(item: item.export) { label(String(localized: "Share"), icon: Image(systemName: "square.and.arrow.up")) }
+            choice(String(localized: "Copy"), icon: Image("ChatCopy"), id: "copy") { session.copyMessage(item.export); dismiss() }
+            choice(String(localized: "Select"), icon: Image("ChatSelect"), id: "select", action: select)
+            ShareLink(item: item.export) { label(String(localized: "Share"), icon: Image("ChatShare")) }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.press-share")
             if let title = session.reader.title(for: item.target) {
                 choice(title, icon: Image("ChatSpeaker"), id: "reading") {
@@ -433,8 +433,8 @@ struct WorkspaceMessagePress: View {
                 }.disabled(session.messageEdit != nil || session.pendingRerun != nil)
             }
         }
-        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : item.branch == nil ? 200 : 226)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 200, maxWidth: typeSize.isAccessibilitySize ? .infinity : 274)
+        .fixedSize(horizontal: typeSize <= .large, vertical: true)
         .padding(.vertical, 6).background { surface(RoundedRectangle(cornerRadius: 20)) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }
     }

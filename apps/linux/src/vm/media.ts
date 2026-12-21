@@ -125,7 +125,12 @@ const canRead = (health: MediaHealth) => health.reachable && health.capabilities
 const readingChanged = () => new HTTPError(409, "Select the current reply and voice again.");
 
 async function readingText(context: VMContext, ref: MessageRef, answer: string) {
-  const view = await context.profile().view(ref.conversationId);
+  const view = await context.profile().view(ref.conversationId).catch((error: unknown) => {
+    if (error instanceof Error && error.message === "Conversation not found" || error instanceof OxError && error.code === "conflict") {
+      throw readingChanged();
+    }
+    throw error;
+  });
   const target = view.messageActions?.targets[ref.source];
   if (target?.role !== "assistant" || target.ref.revision !== ref.revision ||
       view.summary.archived || view.summary.temporary || view.summary.background) throw readingChanged();
@@ -238,6 +243,7 @@ export const mediaModule: VMFactory = (context: VMContext) => {
           if (!text || text.length > 2_000 || !canRead(await media.health())) throw readingChanged();
           await verify();
           const audio = await call(() => media.speech(text, input.voice || undefined, request.signal));
+          if (request.signal.aborted || (await readingText(context, ref, answer))[index] !== text) throw readingChanged();
           await verify();
           return new Response(audio, { headers: { "content-type": "audio/wav", "cache-control": "no-store",
             "x-openox-reading": `${answer}:${index}:${chunks.length}` } });
