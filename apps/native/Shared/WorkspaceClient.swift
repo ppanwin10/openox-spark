@@ -247,6 +247,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var richGoals = false
         var approvalHistory = false
         var richPages = false
+        var clearStatus = false
+        var runSignals = false
         var proactiveAgent = false
         var nativeChatServices = false
     }
@@ -262,6 +264,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
+            let clearStatus, runSignals: Bool?
             let feed: Bool?
             let ideas: Bool?
             let goals: Bool?
@@ -465,7 +468,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      permissions: settings.features?.permissions == true,
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
                      approvalHistory: settings.features?.approvalHistory == true,
-                     richPages: settings.features?.richPages == true, proactiveAgent: settings.features?.proactiveAgent == true,
+                     richPages: settings.features?.richPages == true, clearStatus: settings.features?.clearStatus == true,
+                     runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil)
     }
 

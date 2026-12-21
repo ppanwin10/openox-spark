@@ -1995,6 +1995,16 @@
         }
       }
     },
+    "Control the computer": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "控制电脑" } }
+      }
+    },
+    "Close preview": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出预览" } }
+      }
+    },
     "Close": {
       "localizations": {
         "zh-Hans": {
@@ -6715,6 +6725,26 @@
         }
       }
     },
+    "Open Agent": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开助理面板" } }
+      }
+    },
+    "Open sidebar": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开边栏" } }
+      }
+    },
+    "Hide sidebar": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隐藏边栏" } }
+      }
+    },
+    "Show sidebar": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示边栏" } }
+      }
+    },
     "Open full workspace": {
       "localizations": {
         "zh-Hans": {
@@ -10123,6 +10153,61 @@
             "value": "可以混合说普通话和英语。音频只在本机处理。"
           }
         }
+      }
+    },
+    "Thinking": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在想" } }
+      }
+    },
+    "Waiting for you": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等你操作" } }
+      }
+    },
+    "Using the browser": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在用浏览器" } }
+      }
+    },
+    "Using the Mac": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在使用 Mac" } }
+      }
+    },
+    "Searching the web": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在搜索" } }
+      }
+    },
+    "Reading pages": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在看网页" } }
+      }
+    },
+    "Writing a reply": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在回复" } }
+      }
+    },
+    "Setting it up": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在设置" } }
+      }
+    },
+    "Updating memory": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在记下" } }
+      }
+    },
+    "Working on files": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在处理文件" } }
+      }
+    },
+    "Running a command": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在运行命令" } }
       }
     },
     "Working…": {

@@ -388,7 +388,7 @@ struct WorkspacePhoneTabs: View {
     }
 }
 
-private struct TabGlyph: Shape {
+struct TabGlyph: Shape {
     let key: String
 
     func path(in rect: CGRect) -> Path {

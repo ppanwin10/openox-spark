@@ -221,7 +221,43 @@ extension WorkspaceClient {
     }
 }
 
+private extension WorkspaceClient.Step {
+    nonisolated func statusLabel(signals: Bool) -> String {
+        let operation = name.replacingOccurrences(of: "_", with: ".")
+        let tool = operation.hasPrefix("ox.") ? String(operation.dropFirst(3)) : operation
+        if signals && tool.hasPrefix("code.") { return String(localized: "Running a command") }
+        if tool.hasPrefix("web.browser") || tool.hasPrefix("browser.") { return String(localized: "Using the browser") }
+        if tool.hasPrefix("computer.") { return String(localized: "Using the Mac") }
+        if tool.contains("search") { return String(localized: "Searching the web") }
+        if tool.contains("fetch") || tool.contains("read") || tool.contains("evidence.page") { return String(localized: "Reading pages") }
+        if tool.contains("answer") || tool.contains("voice") || tool.contains("reply") { return String(localized: "Writing a reply") }
+        if ["todo", "goal", "schedule", "plan", "reminder"].contains(where: { tool.contains($0) }) { return String(localized: "Setting it up") }
+        if ["memory", "review", "identity"].contains(where: { tool.contains($0) }) { return String(localized: "Updating memory") }
+        if tool.split(separator: ".").contains(where: { ["file", "files", "write", "edit", "canvas", "pages"].contains($0) }) {
+            return String(localized: "Working on files")
+        }
+        return String(localized: "Thinking")
+    }
+}
+
 extension WorkspaceClient.Chat {
+    nonisolated func presence(in index: WorkspaceClient.Index) -> (label: String, start: Date?)? {
+        guard index.richPages else { return nil }
+        if index.clearStatus, let pendingPrompt, !busy || pendingPrompt.handedOff != true {
+            return (String(localized: "Waiting for you"), nil)
+        }
+        guard busy else { return nil }
+        let start = index.clearStatus && index.runSignals ? runStartedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } : nil
+        for block in blocks.reversed() {
+            if block.kind.run != nil || block.kind.type == "userText" && block.kind.steer != true { break }
+            guard let entries = block.kind.trace?.entries else { continue }
+            if let step = entries.last(where: { $0.invocation?.state == .running })?.invocation {
+                return (step.statusLabel(signals: index.clearStatus && index.runSignals), start)
+            }
+        }
+        return (String(localized: "Thinking"), start)
+    }
+
     nonisolated var requests: [WorkspaceClient.Request] {
         var result: [WorkspaceClient.Request] = []
         for block in blocks {

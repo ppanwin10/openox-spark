@@ -4,14 +4,30 @@ import SwiftUI
 struct WorkspaceChatScreenButton: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
+    var compact = false
     @Environment(\.scenePhase) private var phase
     @State private var status: WorkspaceScreenClient.Status?
     @State private var watching = false
 
     var body: some View {
-        WorkspaceAction(title: String(localized: "Computer"), icon: "desktopcomputer", id: "chat-computer") {
-            if session.uses(client), status?.canWatch == true { watching = true }
-            else { session.navigate("computer") }
+        Group {
+            if compact {
+                if status?.local == false {
+                    Button(action: open) {
+                        TabGlyph(key: "computer")
+                            .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 20, height: 20)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .background { ChatHeaderSurface(shape: Circle()) }
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Control the computer"))
+                    .accessibilityIdentifier("workspace.chat-computer")
+                } else {
+                    Color.clear.frame(width: 44, height: 44).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            } else {
+                WorkspaceAction(title: String(localized: "Computer"), icon: "desktopcomputer", id: "chat-computer", action: open)
+            }
         }
         .overlay(alignment: .topTrailing) {
             if status?.agent?.state == "working" {
@@ -29,6 +45,11 @@ struct WorkspaceChatScreenButton: View {
             }
         }
         .workspaceScreen(isPresented: $watching, client: client, session: session)
+    }
+
+    private func open() {
+        if session.uses(client), status?.canWatch == true { watching = true }
+        else { session.navigate("computer") }
     }
 }
 #endif

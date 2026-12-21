@@ -33,7 +33,7 @@ struct NativeWorkspaceView: View {
 
 private struct WorkspaceScreen: View {
     enum Sheet: String, Identifiable {
-        case chats, search, agent, model, recoverModel
+        case chats, search, agent, model, recoverModel, talk
         var id: String { rawValue }
     }
 
@@ -41,6 +41,7 @@ private struct WorkspaceScreen: View {
     @State private var goalHandoff: WorkspaceClient.TrackedGoal?
     var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
+    @State private var listReturn: WorkspaceChatList.Return?
     @State private var pressed: WorkspacePressedMessage?
     @State private var selecting: WorkspacePressedMessage?
     #if os(iOS)
@@ -78,7 +79,15 @@ private struct WorkspaceScreen: View {
                         }
                         #endif
                         VStack(spacing: 0) {
-                            header(index, width: geometry.size.width)
+                            if session.page == nil && index.richPages {
+                                WorkspaceChatHeader(session: session, index: index, width: geometry.size.width,
+                                                    listVisible: showList, panelVisible: showPanel,
+                                                    chats: { openChats(width: geometry.size.width) },
+                                                    agent: { openAgent(width: geometry.size.width) },
+                                                    talk: { sheet = .talk }) { menu(index) }
+                            } else {
+                                header(index, width: geometry.size.width)
+                            }
                             if let page = session.page {
                                 WorkspaceCollectionView(page: page, client: client, session: session, index: index)
                                     .id(page)
@@ -127,8 +136,10 @@ private struct WorkspaceScreen: View {
                     .onChange(of: session.page) { _, _ in dismissMessage() }
                     .sheet(item: $selecting) { item in WorkspaceTextSelection(item: item, session: session) }
                     .task(id: index.agentPortrait) { await session.loadPortrait(using: client) }
-                    .sheet(item: $sheet) { item in
-                        if item == .model || item == .recoverModel {
+                    .sheet(item: $sheet, onDismiss: finishListReturn) { item in
+                        if item == .talk {
+                            WorkspaceVoiceView(mode: .talk, session: session)
+                        } else if item == .model || item == .recoverModel {
                             WorkspaceModelPicker(session: session, forNewChats: false, recovering: item == .recoverModel)
                         } else if item == .agent {
                             WorkspaceAgentPanel(client: client, index: index, session: session) { sheet = nil }
@@ -137,11 +148,14 @@ private struct WorkspaceScreen: View {
                                 .frame(width: 380, height: 500)
                                 #endif
                         } else {
-                            WorkspaceChatList(session: session, index: index, modal: true, search: item == .search)
-                                .interactiveDismissDisabled(session.sideEditor != nil)
-                                #if os(macOS)
-                                .frame(width: 390, height: 464)
-                                #endif
+                            WorkspaceChatList(session: session, index: index, modal: true, search: item == .search) { request in
+                                listReturn = request
+                                sheet = nil
+                            }
+                            .interactiveDismissDisabled(session.sideEditor != nil)
+                            #if os(macOS)
+                            .frame(width: 390, height: 464)
+                            #endif
                         }
                     }
                 }
@@ -226,6 +240,63 @@ private struct WorkspaceScreen: View {
         sheet = recovering ? .recoverModel : .model
     }
 
+    private func finishListReturn() {
+        guard let request = listReturn else { return }
+        listReturn = nil
+        guard let client = session.client, session.uses(client) else { return }
+        switch request {
+        case .done: dismiss()
+        case .full(let path):
+            guard path == session.fullPath, session.page == nil, !session.holdsHostSwitch else {
+                session.notice = WorkspaceClient.Issue.route.localizedDescription
+                return
+            }
+            session.openFull(path)
+        }
+    }
+
+    private func openChats(width: CGFloat) {
+        #if os(macOS)
+        if session.page != nil { session.showChat(); return }
+        if width >= 1024 { hideList.toggle(); return }
+        #endif
+        sheet = .chats
+    }
+
+    private func openAgent(width: CGFloat) {
+        #if os(macOS)
+        if width >= 1080 && session.page == nil {
+            withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() }
+            return
+        }
+        #endif
+        sheet = .agent
+    }
+
+    private func menu(_ index: WorkspaceClient.Index) -> some View {
+        Menu {
+            Button(String(localized: "New chat")) { session.select(.new) }.accessibilityIdentifier("workspace.new")
+            Button(String(localized: "Search")) { sheet = .search }.accessibilityIdentifier("workspace.find")
+            if session.page == nil && index.modelChoice {
+                Button(String(localized: "Model for this chat")) { sheet = .model }
+                    .accessibilityIdentifier("workspace.choose-model")
+            }
+            WorkspaceRefresh(session: session)
+            Button(String(localized: "Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
+                .accessibilityIdentifier("workspace.full")
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: Theme.buttonHeight, height: Theme.buttonHeight).contentShape(Circle())
+        }
+        #if os(macOS)
+        .workspaceValueMenu()
+        #else
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        #endif
+        .fixedSize()
+        .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
+    }
+
     @ViewBuilder private func header(_ index: WorkspaceClient.Index, width: CGFloat) -> some View {
         #if os(iOS)
         let centered = session.page == nil && width >= 360 && !textSize.isAccessibilitySize
@@ -245,12 +316,7 @@ private struct WorkspaceScreen: View {
         #endif
         HStack(spacing: 6) {
             WorkspaceAction(title: String(localized: "Chats"), icon: "sidebar.left", id: "chats") {
-                #if os(macOS)
-                if session.page != nil { session.showChat() }
-                else if width >= 1024 { hideList.toggle() } else { sheet = .chats }
-                #else
-                sheet = .chats
-                #endif
+                openChats(width: width)
             }
             #if os(iOS)
             if computer, let client = session.client {
@@ -269,36 +335,10 @@ private struct WorkspaceScreen: View {
             }
             Spacer(minLength: 0)
             if (session.loading || session.saving) && !centered { ProgressView().controlSize(.small) }
-            Menu {
-                Button(String(localized: "New chat")) { session.select(.new) }.accessibilityIdentifier("workspace.new")
-                Button(String(localized: "Search")) { sheet = .search }.accessibilityIdentifier("workspace.find")
-                if session.page == nil && index.modelChoice {
-                    Button(String(localized: "Model for this chat")) { sheet = .model }
-                        .accessibilityIdentifier("workspace.choose-model")
-                }
-                Button(String(localized: "Refresh")) { session.reload += 1 }
-                    .disabled(session.loading || session.sending || session.saving).accessibilityIdentifier("workspace.refresh")
-                Button(String(localized: "Open full workspace")) { session.openFull(session.page?.path ?? session.fullPath) }
-                    .accessibilityIdentifier("workspace.full")
-            } label: {
-                Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: Theme.buttonHeight, height: Theme.buttonHeight).contentShape(Circle())
-            }
-            #if os(macOS)
-            .workspaceValueMenu()
-            #else
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            #endif
-            .fixedSize()
-            .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
+            menu(index)
             if !centered {
                 WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {
-                    #if os(macOS)
-                    if width >= 1080 && session.page == nil { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
-                    else { sheet = .agent }
-                    #else
-                    sheet = .agent
-                    #endif
+                    openAgent(width: width)
                 }
                 .overlay {
                     AgentPortrait(image: session.portrait, size: 32).allowsHitTesting(false)
@@ -340,11 +380,23 @@ private struct WorkspaceScreen: View {
     }
 }
 
+private struct WorkspaceRefresh: View {
+    let session: WorkspaceSession
+
+    var body: some View {
+        Button(String(localized: "Refresh")) { session.reload += 1 }
+            .disabled(session.loading || session.sending || session.saving).accessibilityIdentifier("workspace.refresh")
+    }
+}
+
 struct WorkspaceChatList: View {
+    enum Return { case done, full(String) }
+
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     var modal = false
     var search = false
+    var leave: ((Return) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
@@ -364,8 +416,32 @@ struct WorkspaceChatList: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text(search || searching ? String(localized: "Search") : String(localized: "Chats")).font(.headline).allowsHitTesting(false)
-                Spacer()
+                #if os(iOS)
+                if index.richPages && session.page == nil, let leave {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: search || searching ? String(localized: "Search") : session.title).font(.headline)
+                        Text(verbatim: session.host.name).font(.caption).foregroundStyle(Theme.secondaryText)
+                    }
+                    .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    Spacer(minLength: 0)
+                    Menu {
+                        WorkspaceRefresh(session: session)
+                        Button(String(localized: "Open full workspace")) { leave(.full(session.fullPath)) }
+                            .disabled(session.holdsHostSwitch).accessibilityIdentifier("workspace.full")
+                        Button(String(localized: "Close preview")) { leave(.done) }
+                            .disabled(session.sending || session.saving).accessibilityIdentifier("workspace.done")
+                    } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 18))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .workspaceValueMenu().fixedSize()
+                    .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
+                } else {
+                    title
+                }
+                #else
+                title
+                #endif
                 WorkspaceAction(title: String(localized: "New chat"), icon: "square.and.pencil", id: "new") { choose(.new) }
                 if modal { WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "close-list") { dismiss() } }
             }
@@ -429,6 +505,13 @@ struct WorkspaceChatList: View {
         })) { editor in
             WorkspaceSideSheet(editor: editor, session: session)
         }
+    }
+
+    private var title: some View {
+        HStack {
+            Text(search || searching ? String(localized: "Search") : String(localized: "Chats")).font(.headline)
+            Spacer()
+        }.allowsHitTesting(false)
     }
 
     @ViewBuilder private var sideChats: some View {
@@ -887,7 +970,9 @@ private struct WorkspaceChat: View {
         if chat.busy && chat.pendingPrompt == nil {
             HStack {
                 ProgressView().controlSize(.small)
-                Text(String(localized: "Working…")).font(.callout)
+                if session.index?.clearStatus != true || session.index?.richPages != true {
+                    Text(String(localized: "Working…")).font(.callout)
+                }
                 Spacer()
                 if chat.runStartedAt != nil {
                     Button { Task { await session.respond(to: chat) } } label: {
