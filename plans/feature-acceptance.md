@@ -430,6 +430,13 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-239b | Another client replaces Main while a revised request and an unsent draft are present. | Preserve both texts in the original session. No native write, automatic transfer, workspace sign-out or loss of other drafts. A genuine device, Profile or epoch change still expires the session. |
 | NXW-240 | Compare both languages and themes, large type, long content, Branch, attachments, quotes and off controls. | Clear touch targets, focus and visible results. Keep signed and hardware acceptance separate. |
 | NXW-240a | Enlarge the reply menu and replacement confirmation to maximum type. | The full warning about later messages and earlier actions remains visible above both working choices. |
+| NXW-241 | Read the first answer with Markdown and code on the browser and a paired native client. | Identical spoken text, chunk boundaries and selected voice. No further model turn or reading of adjacent content. |
+| NXW-242 | Vary the speech offer, gate, device, epoch, part, answer, voice and chunk index. | No silent fallback, stale source, unoffered generation or change to existing web behavior. |
+| NXW-243 | Decode bounded silent WAV on paired Swift. Try invalid, oversized or interrupted data. | No unverified playback, redirect, automatic retry or file cache. |
+| NXW-244 | Choose Read aloud over a draft. Use Stop while loading and during playback. | A real 44 pt action. Stop affects the reader only. No change to the draft, original turn or task. |
+| NXW-245 | Interrupt one read; start again deliberately and complete or select another answer. | Visible error, single playback owner and no stale restart. |
+| NXW-246 | Change chat or enter another audio surface, then return. Compare native Mac and browser keyboard. | Release the first reply; no background resume, microphone use or cross-chat audio. |
+| NXW-247 | Compare both appearances and languages, enlarged text, a missing service and the off path. | Reachable controls, correct focus and unchanged other actions. Separate silent fixtures from real audio. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

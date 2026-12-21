@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -227,18 +228,112 @@ test("AS-36d checked native Send delivers the selected photo, not just its name,
   } finally { model.stop(true); }
 }, 60_000);
 
+function silentSpeech() {
+  const samples = Buffer.alloc(48_000), header = Buffer.alloc(44);
+  header.write("RIFF"); header.writeUInt32LE(36 + samples.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8_000, 24); header.writeUInt32LE(16_000, 28);
+  header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
+
+const readingSettings = { ...settings, OPENOX_NATIVE_READ_ALOUD: "1", OPENOX_MEDIA_URL: "https://reader.invalid",
+  OPENOX_MEDIA_TOKEN: crypto.randomUUID(), OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
+function reader(f: Fixture) {
+  const spoken: { input: string; voice?: string }[] = [], wav = silentSpeech();
+  const state = { capability: "ready", spoken, wav };
+  f.on("https://reader.invalid/health", () => Response.json({ capabilities: [{ id: "speech", model: "fixture", state: state.capability }] }));
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: [{ id: "river" }, { id: "bay" }] }));
+  f.on("https://reader.invalid/v1/audio/speech", hit => {
+    spoken.push(JSON.parse(hit.body));
+    return new Response(wav, { headers: { "content-type": "audio/wav" } });
+  });
+  return state;
+}
+
+test("NXW-241/242: the original web and native reader use only the selected answer and voice", () => fixture(async f => {
+  const media = reader(f), model = await useModel(f), id = await newChat(f);
+  const first = "Meet at the garden entrance, then walk to the riverside.", second = "Follow the marked trail across the bridge to the museum. ".repeat(3).trim();
+  const text = "**Meet** at the [garden entrance](https://example.invalid/secret), then walk to the riverside.\n" +
+    "```js\nnot spoken\n```\n" + second;
+  model.plan = () => completions(model.requests.length === 1 ? text : "Later answer");
+  const path = `/api/conversations/${id}`;
+  for (const prompt of ["Read this answer", "Other request"]) {
+    await f.json(path + "/messages", "POST", { text: prompt });
+    expect(await f.until(() => view(f, id), chat => !chat.busy)).toMatchObject({ busy: false, error: null });
+  }
+  await f.json("/api/media/voice", "PUT", { voice: "river" });
+  const page = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+  page.setDefaultTimeout(6_000);
+  try {
+    await page.getByText("Later answer", { exact: true }).first().waitFor();
+    await page.evaluate(() => {
+      Reflect.set(window, "Audio", class {
+        src = "";
+        onended?: () => void;
+        async play() { setTimeout(() => this.onended?.(), 25); }
+        pause() {}
+        removeAttribute() { this.src = ""; }
+      });
+    });
+    const reply = page.locator(".message-part").first();
+    await reply.hover();
+    await reply.getByTestId("message-more").click();
+    const action = page.getByTestId("read-aloud");
+    await action.waitFor();
+    await shot(page, "read-aloud-menu");
+    expect(media.spoken).toHaveLength(0);
+    await action.focus();
+    await page.keyboard.press("Enter");
+    expect(await f.until(async () => media.spoken.length, n => n === 2)).toBe(2);
+  } finally { await page.context().close(); }
+  const chunks = media.spoken.map(chunk => chunk.input);
+  expect(chunks.join(" ").replace(/\s+/g, " ")).toBe(first + " " + second);
+  expect(media.spoken.every(chunk => chunk.voice === "river")).toBeTrue();
+  expect((await f.json("/api/media")).nativeReading).toBeUndefined();
+  const offer = (await f.json("/api/media?native=1")).nativeReading;
+  expect(offer).toMatchObject({ device: expect.any(String), connection: f.host.profile.id, epoch: f.host.contentEpoch, voice: "river" });
+  const chat = await f.json<{ messageActions: MessageActionsView }>(path);
+  const targets = Object.values(chat.messageActions.targets), ref = targets.find(t => t.role === "assistant")!.ref;
+  const answer = createHash("sha256").update(text).digest("hex");
+  const input = { device: offer.device, ref, answer, index: 0, voice: "river" };
+  const read = (change: object) => f.api("/api/media/reading", "POST", { ...input, ...change });
+  for (const [index, chunk] of chunks.entries()) {
+    const response = await read({ index });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-openox-reading")).toBe(`${answer}:${index}:${chunks.length}`);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(Buffer.from(await response.arrayBuffer()).equals(media.wav)).toBeTrue();
+    expect(media.spoken.at(-1)).toMatchObject({ input: chunk, voice: "river" });
+  }
+  for (const change of [{ ref: targets.find(t => t.role === "user")!.ref }, { ref: { ...ref, epoch: ref.epoch + 1 } },
+    { device: "other" }, { answer: "0".repeat(64) }, { index: chunks.length }, { voice: "bay" }]) expect((await read(change)).status).toBe(409);
+  expect((await read({ text: "Do not speak the draft" })).status).toBe(400);
+  await f.json("/api/media/voice", "PUT", { voice: "bay" });
+  expect((await read({})).status).toBe(409);
+  media.capability = "not_installed";
+  expect((await f.json("/api/media?native=1")).nativeReading).toBeUndefined();
+  expect((await read({ voice: "bay" })).status).toBe(409);
+  expect(media.spoken).toHaveLength(chunks.length * 2);
+  expect(model.requests).toHaveLength(2);
+  expect(f.opened).toEqual([]);
+}, readingSettings, { name: "read-aloud" }), 45_000);
+
+test("NXW-242: disabled native reading does not affect web speech", () => fixture(async f => {
+  const media = reader(f);
+  expect((await f.json("/api/media?native=1")).nativeReading).toBeUndefined();
+  expect((await f.api("/api/media/reading", "POST", {})).status).toBe(404);
+  expect(media.spoken).toHaveLength(0);
+  expect((await f.api("/api/media/speech", "POST", { text: "Still available" })).status).toBe(200);
+  expect(media.spoken.map(chunk => chunk.input)).toEqual(["Still available"]);
+}, { ...readingSettings, OPENOX_NATIVE_READ_ALOUD: "0" }, { name: "read-legacy", browser: false }), 30_000);
+
 test.if(process.platform === "darwin")("NXW-62/63: the paired viewer plays only a bounded original file, never an expired Search or replacement", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-playback-"));
   try {
     const executable = await workspaceCaller(work, "workspace-playback");
     await fixture(async f => {
       const profile = f.host.profile, path = "artifacts/Station + 海.wav";
-      const samples = Buffer.alloc(48_000);
-      const header = Buffer.alloc(44);
-      header.write("RIFF"); header.writeUInt32LE(36 + samples.length, 4); header.write("WAVEfmt ", 8); header.writeUInt32LE(16, 16);
-      header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(8_000, 24); header.writeUInt32LE(16_000, 28);
-      header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write("data", 36); header.writeUInt32LE(samples.length, 40);
-      const wav = Buffer.concat([header, samples]);
+      const wav = silentSpeech();
       await profile.writeFile(path, wav);
       await profile.writeFile("artifacts/Other.mp4", wav);
       await profile.writeFile("artifacts/List.m4a", "#EXTM3U\n#EXTINF:4,\nclip.ts\n");
