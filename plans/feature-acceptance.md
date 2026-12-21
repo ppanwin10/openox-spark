@@ -458,6 +458,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-260 | Inspect the phone drawer before creating a Side and after typing on New. | No invented empty item. Show the selected unsaved row without an action menu. Return to Main with no model turn. |
 | NXW-261 | Compare long lists, large text, marked input, same-row return and earlier Hosts. | Keep the last row reachable, the original draft and the earlier presentation when not offered. |
 | NXW-262 | Match 1280 × 820 and 768 × 560, both themes and the earlier Mac control. | Original 22 pt marks in 44 pt controls, no divider before a regular page. |
+| NXW-262a | Compare thin navigation marks at 1× at 820, 600, 560 and 520 pt heights. | Use whole-point resting positions without moving controls by more than one point. |
 | NXW-263 | Select Chat from Side, a page and current Main with independent drafts. | Return to Main without submitting, losing the Side or resetting the same Main. |
 | NXW-263a | Return to Main with a missing receipt on Side, then review the Side again. | Same-Host navigation works, Host switch stays held. A stale command cannot act through another sheet. |
 | NXW-264 | Move into full Tabs and back. Compare real Space and peer order changes. | Show the divider before the first Space, not at the tabs limit. One original save per move, stale order refused. |
