@@ -41,6 +41,8 @@ private struct WorkspaceScreen: View {
     @State private var goalHandoff: WorkspaceClient.TrackedGoal?
     var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
+    @State private var pressed: WorkspacePressedMessage?
+    @State private var selecting: WorkspacePressedMessage?
     #if os(iOS)
     @State private var plus: WorkspacePlusAction?
     @State private var keyboardVisible = false
@@ -82,10 +84,11 @@ private struct WorkspaceScreen: View {
                                     .id(page)
                             } else {
                                 #if os(iOS)
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil,
-                                              chooseModel: chooseModel, plus: $plus)
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil || selecting != nil,
+                                              chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil, chooseModel: chooseModel)
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil || selecting != nil,
+                                              chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
                                 #endif
                             }
                             #if os(iOS)
@@ -106,13 +109,23 @@ private struct WorkspaceScreen: View {
                     }
                     .workspaceHints(reduced: reduced)
                     #if os(iOS)
-                    .allowsHitTesting(plus == nil)
-                    .accessibilityHidden(plus != nil)
+                    .allowsHitTesting(plus == nil && pressed == nil)
+                    .accessibilityHidden(plus != nil || pressed != nil)
                     .overlay { WorkspacePlusSheet(session: session, action: $plus) }
-                    .onChange(of: session.selection) { _, _ in plus = nil }
-                    .onChange(of: session.page) { _, _ in plus = nil }
-                    .onChange(of: scenePhase) { _, next in if next != .active { plus = nil } }
+                    .overlay {
+                        if let pressed {
+                            WorkspaceMessagePress(item: pressed, session: session, dismiss: { self.pressed = nil },
+                                                  select: { selecting = pressed; self.pressed = nil })
+                        }
+                    }
+                    .coordinateSpace(name: "workspace.press")
+                    .sensoryFeedback(.impact(weight: .medium), trigger: pressed?.id) { _, next in next != nil }
+                    .onChange(of: geometry.size.width) { _, _ in pressed = nil }
+                    .onChange(of: scenePhase) { _, next in if next != .active { plus = nil; pressed = nil } }
                     #endif
+                    .onChange(of: session.selection) { _, _ in dismissMessage() }
+                    .onChange(of: session.page) { _, _ in dismissMessage() }
+                    .sheet(item: $selecting) { item in WorkspaceTextSelection(item: item, session: session) }
                     .task(id: index.agentPortrait) { await session.loadPortrait(using: client) }
                     .sheet(item: $sheet) { item in
                         if item == .model || item == .recoverModel {
@@ -165,6 +178,9 @@ private struct WorkspaceScreen: View {
                     }
             }
         }
+        .onChange(of: (pressed ?? selecting)?.current(in: session)) { _, current in
+            if current == false { dismissMessage() }
+        }
         .sheet(item: $session.editingFeed) { prompt in
             WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
         }
@@ -196,6 +212,14 @@ private struct WorkspaceScreen: View {
         .onChange(of: scenePhase) { old, phase in
             if phase == .active && old != .active && !session.loading { session.reload += 1 }
         }
+    }
+
+    private func dismissMessage() {
+        #if os(iOS)
+        plus = nil
+        #endif
+        pressed = nil
+        selecting = nil
     }
 
     private func chooseModel(recovering: Bool) {
@@ -553,6 +577,8 @@ private struct WorkspaceChat: View {
     let narrow: Bool
     let covered: Bool
     let chooseModel: (_ recovering: Bool) -> Void
+    @Binding var pressed: WorkspacePressedMessage?
+    @Binding var selecting: WorkspacePressedMessage?
     @Environment(\.scenePhase) private var phase
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
@@ -587,7 +613,7 @@ private struct WorkspaceChat: View {
         #else
         if choosingFiles { return true }
         #endif
-        return covered || update != nil || file != nil || voice != nil || choosingVoice || voiceSettings || reviewWaiting
+        return covered || pressed != nil || update != nil || file != nil || voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
     private var reviewingDiscussion: Bool {
@@ -627,6 +653,7 @@ private struct WorkspaceChat: View {
             }
             composer.layoutPriority(1)
                 #if os(iOS)
+                .contentShape(Rectangle())
                 .disabled(mediaPicker != nil)
                 #endif
         }
@@ -716,11 +743,14 @@ private struct WorkspaceChat: View {
                 LazyVStack(spacing: 16) {
                     let requests = chat.requests
                     ForEach(requests) { request in
+                        let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
                         if !request.steps.isEmpty || !request.decisions.isEmpty {
                             WorkspaceActivity(request: request)
                         }
-                        ForEach(request.body) { block in row(block, in: chat, latest: request.id == requests.last?.id) }
+                        ForEach(request.body) { block in
+                            row(block, in: chat, replyText: replyText, latest: request.id == requests.last?.id)
+                        }
                     }
                     footer(chat)
                     ForEach(session.chatUpdates?.cards ?? []) { item in
@@ -729,7 +759,7 @@ private struct WorkspaceChat: View {
                     Color.clear.frame(height: 1).id("end")
                         .onAppear { following = true }.onDisappear { following = false }
                 }
-                .frame(maxWidth: 768).padding(.horizontal, 16).padding(.top, 12)
+                .frame(maxWidth: session.index?.richPages == true ? 700 : 768).padding(.horizontal, 16).padding(.top, 12)
                 #if os(macOS)
                 .padding(.bottom, 12)
                 #else
@@ -761,8 +791,8 @@ private struct WorkspaceChat: View {
                 } else { session.notice = String(localized: "Open full workspace to see the original result.") }
                 session.searchSource = nil
             }
-            .task(id: chat.summary.unread && !chat.busy && phase == .active) {
-                if phase == .active && chat.summary.unread && !chat.busy { await session.markRead(chat.summary.id) }
+            .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered) {
+                if phase == .active && chat.summary.unread && !chat.busy && !chatCovered { await session.markRead(chat.summary.id) }
             }
             .onChange(of: chat.blocks.last) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
             .onChange(of: chat.queued) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
@@ -785,7 +815,8 @@ private struct WorkspaceChat: View {
         .overlay(alignment: .leading) { Rectangle().fill(changed ? Theme.outline : Theme.danger).frame(width: 2) }
     }
 
-    @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat, latest: Bool = false) -> some View {
+    @ViewBuilder private func row(_ block: WorkspaceClient.Block, in chat: WorkspaceClient.Chat,
+                                  replyText: String = "", latest: Bool = false) -> some View {
         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
             Label(String(localized: "Schedule: \(schedule)"), systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
         } else if let note = block.note, note.kind == "generation" {
@@ -811,7 +842,9 @@ private struct WorkspaceChat: View {
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
         } else if let issue = block.modelFailure {
             failure(issue, detail: block.kind.items?.first?.text, id: block.id, chat: chat, latest: latest).id(block.id)
-        } else if let message = block.message, !message.isEmpty { bubble(message, block: block, chat: chat).id(block.id) }
+        } else if let message = block.message, !message.isEmpty {
+            bubble(message, block: block, chat: chat, replyText: replyText).id(block.id)
+        }
         if let learned = block.learned {
             HStack(spacing: 10) {
                 Image(systemName: "wrench.and.screwdriver")
@@ -871,9 +904,21 @@ private struct WorkspaceChat: View {
         }
     }
 
-    private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat) -> some View {
+    @ViewBuilder private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat, replyText: String) -> some View {
         let target = chat.target(for: block)
         let answer = AppModel.nativeRichContent ? block.answer : nil
+        if session.index?.richPages == true, let target, let revision = chat.messageActions?.revision, answer == nil,
+           block.fromPerson || (!replyText.isEmpty && block.kind.items?.first?.text == message && !WorkspaceText.containsLink(message)) {
+            let item = WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: message,
+                                               export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText)
+            WorkspaceMessageRow(session: session, item: item, pressed: $pressed, selecting: $selecting)
+        } else {
+            standardBubble(message, block: block, chat: chat, target: target, answer: answer)
+        }
+    }
+
+    private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
+                                target: WorkspaceClient.MessageTarget?, answer: WorkspaceAnswer?) -> some View {
         let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
         return HStack(alignment: .bottom, spacing: 4) {
@@ -1008,7 +1053,8 @@ private struct WorkspaceChat: View {
             messageBox(target: target, review: reviewingDiscussion || session.hasMainRequest)
         }
         #if os(iOS)
-        .frame(maxWidth: 768).padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: 768).padding(.horizontal, 10).padding(.bottom, 8)
+        .padding(.top, session.index?.richPages == true && session.chat != nil ? 0 : 8)
         #else
         .frame(maxWidth: 768).padding(.horizontal, 16).padding(.vertical, 12)
         #endif

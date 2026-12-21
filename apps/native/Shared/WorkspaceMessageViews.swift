@@ -192,6 +192,19 @@ struct WorkspaceUpdate: View {
     }
 }
 
+extension WorkspaceSession {
+    func copyMessage(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        if !NSPasteboard.general.setString(text, forType: .string) {
+            notice = String(localized: "Couldn’t copy text.")
+        }
+        #else
+        UIPasteboard.general.string = text
+        #endif
+    }
+}
+
 struct WorkspaceMessageMenu: View {
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat
@@ -224,14 +237,7 @@ struct WorkspaceMessageMenu: View {
                     } label: { Label(String(localized: "React"), systemImage: "face.smiling") }
                         .accessibilityIdentifier("workspace.reactions")
                 }
-                Button {
-                    #if os(macOS)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message, forType: .string)
-                    #else
-                    UIPasteboard.general.string = message
-                    #endif
-                } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
+                Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
                     .accessibilityIdentifier("workspace.copy.\(block.id)")
             } label: {
                 Group {

@@ -29,6 +29,14 @@ extension WorkspaceClient {
         var steps: [Step] = []
         var decisions: [Block] = []
         var body: [Block] = []
+
+        var replyText: String {
+            body.compactMap { block -> String? in
+                guard block.kind.type == "agentContent", block.kind.failure != true,
+                      let text = block.kind.items?.first?.text, !text.isEmpty else { return nil }
+                return text
+            }.joined(separator: "\n\n")
+        }
     }
 
     nonisolated struct Attachment: Codable, Identifiable, Equatable, Sendable {

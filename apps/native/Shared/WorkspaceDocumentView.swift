@@ -19,11 +19,23 @@ struct WorkspaceText: View {
     let text: String
     let markdown: Bool
 
+    private static func parsed(_ text: String) -> AttributedString? {
+        guard text.utf8.count <= 200 * 1024 else { return nil }
+        return try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    }
+
+    static func containsLink(_ text: String) -> Bool {
+        guard text.contains("[") || text.contains("<") else { return false }
+        return parsed(text)?.runs.contains { $0.link != nil } == true
+    }
+
+    static func visibleText(_ text: String) -> String {
+        guard let parsed = parsed(text) else { return text }
+        return String(parsed.characters)
+    }
+
     private var content: Text {
-        guard markdown, text.utf8.count <= 200 * 1024,
-              let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-            return Text(verbatim: text)
-        }
+        guard markdown, let parsed = Self.parsed(text) else { return Text(verbatim: text) }
         return Text(parsed)
     }
 
