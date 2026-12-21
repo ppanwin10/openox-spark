@@ -92,12 +92,22 @@ struct InterruptionJourney {
         viewer.close(.done)
         viewer.close(.closed)
         guard model.store.selectedID == host.id, model.keptViewer == nil else { throw Failure.isolation(#line) }
+        func linked(_ data: Data, version: Int? = nil, reads: [[String: Any]] = [], sources: [[String: Any]] = []) -> KeptViewer? {
+            var opening: [String: Any] = ["name": "Linked", "policy": "sandbox allow-scripts; default-src 'none'", "text": words,
+                                          "portable": true, "reads": reads, "sources": sources]
+            opening["portableVersion"] = version
+            return KeptViewer(hostID: host.id, pageID: "linked", workspace: web, page: data, opening: opening,
+                              rules: rules, ended: { endings.append($0) })
+        }
+        let small = Data("<button>Choose</button>".utf8)
+        var large = Data(repeating: 32, count: 4 * 1024 * 1024)
+        large.append(small)
+        guard !NativeKept.portable(host), linked(large) == nil, linked(small, version: 3) == nil,
+              linked(Data(count: 16 * 1024 * 1024 + 1), version: 2) == nil,
+              linked(small, version: 2, reads: [["slot": "notes", "value": "One"]]) == nil,
+              linked(small, version: 2, sources: [["arguments": ["title": "One"], "value": "Two"]]) == nil else { throw Failure.page(#line) }
         for fail in [false, true] {
-            guard let original = KeptViewer(hostID: host.id, pageID: "linked", workspace: web, page: Data("<button>Choose</button>".utf8),
-                opening: ["name": "Linked", "policy": "sandbox allow-scripts; default-src 'none'", "text": words,
-                          "portable": true, "reads": [], "sources": []], rules: rules, ended: { endings.append($0) }) else {
-                throw Failure.page(#line)
-            }
+            guard let original = fail ? linked(small) : linked(large, version: 2) else { throw Failure.page(#line) }
             model.keptViewer = original
             let link = KeptCoordinator(viewer: original)
             let document = link.makeWebView()
@@ -109,6 +119,9 @@ struct InterruptionJourney {
                 guard original.phase == .failed else { throw Failure.page(#line) }
             } else {
                 try await wait { original.phase == .loaded && !document.isLoading && document.url == original.address }
+                guard try await document.evaluateJavaScript("document.querySelector('button')?.textContent") as? String == "Choose",
+                      document.configuration.defaultWebpagePreferences.isLockdownModeEnabled,
+                      !document.configuration.websiteDataStore.isPersistent else { throw Failure.page(#line) }
                 link.webView(document, didFail: first, withError: URLError(.cancelled))
                 guard original.phase == .loaded else { throw Failure.page(#line) }
             }

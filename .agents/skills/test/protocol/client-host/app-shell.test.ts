@@ -57,7 +57,7 @@ type OpenOptions = { language?: "en" | "zh"; region?: string; dark?: boolean; ha
    * hands it (`window.__kept`: the parts, each opening, what the Host's coming and going told it, the closings; `finish(reason)` closes it as Done or Show
    * live would; `refuse` makes the next opening refused). Decision 0107 (2d-3): and each line the page tells it (`lines`). */
   keptViewer?: boolean;
-  portableViewer?: boolean;
+  portableViewer?: boolean | 2;
   /** Decision 0107 (2b-2b): what this browser has answered whether to keep a full copy (other pages: no). */
   answer?: "yes" };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
@@ -240,11 +240,12 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         type Opened = { id: string; page: string; name: string; policy: string; back: boolean; reads: { slot: string; value: unknown }[];
           sources: { arguments: Record<string, unknown>; value: unknown }[]; text: Record<string, string> };
         const kept = { parts: [] as { id: string; index: number; count: number; length: number }[], building: "", opens: [] as Opened[], backs: [] as boolean[], closes: 0,
-          lines: [] as string[], refuse: false, partReady: Promise.resolve(true), pending: null as ((reason: string) => void) | null,
+          lines: [] as string[], discarded: [] as string[], refuse: false, partReady: Promise.resolve(true), pending: null as ((reason: string) => void) | null,
           finish(reason: string) { const pending = kept.pending; kept.pending = null; pending?.(reason); } };
         Object.defineProperty(window, "__kept", { value: kept });
         Object.defineProperty(window, "__keptViewer", { value: Object.freeze({
-          portable,
+          portable: !!portable,
+          ...portable === 2 ? { portableVersion: 2, discard(id: string) { kept.discarded.push(id); kept.building = ""; return Promise.resolve(true); } } : {},
           part(id: string, index: number, count: number, text: string) {
             kept.parts.push({ id, index, count, length: text.length });
             kept.building = index === 0 ? text : kept.building + text;
@@ -259,7 +260,7 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
           back(on: boolean) { kept.backs.push(on); return Promise.resolve(true); },
           close() { kept.closes++; kept.finish("closed"); return Promise.resolve(true); },
           line(id: string, text: string) { if (kept.opens.at(-1)?.id === id) kept.lines.push(text); return Promise.resolve(true); } }) });
-      }, options.portableViewer === true);
+      }, options.portableViewer ?? false);
       // The iPhone app's bridge (build 7): record what the page asks of it.
       if (options.native) await context.addInitScript(({ files, withAway, network, preview, savedChat }) => {
         const calls = { haptics: [] as string[], edge: [] as boolean[], picks: [] as string[], uploads: [] as string[], discards: [] as string[], outbox: 0 };
@@ -12070,9 +12071,9 @@ type KeptOpened = { id: string; page: { length: number; sha256: string }; name: 
 /** What the page handed the app's viewer (each opening's page as its length and hash), and what it told it since. */
 const keptCalls = (page: Page) => page.evaluate(async () => {
   const kept = (window as unknown as { __kept: { parts: { id: string; index: number; count: number; length: number }[]; opens: (Omit<KeptOpened, "page"> & { page: string })[];
-    backs: boolean[]; closes: number; lines: string[] } }).__kept;
+    backs: boolean[]; closes: number; lines: string[]; discarded: string[] } }).__kept;
   const hash = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, "0")).join("");
-  return { parts: kept.parts, backs: kept.backs, closes: kept.closes, lines: kept.lines,
+  return { parts: kept.parts, backs: kept.backs, closes: kept.closes, lines: kept.lines, discarded: kept.discarded,
     opens: await Promise.all(kept.opens.map(async opened => ({ ...opened, page: { length: opened.page.length, sha256: await hash(opened.page) } }))) as KeptOpened[] };
 });
 /** Closes the app's viewer as Done ("done") or Show live ("live") would. */
@@ -12262,6 +12263,114 @@ test("LPS-20: catching up in the foreground does not restart a live read or reop
     await phone.context().close();
   }));
 }, 90_000);
+
+test("LPS-23: a larger protected document requires the current paired viewer and fits by prepared UTF-8 bytes", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "" }, () => keptPagesFixture(async f => {
+    const space = await projectFixture(f);
+    const read = (version?: string, epoch = f.host.contentEpoch) => fetch(`${f.origin}${space.url}/portable`, {
+      headers: { cookie: f.mac, "x-openox-content-epoch": String(epoch), ...version ? { "x-openox-portable-version": version } : {} } });
+    expect((await read("2")).status).toBe(404);
+    process.env.OPENOX_PORTABLE_SPACE = space.pin;
+    const small = (await (await read()).json() as { body: string }).body;
+    const limit = 16 * 1024 * 1024;
+    const content = `<!--${"a".repeat(limit - Buffer.byteLength(small + "<!--猫-->"))}猫-->`;
+    const original = portableSample("Front");
+    const write = (extra: string) => f.host.profile.writeFile(space.entry, new TextEncoder().encode(original + content + extra));
+    await write("");
+    expect((await read()).status).toBe(413);
+    expect((await read("2", f.host.contentEpoch + 1)).status).toBe(409);
+    const response = await read("2");
+    expect(response.status).toBe(200);
+    const page = await response.json() as { body: string; policy: string; id: string; fileId: string };
+    expect([page.id, page.fileId, page.policy, Buffer.byteLength(page.body), sha256(page.body)]).toEqual(
+      [space.id, space.fileId, framePolicy, limit, sha256(small.replace(original, original + content))]);
+    expect(page.body.includes("ox-call")).toBeFalse();
+    expect((await read("3")).status).toBe(400);
+    await write("x");
+    expect((await read("2")).status).toBe(413);
+  }));
+}, 90_000);
+
+test("LPS-24: pass a large page without splitting a character, abandon a held part and reopen only the dated copy", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "" }, () => keptPagesFixture(async f => {
+    const space = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = space.pin;
+    const small = (await (await fetch(`${f.origin}${space.url}/portable`, {
+      headers: { cookie: f.mac, "x-openox-content-epoch": String(f.host.contentEpoch) } })).json() as { body: string }).body;
+    const original = portableSample("Front"), length = 4 * 1024 * 1024;
+    const large = `<!--${"a".repeat(length - small.indexOf(original) - 5)}\u{1f408}-->${original}`;
+    await f.host.profile.writeFile(space.entry, new TextEncoder().encode(large));
+    const versions: (string | undefined)[] = [];
+    const open = (portableViewer: true | 2) => f.open(390, { phone: true, native: true, keptViewer: true, portableViewer, network: { fill: true }, hash: space.route,
+      beforeOpen: async page => { page.on("request", request => {
+        if (new URL(request.url()).pathname === `${space.url}/portable`) versions.push(request.headers()["x-openox-portable-version"]);
+      }); } });
+    const earlier = await open(true);
+    await earlier.getByTestId("space-error").waitFor();
+    expect([(await keptCalls(earlier)).parts.length, await earlier.locator(anyFrame).count(), versions]).toEqual([0, 0, [undefined]]);
+    await earlier.context().close();
+    const phone = await open(2);
+    await until(async () => (await keptCalls(phone)).opens.length === 1 || await phone.getByTestId("space-error").isVisible(), "portable reply");
+    expect(versions).toEqual([undefined, "2"]);
+    const first = await keptCalls(phone), live = first.opens[0]!;
+    expect(first.parts.map(p => [p.id === live.id, p.index, p.count])).toEqual([[true, 0, 2], [true, 1, 2]]);
+    expect(first.parts[0]!.length).toBe(length - 1);
+    expect([live.page.sha256, Reflect.get(live, "portableVersion"), live.policy, live.reads, live.sources]).toEqual(
+      [sha256(small.replace(original, large)), 2, framePolicy, [], []]);
+    expect(live.text.line).toContain("Read only");
+    await finishViewer(phone, "done");
+    await until(async () => { await background(phone); return !!await storedPage(phone, space.entry); }, "large copy saved", 30_000);
+    const saved = (await storedPage(phone, space.entry))!;
+    const release = await phone.evaluateHandle(() => {
+      const viewer = (window as unknown as { __kept: { partReady: Promise<boolean> } }).__kept;
+      let resume!: () => void;
+      viewer.partReady = new Promise(resolve => { resume = () => resolve(true); });
+      return resume;
+    });
+    await phone.getByTestId("portable-open").click();
+    await until(async () => (await keptCalls(phone)).parts.length === 3, "held first part");
+    await visit(phone, ["#/main"]);
+    await phone.getByTestId("composer-input").waitFor();
+    await release.evaluate(resume => resume());
+    await until(async () => (await keptCalls(phone)).discarded.length === 1, "discarded incomplete page");
+    const cancelled = await keptCalls(phone);
+    expect([cancelled.opens.length, cancelled.parts.length, cancelled.discarded]).toEqual([1, 3, [cancelled.parts[2]!.id]]);
+    f.stopHost();
+    await until(() => hostAwayNow(phone), "disconnected", 20_000);
+    await visit(phone, [space.route]);
+    await phone.getByTestId("kept-open").click();
+    await until(async () => (await keptCalls(phone)).opens.length === 2, "dated local page");
+    const last = (await keptCalls(phone)).opens[1]!;
+    expect([last.page.sha256, Reflect.get(last, "portableVersion"), last.policy, last.reads, last.sources, versions]).toEqual(
+      [sha256(saved.text), 2, framePolicy, [], [], [undefined, "2", "2"]]);
+    expect(last.text.line).toContain("Kept on this iPhone");
+    expect(await phone.locator(anyFrame).count()).toBe(0);
+    await finishViewer(phone, "done");
+    await phone.context().close();
+  }));
+}, 120_000);
+
+test("LPS-24a: a saved page over the separate viewer's budget never enters the bridge", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "" }, () => keptPagesFixture(async f => {
+    const space = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = space.pin;
+    const source = `<!--${"x".repeat(16 * 1024 * 1024 - 5000)}-->${portableSample("Large")}`;
+    await f.host.profile.writeFile(space.entry, new TextEncoder().encode(source));
+    const phone = await f.open(390, { phone: true, native: true, keptViewer: true, portableViewer: 2, network: { fill: true }, hash: space.route });
+    await until(async () => (await keptCalls(phone)).opens.length === 1 || await phone.getByTestId("space-error").isVisible(), "live page");
+    if ((await keptCalls(phone)).opens.length) await finishViewer(phone, "done");
+    await until(async () => { await background(phone); return !!await storedPage(phone, space.entry); }, "page retained", 45_000);
+    expect(Buffer.byteLength((await storedPage(phone, space.entry))!.text)).toBeGreaterThan(16 * 1024 * 1024);
+    const sent = (await keptCalls(phone)).parts.length;
+    f.stopHost();
+    await until(() => hostAwayNow(phone), "away", 20_000);
+    await visit(phone, ["#/main", space.route]);
+    await phone.getByTestId("kept-open").click();
+    await until(async () => await phone.getByTestId("space-error").isVisible() || (await keptCalls(phone)).parts.length > sent, "separate limit");
+    expect([(await keptCalls(phone)).parts.length, await phone.locator(anyFrame).count(), await phone.getByTestId("space-error").isVisible()]).toEqual([sent, 0, true]);
+    await phone.context().close();
+  }));
+}, 120_000);
 
 for (const change of ["unchanged", "updated", "rebound"]) test(`App shell CF-41c/e/f: cold saved viewer reconnects to one ${change} page`, async () => {
   await gatesOn({ OPENOX_KEPT_PAGES: "1", OPENOX_CLIENT_REFRESH: "1", OPENOX_SAFE_SPACE: "1" }, () =>

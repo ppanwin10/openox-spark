@@ -2649,7 +2649,7 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
   return app;
 }
 
-test.if(process.platform === "darwin")("PUX-02c/d/e/f/g: Space opening, failure and interruption neither relaunch nor silently close the viewer", async () => {
+test.if(process.platform === "darwin")("PUX-02c/d/e/f/g, LPS-25: Space opening, failure and interruption neither relaunch nor silently close the viewer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-interruption-"));
   let requests = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
