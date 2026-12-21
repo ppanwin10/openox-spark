@@ -377,6 +377,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-202 | Compare both languages, large text and reduced motion; repeat attachment and scrolling journeys. | Reachable controls, readable transcript, original focus, no stale menu. Retain legacy and offline behavior. |
 | NXW-202a | Drag a long reply, then hold it and scroll inside the lifted bubble. Compare insets and surfaces in both appearances. | Scroll the transcript first, then only the text. Preserve the edges, full original and reachable controls; no send or dismissal on the inner drag. |
 | NXW-202b | Use the paired two-part reply. Inspect the text offered to Copy and Share, then Select, quote and react to part two. | Only this request's non-failure answer text is joined. Selection and source actions still refer to the individual part. No transfer without user action. |
+| NXW-202c | Tap the last reply, choose Reply, cancel the quote, then hold the same text where the quote used to be. Repeat four times. | The first hold opens the actions every time. No lost hit region, stale quote, extra send or displaced composer, with and without motion. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
