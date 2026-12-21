@@ -13,6 +13,7 @@ struct WorkspaceJourney {
         let busy: Int?
         let multipart: Int?
         let access: Access?
+        let history: Int?
     }
 
     static func review(_ access: Input.Access, from client: WorkspaceClient, peer: WorkspaceClient) async throws {
@@ -82,6 +83,26 @@ struct WorkspaceJourney {
             return ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil)
         }
         let api = paired(input.cookie)
+        if let history = input.history {
+            let client = try await WorkspaceClient.connect(api, expectedConnection: input.connection)
+            let request = UUID()
+            let latest = try await client.chat(history)
+            let query = "earliest cafe\u{301}"
+            var page = try await client.search(query, request: request)
+            precondition(page.nextCursor != nil)
+            while page.items.isEmpty, let cursor = page.nextCursor {
+                page = try await client.search(query, request: request, cursor: cursor)
+            }
+            guard let hit = page.items.first else { throw WorkspaceClient.Issue.incompatible }
+            let target = try await client.searchTarget(hit)
+            let anchor = try target.messageMatch(for: hit)
+            precondition(anchor.location(in: latest) == .historical)
+            precondition(anchor.block.message == "Earliest café meeting" && anchor.match == "Earliest café")
+            precondition(latest.blocks.last?.message == "Later note 624")
+            try await client.releaseSearch(request)
+            print("original search window")
+            return
+        }
         let peer = try await WorkspaceClient.connect(paired(input.peer), expectedConnection: input.connection)
         if input.busy == nil && input.multipart == nil && input.access == nil { try checkMainChoice(input, peer: peer) }
         do {
@@ -200,6 +221,10 @@ struct WorkspaceJourney {
         precondition(!matches.complete && matches.coverage.issues.contains { $0.code == "source-too-large" && $0.count > 0 })
         let target = try await client.searchTarget(hit)
         precondition(target.conversationId == input.side && target.source != nil)
+        let anchor = try target.messageMatch(for: hit)
+        precondition(anchor.block.message == "Existing side chat" && anchor.match == "Existing side")
+        precondition(anchor.location(in: original) == .current(anchor.block.id))
+        precondition(anchor.location(in: chat) == nil)
         try await client.releaseSearch(searchID)
         do {
             _ = try await client.searchTarget(hit.id)
@@ -382,6 +407,8 @@ struct WorkspaceJourney {
         let original = try await client.document("route.md")
         precondition(original.editable && original.text == "# Morning\nPark")
         precondition(selected.fileId == file.source?.fileId && selected.text == original.text && selected.matchedText == "Park")
+        let exported = try await client.searchDownload(file.id)
+        precondition(exported == Data(original.text.utf8))
         let empty = try await peer.document("empty.txt")
         precondition(!empty.editable && empty.text.isEmpty)
         do {
@@ -392,6 +419,10 @@ struct WorkspaceJourney {
         do {
             _ = try await client.searchTarget(file)
             preconditionFailure("Opened a replacement at the original path")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        do {
+            _ = try await client.searchDownload(file.id)
+            preconditionFailure("Downloaded a newer file through an old reference")
         } catch let error as ComputerAPI.Failure where error.status == 409 {}
         try await client.releaseSearch(request)
         do {

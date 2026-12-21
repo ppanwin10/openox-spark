@@ -475,6 +475,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-275/276 | Open same-name text and image results and a Side message, then return. | Original checked source and read-only match, never a later file at the same path. Preserve media controls and Main draft. |
 | NXW-277 | Change inventory or epoch, expire a reference or close while its target is loading. | Abandon the stale request and prevent obsolete opening. Retry starts a new request. |
 | NXW-278/279 | Compare desktop and compact Search, dark and light, large type, keyboard and cancellation with both browser and native journeys. | One dialog, usable controls, focus and draft return, no change to ordinary Chats or device defaults. Record signed and hardware results separately. |
+| NXW-280/281 | Choose an original Side message from Main, then an older result beyond the latest 600 entries and return to latest. | The original source and conversation, never a stale warning from a different chat. A historical view cannot issue current commands. Preserve the draft. |
+| NXW-282 | Download the selected text or image by reference. Replace the file or release the request. | Exact bounded original bytes only on explicit request, never the current file at a reused path. No implicit save. |
+| NXW-283–285 | Exercise type-ahead focus, composition, late targets, peer edits and Escape on compact and desktop clients. | No accidental Send or open. Stale reads cannot navigate; match reference with original draft restored. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

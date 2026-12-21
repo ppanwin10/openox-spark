@@ -55,9 +55,9 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       };
       const document = join(work, "行程 + #.txt");
       await writeFile(document, "Take the river path after lunch.");
-      const journey = async (busy?: number, multipart?: number, access?: { device: string; changed: boolean; stale?: boolean }) => {
+      const journey = async (busy?: number, multipart?: number, access?: { device: string; changed: boolean; stale?: boolean }, history?: number) => {
         const client = Bun.spawn([executable, "-StateDirectory", join(work, "host-choice")], { stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.phone, peer: f.mac, side, document,
-          connection: f.host.settings.profile.id, busy, multipart, access })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+          connection: f.host.settings.profile.id, busy, multipart, access, history })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
         if (access?.stale) {
           const ready = Bun.file(join(work, "access-ready"));
           expect(await f.until(() => ready.exists(), seen => seen)).toBeTrue();
@@ -181,6 +181,10 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       try {
         expect(await journey(undefined, undefined, { device: device.id, changed: true, stale: true })).toBe("held all");
       } finally { Reflect.deleteProperty(f.host, "contentEpoch"); }
+      const history = await f.host.profile.adopt({ title: "Journal", files: [], messages: () => Array.from({ length: 625 }, (_, i) => ({
+        model: [{ role: "user" as const, content: i === 0 ? "Earliest café meeting" : `Later note ${i}`, timestamp: 1_700_000_000_000 + i }],
+      })) });
+      expect(await journey(undefined, undefined, undefined, history)).toBe("original search window");
       expect(model.requests).toHaveLength(10);
       expect(f.opened).toEqual([]);
     }, { ...settings, OPENOX_DESKTOP_SHELL: "1" }, { name: "native-workspace" });
