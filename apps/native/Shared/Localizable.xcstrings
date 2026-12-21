@@ -429,6 +429,16 @@
         }
       }
     },
+    "%lld learned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其中 %lld 个是学会的"
+          }
+        }
+      }
+    },
     "%lld skills": {
       "localizations": {
         "en": {
@@ -571,6 +581,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "实际大小"
+          }
+        }
+      }
+    },
+    "1 skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个技能"
+          }
+        }
+      }
+    },
+    "ACCESS WITH CARE": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请谨慎访问"
+          }
+        }
+      }
+    },
+    "About this connector": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于这个连接器"
           }
         }
       }
@@ -995,6 +1035,26 @@
         }
       }
     },
+    "Authorization needed or not checked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要授权或尚未检查"
+          }
+        }
+      }
+    },
+    "Authorized": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已授权"
+          }
+        }
+      }
+    },
     "Available": {
       "localizations": {
         "zh-Hans": {
@@ -1065,6 +1125,16 @@
         }
       }
     },
+    "Browse connectors": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览连接器"
+          }
+        }
+      }
+    },
     "Browser": {
       "localizations": {
         "zh-Hans": {
@@ -1091,6 +1161,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "调用已连接的服务"
+          }
+        }
+      }
+    },
+    "Business": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "商业"
           }
         }
       }
@@ -1815,6 +1895,26 @@
         }
       }
     },
+    "Configured · not verified": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置 · 未核验"
+          }
+        }
+      }
+    },
+    "Connect": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接"
+          }
+        }
+      }
+    },
     "Connect this %@ to the same Wi-Fi as your computer.": {
       "localizations": {
         "zh-Hans": {
@@ -1881,6 +1981,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接器默认规则"
+          }
+        }
+      }
+    },
+    "Connecting doesn’t authorize every action. Your existing rules still apply.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接服务并不代表允许所有操作。现有权限规则仍然生效。"
+          }
+        }
+      }
+    },
+    "Connection type": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接类型"
+          }
+        }
+      }
+    },
+    "Connections belong to this Host. Saved preferences and chat attachments do not prove account access.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接保存在这台主机上。已保存偏好或已添加到对话，不代表账号仍可访问。"
           }
         }
       }
@@ -2091,6 +2221,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没能添加所选内容，请重新选择。"
+          }
+        }
+      }
+    },
+    "Couldn’t load skills.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法加载技能。"
           }
         }
       }
@@ -2555,6 +2695,26 @@
         }
       }
     },
+    "Destination": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目的地"
+          }
+        }
+      }
+    },
+    "Disconnected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已断开"
+          }
+        }
+      }
+    },
     "Edit": {
       "localizations": {
         "zh-Hans": {
@@ -2601,6 +2761,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑头像"
+          }
+        }
+      }
+    },
+    "Edit the name and portrait in the full workspace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可在完整工作区中编辑助理名称和头像。"
           }
         }
       }
@@ -2741,6 +2911,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "失败"
+          }
+        }
+      }
+    },
+    "Featured": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精选"
           }
         }
       }
@@ -5385,6 +5565,16 @@
         }
       }
     },
+    "Manage connections in full workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在完整工作区管理连接"
+          }
+        }
+      }
+    },
     "Memory": {
       "localizations": {
         "zh-Hans": {
@@ -5665,6 +5855,16 @@
         }
       }
     },
+    "No matching connectors.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的连接器。"
+          }
+        }
+      }
+    },
     "No matches": {
       "localizations": {
         "zh-Hans": {
@@ -5721,6 +5921,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这段时间没有记录到回复。"
+          }
+        }
+      }
+    },
+    "No SOUL.md yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚无 SOUL.md"
           }
         }
       }
@@ -5791,6 +6001,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚未检查"
+          }
+        }
+      }
+    },
+    "No sign-in required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需登录"
+          }
+        }
+      }
+    },
+    "Not checked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检查"
           }
         }
       }
@@ -6095,6 +6325,16 @@
         }
       }
     },
+    "Nothing connected yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有连接任何服务。"
+          }
+        }
+      }
+    },
     "Open full workspace": {
       "localizations": {
         "zh-Hans": {
@@ -6371,6 +6611,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "发送邮件（SMTP）"
+          }
+        }
+      }
+    },
+    "Other": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他"
           }
         }
       }
@@ -6835,6 +7085,16 @@
         }
       }
     },
+    "Loading skills…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载技能…"
+          }
+        }
+      }
+    },
     "Manage connection in full workspace": {
       "localizations": {
         "zh-Hans": {
@@ -7161,6 +7421,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "受其他权限规则限制"
+          }
+        }
+      }
+    },
+    "Repository": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仓库"
           }
         }
       }
@@ -7711,6 +7981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换 App"
+          }
+        }
+      }
+    },
+    "Social & Entertainment": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社交与娱乐"
           }
         }
       }
@@ -8605,6 +8885,16 @@
         }
       }
     },
+    "See all": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看全部"
+          }
+        }
+      }
+    },
     "Settings": {
       "localizations": {
         "zh-Hans": {
@@ -8801,6 +9091,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "技能名称"
+          }
+        }
+      }
+    },
+    "Shape how your Agent shows up.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设定你的助理如何呈现。"
+          }
+        }
+      }
+    },
+    "Signed in · account selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登录 · 已选择账号"
           }
         }
       }
@@ -9241,6 +9551,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "连接正常 · %@"
+          }
+        }
+      }
+    },
+    "Verified access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问已核验"
+          }
+        }
+      }
+    },
+    "View": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看"
+          }
+        }
+      }
+    },
+    "What your agent knows how to do": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助理会做的事"
           }
         }
       }

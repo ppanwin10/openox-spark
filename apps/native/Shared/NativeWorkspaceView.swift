@@ -95,7 +95,7 @@ private struct WorkspaceScreen: View {
                         #endif
                     }
                     .workspaceHints(reduced: reduced)
-                    .task(id: index.agentProfile?.portrait) { await session.loadPortrait(using: client) }
+                    .task(id: index.agentPortrait) { await session.loadPortrait(using: client) }
                     .sheet(item: $sheet) { item in
                         if item == .model || item == .recoverModel {
                             WorkspaceModelPicker(session: session, forNewChats: false, recovering: item == .recoverModel)
@@ -174,7 +174,10 @@ private struct WorkspaceScreen: View {
 
     @ViewBuilder private func header(_ index: WorkspaceClient.Index, width: CGFloat) -> some View {
         #if os(iOS)
-        let separateTitle = width < 375 || textSize.isAccessibilitySize
+        let centered = session.page == nil && width >= 360 && !textSize.isAccessibilitySize
+        let computer = session.page == nil && index.computerTakeOver && session.host.kind == .remote
+        let separateTitle = width < 390 || textSize > .large || computer || centered && session.selection != .main
+        let nameWidth = min(150, max(76, width - 316))
         if separateTitle {
             HStack {
                 Text(verbatim: session.page?.title ?? session.title).font(.headline)
@@ -184,6 +187,7 @@ private struct WorkspaceScreen: View {
         }
         #else
         let separateTitle = false
+        let centered = false
         #endif
         HStack(spacing: 6) {
             WorkspaceAction(title: String(localized: "Chats"), icon: "sidebar.left", id: "chats") {
@@ -194,20 +198,23 @@ private struct WorkspaceScreen: View {
                 sheet = .chats
                 #endif
             }
+            #if os(iOS)
+            if computer, let client = session.client {
+                WorkspaceChatScreenButton(client: client, session: session)
+            }
+            #endif
             if !separateTitle {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: session.page?.title ?? session.title).font(.headline)
                     Text(verbatim: session.host.name).font(.caption).foregroundStyle(Theme.secondaryText)
                 }
                 .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge).allowsHitTesting(false)
+                #if os(iOS)
+                .frame(maxWidth: centered ? (width - nameWidth) / 2 - 72 : nil, alignment: .leading)
+                #endif
             }
             Spacer(minLength: 0)
-            if session.loading || session.saving { ProgressView().controlSize(.small) }
-            #if os(iOS)
-            if session.page == nil, index.computerTakeOver, session.host.kind == .remote, let client = session.client {
-                WorkspaceChatScreenButton(client: client, session: session)
-            }
-            #endif
+            if (session.loading || session.saving) && !centered { ProgressView().controlSize(.small) }
             Menu {
                 Button(String(localized: "New chat")) { session.select(.new) }.accessibilityIdentifier("workspace.new")
                 Button(String(localized: "Search")) { sheet = .search }.accessibilityIdentifier("workspace.find")
@@ -230,19 +237,17 @@ private struct WorkspaceScreen: View {
             #endif
             .fixedSize()
             .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
-            WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {
-                #if os(macOS)
-                if width >= 1080 && session.page == nil { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
-                else { sheet = .agent }
-                #else
-                sheet = .agent
-                #endif
-            }
-            .overlay {
-                if let portrait = session.portrait {
-                    Image(decorative: portrait, scale: 1).resizable().scaledToFill()
-                        .frame(width: 32, height: 32).background(Theme.surface).clipShape(Circle())
-                        .allowsHitTesting(false).accessibilityHidden(true)
+            if !centered {
+                WorkspaceAction(title: index.agentName, icon: "person.crop.circle", id: "agent", selected: panel, size: 36, glyph: 24) {
+                    #if os(macOS)
+                    if width >= 1080 && session.page == nil { withAnimation(reduced ? nil : .easeOut(duration: 0.14)) { panel.toggle() } }
+                    else { sheet = .agent }
+                    #else
+                    sheet = .agent
+                    #endif
+                }
+                .overlay {
+                    AgentPortrait(image: session.portrait, size: 32).allowsHitTesting(false)
                 }
             }
             #if os(iOS)
@@ -250,8 +255,32 @@ private struct WorkspaceScreen: View {
             #endif
         }
         .padding(.horizontal, 12)
+        #if os(iOS)
+        .frame(minHeight: centered ? 80 : 60)
+        .overlay {
+            if centered {
+                Button { sheet = .agent } label: {
+                    VStack(spacing: -9) {
+                        AgentPortrait(image: session.portrait, size: 52)
+                            .overlay {
+                                if session.loading || session.saving {
+                                    ProgressView().controlSize(.small).padding(5).background(.regularMaterial, in: Circle())
+                                }
+                            }
+                        Text(verbatim: index.agentName)
+                            .font(.subheadline.weight(.semibold)).lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .frame(maxWidth: nameWidth).contentShape(Rectangle())
+                    .shadow(color: .black.opacity(0.09), radius: 8, y: 2)
+                }
+                .buttonStyle(WorkspacePress()).accessibilityLabel(index.agentName)
+                .accessibilityIdentifier("workspace.agent")
+            }
+        }
+        #else
         .frame(minHeight: 60)
-        #if os(macOS)
         .background { WorkspaceWindowHandle() }
         #endif
     }
@@ -888,9 +917,14 @@ private struct WorkspaceChat: View {
                     .font(.body)
                     .focused($editing)
                     .disabled(session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
-                    .padding(.leading, 13).padding(.vertical, 10)
+                    .padding(.leading, 13)
+                    #if os(macOS)
+                    .padding(.top, 8).padding(.bottom, 12)
+                    #else
+                    .padding(.vertical, 10)
+                    #endif
                     .padding(.trailing, review ? 13 : 0)
-                    .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                    .frame(maxWidth: .infinity, minHeight: max(44, Theme.buttonHeight))
                     .contentShape(Rectangle())
                     .onTapGesture { editing = true }
                     .accessibilityIdentifier("workspace.message")

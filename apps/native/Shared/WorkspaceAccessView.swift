@@ -517,7 +517,7 @@ private extension WorkspaceClient.PermissionInventory.Action.Kind {
     }
 }
 
-private extension WorkspaceClient.PermissionInventory.Action.Policy {
+extension WorkspaceClient.PermissionInventory.Action.Policy {
     var title: String {
         switch self {
         case .allow: return String(localized: "Allow")

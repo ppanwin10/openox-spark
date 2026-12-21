@@ -7,6 +7,7 @@ struct WorkspaceCollectionView: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
+    var identitySheet = false
     @State private var records: WorkspaceClient.Collection?
     @State private var selected: Row?
     @State private var query = ""
@@ -14,6 +15,8 @@ struct WorkspaceCollectionView: View {
     @State private var loading = false
     @State private var retry = 0
     @State private var readingSettings = false
+    @State private var connectorCategory: WorkspaceClient.Connector.Category?
+    @State private var connectedOnly = false
     @State private var choosingModel = false
     @State private var choosingVoice = false
     @State private var access: WorkspaceAccessView.Page?
@@ -53,7 +56,11 @@ struct WorkspaceCollectionView: View {
                 HStack(spacing: 12) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-                        TextField(String(localized: "Search this list"), text: $query)
+                        TextField(page == .connectors ? String(localized: "Search") : String(localized: "Search this list"), text: $query)
+                            .autocorrectionDisabled(page == .connectors)
+                            #if os(iOS)
+                            .textInputAutocapitalization(page == .connectors ? .never : .sentences)
+                            #endif
                             .focused($filtering).textFieldStyle(.plain).accessibilityIdentifier("workspace.filter")
                     }
                     .padding(.horizontal, 14)
@@ -103,7 +110,10 @@ struct WorkspaceCollectionView: View {
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if let records {
+                        if let records, page == .connectors {
+                            WorkspaceConnectorDirectory(rows: records.rows, query: query, session: session,
+                                                        selected: $selected, connected: $connectedOnly, category: $connectorCategory)
+                        } else if let records {
                             let items = matches
                             if discovery {
                                 WorkspaceDiscoveryRows(page: page, prompt: records.feedPrompt, generation: records.generation, entries: items.compactMap(\.discovery),
@@ -155,8 +165,9 @@ struct WorkspaceCollectionView: View {
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .id(connectorCategory)
             }
-            .frame(maxWidth: 768).padding(.horizontal, 16)
+            .frame(maxWidth: page == .connectors ? 860 : 768).padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
             .task(id: "\(session.reload)-\(retry)-\(includeHidden)") { await load(nil) }
             .task(id: phase == .active ? records?.generation?.run.id : nil) {
@@ -186,8 +197,8 @@ struct WorkspaceCollectionView: View {
                     WorkspaceDocumentView(file: WorkspaceFile(path: path, source: .library(page, original)), session: session)
                 } else if let goal = row.goal {
                     WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
-                } else if let domain = row.connector, !row.missing {
-                    WorkspaceConnectorView(item: row, domain: domain, client: client, session: session) { retry += 1 }
+                } else if let connector = row.connector, !row.missing {
+                    WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session) { retry += 1 }
                 } else {
                     WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
                 }
@@ -214,7 +225,8 @@ struct WorkspaceCollectionView: View {
             } else {
                 try await client.collection(page, cursor: cursor)
             }
-            guard request == loadID, !Task.isCancelled, session.page == page, !discovery || session.uses(client) else { return }
+            guard request == loadID, !Task.isCancelled, session.page == page || identitySheet && page == .skills,
+                  !(discovery || identitySheet) || session.uses(client) else { return }
             let rows = cursor == nil ? next.rows : (records?.rows ?? []) + next.rows
             guard Set(rows.map(\.id)).count == rows.count else { throw WorkspaceClient.Issue.replaced }
             records = .init(rows: rows, cursor: next.cursor, incomplete: next.incomplete, feedPrompt: next.feedPrompt, generation: next.generation)

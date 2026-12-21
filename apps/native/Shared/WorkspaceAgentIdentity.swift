@@ -62,8 +62,8 @@ extension WorkspaceClient {
         }
     }
 
-    nonisolated func agentProfile(from value: Identity) throws -> AgentProfile? {
-        guard let scope = value.nativeEdit else { return nil }
+    nonisolated func agentIdentity(from value: Identity) throws -> (editable: AgentProfile?, portrait: Portrait?) {
+        guard let scope = value.nativeEdit ?? value.nativeDisplay else { return (nil, nil) }
         try checkScope(scope)
         let agent = value.agent
         guard value.available == true, let revision = agent.revision, (1..<Int.max).contains(revision),
@@ -74,12 +74,13 @@ extension WorkspaceClient {
             guard !missing, Document.validPath(path), proof.valid else { throw Issue.incompatible }
             portrait = Portrait(path: path, proof: proof)
         }
-        return AgentProfile(scope: scope, name: agent.name, revision: revision, portrait: portrait,
-                            missing: missing, documentAvailable: value.documentAvailable == true)
+        guard value.nativeEdit != nil else { return (nil, portrait) }
+        return (AgentProfile(scope: scope, name: agent.name, revision: revision, portrait: portrait,
+                             missing: missing, documentAvailable: value.documentAvailable == true), portrait)
     }
 
     nonisolated func currentAgent() async throws -> AgentProfile {
-        guard let profile = try agentProfile(from: await get("identity?native=1")) else { throw Issue.replaced }
+        guard let profile = try agentIdentity(from: await get("identity?native=1")).editable else { throw Issue.replaced }
         return profile
     }
 

@@ -2,7 +2,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AgentPortrait: View {
-    let name: String
     let image: CGImage?
     let size: CGFloat
 
@@ -12,8 +11,7 @@ struct AgentPortrait: View {
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFill()
             } else {
-                Text(verbatim: String(name.prefix(1)).uppercased())
-                    .font(.system(size: size * 0.375, weight: .medium, design: .rounded))
+                Image("Mark").resizable().scaledToFill()
             }
         }
         .frame(width: size, height: size)
@@ -155,7 +153,7 @@ struct WorkspaceAgentEditor: View {
         }
         Section {
             HStack(spacing: 16) {
-                AgentPortrait(name: name, image: image, size: 72)
+                AgentPortrait(image: image, size: 72)
                 if local != nil {
                     Text(String(localized: "Preview on this device")).font(.callout)
                 } else if let selected {

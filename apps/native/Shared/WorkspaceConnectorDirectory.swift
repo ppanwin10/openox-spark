@@ -1,0 +1,247 @@
+import SwiftUI
+import OSLog
+import UniformTypeIdentifiers
+
+struct WorkspaceConnectorDirectory: View {
+    typealias Row = WorkspaceClient.Collection.Row
+    typealias Category = WorkspaceClient.Connector.Category
+    let rows: [Row]
+    let query: String
+    let session: WorkspaceSession
+    @Binding var selected: Row?
+    @Binding var connected: Bool
+    @Binding var category: Category?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let surface = Color(light: 0xEAEAEA, dark: 0x414344)
+    private let action = Color(light: 0x0061AC, dark: 0x89CEFF)
+    private let secondary = Color(light: 0x595959, dark: 0xCECFD2)
+
+    private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var matches: [Row] {
+        rows.filter { row in
+            guard let item = row.connector else { return false }
+            return (!connected || item.status.connected) && (category == nil || item.category == category) && item.matches(needle)
+        }.sorted { a, b in
+            if a.missing != b.missing { return !a.missing }
+            return a.title.localizedStandardCompare(b.title) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        let items = matches
+        VStack(alignment: .leading, spacing: 18) {
+            if let category {
+                Button { self.category = nil } label: {
+                    Label(category.title, systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
+                }
+                .buttonStyle(WorkspacePress()).accessibilityHint(String(localized: "Back"))
+                .accessibilityIdentifier("workspace.connector.back")
+            }
+            HStack(spacing: 0) {
+                segment(String(localized: "Available"), connected: false)
+                segment(String(localized: "Connected"), connected: true)
+            }
+            .padding(.horizontal, 4).background(surface, in: Capsule())
+            if items.isEmpty {
+                VStack(spacing: 12) {
+                    Text(connected ? String(localized: "Nothing connected yet.") : String(localized: "No matching connectors."))
+                        .foregroundStyle(Theme.secondaryText)
+                    if connected && needle.isEmpty {
+                        Button(String(localized: "Browse connectors")) { connected = false }
+                            .buttonStyle(PillButtonStyle(kind: .secondary))
+                            .accessibilityIdentifier("workspace.connector.browse")
+                    }
+                }.frame(maxWidth: .infinity).padding(.vertical, 20)
+            } else if category != nil || connected || !needle.isEmpty {
+                list(items)
+            } else {
+                let featured = ["calendar.google.com", "drive.google.com", "github.com"].compactMap { domain in
+                    items.first { $0.connector?.domain == domain && $0.connector?.featured == true }
+                }
+                if !featured.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(String(localized: "Featured")).font(.subheadline.weight(.medium))
+                        #if os(iOS)
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 12) {
+                                ForEach(featured) { row in tile(row).frame(width: typeSize.isAccessibilitySize ? 240 : 168) }
+                            }.scrollTargetLayout()
+                        }
+                        .scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned)
+                        #else
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(featured) { row in tile(row) }
+                        }
+                        #endif
+                    }
+                }
+                ForEach(Category.allCases, id: \.self) { group in
+                    let entries = items.filter { $0.connector?.category == group }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(group.title).font(.subheadline.weight(.medium))
+                            Spacer()
+                            Button { category = group } label: {
+                                HStack(spacing: 4) {
+                                    Text(String(localized: "See all"))
+                                    Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.all.\(group.rawValue)")
+                        }
+                        if entries.isEmpty {
+                            Text(String(localized: "No matching connectors.")).foregroundStyle(Theme.secondaryText)
+                        } else { list(Array(entries.prefix(5))) }
+                    }
+                }
+            }
+            if category == nil {
+                Text(String(localized: "Connections belong to this Host. Saved preferences and chat attachments do not prove account access."))
+                    .font(.callout).foregroundStyle(Theme.secondaryText)
+                Button { session.openFull("settings/services") } label: {
+                    Label(String(localized: "Manage connections in full workspace"), systemImage: "arrow.up.forward")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.manage")
+            }
+        }
+        .padding(.bottom, 20)
+    }
+
+    private func segment(_ title: String, connected value: Bool) -> some View {
+        Button { connected = value } label: {
+            Text(title).font(.body.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                .background {
+                    if connected == value { Capsule().fill(Color(light: 0xD5D5D5, dark: 0x595B5C)).padding(.vertical, 4) }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityAddTraits(connected == value ? .isSelected : [])
+        .accessibilityIdentifier(value ? "workspace.connector.connected" : "workspace.connector.available")
+    }
+
+    @ViewBuilder private func tile(_ row: Row) -> some View {
+        if let item = row.connector {
+            Button { selected = row } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    WorkspaceConnectorMark(item: item, size: 40).padding(.bottom, 10)
+                    Text(verbatim: item.name).font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    Text(verbatim: item.description).font(.footnote).foregroundStyle(secondary)
+                        .lineLimit(4)
+                }
+                .multilineTextAlignment(.leading).padding(16)
+                .frame(maxWidth: .infinity, minHeight: 168, alignment: .topLeading)
+                .background(surface, in: RoundedRectangle(cornerRadius: 16))
+                .contentShape(RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.featured.\(item.domain)")
+        }
+    }
+
+    private func list(_ entries: [Row]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(entries) { row in
+                if let item = row.connector {
+                    if row.id != entries.first?.id { Divider() }
+                    Button { selected = row } label: {
+                        HStack(spacing: 8) {
+                            WorkspaceConnectorMark(item: item, size: 32)
+                            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                : AnyLayout(HStackLayout(spacing: 10))
+                            layout {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: item.name)
+                                    if item.available && item.status.state != "unknown" {
+                                        Text(item.status.label).font(.caption).foregroundStyle(secondary)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                                let view = item.status.connected || ["configured", "authorizationRequired"].contains(item.status.state)
+                                Text(!item.available ? String(localized: "Unavailable") :
+                                     view ? String(localized: "View") : String(localized: "Connect"))
+                                    .foregroundStyle(item.available ? action : secondary)
+                            }
+                        }
+                        .multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 49).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
+                }
+            }
+        }
+        .background(surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct WorkspaceConnectorMark: View {
+    let item: WorkspaceClient.Connector.Listing
+    let size: CGFloat
+    @State private var visible = false
+    @State private var loaded: (url: URL, image: CGImage)?
+
+    var body: some View {
+        let url = item.iconURL
+        let requested = visible ? url : nil
+        Group {
+            if let loaded, loaded.url == url {
+                Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
+            } else {
+                Image(systemName: item.category.symbol).font(.system(size: size * 0.62))
+                    .foregroundStyle(Color(light: 0x046EAF, dark: 0x89CEFF))
+            }
+        }
+        .frame(width: size, height: size)
+        .background(Color.workspaceBackground)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.28))
+        .saturation(item.available ? 1 : 0)
+        .accessibilityHidden(true)
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+            return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+        } action: { visible = $0 }
+        .task(id: requested) {
+            guard let requested, loaded?.url != requested else { return }
+            do {
+                let image = try await ConnectorArtwork.image(at: requested)
+                guard !Task.isCancelled else { return }
+                loaded = (requested, image)
+            } catch {
+                if !Task.isCancelled { Log.workspace.warning("Connector artwork unavailable; showing category") }
+            }
+        }
+    }
+}
+
+nonisolated private final class ConnectorArtwork: NSObject, URLSessionTaskDelegate {
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
+        configuration.timeoutIntervalForResource = 12
+        return URLSession(configuration: configuration, delegate: ConnectorArtwork(), delegateQueue: nil)
+    }()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    @concurrent static func image(at url: URL) async throws -> CGImage {
+        let (bytes, response) = try await session.bytes(from: url)
+        let limit = 256 * 1024
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == url,
+              response.mimeType == "image/png" || response.mimeType == "image/jpeg",
+              response.expectedContentLength <= limit else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return try WorkspaceClient.decodePicture(data, expected: response.mimeType == "image/png" ? .png : .jpeg,
+                                                 portrait: true, maximumDimension: 1024)
+    }
+}

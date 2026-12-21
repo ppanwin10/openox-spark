@@ -166,8 +166,8 @@ private struct WorkspaceDestination {
         case "ideas": (title, icon, path) = (String(localized: "Ideas"), "lightbulb", "ideas")
         case "goals": (title, icon, path) = (String(localized: "Goals"), "checkmark.square", "goals")
         case "computer": (title, icon, path) = (String(localized: "Computer"), "desktopcomputer", index.computerPath)
-        case "connectors": (title, icon, path) = (String(localized: "Connectors"), "point.3.connected.trianglepath.dotted", "connectors")
-        case "library": (title, icon, path) = (String(localized: "Library"), "square.grid.2x2", "library/spaces")
+        case "connectors": (title, icon, path) = (String(localized: "Connectors"), "square.grid.2x2", "connectors")
+        case "library": (title, icon, path) = (String(localized: "Library"), "square.on.square", "library/spaces")
         default:
             title = index.spaces[key]?.name ?? String(localized: "Space")
             icon = "globe"

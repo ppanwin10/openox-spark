@@ -1,7 +1,7 @@
 import { identityInput, identityPatchSchema, soulPatchSchema, OxError, type FunctionCall } from "@openox/agent/linux";
 import { Type } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { museParityEnabled, nativeAgentIdentityEnabled } from "../config";
+import { appShellEnabled, museParityEnabled, nativeAgentIdentityEnabled, nativeAppsEnabled, phoneHostEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -19,18 +19,21 @@ export const identityModule: VMFactory = context => {
   const changed = () => context.emit({ type: "identity" });
   const route: VMRoute = async (request, url, parts, owner) => {
     if (!enabled) { if (!parts.length && request.method === "GET") return json({ available: false }); throw new HTTPError(503, "Agent identity is disabled on this Host."); }
-    const direct = () => nativeAgentIdentityEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
-    const scope = async () => {
-      if (!direct() || !owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use a direct paired workspace to edit this agent.");
+    const direct = (displayOnly: boolean) => !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request)
+      && (displayOnly ? nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled() : nativeAgentIdentityEnabled());
+    const scope = async (displayOnly = false) => {
+      if (!direct(displayOnly) || !owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use a direct paired workspace for this agent.");
       if (context.contentBlocked?.() || request.signal.aborted) throw new HTTPError(409, "Reopen the original workspace.");
       return { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 };
     };
     try {
       if (!parts.length && request.method === "GET") {
-        if (url.searchParams.get("native") !== "1" || !direct()) return json({ available: true, documentAvailable: true, ...await snapshot() });
+        const displayOnly = url.searchParams.get("display") === "1" && !nativeAgentIdentityEnabled();
+        if (url.searchParams.get("native") !== "1" || !direct(displayOnly)) return json({ available: true, documentAvailable: true, ...await snapshot() });
         await context.profile().syncLibrary();
         const [identity, soul] = await Promise.all([context.profile().identity.withPortrait(), context.profile().soulSnapshot()]);
-        return json({ available: true, documentAvailable: true, ...identity, soul, nativeEdit: await scope() });
+        const caller = await scope(displayOnly);
+        return json({ available: true, documentAvailable: true, ...identity, soul, ...displayOnly ? { nativeDisplay: caller } : { nativeEdit: caller } });
       }
       if (parts.length === 1 && parts[0] === "document") {
         if (request.method === "GET") return json(await context.profile().identity.document());

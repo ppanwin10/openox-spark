@@ -239,6 +239,8 @@ nonisolated struct WorkspaceClient: Sendable {
         let canSend: Bool
         let agentName: String
         let agentProfile: AgentProfile?
+        let agentPortrait: Portrait?
+        let portraitMissing: Bool
         var automaticHelp: Bool?
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
         let finishedLine, runLimits, permissions: Bool
@@ -322,7 +324,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let agent: Agent
         let soul: Soul
         let available, documentAvailable: Bool?
-        let nativeEdit: NativeScope?
+        let nativeEdit, nativeDisplay: NativeScope?
         let portrait: Artwork?
     }
 
@@ -437,16 +439,17 @@ nonisolated struct WorkspaceClient: Sendable {
     func index() async throws -> Index {
         async let main: ConversationID = get("conversations/main")
         async let list = chatList()
-        async let identity: Identity = get("identity?native=1")
+        async let identity: Identity = get("identity?native=1&display=1")
         let (settings, spaces, order) = try await navigation()
         let (id, items, details) = try await (main.id, list, identity)
+        let agent = try agentIdentity(from: details)
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
                      computerTakeOver: settings.features?.computerTakeOver == true && settings.features?.computerPage == true,
                      defaultModel: settings.defaultModel, modelChoice: settings.modelChoice == true && settings.modelConnections == true,
                      canSend: settings.features?.deviceContinuity == true, agentName: details.agent.name,
-                     agentProfile: try agentProfile(from: details),
+                     agentProfile: agent.editable, agentPortrait: agent.portrait, portraitMissing: details.agent.avatarMissing == true,
                      automaticHelp: settings.features?.personalInitiative == true ? settings.quietDiscovery : nil,
                      voiceInput: settings.features?.voiceInput == true, localSpeech: settings.features?.localSpeech == true,
                      talk: settings.features?.voiceSteer == true, checkedTalk: settings.features?.checkedTalk == true,

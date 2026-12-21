@@ -48,11 +48,15 @@ struct WorkspaceAgentPanel: View {
     @State private var expanded = true
     @State private var editing: WorkspaceClient.PanelItem?
     @State private var editingAgent: WorkspaceClient.AgentProfile?
+    @State private var showingSkills = false
+    @State private var skills: [WorkspaceClient.Collection.Row]?
+    @State private var skillsFailed = false
     @State private var update: WorkspaceClient.AgentUpdate?
     @State private var source: WorkspaceClient.UpdateSource?
     @State private var visibleUpdates = 30
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum Page {
         case loading
@@ -62,52 +66,60 @@ struct WorkspaceAgentPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-agent", glyph: 14, action: close)
-            }
-            .padding(.horizontal, 12).frame(minHeight: 56)
             #if os(macOS)
+            ZStack(alignment: .topTrailing) {
+                hero.padding(.horizontal, 16).padding(.top, 70)
+                    .frame(maxWidth: .infinity, minHeight: 302, alignment: .top)
+                closeButton.padding(12)
+            }
             .background { WorkspaceWindowHandle() }
+            #else
+            HStack {
+                if let agent = session.index?.agentProfile { editPortrait(agent) }
+                Spacer()
+                closeButton
+            }
+            .padding(.horizontal, 12)
             #endif
+            tabs.padding(.horizontal, 16)
             ScrollView {
-                VStack(spacing: 20) {
-                    VStack(spacing: 10) {
-                        let agent = session.index?.agentProfile
-                        let name = agent?.name ?? index.agentName
-                        AgentPortrait(name: name, image: session.portrait, size: 128)
-                            .overlay(alignment: .bottomTrailing) {
-                                if let agent {
-                                    WorkspaceAction(title: String(localized: "Edit portrait"), icon: "pencil", id: "edit-portrait",
-                                                    selected: true, glyph: 16) { editingAgent = agent }
-                                }
-                            }
-                        Text(verbatim: name).font(.title.weight(.medium)).multilineTextAlignment(.center)
-                            .accessibilityIdentifier("workspace.agent-name")
-                        if agent?.missing == true {
-                            Text(String(localized: "The original portrait is missing.")).font(.callout)
-                        } else if let problem = session.portraitProblem {
-                            Text(verbatim: problem).font(.callout)
-                            Button(String(localized: "Try Again")) { Task { await session.loadPortrait(using: client) } }
-                                .accessibilityIdentifier("workspace.retry-portrait")
-                        }
-                        Label(session.chat?.busy == true ? String(localized: "Working…") : String(localized: "Connected"),
-                              systemImage: "bolt.fill")
-                            .font(.subheadline).foregroundStyle(Theme.secondaryText)
+                VStack(spacing: 12) {
+                    if session.index?.portraitMissing == true {
+                        Text(String(localized: "The original portrait is missing.")).font(.callout)
+                    } else if let problem = session.portraitProblem {
+                        Text(verbatim: problem).font(.callout)
+                        Button(String(localized: "Try Again")) { Task { await session.loadPortrait(using: client) } }
+                            .accessibilityIdentifier("workspace.retry-portrait")
                     }
-                    .padding(.vertical, 16)
-                    tabs
                     content
                 }
-                .padding(.horizontal, 16).padding(.bottom, 24)
+                .padding(16)
             }
         }
         .background(Color.workspaceBackground)
+        #if os(iOS)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.85), .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        #endif
         .sheet(item: $editing) { entry in
             WorkspaceRecordEditor(.identity(entry), client: client, session: session) { retry += 1 }
         }
         .sheet(item: $editingAgent) { agent in
             WorkspaceAgentEditor(agent: agent, client: client, session: session)
+        }
+        .sheet(isPresented: $showingSkills, onDismiss: { retry += 1 }) {
+            VStack(spacing: 12) {
+                HStack {
+                    Text(String(localized: "Skills")).font(.headline)
+                    Spacer()
+                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-skills", size: 44) { showingSkills = false }
+                }.padding(.horizontal, 16).padding(.top, 8)
+                WorkspaceCollectionView(page: .skills, client: client, session: session, index: index, identitySheet: true)
+            }
+            #if os(macOS)
+            .frame(width: 500, height: 540)
+            #endif
         }
         .sheet(item: $update, onDismiss: finishUpdate) { item in
             WorkspaceUpdateView(original: item, client: client, session: session, latest: {
@@ -128,6 +140,37 @@ struct WorkspaceAgentPanel: View {
             }
         }
     }
+
+    private var closeButton: some View {
+        WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-agent", glyph: 14, action: close)
+    }
+
+    private func editPortrait(_ agent: WorkspaceClient.AgentProfile) -> some View {
+        WorkspaceAction(title: String(localized: "Edit portrait"), icon: "pencil", id: "edit-portrait",
+                        selected: true, glyph: 16) { editingAgent = agent }
+    }
+
+    #if os(macOS)
+    private var hero: some View {
+        VStack(spacing: 0) {
+            AgentPortrait(image: session.portrait, size: 128)
+                .overlay(alignment: .bottomTrailing) {
+                    if let agent = session.index?.agentProfile {
+                        editPortrait(agent).background(Color.workspaceBackground, in: Circle())
+                    }
+                }
+            Text(verbatim: session.index?.agentName ?? index.agentName)
+                .font(.system(size: 18, weight: .medium)).multilineTextAlignment(.center)
+                .padding(.top, 12).accessibilityIdentifier("workspace.agent-name")
+            HStack(spacing: 5) {
+                Image(systemName: "bolt.circle.fill").font(.system(size: 14))
+                    .foregroundStyle(.green).accessibilityHidden(true)
+                Text(session.chat?.busy == true ? String(localized: "Working…") : String(localized: "Connected"))
+                    .font(.system(size: 16)).foregroundStyle(Theme.secondaryText)
+            }.padding(.top, 2)
+        }
+    }
+    #endif
 
     private func finishUpdate() {
         retry += 1
@@ -159,7 +202,7 @@ struct WorkspaceAgentPanel: View {
                         .contentShape(Rectangle())
                         .background {
                             if active {
-                                Capsule().fill(Color(light: 0xFFFFFF, dark: 0x424345))
+                                Capsule().fill(Color(light: 0xD5D5D5, dark: 0x434445))
                                     .matchedGeometryEffect(id: "selected", in: selector)
                                     .padding(.vertical, 4)
                             } else if hovered == tab {
@@ -193,6 +236,8 @@ struct WorkspaceAgentPanel: View {
                     .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-panel")
+        case .content(let entries) where selected == .identity:
+            identity(entries)
         case .content(let entries):
             let updates = selected == .inbox && entries.first?.update != nil
             VStack(alignment: .leading, spacing: 12) {
@@ -215,28 +260,8 @@ struct WorkspaceAgentPanel: View {
                 .buttonStyle(WorkspacePress())
                 .accessibilityIdentifier("workspace.section.\(selected.rawValue)")
                 if expanded {
-                    if selected == .identity, let agent = session.index?.agentProfile {
-                        Button { editingAgent = agent } label: {
-                            Label(String(localized: "Edit agent identity"), systemImage: "pencil")
-                                .font(.body.weight(.medium)).padding(.horizontal, 16)
-                                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
-                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.buttonHeight / 2))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.edit-agent")
-                    }
                     if entries.isEmpty { Text(selected.empty).foregroundStyle(Theme.secondaryText) }
-                    if selected == .identity {
-                        VStack(alignment: .leading, spacing: 16) {
-                            ForEach(entries) { entry in row(entry) }
-                            Button { close(); session.navigate("settings/skills") } label: {
-                                Label(String(localized: "Skills"), systemImage: "wrench.and.screwdriver")
-                                    .padding(.horizontal, 16).frame(minHeight: Theme.buttonHeight).background(Theme.surface, in: Capsule())
-                            }
-                            .buttonStyle(WorkspacePress())
-                            .accessibilityIdentifier("workspace.agent.skills")
-                        }
-                    } else if updates {
+                    if updates {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(entries.prefix(visibleUpdates)) { entry in
                                 if let item = entry.update {
@@ -268,7 +293,7 @@ struct WorkspaceAgentPanel: View {
     }
 
     private func row(_ entry: WorkspaceClient.PanelItem) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(spacing: 10) {
             Image(systemName: selected.symbol).font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 40, height: 40)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
@@ -276,33 +301,125 @@ struct WorkspaceAgentPanel: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: entry.title).font(.body.weight(.medium))
                     .accessibilityIdentifier("workspace.panel.\(entry.id)")
-                if selected == .identity {
-                    DisclosureGroup {
-                        Text(verbatim: entry.detail).font(.callout).textSelection(.enabled)
-                    } label: {
-                        Text(verbatim: identitySummary(entry)).font(.callout).foregroundStyle(Theme.secondaryText).lineLimit(2)
-                    }
-                    .disabled(entry.detail.isEmpty)
-                    .accessibilityIdentifier("workspace.identity.\(entry.id)")
-                    if entry.revision != nil {
-                        Button { editing = entry } label: {
-                            Label(String(localized: "Edit"), systemImage: "pencil")
-                                .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(WorkspacePress())
-                        .accessibilityLabel(String(localized: "Edit \(entry.title)"))
-                        .accessibilityIdentifier("workspace.edit.\(entry.id)")
-                    }
-                } else {
-                    Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
-                }
+                Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
             }.textSelection(.enabled)
         }
     }
 
-    private func identitySummary(_ entry: WorkspaceClient.PanelItem) -> String {
-        let lines = entry.detail.split(whereSeparator: \.isNewline)
-        if let summary = lines.first(where: { !$0.hasPrefix("#") }) { return String(summary) }
-        return entry.id == "memory" ? String(localized: "No saved memories") : String(localized: "No guidance yet")
+    private func identity(_ entries: [WorkspaceClient.PanelItem]) -> some View {
+        VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(String(localized: "Shape how your Agent shows up."))
+                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    .foregroundStyle(Color(light: 0x666666, dark: 0xB6B8BC))
+                    .accessibilityIdentifier("workspace.section.identity")
+                if let agent = session.index?.agentProfile {
+                    Button { editingAgent = agent } label: {
+                        Label(String(localized: "Edit"), systemImage: "pencil")
+                            .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                            .background(Color(light: 0xD5D5D5, dark: 0x434445), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Edit agent identity"))
+                    .accessibilityIdentifier("workspace.edit-agent")
+                } else {
+                    Text(String(localized: "Edit the name and portrait in the full workspace."))
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 98, alignment: .leading)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20))
+            .padding(.bottom, 4)
+            let columns = [GridItem(.adaptive(minimum: typeSize >= .xxLarge ? 220 : 132), spacing: 16)]
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(entries) { entry in
+                    if entry.revision != nil {
+                        Button { editing = entry } label: { IdentityCard(entry: entry) }
+                            .buttonStyle(WorkspacePress())
+                            .accessibilityHint(String(localized: "Edit \(entry.title)"))
+                            .accessibilityIdentifier("workspace.edit.\(entry.id)")
+                    } else {
+                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry) }
+                            .accessibilityIdentifier("workspace.identity.\(entry.id)")
+                    }
+                }
+            }
+            Button { showingSkills = true } label: {
+                IdentityCard(skills: skills, failed: skillsFailed)
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.agent.skills")
+            .task {
+                skills = nil
+                skillsFailed = false
+                do {
+                    let rows = try await client.collection(.skills).rows
+                    guard !Task.isCancelled else { return }
+                    skills = rows
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    skills = nil
+                    skillsFailed = true
+                    session.accessFailed(error, from: client)
+                }
+            }
+        }
+    }
+}
+
+private struct IdentityCard: View {
+    let title, caption, preview: String
+    let colors: [Color]
+    let skills: Bool
+    @ScaledMetric(relativeTo: .body) private var heading: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var note: CGFloat = 11
+
+    init(entry: WorkspaceClient.PanelItem) {
+        let memory = entry.id == "memory"
+        title = memory ? "MEMORY" : "SOUL"
+        caption = String(localized: "ACCESS WITH CARE")
+        let empty = memory ? String(localized: "No saved memories") :
+            entry.revision == "missing" ? String(localized: "No SOUL.md yet") : String(localized: "No guidance yet")
+        preview = entry.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(maxSplits: 1, whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? empty
+        colors = memory ? [Color(red: 0.35, green: 0.32, blue: 0.86), Color(red: 0.145, green: 0.133, blue: 0.694)]
+            : [Color(red: 0.8, green: 0.21, blue: 0.33), Color(red: 0.68, green: 0.06, blue: 0.18)]
+        skills = false
+    }
+
+    init(skills rows: [WorkspaceClient.Collection.Row]?, failed: Bool) {
+        title = String(localized: "Skills").localizedUppercase
+        if let rows {
+            let count = rows.count == 1 ? String(localized: "1 skill") : String(localized: "\(rows.count) skills")
+            let learned = rows.filter(\.learned).count
+            caption = learned == 0 ? count : count + " · " + String(localized: "\(learned) learned")
+            preview = rows.isEmpty ? String(localized: "What your agent knows how to do") : rows.prefix(5).map(\.title).joined(separator: ", ")
+        } else {
+            caption = failed ? String(localized: "Couldn’t load skills.") : String(localized: "Loading skills…")
+            preview = ""
+        }
+        colors = [Color(red: 0.08, green: 0.46, blue: 0.34), Color(red: 0.04, green: 0.35, blue: 0.25)]
+        skills = true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title).font(.system(size: heading)).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: caption).font(.system(size: note)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            HStack(alignment: .bottom, spacing: 4) {
+                Text(verbatim: preview).font(.system(size: note)).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: skills ? "wrench.fill" : "heart.fill")
+                    .foregroundStyle(.white.opacity(0.6)).accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(.white).multilineTextAlignment(.leading)
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: skills ? 104 : 140, alignment: .topLeading)
+        .background(RadialGradient(colors: colors, center: UnitPoint(x: 0.7, y: 0.9), startRadius: 0,
+                                   endRadius: skills ? 225 : 100), in: RoundedRectangle(cornerRadius: 22))
+        .contentShape(RoundedRectangle(cornerRadius: 22))
+        .accessibilityElement(children: .combine)
     }
 }

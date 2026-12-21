@@ -16,6 +16,7 @@ struct WorkspaceConnectorView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
+                if let listing = item.connector { WorkspaceConnectorMark(item: listing, size: 40) }
                 Text(verbatim: item.title).font(.headline).lineLimit(2)
                 Spacer()
                 WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-connector", size: 44) { dismiss() }
@@ -41,9 +42,21 @@ struct WorkspaceConnectorView: View {
                     }
                     if !connector.actions.isEmpty {
                         Section(String(localized: "What it can do")) {
-                            ForEach(connector.actions) { action in Text(verbatim: action.label) }
+                            ForEach(connector.actions) { action in
+                                LabeledContent {
+                                    Text(action.policy?.policy.title ?? String(localized: "Unavailable"))
+                                } label: { Text(verbatim: action.label) }
+                            }
                         }
                     }
+                    DisclosureGroup(String(localized: "About this connector")) {
+                        LabeledContent(String(localized: "Destination"), value: connector.destination ?? connector.domain)
+                        LabeledContent(String(localized: "Repository"), value: "\(connector.repositoryName ?? connector.repository) · \(connector.provenance)")
+                        LabeledContent(String(localized: "Connection type"), value: connector.kind)
+                        Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
+                            .font(.callout).foregroundStyle(Theme.secondaryText)
+                    }
+                    .accessibilityIdentifier("workspace.connector-about")
                 } else { ProgressView() }
             }
             .formStyle(.grouped).disabled(saving)

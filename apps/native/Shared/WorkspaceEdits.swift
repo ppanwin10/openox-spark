@@ -154,19 +154,78 @@ extension WorkspaceClient {
     }
 
     nonisolated struct Connector: Decodable, Sendable {
+        enum Category: String, Decodable, CaseIterable, Sendable {
+            case productivity, social, health, business, other
+
+            var title: String {
+                switch self {
+                case .productivity: String(localized: "Productivity")
+                case .social: String(localized: "Social & Entertainment")
+                case .health: String(localized: "Health & Fitness")
+                case .business: String(localized: "Business")
+                case .other: String(localized: "Other")
+                }
+            }
+
+            var symbol: String {
+                switch self {
+                case .productivity: "clock"
+                case .social: "bubble.left"
+                case .health: "heart"
+                case .business: "cube"
+                case .other: "powerplug"
+                }
+            }
+        }
+        struct Listing: Decodable, Identifiable, Sendable {
+            let id, name, description, domain: String
+            let available, featured: Bool
+            let category: Category
+            let status: Status
+            let faviconUrl: String?
+
+            var iconURL: URL? {
+                guard let faviconUrl, let url = URL(string: faviconUrl), url.scheme == "https", let host = url.host,
+                      url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
+                      !url.pathComponents.contains(".."), !url.pathComponents.contains("."),
+                      host == "openox.ai" && url.path.hasPrefix("/assets/services/") ||
+                        host.range(of: #"^openox-service-assets-prod\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com$"#, options: .regularExpression) != nil
+                else { return nil }
+                return url
+            }
+
+            func matches(_ query: String) -> Bool {
+                query.isEmpty || name.localizedCaseInsensitiveContains(query) || domain.localizedCaseInsensitiveContains(query)
+                    || description.localizedCaseInsensitiveContains(query)
+            }
+        }
         struct Grant: Decodable, Sendable { let proof: String }
-        struct Action: Decodable, Sendable, Identifiable { let id, label: String }
+        struct Action: Decodable, Sendable, Identifiable {
+            struct Rule: Decodable, Sendable { let policy: PermissionInventory.Action.Policy }
+            let id, label: String
+            let policy: Rule?
+        }
         struct Status: Decodable, Sendable {
             let state: String
             let connected: Bool
             var label: String {
-                if state == "paused" { return String(localized: "Paused") }
-                if state == "configured" { return String(localized: "Configured") }
-                if state == "unknown" { return String(localized: "Not verified") }
-                return connected ? String(localized: "Connected") : String(localized: "Not connected")
+                switch state {
+                case "paused": String(localized: "Paused")
+                case "configured": String(localized: "Configured · not verified")
+                case "verified": String(localized: "Verified access")
+                case "authorized": String(localized: "Authorized")
+                case "signedIn": String(localized: "Signed in · account selected")
+                case "notRequired": String(localized: "No sign-in required")
+                case "authorizationRequired": String(localized: "Authorization needed or not checked")
+                case "disconnected": String(localized: "Disconnected")
+                case "unavailable": String(localized: "Unavailable")
+                default: String(localized: "Not checked")
+                }
             }
         }
         let id, name, domain, definition, description: String
+        let kind, repository, provenance: String
+        let repositoryName, destination: String?
         let revision: Int
         let available: Bool
         let status: Status

@@ -95,8 +95,9 @@ extension WorkspaceClient {
             var libraryFile: LibraryFile?
             var spaceIcon: Artwork?
             var goal: Goal?
-            var connector: String?
+            var connector: Connector.Listing?
             var enabled: Bool?
+            var learned = false
             var missing = false
             var discovery: Discovery?
         }
@@ -483,22 +484,32 @@ extension WorkspaceClient {
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), path: "goals/" + ComputerAPI.segment(goal.id), goal: goal)
             })
         case .connectors:
-            struct Connection: Decodable {
-                let id, name, description, domain: String
+            struct Directory: Decodable {
                 let available: Bool
-                let status: Connector.Status
+                let coverage: String
+                let total: Int
+                let connectors: [Connector.Listing]
             }
-            struct Directory: Decodable { let connectors: [Connection]; let coverage: String }
             let list: Directory = try await get("connectors")
+            guard list.available, ["complete", "incomplete"].contains(list.coverage), list.total >= list.connectors.count,
+                  list.total <= 1000, list.connectors.allSatisfy({ item in
+                      !item.id.isEmpty && !item.domain.isEmpty &&
+                          (!item.status.connected || item.available && ["verified", "authorized", "signedIn", "notRequired"].contains(item.status.state))
+                  }) else { throw Issue.incompatible }
             return Collection(rows: list.connectors.map { item in
                 Row(id: item.id, title: item.name, body: item.status.label + "\n" + item.description,
-                    path: "settings/services?connector=" + ComputerAPI.segment(item.domain), connector: item.domain, missing: !item.available)
+                    path: "settings/services?connector=" + ComputerAPI.segment(item.domain), connector: item, missing: !item.available)
             }, incomplete: list.coverage != "complete")
         case .skills:
-            struct Skill: Decodable { let name, description: String; let enabled: Bool }
+            struct Skill: Decodable {
+                struct Learned: Decodable {}
+                let name, description: String
+                let enabled: Bool
+                let learned: Learned?
+            }
             struct Skills: Decodable { let skills: [Skill] }
             let list: Skills = try await get("skills")
-            return Collection(rows: list.skills.map { Row(id: $0.name, title: $0.name, body: $0.description, path: nil, enabled: $0.enabled) })
+            return Collection(rows: list.skills.map { Row(id: $0.name, title: $0.name, body: $0.description, path: nil, enabled: $0.enabled, learned: $0.learned != nil) })
         case .library, .documents, .images, .videos, .podcasts, .system:
             let list: Listing = try await get(page == .library ? "spaces" + query : "library" + query + "&category=" + page.rawValue)
             guard let items = page == .library ? list.spaces : list.items else { throw Issue.incompatible }

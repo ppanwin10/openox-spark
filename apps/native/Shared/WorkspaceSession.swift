@@ -27,7 +27,7 @@ final class WorkspaceSession {
     private(set) var client: WorkspaceClient?
     private(set) var index: WorkspaceClient.Index? {
         didSet {
-            if oldValue?.agentProfile?.portrait != index?.agentProfile?.portrait {
+            if oldValue?.agentPortrait != index?.agentPortrait {
                 portrait = nil
                 portraitProblem = nil
             }
@@ -117,14 +117,14 @@ final class WorkspaceSession {
     }
 
     func loadPortrait(using client: WorkspaceClient) async {
-        guard let selected = index?.agentProfile?.portrait, uses(client), portrait == nil else { return }
+        guard let selected = index?.agentPortrait, uses(client), portrait == nil else { return }
         do {
             let image = try await client.portrait(selected)
-            guard !Task.isCancelled, uses(client), index?.agentProfile?.portrait == selected else { return }
+            guard !Task.isCancelled, uses(client), index?.agentPortrait == selected else { return }
             portrait = image
             portraitProblem = nil
         } catch {
-            guard !Task.isCancelled, uses(client), index?.agentProfile?.portrait == selected else { return }
+            guard !Task.isCancelled, uses(client), index?.agentPortrait == selected else { return }
             portraitProblem = String(localized: "Can’t show this portrait. Check the original image in the full workspace.")
         }
     }
