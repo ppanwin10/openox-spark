@@ -52,7 +52,10 @@ final class WorkspaceSession {
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
     var generationDecision: WorkspaceClient.Generation.Decision?
-    private(set) var chat: WorkspaceClient.Chat?
+    private(set) var chat: WorkspaceClient.Chat? {
+        didSet { chatFiles = chat?.conversationFiles ?? [] }
+    }
+    private(set) var chatFiles: [String] = []
     private(set) var sending = false
     private(set) var uploading: String?
     private(set) var saving = false

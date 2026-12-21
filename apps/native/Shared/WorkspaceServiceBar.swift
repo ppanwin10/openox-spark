@@ -99,14 +99,21 @@ struct WorkspaceServiceBar: View {
     let session: WorkspaceSession
     @FocusState.Binding var editing: Bool
     let covered: Bool
+    @Binding var choosingFile: Bool
+    let openFile: (String, Int) -> Void
     @State private var retry = 0
 
     private var query: String? { editing && !covered ? menu.query(in: session) : nil }
     private var attached: [Service] {
         if session.chatID == nil { return session.stagedServices }
+        guard session.offersServices, !session.needsServiceCheck else { return [] }
         return menu.entries.filter { $0.conversation == session.chatID && $0.attached }
     }
-    private var request: String { "\(session.chatID ?? -1)-\(session.serviceRevision)-\(session.reload)-\(query != nil)-\(retry)" }
+    private var files: [String] {
+        guard session.index?.richPages == true, session.chatID == session.chat?.summary.id else { return [] }
+        return session.chatFiles
+    }
+    private var request: String { "\(session.chatID ?? -1)-\(session.serviceRevision)-\(session.reload)-\(query != nil)-\(retry)-\(session.offersServices)" }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -130,7 +137,7 @@ struct WorkspaceServiceBar: View {
             } else if let query {
                 picker(query)
             }
-            if !attached.isEmpty && !session.needsServiceCheck {
+            if !files.isEmpty || !attached.isEmpty && !session.needsServiceCheck {
                 ViewThatFits(in: .horizontal) {
                     chips.fixedSize(horizontal: true, vertical: false)
                     ScrollView(.horizontal) { chips }.scrollIndicators(.hidden)
@@ -197,7 +204,11 @@ struct WorkspaceServiceBar: View {
     }
 
     private var chips: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
+            if !files.isEmpty, let chat = session.chatID {
+                WorkspaceChatFiles(paths: files, chat: chat, session: session, presented: $choosingFile, openFile: openFile)
+                    .disabled(covered && !choosingFile || session.sending)
+            }
             ForEach(attached) { entry in
                 HStack(spacing: 6) {
                     avatar(entry)
@@ -209,7 +220,7 @@ struct WorkspaceServiceBar: View {
                     }
                     .disabled(menu.phase != .ready || session.destination == nil)
                 }
-                .padding(.leading, 8).background(Color.workspaceBackground, in: Capsule())
+                .padding(.leading, 8).background(Theme.surface, in: Capsule())
                 .overlay { Capsule().strokeBorder(Theme.outline) }
             }
         }

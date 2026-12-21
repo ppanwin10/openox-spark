@@ -709,6 +709,7 @@ private struct WorkspaceChat: View {
     #endif
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
+    @State private var choosingChatFile = false
     @State private var update: WorkspaceClient.AgentUpdate?
     @FocusState private var editing: Bool
     @State private var resumeEditing: WorkspaceSession.Destination?
@@ -722,7 +723,7 @@ private struct WorkspaceChat: View {
         #else
         if choosingFiles { return true }
         #endif
-        return covered || pressed != nil || update != nil || file != nil || voice != nil || choosingVoice || voiceSettings || reviewWaiting
+        return covered || pressed != nil || update != nil || file != nil || choosingChatFile || voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
     private var reviewingDiscussion: Bool {
@@ -830,7 +831,14 @@ private struct WorkspaceChat: View {
             }
         }
         .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
-        .onChange(of: session.selection) { _, _ in following = true; resumeEditing = nil; services = WorkspaceServiceMenu() }
+        .onChange(of: session.selection) { _, _ in
+            following = true
+            choosingChatFile = false
+            resumeEditing = nil
+            services = WorkspaceServiceMenu()
+        }
+        .onChange(of: session.chatFiles) { _, _ in choosingChatFile = false }
+        .onChange(of: phase) { _, next in if next != .active { choosingChatFile = false } }
     }
 
     @ViewBuilder private func updateDetail(_ item: WorkspaceClient.AgentUpdate) -> some View {
@@ -932,11 +940,21 @@ private struct WorkspaceChat: View {
             Label(note.name == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"), systemImage: "clock")
                 .font(.caption).foregroundStyle(Theme.secondaryText)
         }
-        if block.fromPerson, let files = block.kind.files, !files.isEmpty {
+        let compactFiles = session.index?.richPages == true && block.fromPerson && block.kind.files?.isEmpty == false
+        if compactFiles, let files = block.kind.files {
+            VStack(alignment: .trailing, spacing: 6) {
+                WorkspaceSentFiles(paths: files, blockID: block.id) { path in
+                    openFile(path, in: chat.summary.id)
+                }
+                if let message = block.message, !message.isEmpty {
+                    bubble(message, block: block, chat: chat, replyText: replyText)
+                }
+            }
+            .id(block.id)
+        } else if block.fromPerson, let files = block.kind.files, !files.isEmpty {
             ForEach(Array(files.enumerated()), id: \.offset) { index, path in
                 Button {
-                    if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path) }
-                    else { session.openFull(WorkspaceClient.filePath(path)) }
+                    openFile(path, in: chat.summary.id)
                 } label: {
                     Label((path as NSString).lastPathComponent, systemImage: WorkspaceFile.symbol(path))
                         .lineLimit(1).padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
@@ -951,7 +969,7 @@ private struct WorkspaceChat: View {
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
         } else if let issue = block.modelFailure {
             failure(issue, detail: block.kind.items?.first?.text, id: block.id, chat: chat, latest: latest).id(block.id)
-        } else if let message = block.message, !message.isEmpty {
+        } else if !compactFiles, let message = block.message, !message.isEmpty {
             bubble(message, block: block, chat: chat, replyText: replyText).id(block.id)
         }
         if let learned = block.learned {
@@ -982,6 +1000,16 @@ private struct WorkspaceChat: View {
                 WorkspaceDecisionReceipt(block: block, prompt: prompt)
             }
         } else if block.needsFullView { fullButton }
+    }
+
+    private func openFile(_ path: String, in id: Int) {
+        guard let client = session.client, session.uses(client), !chatCovered, session.page == nil,
+              session.chatID == id, session.chat?.summary.id == id, WorkspaceClient.Document.validPath(path) else {
+            session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+            return
+        }
+        if WorkspaceFile.supports(path) { file = WorkspaceFile(path: path) }
+        else { session.openFull(WorkspaceClient.filePath(path)) }
     }
 
     @ViewBuilder private func footer(_ chat: WorkspaceClient.Chat) -> some View {
@@ -1168,8 +1196,10 @@ private struct WorkspaceChat: View {
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil {
-                WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered)
+            if session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil ||
+                session.index?.richPages == true && !session.chatFiles.isEmpty {
+                WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered,
+                                    choosingFile: $choosingChatFile, openFile: openFile)
             }
             WorkspaceDraftAccessories(session: session) { upload?.cancel() }
             messageBox(target: target, review: reviewingDiscussion || session.hasMainRequest)
