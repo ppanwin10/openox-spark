@@ -258,6 +258,7 @@ export const nativeAgentIdentityEnabled = () => process.env.OPENOX_NATIVE_AGENT_
 export const nativeModelSettingsEnabled = () => process.env.OPENOX_NATIVE_MODEL_SETTINGS === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
 export const nativeUpdatesEnabled = () => process.env.OPENOX_NATIVE_UPDATES === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const nativeSideChatsEnabled = () => process.env.OPENOX_NATIVE_SIDE_CHATS === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
+export const nativeBranchesEnabled = () => process.env.OPENOX_NATIVE_BRANCHES === "1" && nativeSideChatsEnabled() && modelRoutePinEnabled();
 export const nativeChatServicesEnabled = () => process.env.OPENOX_NATIVE_CHAT_SERVICES === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
 export const checkedFeedEnabled = () => process.env.OPENOX_CHECKED_FEED === "1" && appShellEnabled() && modelRoutePinEnabled();
 export const feedPicturesEnabled = () => process.env.OPENOX_FEED_PICTURES === "1" && appShellEnabled() && !phoneHostEnabled();

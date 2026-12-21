@@ -48,7 +48,7 @@ import { HTTPError } from "./http";
 import { Approvals } from "./vm/approvals";
 import { requestedPublicLookup } from "./vm/public-lookup";
 import { automaticHelpChoice, discoveryLinks, requestsChatOnly } from "./vm/discovery";
-import { canonicalJSON, sha256 } from "./vm/services/support";
+import { canonicalJSON, isObject, sha256 } from "./vm/services/support";
 
 /** Decision 0064: what the Host's computer says about itself, for devices' connection status: going to sleep or awake again (from the Mac app), or OpenOx closing. */
 export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
@@ -70,6 +70,8 @@ const describe = (error: unknown) => error instanceof Error ? error.stack ?? err
 export type ChatChange = { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean };
 export type SideChange = { title: string } | { favorite: boolean } | { archived: true } | { deleted: true };
 export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
+export type BranchChoice = { review: SideReview; entry: number; source: string };
+type BranchReceipt = { requestId: string; branch: BranchChoice; id: number };
 const sideConflict = () => new HTTPError(409, "This chat changed or has work in progress. Review it again.");
 /** Decision 0062: what of a chat's pin, archive and recall this Host doesn't offer, as the chat menu's route says it (undefined: it offers them). */
 export const chatChangeUnavailable = (change: { favorite?: unknown; archived?: unknown; recall?: unknown }) =>
@@ -517,7 +519,10 @@ export class Host {
             await this.inbox.start();
           }
           this.contentPhase = "open";
-          if (this.contentEpoch !== epoch) this.emit({ type: "content", epoch: this.contentEpoch });
+          if (this.contentEpoch !== epoch) {
+            this.branchReceipts.clear();
+            this.emit({ type: "content", epoch: this.contentEpoch });
+          }
         } catch {
           this.contentPhase = "failed";
           throw new HTTPError(503, "The original content owners could not resume. Restart normally; no content work was replayed.");
@@ -574,18 +579,19 @@ export class Host {
     return next;
   }
   private readonly chatWriters = new Map<number | null, number>();
-  private readonly attachmentVersions = new Map<number, string>();
+  private readonly chatVersions = new Map<number, string>();
+  private readonly branchReceipts = new Map<string, BranchReceipt>();
   private fileVersion = crypto.randomUUID();
-  private editingSide?: number;
+  private editingChat?: number;
 
   async withChatWrite(id: number | null, attachments: boolean, work: () => Promise<Response>) {
-    if (this.editingSide !== undefined && (id === null || id === this.editingSide)) throw sideConflict();
+    if (this.editingChat !== undefined && (id === null || id === this.editingChat)) throw sideConflict();
     this.chatWriters.set(id, (this.chatWriters.get(id) ?? 0) + 1);
     try {
       const result = await work();
       if (result.ok && id === null) this.fileVersion = crypto.randomUUID();
       else if (result.ok && attachments && id !== null) {
-        this.attachmentVersions.set(id, crypto.randomUUID());
+        this.chatVersions.set(id, crypto.randomUUID());
         this.changed(id);
       }
       return result;
@@ -596,19 +602,93 @@ export class Host {
   }
 
   sideReview(row: ConversationSummary, device: string): SideReview | undefined {
+    if (!row.mainChat) return this.chatReview(row, device);
+  }
+
+  private chatReview(row: ConversationSummary, device: string): SideReview | undefined {
     const { id } = row;
-    if (row.mainChat || row.temporary || row.archived || row.background || row.busy || row.review || this.queue.damaged ||
+    if (row.temporary || row.archived || row.background || row.busy || row.review || this.queue.damaged ||
       this.draining.has(id) || this.queue.list(id).length || this.profile.pendingPrompt(id) || this.profile.waitingOnPerson(id)) return;
     const scope = { device, connection: this.profile.id, epoch: this.contentEpoch };
-    const revision = createHash("sha256").update(JSON.stringify([this.fileVersion, this.attachmentVersions.get(id), scope,
+    const revision = createHash("sha256").update(JSON.stringify([this.fileVersion, this.chatVersions.get(id), scope,
       id, row.createdAt, row.lastActivity, row.model, row.parent, chatValues(row)])).digest("hex");
     return { scope, id, revision };
   }
 
-  changeSideChat(id: number, review: SideReview, change: SideChange, verifyCaller: () => Promise<void>) {
+  private editChat<T>(id: number, work: () => Promise<T>) {
     return this.chatTurn(async () => {
       if (this.chatWriters.has(id) || this.chatWriters.has(null)) throw sideConflict();
-      this.editingSide = id;
+      this.editingChat = id;
+      try { return await work(); } finally { this.editingChat = undefined; }
+    });
+  }
+
+  branchReview(view: Awaited<ReturnType<LinuxProfile["view"]>>, device: string) {
+    const { summary, messageActions } = view;
+    if (view.busy || !summary.model?.connectionId || !messageActions) return;
+    const review = this.chatReview(summary, device);
+    if (!review) return;
+    const entries: Record<string, number> = {};
+    let entry: number | undefined;
+    for (const block of view.blocks) {
+      if (!isObject(block) || !isObject(block.kind)) continue;
+      const kind = block.kind;
+      if (kind.run) entry = undefined;
+      if (kind.type === "userText" && !kind.steer) {
+        entry = !kind.schedule && !kind.generationRequest && typeof kind.entry === "number" ? kind.entry : undefined;
+      }
+      if (entry === undefined || kind.type !== "agentContent" || kind.failure || !Array.isArray(kind.items)) continue;
+      for (const item of kind.items) {
+        if (isObject(item) && typeof item.source === "string" && messageActions.targets[item.source]?.role === "assistant") {
+          entries[item.source] = entry;
+        }
+      }
+    }
+    const sources = Object.keys(entries);
+    if (!sources.length) return;
+    const revision = sha256(JSON.stringify([review.revision, summary.mainChat, messageActions.revision, entries,
+      sources.map(source => messageActions.targets[source]!.ref.revision)]));
+    return { review: { ...review, revision }, entries };
+  }
+
+  branchReceipt(id: number, device: string, key: string) {
+    const result = this.branchReceipts.get(key), review = result?.branch.review;
+    if (review?.id === id && review.scope.device === device && review.scope.connection === this.profile.id &&
+      review.scope.epoch === this.contentEpoch) return result;
+  }
+
+  branchChat(id: number, branch: BranchChoice, key: string, verifyCaller: () => Promise<void>) {
+    return this.editChat(id, async () => {
+      const { review, source, entry } = branch;
+      await verifyCaller();
+      if (this.branchReceipts.has(key)) {
+        const result = this.branchReceipt(id, review.scope.device, key);
+        if (!result || result.branch.review.revision !== review.revision || result.branch.entry !== entry ||
+            result.branch.source !== source) throw sideConflict();
+        return { result, status: 200 };
+      }
+      if (this.profile.busy(id)) throw sideConflict();
+      const created = await this.profile.branch(id, entry, async (request, last) => {
+        const part = Number(source.split(":")[0]);
+        if (request !== entry || !Number.isSafeInteger(part) || part < entry || part > last) throw sideConflict();
+        const held = await this.profile.view(id);
+        await verifyCaller();
+        const current = this.branchReview({ ...held, busy: false, summary: { ...held.summary, busy: false } }, review.scope.device);
+        if (!current || current.review.revision !== review.revision || current.entries[source] !== entry ||
+            !held.summary.model || queueRouteKey(this.providers.validChoice(held.summary.model)) !== queueRouteKey(held.summary.model)) throw sideConflict();
+        this.chatVersions.set(id, crypto.randomUUID());
+      });
+      if (this.relayChats.has(id)) this.relayChats.add(created);
+      const result = { requestId: key, branch, id: created };
+      if (this.branchReceipts.size >= 128) this.branchReceipts.delete(this.branchReceipts.keys().next().value!);
+      this.branchReceipts.set(key, result);
+      this.logs.info("conversation", `branch conversation=${id} entry=${entry} into=${created} checked=1`);
+      return { result, status: 201 };
+    });
+  }
+
+  changeSideChat(id: number, review: SideReview, change: SideChange, verifyCaller: () => Promise<void>) {
+    return this.editChat(id, async () => {
       const admit = async () => {
         if (await this.profile.workingChildren(id).then(children => children.length)) throw sideConflict();
         const row = await this.profile.summary(id);
@@ -616,21 +696,19 @@ export class Host {
         const current = this.sideReview({ ...row, busy: false }, review.scope.device);
         if (!current || current.id !== review.id || current.revision !== review.revision) throw sideConflict();
       };
-      try {
-        if ("deleted" in change) await this.deleteChat(id, admit);
-        else {
-          const result = await this.profile.holdIfFree(id, async () => {
-            await admit();
-            return this.writeChat(id, change);
-          });
-          if (!result) throw sideConflict();
-          const saved = result.value;
-          if ("title" in change ? saved.title !== change.title : "favorite" in change ? saved.favorite !== change.favorite : !saved.archived) {
-            throw new HTTPError(503, "Check the original chat to confirm this change.");
-          }
+      if ("deleted" in change) await this.deleteChat(id, admit);
+      else {
+        const result = await this.profile.holdIfFree(id, async () => {
+          await admit();
+          return this.writeChat(id, change);
+        });
+        if (!result) throw sideConflict();
+        const saved = result.value;
+        if ("title" in change ? saved.title !== change.title : "favorite" in change ? saved.favorite !== change.favorite : !saved.archived) {
+          throw new HTTPError(503, "Check the original chat to confirm this change.");
         }
-        return { review, ...change };
-      } finally { this.editingSide = undefined; }
+      }
+      return { review, ...change };
     });
   }
 
@@ -700,7 +778,7 @@ export class Host {
    * or on a device without the Host). */
   async deleteChat(id: number, admit?: () => Promise<void>) {
     await this.profile.remove(id, admit);
-    this.attachmentVersions.delete(id);
+    this.chatVersions.delete(id);
     this.relayChats.delete(id); this.queue.drop(id); this.commands?.forget(id);
   }
   /** Decision 0105 (step 3, 3e): a chat deleted on a device without the Host. Deleted as its menu deletes it if nothing happened in it after what the device saw

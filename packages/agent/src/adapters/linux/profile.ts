@@ -2442,10 +2442,14 @@ export class LinuxProfile {
     return conversation.id as number;
   }
 
-  branch(id: number, entryID: number) {
+  branch(id: number, entryID: number, admit?: (entry: number, last: number) => Promise<void>) {
     return this.serialized(async () => {
       await this.mutable(id);
-      return this.holding(id, async () => this.forkAt(id, (await this.turnOf(id, entryID)).last.id));
+      return this.holding(id, async () => {
+        const turn = await this.turnOf(id, entryID);
+        if (admit) await admit(turn.entry, turn.last.id);
+        return this.forkAt(id, turn.last.id);
+      });
     });
   }
 
