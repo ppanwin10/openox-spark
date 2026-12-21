@@ -388,6 +388,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-209 | A controlled peer starts and finishes a held turn. Compare work, pending and idle states. | Use only the current request for the status. No phantom work after completion, private arguments or duplicated model call. |
 | NXW-210 | Compare desktop wide, narrow, docked Agent and earlier offers with the original web workspace. | Center in the chat column. Preserve Chats, the 36 pt menu and drag area, docked panel close and the existing reviewed Talk flow only when available. |
 | NXW-211 | Compare the absent and offered Computer control, non-chat pages, large type, marked input, tab and plus return. | No control without an eligible remote Host, no interaction with the covered editor or implied control, audio capture or pairing. |
+| NXW-211a | Compare the paired header monitor and its action name at the top-right hit point. | Match the open vector outline. With control off, the original Computer page opens with no viewer or control session. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
