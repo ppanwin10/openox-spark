@@ -395,6 +395,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-215 | Move Connectors into full tabs and restore Library. Compare gesture, non-drag, failed and peer changes. | One write per change, fixed Main, correct displacement, no duplicate or lost key. Read the actual saved order. |
 | NXW-216 | Open checked Side actions, cancel Rename and inspect Main and an earlier offer. | No implicit edit, delete or dismissal. Unavailable actions remain absent. Preserve marked input and the original draft. |
 | NXW-217 | Inspect the first and last rows of a longer drawer at maximum text, test the fixed controls and return through the preview. | No clipped or covered targets. Keep original Mac, wide, non-rich and offline paths separate. |
+| NXW-217a | Locate the exposed strip in the accessibility tree while the drawer is open. Activate its real hit point. | One labelled Close sidebar inside the modal region. The covered page and its Send control remain inactive. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
