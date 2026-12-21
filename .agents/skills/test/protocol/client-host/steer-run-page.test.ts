@@ -66,10 +66,11 @@ const setupContrast = (page: Page) => page.getByTestId("voice-input-gemini").eva
   const a = luminance(bg), b = luminance(text);
   return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
 });
-const nativeSpeech = async (page: Page, available = true) => {
+const nativeSpeech = async (page: Page, available = true, mixed = false) => {
   await simulatedSpeech(page);
-  await page.evaluate(ready => {
-    const state = { requests: 0, chunks: 0, cancels: 0, fail: false, delay: false, release() {}, stream: undefined as MediaStream | undefined };
+  await page.evaluate(({ ready, mixed }) => {
+    const state = { requests: 0, chunks: 0, cancels: 0, fail: false, delay: false, release() {}, stream: undefined as MediaStream | undefined,
+      starts: [] as string[], rejectStart: false, silent: false };
     Reflect.set(window, "__local", state);
     const sound = new AudioContext({ sampleRate: 16000 });
     const source = sound.createOscillator();
@@ -83,20 +84,91 @@ const nativeSpeech = async (page: Page, available = true) => {
       if (state.delay) await new Promise<void>(resolve => { state.release = resolve; });
       return output.stream;
     } } });
-    Reflect.set(window, "openoxNative", { platform: ready ? "macos" : "ios", version: "fixture",
-      async speech({ action, audio }: { action: string; audio?: string }) {
-        if (action === "status") return ready ? "ready" : "missing";
+    Reflect.set(window, "openoxNative", { platform: ready && innerWidth > 600 ? "macos" : "ios", version: "fixture",
+      async speech({ action, audio, mode }: { action: string; audio?: string; mode?: string }) {
+        if (action === "status") return mixed && mode === "mixed" ? "mixed" : ready ? "ready" : "missing";
+        if (action === "start") {
+          state.starts.push(mode ?? "single");
+          if (state.rejectStart) throw new Error("Local resources unavailable");
+        }
         if (action === "audio") {
           if (!audio || !atob(audio).length || state.fail) throw new Error("Audio rejected");
           state.chunks++;
-          return "Write a note";
+          return mixed ? "Unconfirmed words" : "Write a note";
         }
-        if (action === "finish") return "Write a note. The train leaves at two.";
+        if (action === "finish") return state.silent ? "" : mixed ? "打开 Settings，然后 select Voice。" : "Write a note. The train leaves at two.";
         if (action === "cancel") state.cancels++;
         return "";
       } });
-  }, available);
+  }, { ready: available, mixed });
 };
+
+test("VT-45/47 Automatic reviews Mandarin and English together without a language switch or audio fallback", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const phone of [true, false]) {
+      const id = await newChat(f);
+      const page = await open(f, phone ? f.phone : f.mac, phone ? 390 : 1280, id, { language: phone ? "en" : "zh", touch: phone, dark: !phone });
+      page.setDefaultTimeout(8000);
+      const uploads: string[] = [];
+      const before = model.requests.length;
+      page.on("request", request => { if (request.url().includes("/media/transcriptions")) uploads.push(request.method()); });
+      try {
+        await nativeSpeech(page, true, true);
+        await box(page).fill("Draft.");
+        const voice = async (action: string) => {
+          await page.getByTestId("dictate").click();
+          await page.getByTestId(`voice-${action}`).click();
+        };
+        await voice("talk");
+        const strip = page.getByTestId("talk-strip");
+        await page.getByTestId("talk-start").waitFor();
+        expect(await strip.innerText()).toMatch(phone ? /Mandarin and English/ : /普通话.*英语/);
+        expect(await page.evaluate(() => Reflect.get(window, "__local").requests)).toBe(0);
+        await shot(page, `vt45-ready-${phone ? "phone" : "mac"}`);
+        await page.getByTestId("talk-start").click();
+        await strip.filter({ hasText: "Unconfirmed words" }).waitFor();
+        expect(await page.getByTestId("talk-send").count()).toBe(0);
+        await page.getByTestId("talk-finish").click();
+        const words = page.getByTestId("talk-words");
+        const final = "打开 Settings，然后 select Voice。";
+        expect(await words.inputValue()).toBe(final);
+        expect(model.requests).toHaveLength(before);
+        await shot(page, `vt47-review-${phone ? "phone" : "mac"}`);
+        const edited = "请打开 Settings，选择 Voice。";
+        await words.fill(edited);
+        await page.getByTestId("talk-send").click();
+        await page.locator(".talk-strip[data-state=sent]").waitFor();
+        expect((await f.until(() => view(f, id), item => !item.busy)).busy).toBeFalse();
+        expect(lastUser(model.requests.at(-1)!)).toBe(edited);
+        await page.getByTestId("talk-close").click();
+        expect(await box(page).inputValue()).toBe("Draft.");
+        for (const silent of [false, true]) {
+          await page.evaluate(value => { Reflect.get(window, "__local").silent = value; }, silent);
+          await voice("dictate");
+          await page.getByTestId("recording-heard").filter({ hasText: "Unconfirmed words" }).waitFor();
+          await page.getByTestId("dictation-stop").click();
+          await page.getByTestId("recording").waitFor({ state: "detached" });
+          expect(await box(page).inputValue()).toBe("Draft. " + final);
+        }
+        await page.evaluate(() => { Reflect.get(window, "__local").rejectStart = true; });
+        await voice("dictate");
+        await page.waitForFunction(() => Reflect.get(window, "__local").cancels > 0);
+        expect(await page.evaluate(() => {
+          const local = Reflect.get(window, "__local");
+          return [local.starts, local.requests, local.stream.active, Reflect.get(window, "__speech").starts];
+        })).toEqual([["mixed", "mixed", "mixed", "mixed"], 3, false, 0]);
+        expect(uploads).toEqual([]);
+        expect(model.requests).toHaveLength(before + 1);
+        await voice("settings");
+        const choice = page.getByTestId("voice-input-auto");
+        await choice.waitFor();
+        expect(await choice.innerText()).toMatch(phone ? /Mandarin and English/ : /普通话.*英语/);
+        await shot(page, `vt45-settings-${phone ? "phone" : "mac"}`);
+      } finally { await page.context().close(); }
+    }
+  }, automatic);
+}, 100_000);
 
 test("VT-27/31 Voice opens by keyboard without listening, uses installed speech and writes only the reviewed words", async () => {
   await fixture(async f => {
