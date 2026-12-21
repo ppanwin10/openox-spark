@@ -12357,8 +12357,8 @@ test("LPS-24a: a saved page over the separate viewer's budget never enters the b
     const source = `<!--${"x".repeat(16 * 1024 * 1024 - 5000)}-->${portableSample("Large")}`;
     await f.host.profile.writeFile(space.entry, new TextEncoder().encode(source));
     const phone = await f.open(390, { phone: true, native: true, keptViewer: true, portableViewer: 2, network: { fill: true }, hash: space.route });
-    await until(async () => (await keptCalls(phone)).opens.length === 1 || await phone.getByTestId("space-error").isVisible(), "live page");
-    if ((await keptCalls(phone)).opens.length) await finishViewer(phone, "done");
+    await until(async () => (await keptCalls(phone)).opens.length === 1, "live page under the separate limit");
+    await finishViewer(phone, "done");
     await until(async () => { await background(phone); return !!await storedPage(phone, space.entry); }, "page retained", 45_000);
     expect(Buffer.byteLength((await storedPage(phone, space.entry))!.text)).toBeGreaterThan(16 * 1024 * 1024);
     const sent = (await keptCalls(phone)).parts.length;

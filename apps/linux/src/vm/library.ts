@@ -267,13 +267,16 @@ export const libraryModule: VMFactory = context => {
             throw new HTTPError(403, "Use a direct paired workspace.");
           const epoch = context.contentEpoch?.() ?? 0;
           if (request.headers.get("x-openox-content-epoch") !== String(epoch)) throw new HTTPError(409, "Reopen this workspace.");
+          const version = request.headers.get("x-openox-portable-version");
+          if (version !== null && version !== "2") throw new HTTPError(400, "Unsupported viewer version.");
+          const limit = (version === "2" ? 16 : 4) * 1024 * 1024;
           const profile = context.profile();
           const body = await preparePage(profile, space.entryPath, request.signal, undefined, async (path, digest) => {
             const original = await profile.spaceOpening(path, digest);
             if (original?.id !== id || original.fileId !== space.fileId) throw new HTTPError(409, "The Space changed. Reopen it.");
             return undefined;
           }, true);
-          if (!body || Buffer.byteLength(body) > 4 * 1024 * 1024) throw new HTTPError(413, "This page is too large for the separate viewer.");
+          if (!body || Buffer.byteLength(body) > limit) throw new HTTPError(413, "This page is too large for the separate viewer.");
           const current = await store().getSpace(id);
           if (!await portable(current) || current.fileId !== space.fileId || current.entryPath !== space.entryPath ||
             current.modified !== space.modified || !await context.ownerActive?.(owner) || context.contentBlocked?.() ||

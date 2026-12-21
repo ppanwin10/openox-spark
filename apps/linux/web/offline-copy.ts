@@ -1485,11 +1485,12 @@ function readAt(kept: CopiedFile, space: string) {
 }
 /** A Space's page kept here, decrypted in memory only, to run without the Host: its text, the policy and Space kept with it, and when it and its data were last
  * read; null when it isn't kept. It counts as opened. */
-export async function keptSpacePage(path: string): Promise<KeptPage | null> {
+export async function keptSpacePage(path: string, maxBytes?: number): Promise<KeptPage | null> {
   if (pagesOffered !== true || !possible() || localStorage.getItem(marker) !== "1") return null;
   try {
     const found = await withDatabase(async db => {
       const key = await cryptoKey(db, false), kept = key ? (await storedFiles(db, key)).get(pageKey(path)) : undefined;
+      if (kept && maxBytes !== undefined && kept.size > maxBytes) return null;
       const plain = key && kept?.page ? await openParts(db, key, kept) : null;
       return plain && kept?.page ? { kept, page: kept.page, body: new TextDecoder().decode(await new Blob(plain).slice(0, kept.size).arrayBuffer()) } : null;
     });

@@ -64,6 +64,10 @@ final class KeptViewer: Identifiable {
               let text = opening["text"] as? [String: Any], let words = KeptViewer.words(text),
               let reads = opening["reads"] as? [[String: Any]], let sources = opening["sources"] as? [[String: Any]],
               reads.count <= KeptViewer.mostAnswers, sources.count <= KeptViewer.mostAnswers else { return nil }
+        portable = opening["portable"] as? Bool == true
+        let version = opening["portableVersion"]
+        if let version, !portable || version as? Int != 2 { return nil }
+        if portable && (!reads.isEmpty || !sources.isEmpty || page.count > (version == nil ? 4 * 1024 * 1024 : Self.portableLimit)) { return nil }
         var slots: [String: Any] = [:], answers: [String: Any] = [:]
         for read in reads {
             guard let slot = read["slot"] as? String, slot.range(of: "^[a-z][a-z0-9_-]{0,39}$", options: .regularExpression) != nil, let value = read["value"] else { return nil }
@@ -73,8 +77,6 @@ final class KeptViewer: Identifiable {
             guard let arguments = source["arguments"] as? [String: Any], let key = KeptViewer.key(arguments), let value = source["value"] else { return nil }
             answers[key] = value
         }
-        portable = opening["portable"] as? Bool == true
-        if portable && (!reads.isEmpty || !sources.isEmpty || page.count > 4 * 1024 * 1024) { return nil }
         phase = portable ? .opening : .loaded
         self.hostID = hostID
         self.pageID = pageID
@@ -92,6 +94,7 @@ final class KeptViewer: Identifiable {
         self.ended = ended
     }
 
+    static let portableLimit = 16 * 1024 * 1024
     private static let mostAnswers = 64
 
     private static func words(_ text: [String: Any]) -> Words? {
@@ -152,7 +155,8 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
     static let handlerName = "openoxNativeKept"
     private static let partLength = 4 * 1024 * 1024, mostParts = 16
     private let host: HostRecord
-    private var incoming: (id: String, count: Int, parts: [String])?
+    private var incoming: (id: String, count: Int, version: Int?, next: Int, page: Data)?
+    private var openingID: String?
 
     init(host: HostRecord) { self.host = host }
 
@@ -179,6 +183,11 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         switch action {
         case "part":
             if take(body) { replyHandler(true, nil) } else { replyHandler(nil, "refused") }
+        case "discard":
+            guard let id = body["id"] as? String else { replyHandler(nil, "refused"); return }
+            if incoming?.id == id { incoming = nil }
+            if openingID == id { openingID = nil }
+            replyHandler(true, nil)
         case "open": open(body, from: message.webView, replyHandler: replyHandler)
         case "back":
             if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id { viewer.back = body["on"] as? Bool == true }
@@ -189,6 +198,7 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
             }
             replyHandler(true, nil)
         case "close":
+            openingID = nil
             if let viewer = AppModel.shared.keptViewer, viewer.hostID == host.id { viewer.close(.closed) }
             replyHandler(true, nil)
         default: replyHandler(nil, "refused")
@@ -201,24 +211,33 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
             incoming = nil
             return false
         }
-        if index == 0 { incoming = (id, count, [text]); return true }
-        guard var now = incoming, now.id == id, now.count == count, now.parts.count == index else { incoming = nil; return false }
-        now.parts.append(text)
-        incoming = now
+        let version = body["portableVersion"] as? Int
+        if index == 0 { incoming = (id, count, version, 0, Data()) }
+        guard incoming?.id == id, incoming?.count == count, incoming?.next == index, incoming?.version == version,
+              body["portableVersion"] == nil || version == 2 && Self.portable(host),
+              let size = incoming?.page.count, version == nil || text.utf8.count <= KeptViewer.portableLimit - size else {
+            incoming = nil
+            return false
+        }
+        incoming?.page.append(contentsOf: text.utf8)
+        incoming?.next += 1
         return true
     }
 
     private func open(_ body: [String: Any], from workspace: WKWebView?, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
-        guard let id = body["id"] as? String, let now = incoming, now.id == id, now.parts.count == now.count, let opening = body["opening"] as? [String: Any] else {
+        guard let id = body["id"] as? String, let now = incoming, now.id == id, now.next == now.count,
+              let opening = body["opening"] as? [String: Any], opening["portableVersion"] as? Int == now.version else {
             incoming = nil
             replyHandler(nil, "refused")
             return
         }
         incoming = nil
-        let page = Data(now.parts.joined().utf8), host = self.host
+        openingID = id
+        let page = now.page, host = self.host
         let place = workspace?.url
         Task {
-            guard let rules = await KeptRules.list(), let workspace, AppModel.shared.webView === workspace,
+            defer { if openingID == id { openingID = nil } }
+            guard let rules = await KeptRules.list(), openingID == id, let workspace, AppModel.shared.webView === workspace,
                   AppModel.shared.store.selected?.id == host.id, let url = workspace.url, host.owns(url),
                   opening["portable"] as? Bool != true || Self.portable(host) && url == place && url.fragment?.hasPrefix("/spaces/") == true,
                   let viewer = KeptViewer(hostID: host.id, pageID: id, workspace: workspace, page: page, opening: opening, rules: rules,
