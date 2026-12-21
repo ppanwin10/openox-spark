@@ -382,6 +382,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-204 | Compare an above-budget attachment source, a checked neighbor and an earlier non-rich offer in Mac and browser layouts. | The rich caption keeps its desktop color without gaining React or Reply. Preserve the original limits, file and controls. |
 | NXW-205 | Sample the pressed answer before, during and after its first lift, both motion modes. | The message never disappears. Keep the original source, scrolling, cancellation and peer replacement. |
 | NXW-205a | Compare the bounded conversation with the complete one and an earlier client offer. | One status for an explicit action limit only. A missing action alone never implies the Host reported a size or reference limit. |
+| NXW-206 | Compare a paired chat, portrait and sidebar at rest in both themes and languages. Include maximum type. | Original portrait centered in the chat, one clear name, no redundant phone title or More. Accessible targets with independent hit regions. |
+| NXW-207 | Type, open Identity and dismiss. Open Chats, Search, New and a saved Side. Return to Main. | Retain the correct chat, Host, draft and focus. No creation, posting, settings or agent change on navigation. |
+| NXW-208 | Refresh, open the existing chat model picker, close and reopen the trial. | Explicit return to the same full workspace. No default or Host change. Preserve the native drafts and original view. |
+| NXW-209 | A controlled peer starts and finishes a held turn. Compare work, pending and idle states. | Use only the current request for the status. No phantom work after completion, private arguments or duplicated model call. |
+| NXW-210 | Compare desktop wide, narrow, docked Agent and earlier offers with the original web workspace. | Center in the chat column. Preserve Chats, the 36 pt menu and drag area, docked panel close and the existing reviewed Talk flow only when available. |
+| NXW-211 | Compare the absent and offered Computer control, non-chat pages, large type, marked input, tab and plus return. | No control without an eligible remote Host, no interaction with the covered editor or implied control, audio capture or pairing. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
