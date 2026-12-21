@@ -1129,7 +1129,7 @@ let viewTimer: ReturnType<typeof setTimeout> | undefined;
 let viewLoading: Promise<void> | undefined;
 const attentionReady = () => state.paired && state.online && navigator.onLine && events?.readyState === EventSource.OPEN;
 function visibleChat(id: number, root = transcriptRoot) {
-  return chatAttention() && attentionReady() && document.visibilityState === "visible" && document.hasFocus()
+  return searchAnchor?.id !== id && chatAttention() && attentionReady() && document.visibilityState === "visible" && document.hasFocus()
     && state.route.name === "chat" && state.route.id === id && root !== undefined && root === transcriptRoot && root.isConnected
     && !!main?.getClientRects().length && getComputedStyle(main).visibility === "visible" && !settingsOpen()
     && !state.drawer && !(state.agent && !wide.matches) && !document.querySelector("dialog[open], .menu");
@@ -1224,6 +1224,7 @@ function scheduleView(delay = 60) {
 async function loadView() {
   if (state.route.name !== "chat" || state.route.id === null) return;
   const id = state.route.id;
+  if (searchAnchor?.id === id && searchAnchor.failed) return;
   if (viewLoading) { await viewLoading; scheduleView(); return; }
   viewLoading = (async () => {
     try {
@@ -1254,7 +1255,10 @@ async function loadView() {
       syncLive(view);
       const rendered = renderConversation();
       if (!view.summary.temporary && !state.conversations.some(item => item.id === id && item.title === view.summary.title && item.busy === view.busy && (item.review === true) === (view.summary.review === true))) scheduleList();
-      if (view.summary.unread && document.visibilityState === "visible" && !readOnly()) void api(`/api/conversations/${id}/read`, { method: "POST" }).then(scheduleList, () => {});
+      if (view.summary.unread && searchAnchor?.id !== id && document.visibilityState === "visible" && !readOnly()
+        && !document.querySelector(".muse-search-dialog[open], .muse-search-file-viewer[open]")) {
+        void api(`/api/conversations/${id}/read`, { method: "POST" }).then(scheduleList, () => {});
+      }
       if (rendered && root) await readRenderedNotices(id, ids, view, root, epoch, proactiveIds);
       if (state.view === view && shownId() === id) syncAutomaticAgentPanel();
     } catch (error) {

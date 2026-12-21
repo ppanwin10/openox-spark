@@ -1,4 +1,3 @@
-import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -83,12 +82,7 @@ struct WorkspaceSearchView: View {
         .onChange(of: focused) { _, editing in if !editing { composing = false } }
         #endif
         .onDisappear { cancel() }
-        .onChange(of: session.searchRevision) { _, _ in
-            guard active != nil else { return }
-            cancel()
-            file = nil
-            problem = String(localized: "Sources changed. Search again to see current results.")
-        }
+        .onChange(of: session.searchRevision) { _, _ in sourcesChanged() }
         .sheet(item: $file, onDismiss: { if problem == nil { dismiss() } }) { result in
             if WorkspaceFile.isMedia(result.path) || WorkspaceFile.isPicture(result.path) {
                 WorkspaceDocumentView(file: WorkspaceFile(path: result.path, source: .search(result.id)), session: session)
@@ -229,10 +223,14 @@ struct WorkspaceSearchView: View {
         page = nil
         guard let id = active else { return }
         active = nil
-        Task {
-            do { try await client.releaseSearch(id) }
-            catch { Log.workspace.warning("Unable to close a workspace search; its Host expiry still applies") }
-        }
+        client.closeSearch(id)
+    }
+
+    private func sourcesChanged() {
+        guard active != nil else { return }
+        cancel()
+        problem = String(localized: "Sources changed. Search again to see current results.")
+        file = nil
     }
 
     private func dismiss() {
@@ -274,10 +272,12 @@ struct WorkspaceSearchView: View {
 
     private func open(_ hit: Hit) {
         guard let id = active, !busy, file == nil, items.contains(where: { $0.id == hit.id }), session.uses(client) else { return }
+        let revision = session.searchRevision
         pending = Task {
             do {
                 let target = try await client.searchTarget(hit)
                 guard active == id, !Task.isCancelled, session.uses(client) else { return }
+                guard revision == session.searchRevision else { sourcesChanged(); return }
                 guard !session.sending, !session.saving, session.messageEdit == nil, session.pendingRerun == nil else {
                     throw WorkspaceClient.Issue.route
                 }
@@ -287,8 +287,13 @@ struct WorkspaceSearchView: View {
                     file = FileResult(id: hit.id, path: path, original: target)
                 } else if let chat = target.conversationId {
                     guard (session.index?.main == chat) == (hit.source?.mainChat == true) else { throw WorkspaceClient.Issue.incompatible }
-                    let match = hit.kind == "message" ? try target.messageMatch(for: hit) : nil
-                    session.select(chat == session.index?.main ? .main : .side(chat), match: match)
+                    let next: WorkspaceSession.Selection = chat == session.index?.main ? .main : .side(chat)
+                    if hit.kind == "message" {
+                        let match = try target.messageMatch(for: hit)
+                        session.select(next, search: (match, id))
+                        guard session.searchMatch?.id == hit.id else { throw WorkspaceClient.Issue.searchSource }
+                        active = nil
+                    } else { session.select(next) }
                     dismiss()
                 }
             } catch { failed(error, request: id) }
@@ -388,26 +393,65 @@ private struct SearchRow: View {
     }
 }
 
+extension View {
+    func searchOutline(_ selected: Bool) -> some View {
+        overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 10, style: .circular)
+                    .stroke(Color(light: 0x2962CD, dark: 0x4591F7), lineWidth: 2)
+                    .padding(-5).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct WorkspaceGenerationLabel: View {
+    let kind: String
+
+    var body: some View {
+        Label(kind == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"), systemImage: "clock")
+            .font(.caption).foregroundStyle(Theme.secondaryText)
+    }
+}
+
 struct WorkspaceSearchBar: View {
     let latest: () -> Void
+    @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .callout) private var actionSize: CGFloat = 14
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { label; Spacer(); button }.fixedSize(horizontal: true, vertical: false)
-            VStack(spacing: 0) { label; button }
+            HStack(spacing: 8) {
+                label.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                button.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(spacing: 4) { label; button }.multilineTextAlignment(.center)
         }
-        .padding(.horizontal, 16).frame(maxWidth: .infinity)
-        .background(Theme.surface)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        #if os(iOS)
+        .padding(.vertical, 5)
+        #endif
     }
 
     private var label: some View {
-        Text(String(localized: "Search match")).font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+        Text(String(localized: "Search match")).font(.system(size: labelSize)).foregroundStyle(Theme.workspaceSecondary)
     }
 
     private var button: some View {
         Button(action: latest) {
-            Text(String(localized: "Return to latest messages")).font(.callout.weight(.medium))
-                .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+            Text(String(localized: "Return to latest messages"))
+                .font(.system(size: actionSize, weight: .medium)).foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).padding(.vertical, 5)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #else
+                .frame(minHeight: 36)
+                #endif
+                .background(Color(light: 0xEAEAEA, dark: 0x333435), in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.search-latest")
     }
@@ -421,21 +465,43 @@ struct WorkspaceSearchHistory: View {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     ForEach(original.window.blocks.flatMap(\.visibleParts)) { row in
-                        if let message = row.message {
-                            WorkspaceText(text: message, markdown: !row.fromPerson, highlight: original.highlight(in: row))
-                                .textSelection(.enabled).padding(14)
-                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+                        let selected = original.matches(row)
+                        if let generation = row.generation {
+                            WorkspaceGenerationLabel(kind: generation).searchOutline(selected).id(row.id)
+                        } else if let message = row.message, !message.isEmpty {
+                            WorkspaceMessageText(text: message, mine: row.fromPerson, search: selected ? original : nil)
+                                .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: row.fromPerson ? .trailing : .leading)
                                 .id(row.id)
                         }
                     }
                 }
-                .frame(maxWidth: 700).padding(16)
+                .frame(maxWidth: 700).padding(16).frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
             .task(id: original.id) { reader.scrollTo(original.block.id, anchor: .center) }
             .accessibilityIdentifier("workspace.search-history")
         }
+    }
+}
+
+private struct SearchFileAction: View {
+    let title: String
+    let glyph: String
+    let id: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            TabGlyph(key: glyph).stroke(style: .navigation(20)).frame(width: 20, height: 20)
+                .foregroundStyle(Theme.text).frame(width: 44, height: 44)
+                .background(hovered ? Theme.surface : Color.workspaceBackground, in: Circle())
+                .overlay { Circle().strokeBorder(Theme.outline, lineWidth: 1) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).onHover { hovered = $0 }
+        .accessibilityIdentifier("workspace.\(id)").accessibilityLabel(title).help(title)
     }
 }
 
@@ -464,7 +530,7 @@ struct WorkspaceSearchDownload: View {
     @State private var issue: String?
 
     var body: some View {
-        WorkspaceAction(title: String(localized: "Download"), icon: "arrow.down.to.line", id: "search-download", size: 44) {
+        SearchFileAction(title: String(localized: "Download"), glyph: "download", id: "search-download") {
             guard session.uses(client), !loading, original == nil else { return }
             loading = true
         }
@@ -480,7 +546,12 @@ struct WorkspaceSearchDownload: View {
             } catch {
                 guard !Task.isCancelled, session.uses(client) else { return }
                 session.accessFailed(error, from: client)
-                issue = error.localizedDescription
+                switch (error as? ComputerAPI.Failure)?.status {
+                case 404: issue = String(localized: "This search result is no longer available. Search again to read the current source.")
+                case 409: issue = String(localized: "Sources changed. Search again to see current results.")
+                case 413: issue = String(localized: "This file is too large to download here. The limit is 32 MiB.")
+                default: issue = error.localizedDescription
+                }
             }
         }
         .fileExporter(isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } }),
@@ -502,25 +573,32 @@ private struct WorkspaceSearchDocument: View {
     let path: String
     let original: WorkspaceClient.Target
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 15
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "search-file-close", size: 44) { dismiss() }
+            HStack(spacing: 12) {
+                SearchFileAction(title: String(localized: "Close"), glyph: "close", id: "search-file-close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Text(verbatim: (path as NSString).lastPathComponent).font(.headline).lineLimit(2).truncationMode(.middle)
-                Spacer(minLength: 0)
+                Text(verbatim: (path as NSString).lastPathComponent).font(.system(size: titleSize, weight: .semibold))
+                    .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 WorkspaceSearchDownload(client: client, session: session, id: id, name: (path as NSString).lastPathComponent)
             }
+            .padding(.horizontal, 12)
             if let text = original.text {
                 Text(String(localized: "Original file text · read-only")).font(.callout).foregroundStyle(Theme.workspaceSecondary)
+                    .padding(.horizontal, 20)
                 OriginalText(text: text, match: original.range)
+                    .background(Color(light: 0xF8F8F8, dark: 0x1C1C1E))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.outline, lineWidth: 1).allowsHitTesting(false) }
+                    .padding(.horizontal, 20)
             } else {
                 Text(String(localized: "Text preview is unavailable for this format or size. The original file is retained."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 20).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(20)
+        .padding(.top, 8).padding(.bottom, 20).background(Color.workspaceBackground)
         #if os(macOS)
         .frame(width: 608, height: 484)
         #endif
@@ -542,7 +620,10 @@ extension OriginalText: UIViewRepresentable {
         view.accessibilityLabel = String(localized: "Original file text · read-only")
         view.isEditable = false
         view.adjustsFontForContentSizeCategory = true
-        view.font = .preferredFont(forTextStyle: .body)
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        view.textContainer.lineFragmentPadding = 0
+        view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
         view.text = text
         if let range {
             view.textStorage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.45), range: range)
@@ -559,7 +640,11 @@ extension OriginalText: NSViewRepresentable {
         guard let view = scroll.documentView as? NSTextView else { preconditionFailure() }
         view.setAccessibilityIdentifier("workspace.search-text")
         view.isEditable = false
-        view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        scroll.drawsBackground = false
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 16, height: 16)
+        view.textContainer?.lineFragmentPadding = 0
+        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         view.string = text
         if let range {
             view.textStorage?.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.45), range: range)

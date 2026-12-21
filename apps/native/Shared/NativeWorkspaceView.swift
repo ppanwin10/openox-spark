@@ -292,6 +292,7 @@ private struct WorkspaceScreen: View {
             WorkspaceGoalSheet(review: review, session: session) { goalHandoff = $0; session.goalReview = nil }
         }
         .task(id: session.reload) { await session.connect() }
+        .onDisappear { session.returnToLatest() }
         .onChange(of: session.offline || session.index == nil) { _, unavailable in
             if unavailable { drawerOpen = false; searching = false }
         }
@@ -869,14 +870,19 @@ private struct WorkspaceChat: View {
                 ContentUnavailableView {
                     Label(String(localized: "Couldn’t open chat"), systemImage: "exclamationmark.bubble")
                 } description: { Text(verbatim: problem) } actions: {
-                    Button(String(localized: "Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
+                    if session.searchMatch != nil {
+                        Button(String(localized: "Return to latest messages"), action: session.returnToLatest)
+                            .accessibilityIdentifier("workspace.search-latest")
+                    } else {
+                        Button(String(localized: "Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
+                    }
                 }
             } else if let chat = session.chat {
                 if session.searchMatch != nil {
                     WorkspaceSearchBar(latest: session.returnToLatest)
                 }
                 GeometryReader { viewport in
-                    if let match = session.searchMatch, match.location(in: chat) == .historical {
+                    if let match = session.searchMatch, session.searchLocation == .historical {
                         WorkspaceSearchHistory(original: match)
                     } else {
                         transcript(chat, height: viewport.size.height)
@@ -1060,17 +1066,19 @@ private struct WorkspaceChat: View {
                     WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
                 }
             }
-            .task(id: session.searchMatch?.id) {
-                guard let match = session.searchMatch, chat.summary.id == session.chatID, !Task.isCancelled,
-                      case .current(let id) = match.location(in: chat) else { return }
+            .task(id: session.searchLocation) {
+                guard chat.summary.id == session.chatID, !Task.isCancelled,
+                      case .current(let id) = session.searchLocation else { return }
                 following = false
                 reader.scrollTo(id, anchor: .center)
             }
             .onChange(of: session.searchMatch?.id) { old, next in
                 if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }
             }
-            .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered) {
-                if phase == .active && chat.summary.unread && !chat.busy && !chatCovered { await session.markRead(chat.summary.id) }
+            .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered && session.searchMatch == nil) {
+                if phase == .active && chat.summary.unread && !chat.busy && !chatCovered && session.searchMatch == nil {
+                    await session.markRead(chat.summary.id)
+                }
             }
             .onChange(of: chat.blocks.last) { _, _ in if following && session.searchMatch == nil { reader.scrollTo("end", anchor: .bottom) } }
             .onChange(of: chat.queued) { _, _ in if following && session.searchMatch == nil { reader.scrollTo("end", anchor: .bottom) } }
@@ -1097,9 +1105,9 @@ private struct WorkspaceChat: View {
                                   replyText: String = "", latest: Bool = false) -> some View {
         if let schedule = block.kind.schedule ?? (block.note?.kind == "scheduled" ? block.note?.name : nil) {
             Label(String(localized: "Schedule: \(schedule)"), systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
-        } else if let note = block.note, note.kind == "generation" {
-            Label(note.name == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"), systemImage: "clock")
-                .font(.caption).foregroundStyle(Theme.secondaryText)
+        } else if let generation = block.generation {
+            WorkspaceGenerationLabel(kind: generation)
+                .searchOutline(session.searchMatch?.matches(block) == true).id(block.id)
         }
         let compactFiles = session.index?.richPages == true && block.fromPerson && block.kind.files?.isEmpty == false
         if compactFiles, let files = block.kind.files {
@@ -1232,6 +1240,7 @@ private struct WorkspaceChat: View {
 
     private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
                                 target: WorkspaceClient.MessageTarget?, answer: WorkspaceAnswer?, replyText: String) -> some View {
+        let selected = session.searchMatch?.matches(block) == true
         let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
         return HStack(alignment: .bottom, spacing: 4) {
@@ -1243,7 +1252,7 @@ private struct WorkspaceChat: View {
                     WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session)
                         .accessibilityElement(children: .contain)
                 } else {
-                    WorkspaceText(text: message, markdown: !block.fromPerson, highlight: session.searchMatch?.highlight(in: block)).textSelection(.enabled)
+                    WorkspaceText(text: message, markdown: !block.fromPerson, highlight: selected ? session.searchMatch?.match : nil).textSelection(.enabled)
                 }
             }
                 #if os(macOS)
@@ -1256,6 +1265,7 @@ private struct WorkspaceChat: View {
                 .padding(.vertical, 11).padding(.horizontal, 15)
                 .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+                .searchOutline(selected)
                 .accessibilityIdentifier("workspace.message.\(block.id)")
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
             if !block.fromPerson {

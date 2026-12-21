@@ -8500,6 +8500,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "这条搜索结果已不可用。请重新搜索以读取当前来源。" } }
       }
     },
+    "This search source could not be loaded. Return to the latest messages or search again. Your draft is kept.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法加载这条搜索结果。请返回最新消息或重新搜索。草稿仍保留。" } }
+      }
+    },
+    "This file is too large to download here. The limit is 32 MiB.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件过大，无法在这里下载。大小上限为 32 MiB。" } }
+      }
+    },
     "Search could not load. Your query is kept. Try again.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法加载搜索。查询已保留，请重试。" } }

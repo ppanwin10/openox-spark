@@ -9,7 +9,7 @@ extension ComputerAPI.Failure {
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
         case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, checkUnavailable, unanswered, attachment, reaction, preview
-        case branchUnconfirmed, rerunUnconfirmed
+        case branchUnconfirmed, rerunUnconfirmed, searchSource
 
         var errorDescription: String? {
             switch self {
@@ -27,6 +27,7 @@ nonisolated struct WorkspaceClient: Sendable {
             case .branchUnconfirmed: String(localized: "Couldn’t confirm the branch. Check Side chats before trying again.")
             case .rerunUnconfirmed: String(localized: "Couldn’t confirm the replacement. Checking won’t send another message.")
             case .preview: String(localized: "Open the full workspace to view this file.")
+            case .searchSource: String(localized: "This search source could not be loaded. Return to the latest messages or search again. Your draft is kept.")
             }
         }
     }
@@ -518,6 +519,13 @@ nonisolated struct WorkspaceClient: Sendable {
     func mediaBytes(_ path: String, limit: Int, searchTarget: UUID? = nil) async throws -> Data {
         do { return try await api.mediaContents(path, searchTarget: searchTarget, limit: limit, contentEpoch: epoch) }
         catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
+    }
+
+    func searchDownload(_ id: String) async throws -> Data {
+        guard let reference = UUID(uuidString: id) else { throw Issue.incompatible }
+        let data = try await api.searchContents(reference, limit: 32 * 1024 * 1024, contentEpoch: epoch)
+        try await verifyAccessScope(permissions: false)
+        return data
     }
 
     struct ReadingOffer: Decodable, Equatable, Sendable {

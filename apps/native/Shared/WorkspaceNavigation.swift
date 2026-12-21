@@ -727,6 +727,10 @@ struct TabGlyph: Shape {
         case "close":
             line(.init(x: 6, y: 6), .init(x: 18, y: 18))
             line(.init(x: 18, y: 6), .init(x: 6, y: 18))
+        case "download":
+            line(.init(x: 12, y: 4), .init(x: 12, y: 16))
+            line(.init(x: 6, y: 11), .init(x: 12, y: 17), .init(x: 18, y: 11))
+            line(.init(x: 5, y: 20), .init(x: 19, y: 20))
         case "file":
             line(.init(x: 7, y: 3), .init(x: 14, y: 3), .init(x: 19, y: 8), .init(x: 19, y: 21), .init(x: 7, y: 21))
             path.addArc(center: .init(x: 7, y: 19), radius: 2, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)

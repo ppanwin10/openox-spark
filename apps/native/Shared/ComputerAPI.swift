@@ -143,7 +143,15 @@ nonisolated struct ComputerAPI: Sendable {
     }
 
     func mediaContents(_ path: String, searchTarget: UUID?, limit: Int, contentEpoch: Int) async throws -> Data {
-        let route = searchTarget.map { "/api/search/targets/\($0.uuidString.lowercased())/content" } ?? "/api/files/content?path=" + Self.segment(path)
+        if let searchTarget { return try await searchContents(searchTarget, limit: limit, contentEpoch: contentEpoch) }
+        return try await readMedia("/api/files/content?path=" + Self.segment(path), limit: limit, contentEpoch: contentEpoch)
+    }
+
+    func searchContents(_ id: UUID, limit: Int, contentEpoch: Int) async throws -> Data {
+        try await readMedia("/api/search/targets/\(id.uuidString.lowercased())/content", limit: limit, contentEpoch: contentEpoch)
+    }
+
+    private func readMedia(_ route: String, limit: Int, contentEpoch: Int) async throws -> Data {
         var request = try authorized("GET", route)
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
         request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")

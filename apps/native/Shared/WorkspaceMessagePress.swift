@@ -46,10 +46,10 @@ struct WorkspacePressedMessage: Identifiable {
     }
 }
 
-private struct MessageText: View {
+struct WorkspaceMessageText: View {
     let text: String
     let mine: Bool
-    var highlight: String?
+    var search: WorkspaceClient.SearchMatch?
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var sentSize: CGFloat = 15
     @ScaledMetric(relativeTo: .body) private var replySize: CGFloat = 16
@@ -62,7 +62,7 @@ private struct MessageText: View {
     var shape: RoundedRectangle { RoundedRectangle(cornerRadius: mine ? 24 : 22) }
 
     var body: some View {
-        WorkspaceText(text: text, markdown: !mine, highlight: highlight)
+        WorkspaceText(text: text, markdown: !mine, highlight: search?.match)
             #if os(iOS)
             .font(.system(size: mine ? sentSize : replySize)).lineSpacing(4).foregroundStyle(Theme.text)
             #else
@@ -77,6 +77,7 @@ private struct MessageText: View {
             .frame(minHeight: 46)
             #endif
             .background(fill, in: shape)
+            .searchOutline(search != nil)
             .contentShape(Rectangle())
     }
 }
@@ -142,7 +143,8 @@ struct WorkspaceMessageRow: View {
     }
 
     @ViewBuilder private var text: some View {
-        let label = MessageText(text: message, mine: block.fromPerson, highlight: session.searchMatch?.highlight(in: block))
+        let selected = session.searchMatch?.matches(block) == true
+        let label = WorkspaceMessageText(text: message, mine: block.fromPerson, search: selected ? session.searchMatch : nil)
         #if os(iOS)
         if let item {
             label.overlay {
@@ -359,7 +361,7 @@ struct WorkspaceMessagePress: View {
     private func content(preview: CGFloat, width: CGFloat) -> some View {
         VStack(alignment: item.mine ? .trailing : .leading, spacing: 8) {
             reactions.opacity(presented ? 1 : 0)
-            let text = MessageText(text: item.text, mine: item.mine)
+            let text = WorkspaceMessageText(text: item.text, mine: item.mine)
             let measured = text.frame(width: width, alignment: item.mine ? .trailing : .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
             if preview < (textHeight ?? item.frame.height) {

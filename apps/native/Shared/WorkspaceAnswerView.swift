@@ -13,14 +13,15 @@ struct WorkspaceAnswerView: View {
     private var column: CGFloat { min(240, columnWidth) }
 
     var body: some View {
+        let highlight = session.searchMatch?.matches(block) == true ? session.searchMatch?.match : nil
         VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(answer.parts.enumerated()), id: \.offset) { index, part in
                 let key = "\(block.id).\(index)"
                 switch part {
                 case .prose(let text):
-                    WorkspaceText(text: text, markdown: true).textSelection(.enabled)
+                    WorkspaceText(text: text, markdown: true, highlight: highlight).textSelection(.enabled)
                 case .literal(let code):
-                    Text(verbatim: code).font(.callout.monospaced()).textSelection(.enabled)
+                    WorkspaceText(text: code, markdown: false, highlight: highlight).font(.callout.monospaced()).textSelection(.enabled)
                         .accessibilityIdentifier("workspace.literal.\(key)")
                 case .cards(let cards):
                     heading(cards.heading)
