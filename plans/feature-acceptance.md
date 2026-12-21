@@ -311,10 +311,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-153 | Open Identity and use its Edit, SOUL and MEMORY controls. Cancel, reopen, change a source and retry. | Match the summary and file cards with real previews, original revisions and independent editors. |
 | NXW-154 | Read the Skills count and preview. Open Skills then dismiss, including after a failed list read. | Keep Identity and the draft. No fabricated count or implicit write. |
 | NXW-155 | Compare the Agent panel at standard and accessibility sizes on Mac and paired iPhone, English/light and Chinese/dark. | Clear hierarchy, centered and reachable controls, no clipping, one selected tab. |
+| NXW-155a | Compare the chat header and single-line field with the controls, then wrap the input. | Normal titles stay clear of the portrait. In the matched Mac renders the ink centers of Message, Attach and Send agree to within 2 pt. No loss of wrapped text. |
 | NXW-156 | Compare connector directory metadata on the paired client and the original web directory. | Categories, featured placement, names, availability and checked access agree. |
 | NXW-157 | Load approved service artwork; try an unsupported origin, redirect, stale row and invalid image. | No workspace information sent; only checked artwork or the same-size category symbol. |
 | NXW-158 | Search by domain, browse a category, open and close detail and inspect Connected. | Preserve the query, category and correct access state. No sign-in on browse. |
 | NXW-159 | Compare grouped lists, featured tiles, errors, detail, use controls and management entry on compact phone and Mac. | Readable labels and icons, checked pause/resume, no unrequested authorization. |
+| NXW-159a | Type a lowercase domain; return from detail and change filter. Open a low category. | Preserve the exact spelling. Show the new category from the top, without duplicate unavailable labels. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
