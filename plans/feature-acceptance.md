@@ -404,6 +404,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-221 | Combine multiple entries with an attached service, image and same basename in another folder. | Distinct targets, separate service actions and stable filenames. No transfer to a different selection or profile. |
 | NXW-222 | Check large text, both languages and appearances, short and long chat and the original off path. | Legible count and last row, reachable viewer, clear composer and draft return. |
 | NXW-223 | Repeat stock photo replacement and linked viewer checks. | The original selected bytes alone reach the scripted request. No automatic upload, preview, media playback or new permission. |
+| NXW-223a | Open the same single Unicode file from the paired conversation. Compare the inline chip, Files control, viewer and composer gap with the full workspace. | The menu sits above the original composer, not in the draft or another chat. A decoded array without a working visible action is not a pass. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
