@@ -41,6 +41,9 @@ private struct WorkspaceScreen: View {
     @State private var goalHandoff: WorkspaceClient.TrackedGoal?
     var returnToFull: (() -> Void)?
     @State private var sheet: Sheet?
+    #if os(iOS)
+    @State private var plus: WorkspacePlusAction?
+    #endif
     @State private var panel = false
     @State private var hideList = false
     @Environment(\.dismiss) private var dismiss
@@ -77,7 +80,12 @@ private struct WorkspaceScreen: View {
                                 WorkspaceCollectionView(page: page, client: client, session: session, index: index)
                                     .id(page)
                             } else {
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil) { sheet = .recoverModel }
+                                #if os(iOS)
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil,
+                                              chooseModel: chooseModel, plus: $plus)
+                                #else
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil, chooseModel: chooseModel)
+                                #endif
                             }
                             #if os(iOS)
                             if !index.order.tabs.isEmpty {
@@ -95,6 +103,14 @@ private struct WorkspaceScreen: View {
                         #endif
                     }
                     .workspaceHints(reduced: reduced)
+                    #if os(iOS)
+                    .allowsHitTesting(plus == nil)
+                    .accessibilityHidden(plus != nil)
+                    .overlay { WorkspacePlusSheet(session: session, action: $plus) }
+                    .onChange(of: session.selection) { _, _ in plus = nil }
+                    .onChange(of: session.page) { _, _ in plus = nil }
+                    .onChange(of: scenePhase) { _, next in if next != .active { plus = nil } }
+                    #endif
                     .task(id: index.agentPortrait) { await session.loadPortrait(using: client) }
                     .sheet(item: $sheet) { item in
                         if item == .model || item == .recoverModel {
@@ -170,6 +186,10 @@ private struct WorkspaceScreen: View {
         .onChange(of: scenePhase) { old, phase in
             if phase == .active && old != .active && !session.loading { session.reload += 1 }
         }
+    }
+
+    private func chooseModel(recovering: Bool) {
+        sheet = recovering ? .recoverModel : .model
     }
 
     @ViewBuilder private func header(_ index: WorkspaceClient.Index, width: CGFloat) -> some View {
@@ -522,16 +542,15 @@ private struct WorkspaceChat: View {
     @Bindable var session: WorkspaceSession
     let narrow: Bool
     let covered: Bool
-    let chooseModel: () -> Void
+    let chooseModel: (_ recovering: Bool) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var following = true
     @State private var voice: WorkspaceVoiceMode?
     @State private var choosingVoice = false
     @State private var voiceSettings = false
-    @State private var choosingFiles = false
     @State private var fileTarget: WorkspaceSession.Destination?
     #if os(iOS)
-    @State private var choosingSource = false
+    @Binding var plus: WorkspacePlusAction?
     @State private var mediaPicker: NativeFilePicker?
     @State private var expandedDraft: WorkspaceSession.Selection?
     @State private var shortTranscript: CGFloat?
@@ -539,6 +558,9 @@ private struct WorkspaceChat: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @ScaledMetric(relativeTo: .body) private var wrapThreshold: CGFloat = 32
     private var reshape: Animation? { reduced ? nil : .timingCurve(0.33, 1, 0.68, 1, duration: 0.18) }
+    #else
+    @State private var choosingFiles = false
+    @State private var photosOnly = false
     #endif
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
@@ -550,9 +572,11 @@ private struct WorkspaceChat: View {
 
     private var chatCovered: Bool {
         #if os(iOS)
-        if choosingSource || mediaPicker != nil { return true }
+        if plus != nil || mediaPicker != nil { return true }
+        #else
+        if choosingFiles { return true }
         #endif
-        return covered || update != nil || file != nil || choosingFiles || voice != nil || choosingVoice || voiceSettings || reviewWaiting
+        return covered || update != nil || file != nil || voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
     private var reviewingDiscussion: Bool {
@@ -613,10 +637,30 @@ private struct WorkspaceChat: View {
         }
         #if os(iOS)
         .fullScreenCover(item: $update, content: updateDetail)
+        .onChange(of: plus) { _, choice in
+            guard let choice else { fileTarget = nil; return }
+            guard choice != .menu else { return }
+            defer { plus = nil; fileTarget = nil }
+            guard phase == .active, !covered, fileTarget == session.destination,
+                  let client = session.client, session.uses(client) else {
+                session.notice = WorkspaceClient.Issue.route.localizedDescription
+                return
+            }
+            switch choice {
+            case .menu: break
+            case .camera: chooseMedia(.camera)
+            case .photos: chooseMedia(.photos)
+            case .videos: chooseMedia(.videos)
+            case .files: chooseMedia(.files)
+            case .talk where session.index?.talk == true && session.index?.voiceInput == true &&
+                fileTarget != nil && session.chat?.pendingPrompt == nil: voice = .talk
+            case .model where session.index?.modelChoice == true: chooseModel(false)
+            case .talk, .model: session.notice = WorkspaceClient.Issue.route.localizedDescription
+            }
+        }
         #else
         .sheet(item: $update, content: updateDetail)
-        #endif
-        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: photosOnly ? [.image, .movie] : [.data], allowsMultipleSelection: true) { result in
             guard let target = fileTarget else { return }
             fileTarget = nil
             switch result {
@@ -624,6 +668,7 @@ private struct WorkspaceChat: View {
             case .failure(let error): session.notice = error.localizedDescription
             }
         }
+        #endif
         .onDisappear { upload?.cancel() }
         .onChange(of: chatCovered) { _, presented in
             if presented {
@@ -716,7 +761,7 @@ private struct WorkspaceChat: View {
                                      changed: changed, enabled: session.canChooseModel) { action in
             guard let client = session.client, session.uses(client), session.canChooseModel, session.chatID == chat.summary.id else { return }
             switch action {
-            case .choose: chooseModel()
+            case .choose: chooseModel(true)
             case .newChat: session.select(.new)
             case .settings: session.openFull("settings/models")
             case .full: session.openFull(session.fullPath)
@@ -1019,32 +1064,48 @@ private struct WorkspaceChat: View {
     }
 
     private var attachmentAction: some View {
+        let title = String(localized: "Attach files")
         #if os(iOS)
-        let icon = "plus"
-        #else
-        let icon = "paperclip"
-        #endif
-        return WorkspaceAction(title: String(localized: "Attach files"), icon: icon, id: "attach", size: 44) {
+        return WorkspaceAction(title: title, icon: "plus", id: "attach", size: 44) {
             fileTarget = session.destination
-            #if os(iOS)
-            choosingSource = fileTarget != nil
-            #else
-            choosingFiles = fileTarget != nil
-            #endif
+            plus = .menu
         }
-        .disabled(session.destination == nil || session.files.count >= WorkspaceClient.Attachment.limit)
-        #if os(iOS)
-        .confirmationDialog(String(localized: "Attach files"), isPresented: $choosingSource) {
-            Button(String(localized: "Camera")) { chooseMedia(.camera) }
-                .accessibilityIdentifier("workspace.attach.camera")
-            Button(String(localized: "Photos")) { chooseMedia(.photos) }
-                .accessibilityIdentifier("workspace.attach.photos")
-            Button(String(localized: "Files")) { choosingFiles = true }
-                .accessibilityIdentifier("workspace.attach.files")
-            Button(String(localized: "Cancel"), role: .cancel) { fileTarget = nil }
+        .disabled(chatCovered || session.sending || session.loading)
+        #else
+        return Menu {
+            Group {
+                Button(String(localized: "Photos"), systemImage: "photo") { pickFiles(photos: true) }
+                    .accessibilityIdentifier("workspace.attach.photos")
+                Button(String(localized: "Files"), systemImage: "paperclip") { pickFiles(photos: false) }
+                    .accessibilityIdentifier("workspace.attach.files")
+            }
+            .disabled(session.destination == nil || session.files.count >= WorkspaceClient.Attachment.limit)
+            if session.index?.modelChoice == true {
+                Divider()
+                Button {
+                    chooseModel(false)
+                } label: {
+                    Label([String(localized: "Model"), session.route?.modelId].compactMap { $0 }.joined(separator: " · "),
+                          systemImage: "sparkles")
+                }
+                .accessibilityIdentifier("workspace.attach.model")
+            }
+        } label: {
+            Image(systemName: "paperclip").font(.system(size: 17)).foregroundStyle(Theme.text.opacity(0.84))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
+        .workspaceValueMenu().fixedSize().help(title).accessibilityLabel(title).accessibilityIdentifier("workspace.attach")
+        .disabled(chatCovered || session.sending || session.loading)
         #endif
     }
+
+    #if os(macOS)
+    private func pickFiles(photos: Bool) {
+        fileTarget = session.destination
+        photosOnly = photos
+        choosingFiles = fileTarget != nil
+    }
+    #endif
 
     private func sendAction(_ target: String?) -> some View {
         let label = session.delivery != nil ? String(localized: "Check delivery") :
