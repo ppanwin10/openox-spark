@@ -231,7 +231,7 @@ private struct WorkspaceScreen: View {
             }
             .accessibilityIdentifier("workspace.rerun-confirm")
         } message: { _ in
-            Text(String(localized: "This chat will continue from that request. Later messages will be removed from the chat. Actions already taken won’t be undone."))
+            Text(String(localized: "Later messages will be removed. Past actions won’t be undone."))
         }
         .sheet(item: $session.editingFeed) { prompt in
             WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
@@ -750,6 +750,7 @@ private struct WorkspaceChat: View {
     @FocusState private var editing: Bool
     @State private var resumeEditing: WorkspaceSession.Destination?
     @State private var reviewWaiting = false
+    @State private var reviewingText = false
     @State private var services = WorkspaceServiceMenu()
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -759,7 +760,7 @@ private struct WorkspaceChat: View {
         #else
         if choosingFiles { return true }
         #endif
-        return covered || pressed != nil || session.branchReview != nil || session.rerunReview != nil || update != nil || file != nil || choosingChatFile ||
+        return covered || reviewingText || pressed != nil || session.branchReview != nil || session.rerunReview != nil || update != nil || file != nil || choosingChatFile ||
             voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
@@ -817,6 +818,7 @@ private struct WorkspaceChat: View {
         .sheet(isPresented: $voiceSettings) {
             if let client = session.client { WorkspaceVoiceSettings(client: client, session: session) }
         }
+        .sheet(isPresented: $reviewingText) { WorkspaceRerunText(session: session) }
         .sheet(item: $file) { file in
             WorkspaceDocumentView(file: file, session: session)
         }
@@ -1212,10 +1214,18 @@ private struct WorkspaceChat: View {
             } else if let notice = session.notice {
                 Text(verbatim: notice).font(.callout).textSelection(.enabled)
             }
-            if let pending = session.pendingRerun, !session.sending {
-                Button(String(localized: "Check now")) { Task { await session.rerun(pending) } }
-                    .font(.callout.weight(.medium)).frame(minHeight: 44)
-                    .accessibilityIdentifier("workspace.rerun-check")
+            if session.recoveryText != nil && !session.sending {
+                HStack(spacing: 18) {
+                    if let pending = session.pendingRerun {
+                        Button { Task { await session.rerun(pending) } } label: {
+                            Text(String(localized: "Check now")).frame(minHeight: 44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("workspace.rerun-check")
+                    }
+                    Button { reviewingText = true } label: {
+                        Text(String(localized: "Review draft")).frame(minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("workspace.rerun-review")
+                }
+                .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
             }
             if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
             if let state = session.outbox {

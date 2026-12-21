@@ -29,6 +29,9 @@ final class WorkspaceSession {
         let request = UUID()
         var text: String?
     }
+    struct UnverifiedText {
+        let draft, edit: String?
+    }
 
     let host: HostRecord
     private(set) var client: WorkspaceClient?
@@ -61,6 +64,11 @@ final class WorkspaceSession {
     private(set) var messageEdit: Rerun?
     var rerunReview: Rerun?
     private(set) var pendingRerun: Rerun?
+    private(set) var unverifiedText: UnverifiedText?
+    var recoveryText: UnverifiedText? {
+        if let pendingRerun { return UnverifiedText(draft: drafts[selection]?.text, edit: pendingRerun.text) }
+        return unverifiedText
+    }
     private(set) var chat: WorkspaceClient.Chat? {
         didSet { chatFiles = chat?.conversationFiles ?? [] }
     }
@@ -185,7 +193,7 @@ final class WorkspaceSession {
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
     var hasDraft: Bool { drafts[selection] != nil || messageEdit != nil }
     var hasMainRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
-    var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty || messageEdit != nil || pendingRerun != nil }
+    var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty || messageEdit != nil || recoveryText != nil }
     var holdsHostSwitch: Bool {
         sending || saving || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
             sideEditor != nil || branchReview != nil || rerunReview != nil || messageEdit != nil || pendingRerun != nil ||
@@ -527,7 +535,7 @@ final class WorkspaceSession {
         let choice = action.choice
         guard let client, uses(client), client.nativeSideChats, client.matchesAccessHost(host),
               client.device == choice.review.scope.device, index?.richPages == true, routeReady,
-              !sending, !loading, !saving, sideEditor == nil, pendingRerun == nil, page == nil,
+              !sending, !loading, !saving, sideEditor == nil, recoveryText == nil, page == nil,
               chatProblem == nil, problem == nil, chatID == choice.review.id, delivery == nil, outbox == nil,
               !needsServiceCheck, files.isEmpty, quote == nil, stagedServices.isEmpty,
               drafts[selection]?.afterMessage == nil, drafts[selection]?.subject == nil,
@@ -541,6 +549,10 @@ final class WorkspaceSession {
 
     func reviewRequest(_ choice: WorkspaceClient.TurnChoice, editing text: String?) {
         let action = Rerun(choice: choice, text: text)
+        guard recoveryText == nil else {
+            notice = String(localized: "Review the saved text before replacing another conversation.")
+            return
+        }
         guard messageEdit == nil, canRerun(action) else {
             notice = String(localized: "Finish the current draft or check this chat before trying again.")
             return
@@ -557,6 +569,32 @@ final class WorkspaceSession {
         notice = nil
     }
 
+    func leaveRerunRecovery() async throws {
+        guard let client, uses(client), !loading, !sending, let pendingRerun, let recoveryText else {
+            throw WorkspaceClient.Issue.incompatible
+        }
+        sending = true
+        sideRevision += 1
+        defer { sending = false; sideRevision += 1 }
+        let fresh = try await client.index()
+        guard !Task.isCancelled, uses(client), self.pendingRerun == pendingRerun else { throw WorkspaceClient.Issue.replaced }
+        let original = pendingRerun.choice.review.id
+        let kept = selection == .main ? fresh.main == original : fresh.chats.contains { $0.id == original }
+        if !kept { drafts[selection] = nil }
+        if recoveryText.edit != nil || !kept && recoveryText.draft != nil {
+            unverifiedText = UnverifiedText(draft: kept ? nil : recoveryText.draft, edit: recoveryText.edit)
+        }
+        self.pendingRerun = nil
+        index = fresh
+        resetChat(kept ? selection : .new)
+    }
+
+    func discardUnverifiedText() {
+        guard pendingRerun == nil else { return }
+        unverifiedText = nil
+        notice = nil
+    }
+
     func rerun(_ action: Rerun) async {
         let checking = pendingRerun == action
         guard let client, uses(client), let chat, chatID == action.choice.review.id,
@@ -568,7 +606,6 @@ final class WorkspaceSession {
         let original = selection
         sending = true
         sideRevision += 1
-        chatRequest += 1
         notice = nil
         defer {
             sending = false
@@ -577,6 +614,7 @@ final class WorkspaceSession {
         }
         var hold: WorkspaceOutbox.SideHold?
         var replacement: Int?
+        var resultKnown = false
         do {
             if !checking {
                 hold = try await WorkspaceOutbox.holdSideChat(in: self, client: client, chat: chat.summary.id, replacing: true)
@@ -587,11 +625,13 @@ final class WorkspaceSession {
             }
             guard uses(client), selection == original, !Task.isCancelled else { throw CancellationError() }
             pendingRerun = action
+            chatRequest += 1
             let result = if checking {
                 try await client.replacement(action.choice, request: action.request, main: original == .main, edited: action.text != nil)
             } else {
                 try await client.rerun(action.choice, in: chat, text: action.text, request: action.request)
             }
+            resultKnown = true
             let next = try await client.chat(result.id)
             guard uses(client), selection == original, !Task.isCancelled, next.summary.model == chat.summary.model,
                   (next.summary.mainChat == true) == result.main, sideClear(result.id) else {
@@ -608,12 +648,12 @@ final class WorkspaceSession {
             self.chat = next
             if !result.submitted {
                 notice = String(localized: "This chat was replaced, but delivery wasn’t confirmed. Check the conversation before sending again.")
-                if let text = action.text { notice = (notice ?? "") + "\n" + text }
+                if let text = action.text { unverifiedText = UnverifiedText(draft: nil, edit: text) }
             }
         } catch {
             if uses(client) {
-                accessFailed(error, from: client)
-                if !checking, let failure = error as? ComputerAPI.Failure, (400..<500).contains(failure.status), failure.status != 408 {
+                if !resultKnown || error as? WorkspaceClient.Issue != .replaced { accessFailed(error, from: client) }
+                if !checking, !resultKnown, let failure = error as? ComputerAPI.Failure, (400..<500).contains(failure.status), failure.status != 408 {
                     pendingRerun = nil
                     notice = failure.status == 409 ? String(localized: "This chat changed or has work in progress. Review it again.") : failure.localizedDescription
                 } else if pendingRerun == nil {
@@ -1201,7 +1241,8 @@ final class WorkspaceSession {
     }
 
     func reviewSideChat(_ row: WorkspaceClient.Summary, change: WorkspaceClient.SideChange, modal: Bool) {
-        guard sideEditor == nil, !sending, !saving, !loading, !offline, !expired, row.sideActions != nil else { return }
+        guard sideEditor == nil, !sending, !saving, !loading, !offline, !expired, pendingRerun == nil,
+              messageEdit == nil || row.id != chatID, row.sideActions != nil else { return }
         sideNotice = nil
         let editor = WorkspaceSideEditor(original: row, change: change, modal: modal)
         if case .pin = change { Task { await applySideChat(editor) } }
@@ -1322,6 +1363,7 @@ final class WorkspaceSession {
             messageEdit = nil
             rerunReview = nil
             pendingRerun = nil
+            unverifiedText = nil
             sideEditor = nil
             sideNotice = nil
             goalReview = nil

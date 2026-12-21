@@ -110,6 +110,66 @@ struct WorkspaceWaitingMessage: View {
     }
 }
 
+struct WorkspaceRerunText: View {
+    let session: WorkspaceSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var problem: String?
+    @State private var discard = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(String(localized: "Review draft")).font(.headline)
+                Spacer()
+                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "rerun-close", size: 44) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(String(localized: "The result is unverified. This text stays in this session and won’t be sent automatically."))
+                        .foregroundStyle(Theme.secondaryText)
+                    if let edit = session.recoveryText?.edit {
+                        Text(String(localized: "Edited message")).font(.headline)
+                        Text(verbatim: edit).textSelection(.enabled)
+                    }
+                    if let draft = session.recoveryText?.draft {
+                        Text(String(localized: "Unsent draft")).font(.headline)
+                        Text(verbatim: draft).textSelection(.enabled)
+                    }
+                    if let problem { Text(verbatim: problem).foregroundStyle(Theme.danger) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if session.pendingRerun != nil {
+                Button {
+                    Task {
+                        do { try await session.leaveRerunRecovery(); dismiss() }
+                        catch { problem = error.localizedDescription }
+                    }
+                } label: {
+                    Text(String(localized: "Return to chats")).fontWeight(.medium)
+                        .frame(maxWidth: .infinity, minHeight: 44).background(Theme.surface, in: Capsule()).contentShape(Capsule())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.rerun-return")
+            } else {
+                Button(String(localized: "Discard"), role: .destructive) { discard = true }
+                    .accessibilityIdentifier("workspace.rerun-discard")
+                    .alert(String(localized: "Discard this saved text?"), isPresented: $discard) {
+                        Button(String(localized: "Cancel"), role: .cancel) {}
+                        Button(String(localized: "Discard"), role: .destructive) { session.discardUnverifiedText(); dismiss() }
+                            .accessibilityIdentifier("workspace.rerun-discard-confirm")
+                    }
+            }
+        }
+        .disabled(session.sending).interactiveDismissDisabled(session.sending)
+        .padding(20).background(Color.workspaceBackground)
+        #if os(macOS)
+        .frame(width: 440, height: 384)
+        #else
+        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        #endif
+    }
+}
+
 struct WorkspaceDraftAccessories: View {
     let session: WorkspaceSession
     let cancel: () -> Void
