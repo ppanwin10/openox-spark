@@ -362,6 +362,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-190 | Stage and remove services before the first message or file; switch chats, reserve and return. | No chat on selection. Move only the original draft, attach once on reservation, start clean next time. |
 | NXW-191 | Change a staged service or route, or lose an attachment receipt. | Hold the message and original draft for review. No silent substitution, retry or Send. |
 | NXW-191a | Stage and remove a service, then type an @ mention into an unsaved multiline Side. Visit Main, return and submit. Drop the first service result after it reaches the new chat. | No reservation on selection. Check now reads once, without sending. Deliberate Send uses that same chat and service once. The next New draft is clean and Main retains only its own words. |
+| NXW-191b | Compare the notice after an attachment failure with the actual request log before any message POST. | Report only the uncertain service change and that the message was not sent. Never direct the person to check a message that does not exist. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
