@@ -501,6 +501,10 @@ private struct WorkspaceChat: View {
     @State private var voiceSettings = false
     @State private var choosingFiles = false
     @State private var fileTarget: WorkspaceSession.Destination?
+    #if os(iOS)
+    @State private var choosingSource = false
+    @State private var mediaPicker: NativeFilePicker?
+    #endif
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
     @State private var update: WorkspaceClient.AgentUpdate?
@@ -541,6 +545,9 @@ private struct WorkspaceChat: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             composer.layoutPriority(1)
+                #if os(iOS)
+                .disabled(mediaPicker != nil)
+                #endif
         }
         .task(id: phase == .active ? session.chatRequest : -1) { if phase == .active { await session.readChat() } }
         .task(id: phase == .active ? session.chatID : nil) {
@@ -889,9 +896,24 @@ private struct WorkspaceChat: View {
                     if session.delivery == nil {
                         WorkspaceAction(title: String(localized: "Attach files"), icon: "paperclip", id: "attach", size: 44) {
                             fileTarget = session.destination
+                            #if os(iOS)
+                            choosingSource = fileTarget != nil
+                            #else
                             choosingFiles = fileTarget != nil
+                            #endif
                         }
                         .disabled(session.destination == nil || session.files.count >= WorkspaceClient.Attachment.limit)
+                        #if os(iOS)
+                        .confirmationDialog(String(localized: "Attach files"), isPresented: $choosingSource) {
+                            Button(String(localized: "Camera")) { chooseMedia(.camera) }
+                                .accessibilityIdentifier("workspace.attach.camera")
+                            Button(String(localized: "Photos")) { chooseMedia(.photos) }
+                                .accessibilityIdentifier("workspace.attach.photos")
+                            Button(String(localized: "Files")) { choosingFiles = true }
+                                .accessibilityIdentifier("workspace.attach.files")
+                            Button(String(localized: "Cancel"), role: .cancel) { fileTarget = nil }
+                        }
+                        #endif
                     }
                     if session.index?.voiceInput == true && session.delivery == nil { voiceMenu }
                     Button { Task { await session.submit(target: target) } } label: {
@@ -926,6 +948,40 @@ private struct WorkspaceChat: View {
         }
         .frame(maxWidth: 768).padding(.horizontal, 16).padding(.vertical, 12)
     }
+
+    #if os(iOS)
+    private func chooseMedia(_ source: NativeFilePicker.Source) {
+        guard let target = fileTarget, target == session.destination, let client = session.client else {
+            session.notice = WorkspaceClient.Issue.route.localizedDescription
+            return
+        }
+        fileTarget = nil
+        let picker = NativeFilePicker()
+        mediaPicker = picker
+        let remaining = WorkspaceClient.Attachment.limit - session.files.count
+        Task {
+            defer { mediaPicker = nil }
+            do {
+                guard let items = try await picker.pick(source, limit: remaining) else {
+                    session.notice = String(localized: "The camera isn’t available on this device.")
+                    return
+                }
+                guard !items.isEmpty else { return }
+                guard AppModel.shared.previewPresented, session.uses(client) else {
+                    items.forEach { $0.discard() }
+                    return
+                }
+                upload = Task {
+                    defer { items.forEach { $0.discard() } }
+                    await session.attach(items.map(\.url), to: target)
+                }
+            } catch {
+                Log.workspace.warning("media selection failed code=\((error as NSError).code)")
+                session.notice = String(localized: "Couldn’t add the selection. Choose the files again.")
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder private var voiceMenu: some View {
         #if os(macOS)

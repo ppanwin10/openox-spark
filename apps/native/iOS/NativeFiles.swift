@@ -10,10 +10,10 @@ import WebKit
 /// Decision 0081: a message that waits for the Host keeps its files across restarts: `openoxNative.keep(id)` moves a pick into this Host's folder
 /// (OfflineQueue, 25 MB in all) until it's uploaded or discarded, and `openoxNative.kept()` lists what's kept ({ id, name, type, size, at }),
 /// also after a restart.
-final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
-    UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply {
     static let handlerName = "openoxNativeFiles"
-    private struct Picked { let url: URL; let name: String; let type: String; let size: Int64 }
+    private typealias Picked = NativeFilePicker.Item
+    private let picker = NativeFilePicker()
 
     private let host: HostRecord
     /// Decision 0081: attached to the Host's saved page, whose picks wait for the Host.
@@ -26,10 +26,6 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
     private var detached = false
     /// Picks the page has passed to upload(), which stay where they are.
     private var uploading: Set<String> = []
-    /// The open picker's request, with a token so that a late fallback for an earlier picker can't end a newer one.
-    private var photosDone: (token: UUID, done: ([PHPickerResult]) -> Void)?
-    private var documentsDone: (token: UUID, done: ([URL]) -> Void)?
-    private var cameraDone: (token: UUID, done: (UIImage?) -> Void)?
 
     init(host: HostRecord, webView: WKWebView, offline: Bool) {
         self.host = host
@@ -50,19 +46,28 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         components.host = security.host
         if security.port != 0 { components.port = security.port }
         // Only the Host's own page, in the main frame, may ask.
-        guard message.frameInfo.isMainFrame, let origin = components.url, host.owns(origin),
+        guard !detached, let webView, message.webView === webView, message.frameInfo.isMainFrame, let origin = components.url, host.owns(origin),
               let body = message.body as? [String: Any] else { replyHandler(nil, "refused"); return }
         Task { @MainActor in
             switch body["action"] as? String {
             // No picker here (no camera) is null to the page; a bare nil would arrive as undefined.
             case "pick":
-                // Decision 0081: while a picker is open, the app doesn't swap the saved page for the live workspace (WorkspaceView).
+                guard !detached, let source = NativeFilePicker.Source(rawValue: body["kind"] as? String ?? "") else {
+                    replyHandler(nil, "unavailable")
+                    return
+                }
+                do {
+                    guard let items = try await picker.pick(source) else { replyHandler(NSNull(), nil); return }
+                    let files = items.map(record)
+                    if detached { keepLoosePicks() }
+                    replyHandler(files, nil)
+                } catch {
+                    Log.workspace.warning("native file selection failed code=\((error as NSError).code)")
+                    replyHandler(nil, "selection failed")
+                }
+            case "upload", "uploadKept":
                 AppModel.shared.filesInFlight += 1
                 defer { AppModel.shared.filesInFlight -= 1 }
-                let files = await pick(body["kind"] as? String ?? "files")
-                if detached { keepLoosePicks() }
-                replyHandler(files ?? NSNull(), nil)
-            case "upload", "uploadKept":
                 replyHandler(await upload(id: body["id"] as? String ?? "", path: body["path"] as? String ?? "",
                                           headers: body["headers"] as? [String: String] ?? [:], retain: body["action"] as? String == "uploadKept"), nil)
             case "discard": discard(body["id"] as? String ?? ""); replyHandler(true, nil)
@@ -79,165 +84,180 @@ final class NativeFiles: NSObject, WKScriptMessageHandlerWithReply, PHPickerView
         }
     }
 
-    // MARK: Picking
+    private func record(_ file: Picked) -> [String: Any] {
+        let id = UUID().uuidString
+        picked[id] = file
+        return ["id": id, "name": file.name, "size": file.size, "type": file.type]
+    }
+}
 
-    /// The files chosen, each copied into its own temporary folder: `[{ id, name, size, type }]`; null when this picker isn't available here (no camera).
-    private func pick(_ kind: String) async -> [[String: Any]]? {
-        guard let presenter = Self.presenter() else { return [] }
-        let urls: [(URL, String?)]
-        switch kind {
-        case "camera":
+final class NativeFilePicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate,
+    UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    enum Source: String { case camera, photos, videos, files }
+    nonisolated struct Item {
+        let url: URL
+        let name: String
+        let type: String
+        let size: Int64
+
+        func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    }
+
+    private enum Selection {
+        case camera(UIImage?)
+        case photos([PHPickerResult])
+        case files([URL])
+        case cancelled
+    }
+    private enum Failure: Error { case presentation, preparation }
+    private var pending: (controller: UIViewController, result: CheckedContinuation<Selection, Error>)?
+
+    func pick(_ source: Source, limit: Int = 10) async throws -> [Item]? {
+        guard pending == nil, limit > 0, let presenter = Self.presenter() else { throw Failure.presentation }
+        AppModel.shared.filesInFlight += 1
+        defer { AppModel.shared.filesInFlight -= 1 }
+        let controller: UIViewController
+        switch source {
+        case .camera:
             guard UIImagePickerController.isSourceTypeAvailable(.camera) else { return nil }
-            urls = await camera(presenter).map { ($0, nil) }
-        case "photos", "videos": urls = await photos(presenter, videos: kind == "videos")
-        default: urls = await documents(presenter).map { ($0, nil) }
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.mediaTypes = [UTType.image.identifier]
+            picker.delegate = self
+            if AppModel.shared.previewPresented { picker.modalPresentationStyle = .overFullScreen }
+            controller = picker
+        case .photos, .videos:
+            var configuration = PHPickerConfiguration()
+            configuration.filter = source == .videos ? .videos : .images
+            configuration.selectionLimit = limit
+            configuration.preferredAssetRepresentationMode = source == .videos ? .current : .compatible
+            let picker = PHPickerViewController(configuration: configuration)
+            picker.delegate = self
+            controller = picker
+        case .files:
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+            picker.allowsMultipleSelection = true
+            picker.delegate = self
+            controller = picker
         }
-        return urls.compactMap { url, suggested in record(url, suggested: suggested) }
-    }
-
-    private func record(_ url: URL, suggested: String?) -> [String: Any]? {
-        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64 else { return nil }
-        let id = UUID().uuidString, ext = url.pathExtension
-        let name = suggested.map { ext.isEmpty || $0.lowercased().hasSuffix(".\(ext.lowercased())") ? $0 : "\($0).\(ext)" } ?? url.lastPathComponent
-        let type = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-        picked[id] = Picked(url: url, name: name, type: type, size: size)
-        return ["id": id, "name": name, "size": size, "type": type]
-    }
-
-    private static func folder() -> URL {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "OpenOxUploads/\(UUID().uuidString)", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }
-
-    private func photos(_ presenter: UIViewController, videos: Bool) async -> [(URL, String?)] {
-        var configuration = PHPickerConfiguration()
-        configuration.filter = videos ? .videos : .images
-        configuration.selectionLimit = 10
-        // Photos as JPEG (not HEIC) for the assistant; videos as they are, as converting a long one takes a while.
-        configuration.preferredAssetRepresentationMode = videos ? .current : .compatible
-        let picker = PHPickerViewController(configuration: configuration)
-        picker.delegate = self
-        let token = UUID()
-        let results: [PHPickerResult] = await withCheckedContinuation { continuation in
-            photosDone = (token, { continuation.resume(returning: $0) })
-            show(picker, from: presenter) { [weak self] in
-                guard let self, self.photosDone?.token == token else { return }
-                self.photosDone?.done([]); self.photosDone = nil
+        let selection = try await show(controller, from: presenter)
+        var items: [Item] = []
+        do {
+            switch selection {
+            case .cancelled: return []
+            case .camera(let image):
+                guard let data = image?.jpegData(compressionQuality: 0.9) else { throw Failure.preparation }
+                let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).replacingOccurrences(of: ":", with: "-")
+                items.append(try Self.stage("Photo \(stamp).jpg") { try data.write(to: $0) })
+            case .photos(let results):
+                for result in results {
+                    items.append(try await Self.copy(result.itemProvider, conformingTo: source == .videos ? .movie : .image))
+                }
+            case .files(let urls):
+                for url in urls {
+                    items.append(try Self.stage(url.lastPathComponent) { try FileManager.default.moveItem(at: url, to: $0) })
+                }
             }
+            return items
+        } catch {
+            items.forEach { $0.discard() }
+            throw error
         }
-        var files: [(URL, String?)] = []
-        for result in results {
-            if let url = await Self.copy(result.itemProvider, conformingTo: videos ? .movie : .image) { files.append((url, result.itemProvider.suggestedName)) }
-        }
-        return files
     }
 
-    nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        MainActor.assumeIsolated {
-            picker.dismiss(animated: true)
-            photosDone?.done(results)
-            photosDone = nil
+    nonisolated private static func stage(_ name: String, write: (URL) throws -> Void) throws -> Item {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\") else { throw Failure.preparation }
+        let directory = FileManager.default.temporaryDirectory.appending(path: "OpenOxUploads/\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            let file = directory.appending(path: name)
+            try write(file)
+            let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize else { throw Failure.preparation }
+            let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            return Item(url: file, name: name, type: type, size: Int64(size))
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
         }
     }
 
     /// The provider's file is gone once its handler returns, so it's copied into a folder of the app's own first.
-    private static func copy(_ provider: NSItemProvider, conformingTo type: UTType) async -> URL? {
-        guard let identifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: type) == true }) else { return nil }
-        return await withCheckedContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, _ in
-                guard let url else { continuation.resume(returning: nil); return }
-                let target = FileManager.default.temporaryDirectory.appending(path: "OpenOxUploads/\(UUID().uuidString)", directoryHint: .isDirectory)
-                do {
-                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-                    let file = target.appending(path: url.lastPathComponent)
-                    try FileManager.default.copyItem(at: url, to: file)
-                    continuation.resume(returning: file)
-                } catch { continuation.resume(returning: nil) }
+    private static func copy(_ provider: NSItemProvider, conformingTo type: UTType) async throws -> Item {
+        guard let identifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: type) == true }) else { throw Failure.preparation }
+        let suggested = provider.suggestedName
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
+                continuation.resume(with: Result {
+                    if let error { throw error }
+                    guard let url else { throw Failure.preparation }
+                    let ext = url.pathExtension
+                    let name = suggested.map { ext.isEmpty || $0.lowercased().hasSuffix(".\(ext.lowercased())") ? $0 : "\($0).\(ext)" } ?? url.lastPathComponent
+                    return try stage(name) { try FileManager.default.copyItem(at: url, to: $0) }
+                })
             }
         }
     }
 
-    private func documents(_ presenter: UIViewController) async -> [URL] {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-        picker.allowsMultipleSelection = true
-        picker.delegate = self
-        let token = UUID()
-        let urls: [URL] = await withCheckedContinuation { continuation in
-            documentsDone = (token, { continuation.resume(returning: $0) })
-            show(picker, from: presenter) { [weak self] in
-                guard let self, self.documentsDone?.token == token else { return }
-                self.documentsDone?.done([]); self.documentsDone = nil
+    private func show(_ picker: UIViewController, from presenter: UIViewController) async throws -> Selection {
+        guard presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed, !presenter.isBeingPresented,
+              presenter.presentedViewController == nil, !(presenter is UIAlertController) else { throw Failure.presentation }
+        return try await withCheckedThrowingContinuation { continuation in
+            pending = (picker, continuation)
+            let deadline = Task { @MainActor [weak self, weak picker, weak presenter] in
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self, let picker, self.pending?.controller === picker,
+                      !picker.isBeingPresented, UIApplication.shared.applicationState == .active,
+                      presenter?.presentedViewController !== picker, picker.presentingViewController == nil, picker.viewIfLoaded?.window == nil else { return }
+                self.pending = nil
+                continuation.resume(throwing: Failure.presentation)
             }
+            presenter.present(picker, animated: true) { [weak self] in
+                deadline.cancel()
+                if self?.pending?.controller !== picker, !picker.isBeingDismissed { picker.dismiss(animated: true) }
+            }
+            picker.presentationController?.delegate = self
         }
-        return urls.compactMap { url in
-            let file = Self.folder().appending(path: url.lastPathComponent)
-            return (try? FileManager.default.moveItem(at: url, to: file)) != nil ? file : nil
-        }
+    }
+
+    private func finish(_ picker: UIViewController, _ selection: Selection, dismiss: Bool = true) {
+        guard let pending, pending.controller === picker else { return }
+        self.pending = nil
+        if dismiss { picker.dismiss(animated: true) { pending.result.resume(returning: selection) } }
+        else { pending.result.resume(returning: selection) }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(presentationController.presentedViewController, .cancelled, dismiss: false)
+    }
+
+    nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        MainActor.assumeIsolated { finish(picker, .photos(results)) }
     }
 
     nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        MainActor.assumeIsolated { documentsDone?.done(urls); documentsDone = nil }
+        MainActor.assumeIsolated { finish(controller, .files(urls), dismiss: false) }
     }
 
     nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        MainActor.assumeIsolated { documentsDone?.done([]); documentsDone = nil }
-    }
-
-    private func camera(_ presenter: UIViewController) async -> [URL] {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.mediaTypes = [UTType.image.identifier]
-        picker.delegate = self
-        let token = UUID()
-        let image: UIImage? = await withCheckedContinuation { continuation in
-            cameraDone = (token, { continuation.resume(returning: $0) })
-            show(picker, from: presenter) { [weak self] in
-                guard let self, self.cameraDone?.token == token else { return }
-                self.cameraDone?.done(nil); self.cameraDone = nil
-            }
-        }
-        guard let data = image?.jpegData(compressionQuality: 0.9) else { return [] }
-        let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).replacingOccurrences(of: ":", with: "-")
-        let file = Self.folder().appending(path: "Photo \(stamp).jpg")
-        return (try? data.write(to: file)) != nil ? [file] : []
+        MainActor.assumeIsolated { finish(controller, .cancelled, dismiss: false) }
     }
 
     nonisolated func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-        MainActor.assumeIsolated {
-            picker.dismiss(animated: true)
-            cameraDone?.done(info[.originalImage] as? UIImage)
-            cameraDone = nil
-        }
+        MainActor.assumeIsolated { finish(picker, .camera(info[.originalImage] as? UIImage)) }
     }
 
     nonisolated func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-        MainActor.assumeIsolated {
-            picker.dismiss(animated: true)
-            cameraDone?.done(nil)
-            cameraDone = nil
-        }
-    }
-
-    /// Presents a picker; if UIKit doesn't show it (another presentation in the way), the page's request ends empty instead of waiting forever.
-    private func show(_ picker: UIViewController, from presenter: UIViewController, otherwise give: @escaping () -> Void) {
-        presenter.present(picker, animated: true)
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            if picker.presentingViewController == nil, !picker.isBeingPresented {
-                Log.workspace.warning("native picker wasn't shown")
-                give()
-            }
-        }
+        MainActor.assumeIsolated { finish(picker, .cancelled) }
     }
 
     private static func presenter() -> UIViewController? {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
-        var top = scene?.keyWindow?.rootViewController
-        while let next = top?.presentedViewController { top = next }
-        return top
+        return scene?.keyWindow?.rootViewController?.topmost
     }
+}
 
+extension NativeFiles {
     // MARK: Keeping
 
     /// Decision 0081: moves a pick into this Host's folder for files waiting to be sent, so it lasts across restarts. Nil once it's kept, or why not:

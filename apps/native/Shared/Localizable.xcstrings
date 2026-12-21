@@ -1095,6 +1095,16 @@
         }
       }
     },
+    "Camera": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相机"
+          }
+        }
+      }
+    },
     "Can't reach %@": {
       "localizations": {
         "zh-Hans": {
@@ -2071,6 +2081,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法保存工作区偏好。本次选择仅在退出应用前有效。"
+          }
+        }
+      }
+    },
+    "Couldn’t add the selection. Choose the files again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能添加所选内容，请重新选择。"
           }
         }
       }
@@ -3881,6 +3901,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件传输（FTP）"
+          }
+        }
+      }
+    },
+    "Files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
           }
         }
       }
@@ -6615,6 +6645,16 @@
         }
       }
     },
+    "Photos": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片"
+          }
+        }
+      }
+    },
     "Play": {
       "localizations": {
         "zh-Hans": {
@@ -7781,6 +7821,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "此对话暂时无法离线发送。请重新连接后再发送草稿。"
+          }
+        }
+      }
+    },
+    "The camera isn’t available on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备无法使用相机。"
           }
         }
       }

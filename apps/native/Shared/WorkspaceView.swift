@@ -96,6 +96,9 @@ struct WorkspaceView: View {
     @State private var paint = WorkspacePaint.make()
     @State private var phase = Phase.checking(nil)
     @State private var attempt = 0
+    #if os(iOS)
+    @State private var preparedAttempt: Int?
+    #endif
     /// While offline: bumped to check the Host again at once (the page's Try again, a navigation held on it, or a link for this Host).
     @State private var recheck = 0
     @State private var checkNow = false
@@ -302,7 +305,18 @@ struct WorkspaceView: View {
     }
 
     private func prepare() async {
-        #if os(macOS)
+        #if os(iOS)
+        if let paint, preparedAttempt == attempt, model.store.selectedID == host.id,
+           let owner = model.webView?.navigationDelegate as? WorkspaceCoordinator,
+           owner.paint === paint, owner.host.id == host.id {
+            switch phase {
+            case .ready, .offline: return
+            case .opening: await checkOpening(); return
+            default: break
+            }
+        }
+        preparedAttempt = attempt
+        #else
         if nativeMain {
             phase = .checking(nil)
             do {

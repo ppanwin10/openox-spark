@@ -2074,14 +2074,22 @@ const limitText = (total: number) => t("queueFilesLimit", { size: uiPolish() ? f
 let keepingNow = 0;
 async function keepForQueue(files: { name: string; size: number; keep(): Promise<string>; drop?(): void }[]) {
   keepingNow++;
-  try { await keepEach(files); } finally { keepingNow--; }
+  updateComposer();
+  try { await keepEach(files); } finally { keepingNow--; updateComposer(); }
 }
 async function keepEach(files: { name: string; size: number; keep(): Promise<string>; drop?(): void }[]) {
+  const current = attachmentDestination();
   const total = await keptSizes() + files.reduce((sum, file) => sum + file.size, 0);
   if (total > queuedFilesLimit) { toast(limitText(total), "error"); for (const file of files) file.drop?.(); return; }
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     try {
-      const path = await file.keep();
+      const path = current() ? await file.keep() : null;
+      if (!path || !current()) {
+        if (path) dropKept(path);
+        for (const other of files.slice(index + (path ? 1 : 0))) other.drop?.();
+        toast(t("attachmentChanged"), "error");
+        return;
+      }
       state.attachments.push({ path, name: file.name });
       state.attachmentDrafts.set(draftKey(), state.attachments);
       updateComposer();
@@ -4062,8 +4070,16 @@ function renderComposer(id: number | null) {
   const afterPick = () => { if (refocus) { refocus = false; textarea.focus({ preventScroll: true }); } };
   const input = (testID: string, extra: Record<string, string | boolean> = {}) => {
     const element = h("input", { type: "file", hidden: true, "data-testid": testID, ...extra });
-    element.addEventListener("change", () => { void attach([...element.files ?? []]); element.value = ""; afterPick(); });
-    element.addEventListener("cancel", afterPick);
+    let current: (() => boolean) | undefined;
+    element.addEventListener("click", () => { if (appShell()) current = attachmentDestination(); });
+    element.addEventListener("change", () => {
+      if (element.files?.length && current && !current()) toast(t("attachmentChanged"), "error");
+      else void attach([...element.files ?? []]);
+      current = undefined;
+      element.value = "";
+      afterPick();
+    });
+    element.addEventListener("cancel", () => { current = undefined; afterPick(); });
     return element;
   };
   const picker = input("attach-input", { multiple: true });
@@ -4319,13 +4335,14 @@ function updateComposer() {
   const unavailable = museMode() && state.unavailableChats.has(shownId() ?? PENDING);
   const missing = missingChatModel(), changing = changingModels.has(shownId() ?? PENDING);
   if (composerRefs.modelWarning) showModelRecovery(composerRefs.modelWarning, missing, unavailable || changing || busy || state.sending);
-  const disabled = waiting ? state.uploading > 0 || state.sending
-    : !busy && (unavailable || missing || changing || !ready || state.uploading > 0 || state.sending || replying && quotePreview?.status !== "ready"
+  const attaching = state.uploading > 0 || nativePicking > 0 || keepingNow > 0;
+  const disabled = waiting ? attaching || state.sending
+    : !busy && (unavailable || missing || changing || !ready || attaching || state.sending || replying && quotePreview?.status !== "ready"
     || !state.settings?.providers.some(provider => provider.configured));
   const hidden = !desktopShell() && !busy && !ready && !state.sending;
   const layoutChanged = museMode() && (composerRefs.attach.hidden !== !!editing || composerRefs.send.disabled !== disabled || composerRefs.send.hidden !== hidden);
   composerRefs.attach.hidden = !!editing;
-  composerRefs.attach.disabled = unavailable;
+  composerRefs.attach.disabled = unavailable || nativePicking > 0 || keepingNow > 0;
   const mode = busy && !waiting ? "stop" : "send";
   if (composerRefs.send.dataset.state !== mode) composerRefs.send.replaceChildren(icon(mode, mode === "stop" ? 14 : 20));
   const steering = waiting && canSteer();
@@ -4699,6 +4716,15 @@ async function isZip(file: File) {
 }
 
 const uploadLimit = 1024 * 1024 * 1024;
+function attachmentWorkspace() {
+  const device = state.deviceID, profile = state.settings?.profile.id, epoch = state.settings?.contentEpoch;
+  return () => state.paired && device === state.deviceID && profile === state.settings?.profile.id && epoch === state.settings?.contentEpoch;
+}
+function attachmentDestination() {
+  const workspace = attachmentWorkspace(), key = shownKey(), editor = composerRefs?.textarea;
+  return () => workspace() && key !== null && shownKey() === key && !!editor?.isConnected && editor === composerRefs?.textarea
+    && !editingHere() && !state.unavailableChats.has(shownId() ?? PENDING);
+}
 /** A file to attach: from a file input (sent by the page) or from the iPhone app's own pickers (sent from disk by the app). */
 type Upload = { name: string; size: number; send(target: string, progress: (fraction: number) => void): Promise<Entry>; drop?(): void };
 function uploadChip(file: { name: string }) {
@@ -4737,11 +4763,21 @@ let nativePicking = 0;
 async function attachNative(kind: "camera" | "photos" | "videos" | "files", picked: () => void) {
   const native = nativeShell();
   if (!native?.pick || !native.upload || museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
+  const current = attachmentDestination();
   let files: NativeFile[] | null;
   nativePicking++;
-  try { files = await native.pick(kind); } catch (error) { failed(error); return; } finally { nativePicking--; picked(); }
+  updateComposer();
+  try { files = await native.pick(kind); }
+  catch (error) { toast(t("attachmentPickFailed"), "error", error instanceof Error ? error.message : String(error)); return; }
+  finally { nativePicking--; updateComposer(); picked(); }
   // No picker on this device (no camera): null, or undefined from an app that replies nothing.
   if (files == null) { toast(t("cameraUnavailable")); return; }
+  if (!files.length) return;
+  if (!current()) {
+    for (const file of files) void native.discard?.(file.id);
+    toast(t("attachmentChanged"), "error");
+    return;
+  }
   if (keepingFiles() && native.keep) {
     await keepForQueue(files.map(file => ({ name: file.name, size: file.size, keep: async () => {
       const kept = await native.keep!(file.id);
@@ -4764,16 +4800,17 @@ async function attachUploads(files: Upload[], shell: boolean) {
   if (shell) for (const file of files) state.uploads.set(file, uploadChip(file));
   state.uploading += files.length;
   updateComposer();
-  const muse = museMode(), epoch = state.settings?.contentEpoch, profile = state.settings?.profile.id, device = state.deviceID;
+  const muse = museMode(), workspace = attachmentWorkspace();
   const sent = new Set<Upload>();
   try {
     const id = await ensureConversation(files[0]?.name ?? "", false);
     for (const file of files) {
       try {
+        if (muse && !workspace()) break;
         const target = `/api/conversations/${id}/attachments?name=${encodeURIComponent(file.name)}`;
         sent.add(file);
         const stored = await file.send(target, fraction => uploadProgress(file, fraction));
-        if (muse && (!state.paired || epoch !== state.settings?.contentEpoch || profile !== state.settings?.profile.id || device !== state.deviceID)) continue;
+        if (muse && !workspace()) break;
         const attachment = { path: stored.path, name: stored.name };
         if (!muse || shownId() === id) {
           state.attachments.push(attachment);
@@ -4812,7 +4849,7 @@ function moveComposerDown() {
 }
 
 async function send(direct?: { skill: string; title: string }, after = false) {
-  if (!composerRefs || state.sending) return;
+  if (!composerRefs || state.sending || state.uploading || nativePicking || keepingNow) return;
   if (readOnly()) { sayReadOnly(); return; }
   if (museMode() && state.unavailableChats.has(shownId() ?? PENDING)) return;
   if (changingModels.has(shownId() ?? PENDING)) return;
