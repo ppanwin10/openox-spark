@@ -310,20 +310,22 @@ test("NXW-185/187: checked composer service changes apply once to the reviewed c
     const model = await useModel(f), chat = await newChat(f), other = await newChat(f);
     const domain = "en.wikipedia.org", path = `/api/services/${domain}/attach`;
     const list = `/api/services?conversation=${chat}`, review = `${list}&native=1`;
-    const ordinary = await f.json(list);
+    type Catalog = { nativeServices?: { device: string; connection: string; epoch: number };
+      services: { domain: string; available: boolean; attached: boolean; proof?: string; saved: boolean }[] };
+    const ordinary = await f.json<Catalog>(list);
     expect(ordinary.nativeServices).toBeUndefined();
     expect(ordinary.services).toContainEqual(expect.objectContaining({ domain, available: true, attached: false }));
-    const before = await f.json(review);
+    const before = await f.json<Catalog>(review);
     expect(before.nativeServices).toMatchObject({ connection: f.host.settings.profile.id, epoch: f.host.contentEpoch });
-    const row = (page: typeof before) => page.services.find((entry: { domain: string }) => entry.domain === domain);
-    const body = { nativeEdit: before.nativeServices, conversation: chat, attached: true, expectedProof: row(before).proof };
-    const put = (change: object) => f.api(path, "PUT", { ...body, ...change });
+    const row = (page: Catalog) => page.services.find(entry => entry.domain === domain)!;
+    const body = { nativeEdit: before.nativeServices, attached: true, expectedProof: row(before).proof };
+    const put = (change: object, id = chat) => f.api(`${path}?conversation=${id}`, "PUT", { ...body, ...change });
     expect((await put({ extra: 1 })).status).toBe(400);
     for (const patch of [{ epoch: f.host.contentEpoch + 1 }, { device: "other" }, { connection: crypto.randomUUID() }]) {
       expect((await put({ nativeEdit: { ...body.nativeEdit, ...patch } })).status).toBe(409);
     }
-    expect((await put({ conversation: other })).status).toBe(409);
-    expect((await f.api("/api/services/github.com/attach", "PUT", body)).status).toBe(409);
+    expect((await put({}, other)).status).toBe(409);
+    expect((await f.api(`/api/services/github.com/attach?conversation=${chat}`, "PUT", body)).status).toBe(409);
     process.env.OPENOX_NATIVE_CHAT_SERVICES = "0";
     expect((await f.json(review)).nativeServices).toBeUndefined();
     expect((await put({})).status).toBe(403);
@@ -333,7 +335,7 @@ test("NXW-185/187: checked composer service changes apply once to the reviewed c
     expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
     expect(await f.host.attachedServices(other)).toEqual([]);
     expect((await f.host.attachedServices(chat)).map(item => item.domain)).toEqual([domain]);
-    const after = await f.json(`${review}&attached=1`);
+    const after = await f.json<Catalog>(`${review}&attached=1`);
     expect(after.services).toHaveLength(1);
     expect(row(after)).toMatchObject({ domain, saved: true, attached: true });
     expect((await put({ attached: false })).status).toBe(409);

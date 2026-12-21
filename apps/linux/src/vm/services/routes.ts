@@ -1,15 +1,19 @@
 import { bodyBytes, HTTPError, json, payload } from "../../http";
+import { encryptedTransport, requestChannels, sameOrigin } from "../../auth";
 import type { VMRoute } from "../context";
 import { exposedActions, qualifiedName, sessionsEnabled, type Definition } from "./catalog";
 import type { Services } from "./manager";
 import { builtInActions, policies, type Policy } from "./policy";
-import { describe } from "./support";
+import { describe, isObject, sha256 } from "./support";
 import { musePermissionRoute } from "../permissions";
-import { richAnswersEnabled } from "../../config";
+import { nativeChatServicesEnabled, richAnswersEnabled } from "../../config";
 import { clearBrowserCookies, clearWebsiteData, deleteLocalService, discardServicePackage, exportServicePackage, installServicePackage, openServicePage, readServicePackage, serviceDetail,
   servicePackageLimits, servicePreview, stageServicePackage, takeServicePackage } from "./detail";
 
 export const namespaceOf = (definition: { kind: string; domain: string }) => definition.kind === "ios" ? definition.domain : `${definition.kind}:${definition.domain}`;
+
+const directServices = (request: Request) => nativeChatServicesEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
+const staleService = () => new HTTPError(409, "The chat or service changed. Check the current attachments.");
 
 export function serviceRoute(services: Services): VMRoute {
   const conversationOf = async (value: unknown) => {
@@ -20,12 +24,54 @@ export function serviceRoute(services: Services): VMRoute {
   };
   const refresh = (conversation: number) => services.context.profile().refreshTurnState(conversation)
     .catch(error => services.context.logs.warning("services", `turn state refresh failed: ${describe(error)}`));
-  return async (request, url, parts) => {
+  const scope = async (request: Request, owner: string | undefined, conversation: number | null) => {
+    const context = services.context;
+    if (!directServices(request) || !owner || !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use a direct paired workspace.");
+    if (conversation !== null) {
+      const chat = await context.profile().summary(conversation);
+      if (chat.archived || chat.temporary || chat.background) throw staleService();
+    }
+    if (request.signal.aborted || context.contentBlocked?.()) throw staleService();
+    return { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0 };
+  };
+  const review = (definition: Definition, version: string, conversation: number | null, caller: Awaited<ReturnType<typeof scope>>) => {
+    const record = conversation === null ? null : services.attachments.find(conversation, definition.domain);
+    const identity = sha256(JSON.stringify([version, services.title(definition)]));
+    return { identity, proof: sha256(JSON.stringify([caller, conversation, identity, record])) };
+  };
+  const checkedChange = async (request: Request, owner: string | undefined, domain: string, conversation: number) => {
+    const input = await payload<unknown>(request, 2048);
+    if (!isObject(input) || Object.keys(input).length !== 3 || !isObject(input.nativeEdit) || Object.keys(input.nativeEdit).length !== 3 ||
+        typeof input.attached !== "boolean" || typeof input.expectedProof !== "string" || !/^[a-f0-9]{64}$/.test(input.expectedProof)) {
+      throw new HTTPError(400, "Review the service in this chat.");
+    }
+    const { nativeEdit, expectedProof, attached } = input;
+    const verify = async (publishing?: string) => {
+      const { candidate } = await services.selected(domain);
+      if (candidate.kind === "ios") throw staleService();
+      const definition = await services.catalog.definition(candidate), version = await services.catalog.version(candidate);
+      const caller = await scope(request, owner, conversation);
+      if (nativeEdit.device !== caller.device || nativeEdit.epoch !== caller.epoch || nativeEdit.connection !== caller.connection ||
+          !!services.attachments.find(conversation, domain) === attached || publishing !== undefined && version !== publishing ||
+          review(definition, version, conversation, caller).proof !== expectedProof) throw staleService();
+    };
+    await verify();
+    return { attached, verify };
+  };
+  return async (request, url, parts, owner) => {
     const [domain, action] = parts;
     if (!domain && request.method === "GET") {
       const conversation = url.searchParams.has("conversation") ? await conversationOf(url.searchParams.get("conversation")) : null;
+      const nativeServices = url.searchParams.get("native") === "1" && directServices(request) ? await scope(request, owner, conversation) : undefined;
+      const attached = nativeServices && conversation !== null && url.searchParams.get("attached") === "1" ? services.attachments.list(conversation) : null;
+      if (attached?.length === 0) return json({ nativeServices, conversation, services: [] });
       const state = await services.catalog.load();
-      const rows = await Promise.all([...state.selected.values()].map(async candidate => {
+      const candidates = attached ? attached.map(record => {
+        const candidate = state.selected.get(record.domain);
+        if (!candidate || candidate.repository.id !== record.repository || candidate.kind !== record.kind) throw staleService();
+        return candidate;
+      }) : [...state.selected.values()];
+      const rows = await Promise.all(candidates.map(async candidate => {
         const base = { id: candidate.qualified, kind: candidate.kind, domain: candidate.runtime, repository: candidate.repository.id,
           alwaysApproved: services.approvals.explicit(candidate.runtime, namespaceOf({ kind: candidate.kind, domain: candidate.runtime }), "allow"),
           ...(conversation === null ? {} : { attached: !!services.attachments.find(conversation, candidate.runtime) }), saved: services.preferences.saved(candidate.runtime) };
@@ -36,10 +82,12 @@ export function serviceRoute(services: Services): VMRoute {
             unavailableReason: describe(error), supportsLogin: false };
         }
         const ios = candidate.kind === "ios";
-        return { ...base, name: services.title(definition), description: definition.description, faviconUrl: definition.faviconUrl, available: !ios,
+        const selection = nativeServices && !ios ? review(definition, await services.catalog.version(candidate), conversation, nativeServices) : {};
+        return { ...base, ...selection, name: services.title(definition), description: definition.description, faviconUrl: definition.faviconUrl, available: !ios,
           ...(ios ? { unavailableReason: "Native iOS services need the Ox app on iPhone or Mac." } : {}), supportsLogin: sessionsEnabled(definition) };
       }));
-      return json({ services: rows.sort((a, b) => a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain)) });
+      return json({ ...nativeServices ? { nativeServices, conversation } : {},
+        services: rows.sort((a, b) => a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain)) });
     }
     if (domain && !action && request.method === "GET") return json(await serviceDetail(services, domain));
     if (domain && !action && request.method === "DELETE") {
@@ -77,30 +125,33 @@ export function serviceRoute(services: Services): VMRoute {
       services.context.logs.info("services", `login page opened domain=${domain}`);
       return json({ page: await services.context.browser.state(page.live) });
     }
-    if (domain && action === "attach" && request.method === "POST") {
-      const conversation = await conversationOf((await payload<{ conversation?: unknown }>(request)).conversation);
-      const { candidate } = await services.selected(domain).catch(() => { throw new HTTPError(404, "Service not found"); });
-      if (candidate.kind === "ios") throw new HTTPError(400, "Native iOS services need the Ox app on iPhone or Mac.");
-      const snapshot = await services.load(candidate);
-      await services.attachments.put(conversation, { domain, kind: candidate.kind, repository: candidate.repository.id, version: snapshot.version });
-      await services.preferences.setSaved(domain, true);
-      await refresh(conversation);
-      services.changed();
-      services.context.logs.info("services", `attach domain=${domain} conversation=${conversation} by=user`);
-      return json({ domain, attached: true });
-    }
-    if (domain && action === "attach" && request.method === "DELETE") {
-      const conversation = await conversationOf(url.searchParams.get("conversation"));
-      const record = services.attachments.find(conversation, domain);
-      if (record) {
-        await services.attachments.remove(conversation, domain);
+    if (domain && action === "attach" && ["POST", "DELETE", "PUT"].includes(request.method)) {
+      const checked = request.method === "PUT";
+      if (checked && !directServices(request)) throw new HTTPError(403, "Use a direct paired workspace.");
+      const conversation = await conversationOf(request.method === "POST"
+        ? (await payload<{ conversation?: unknown }>(request)).conversation : url.searchParams.get("conversation"));
+      if (checked && (parts.length !== 2 || url.search !== `?conversation=${conversation}`)) throw new HTTPError(400, "Choose one conversation.");
+      const change = checked ? await checkedChange(request, owner, domain, conversation) : undefined;
+      const attached = change?.attached ?? request.method === "POST";
+      if (attached) {
+        const { candidate } = await services.selected(domain).catch(() => { throw new HTTPError(404, "Service not found"); });
+        if (candidate.kind === "ios") throw new HTTPError(400, "Native iOS services need the Ox app on iPhone or Mac.");
+        const snapshot = await services.load(candidate);
+        await services.attachments.put(conversation, { domain, kind: candidate.kind, repository: candidate.repository.id, version: snapshot.version },
+          change && (() => change.verify(snapshot.version)));
+        await services.preferences.setSaved(domain, true);
+      } else {
+        const record = services.attachments.find(conversation, domain);
+        if (!record && checked) throw staleService();
+        if (!record) return json({ domain, attached });
+        await services.attachments.remove(conversation, domain, change?.verify);
         await services.conversations.closeWhere(item => item.owner === conversation && item.domain === domain);
         if (record.kind === "mcp" && !services.attachments.attachedAnywhere(domain)) await services.mcp.deactivate(domain);
-        await refresh(conversation);
-        services.changed();
-        services.context.logs.info("services", `detach domain=${domain} conversation=${conversation} by=user`);
       }
-      return json({ domain, attached: false });
+      await refresh(conversation);
+      services.changed();
+      services.context.logs.info("services", `${attached ? "attach" : "detach"} domain=${domain} conversation=${conversation} by=user`);
+      return json({ domain, attached, ...checked ? { conversation } : {} });
     }
     if (domain && action === "approvals" && request.method === "DELETE") {
       const definition = await services.definitionFor(domain);

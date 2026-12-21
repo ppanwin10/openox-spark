@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { chatSettingsEnabled, nativeModelSettingsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
+import { chatSettingsEnabled, nativeChatServicesEnabled, nativeModelSettingsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -344,6 +344,7 @@ function workspaceSettings(host: Host) {
       ...(checkedTalkEnabled() ? { checkedTalk: true } : {}),
       ...(feedPicturesEnabled() ? { feedPictures: true } : {}),
       ...(nativeSideChatsEnabled() ? { nativeSideChats: true } : {}),
+      ...(nativeChatServicesEnabled() ? { nativeChatServices: true } : {}),
       ...(localSpeechEnabled() ? { localSpeech: true } : {}),
       ...(proactiveAgentEnabled() ? { proactiveAgent: true } : {}), ...(clearStatusEnabled() ? { clearStatus: true } : {}), ...(nonblockingHandoffsEnabled() ? { handoffs: true } : {}), ...(sendWhileWorkingEnabled() ? { sendWhileWorking: true } : {}), ...(steerRunEnabled() ? { steerRun: true } : {}), ...(runSignalsEnabled() ? { runSignals: true } : {}), ...(runLimitsEnabled() ? { runLimits: true } : {}), ...(host.commands ? { runCard: true } : {}), ...(host.commands && runChangesEnabled() && host.folderChanges ? { runChanges: true } : {}), ...(host.commands && reviewCardEnabled() && host.folderChanges ? { reviewCard: true } : {}), ...(host.commands && reviewKeepEnabled() && host.folderChanges ? { reviewKeep: true } : {}), ...(codingAskEnabled() ? { codingAsk: true } : {}), ...(chatApprovalEnabled() && host.chatApprovals ? { approveChat: true } : {}) } } : {}),
     ...(appShellEnabled() ? { appNavigation: host.settings.appNavigation ?? null } : {}),
@@ -1282,9 +1283,10 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       || alwaysOnEnabled() && ["readiness", "login-item"].includes(rest[0] ?? ""))) return await host.computer.route(request, url, rest, device);
     // Decision 0107 (2c): asking about kept files is a read, though it's posted.
     const reading = group === "files" && rest.length === 1 && rest[0] === "stat";
+    const chatService = group === "services" && request.method === "PUT" && rest.length === 2 && rest[1] === "attach";
     return await host.withContentRequest(request, request.method !== "GET" && !reading && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals", "talk"].includes(group ?? "")
-      || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
+      || chatService || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
     if (group === "talk" && voiceSteerEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");
       try { return await host.talk.route(request, rest, device, clientTimeZone(request)); }
@@ -1311,6 +1313,9 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "product-image" && !rest.length && request.method === "GET" && assistantVoiceEnabled()) return await productImage(url.searchParams.get("u") ?? "");
     if (group === "pages") return await pagesRoute(host, request, url, rest);
     const route = group ? host.route(group) : undefined;
+    if (route && chatService && nativeSideChatsEnabled()) {
+      return host.withChatWrite(conversationID(url.searchParams.get("conversation") ?? ""), true, () => route(request, url, rest, device.id));
+    }
     if (route) return await route(request, url, rest, device.id);
     return problem(404, "Not found");
     });

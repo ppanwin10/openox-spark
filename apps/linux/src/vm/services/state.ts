@@ -200,27 +200,29 @@ export class Attachments {
     if (file) { await this.update(value => { value.conversations = {}; }); await syncContentState(this.path); }
   }
 
-  private update(change: (file: AttachmentsFile) => void) {
+  private update(change: (file: AttachmentsFile) => void, beforePublish?: () => Promise<void>) {
     return this.serial.run(async () => {
       const next = structuredClone(this.file);
       change(next);
       for (const [key, records] of Object.entries(next.conversations)) if (!records.length) delete next.conversations[key];
-      await writeJSONFile(this.path, next);
+      await writeJSONFile(this.path, next, beforePublish);
       this.file = next;
     });
   }
 
-  put(conversation: number, record: AttachmentRecord) {
+  put(conversation: number, record: AttachmentRecord, beforePublish?: () => Promise<void>) {
     return this.update(file => {
       const records = file.conversations[String(conversation)] ?? [];
       const index = records.findIndex(existing => existing.domain === record.domain);
       if (index >= 0) records[index] = record; else records.push(record);
       file.conversations[String(conversation)] = records;
-    });
+    }, beforePublish);
   }
 
-  remove(conversation: number, domain: string) {
-    return this.update(file => { file.conversations[String(conversation)] = (file.conversations[String(conversation)] ?? []).filter(record => record.domain !== domain); });
+  remove(conversation: number, domain: string, beforePublish?: () => Promise<void>) {
+    return this.update(file => {
+      file.conversations[String(conversation)] = (file.conversations[String(conversation)] ?? []).filter(record => record.domain !== domain);
+    }, beforePublish);
   }
 
   removeEverywhere(domain: string) {
