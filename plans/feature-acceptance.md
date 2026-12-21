@@ -317,6 +317,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-158 | Search by domain, browse a category, open and close detail and inspect Connected. | Preserve the query, category and correct access state. No sign-in on browse. |
 | NXW-159 | Compare grouped lists, featured tiles, errors, detail, use controls and management entry on compact phone and Mac. | Readable labels and icons, checked pause/resume, no unrequested authorization. |
 | NXW-159a | Type a lowercase domain; return from detail and change filter. Open a low category. | Preserve the exact spelling. Show the new category from the top, without duplicate unavailable labels. |
+| NXW-159b | Compare the original connector details with the Apple sheet. Expand About and read each action policy. | Display the actual destination, repository, type and supplied action policy. Opening the sheet does not verify a login or grant authorization. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

@@ -451,6 +451,8 @@ struct WorkspaceJourney {
         precondition(!remaining.rows.contains { $0.id == "temporary-walk" })
         let github = try await client.connector("github.com")
         precondition(github.canSetUse == true && !github.paused)
+        precondition(github.kind == "web" && !github.actions.isEmpty && github.actions.allSatisfy { $0.policy != nil })
+        precondition(!github.repository.isEmpty && !github.provenance.isEmpty)
         let paused = try await client.setConnector(github, enabled: false)
         let other = try await peer.connector(github.domain)
         precondition(paused.paused && other.paused && other.revision == github.revision + 1)
