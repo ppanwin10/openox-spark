@@ -351,6 +351,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-182 | Cancel a video pick, then select, remove, reselect and send a stock photo with a two-line draft. | The intended system picker, no upload on cancel, only the reviewed bytes reach the model once. Preserve AS-36a–e. |
 | NXW-183 | Choose Talk and Model from plus and then close. Check busy and changed destinations. | Original chat and model, no recording or account change. Busy model controls explain why they cannot save. |
 | NXW-184 | Compare compact English and Chinese captures, motion, largest text and the anchored desktop menu. | Bottom and safe-area coverage, scalable text, reachable controls and original Mac field geometry. |
+| NXW-184a | Compare actual bottom-edge and grouped action pixels on the paired phone before and after switching appearance. | In the same theme, the sheet and its action group each match their own reference surface, including below the home indicator. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
