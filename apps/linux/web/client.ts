@@ -803,7 +803,7 @@ export async function openHostConsole() {
 // Decision 0056: haptic and edgeToEdge are in apps from build 7.
 /** A file the iPhone app's picker copied into its own storage, to upload from disk. */
 export type NativeFile = { id: string; name: string; size: number; type: string };
-export type NativeSpeech = (request: { action: "status"; language: string } | { action: "start"; language: string; id: string }
+export type NativeSpeech = (request: { action: "status"; language: string; mode?: "mixed" } | { action: "start"; language: string; id: string; mode?: "mixed" }
   | { action: "audio"; id: string; audio: string } | { action: "finish" | "cancel"; id: string }) => Promise<string>;
 type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): void; fullControl?(on: boolean): void;
   previewWorkspace?(): void;

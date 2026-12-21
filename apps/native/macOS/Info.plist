@@ -44,6 +44,8 @@
 	<string>$(OX_PHONE_RECOVERY)</string>
 	<key>OXLocalSpeech</key>
 	<string>$(OX_LOCAL_SPEECH)</string>
+	<key>OXMixedSpeech</key>
+	<string>$(OX_MIXED_SPEECH)</string>
 	<key>OXNativeWorkspace</key>
 	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXNativeAccessSettings</key>

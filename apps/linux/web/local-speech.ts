@@ -17,7 +17,9 @@ export async function automaticSpeech(): Promise<SpeechChoice> {
   const name = t(locale === "zh-Hans" ? "speechChinese" : "speechEnglish");
   let missing = false;
   if (speech && typeof AudioWorkletNode !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function") {
-    const status = await speech({ action: "status", language });
+    const status = await speech({ action: "status", language, mode: "mixed" });
+    if (status === "mixed") return { kind: "local", native: true, message: t("speechMixed"),
+      create: () => appleRecognition(speech, language, "mixed") };
     if (status === "ready") return { kind: "local", native: true, message: t(shell.platform === "macos" ? "speechOnMac" : "speechOnPhone", { language: name }),
       create: () => appleRecognition(speech, language) };
     missing = status === "missing";
@@ -42,7 +44,7 @@ export async function automaticSpeech(): Promise<SpeechChoice> {
   } };
 }
 
-function appleRecognition(speech: NativeSpeech, language: string): Recognition {
+function appleRecognition(speech: NativeSpeech, language: string, mode?: "mixed"): Recognition {
   const id = crypto.randomUUID();
   let context: AudioContext | undefined, stream: MediaStream | undefined, node: AudioWorkletNode | undefined;
   let state: "starting" | "listening" | "finishing" | "ended" = "starting";
@@ -87,7 +89,7 @@ function appleRecognition(speech: NativeSpeech, language: string): Recognition {
   async function begin() {
     context = new AudioContext({ sampleRate: 16000 });
     if (context.sampleRate !== 16000) throw new Error("Unsupported audio format");
-    await Promise.all([context.audioWorklet.addModule("/speech-pcm-v1.js"), speech({ action: "start", id, language })]);
+    await Promise.all([context.audioWorklet.addModule("/speech-pcm-v1.js"), speech({ action: "start", id, language, ...mode ? { mode } : {} })]);
     if (state !== "starting") return;
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     if (state !== "starting") { stopTracks(); return; }

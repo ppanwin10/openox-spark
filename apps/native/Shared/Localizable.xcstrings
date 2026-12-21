@@ -9585,6 +9585,16 @@
         }
       }
     },
+    "You can mix Mandarin and English. Audio stays on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以混合说普通话和英语。音频只在本机处理。"
+          }
+        }
+      }
+    },
     "Working…": {
       "localizations": {
         "zh-Hans": {

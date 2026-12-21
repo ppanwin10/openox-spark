@@ -18,14 +18,17 @@ enum WorkspaceRecognition {
         return (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES"
     }
 
-    static func problem() async -> String? {
+    static var mixedMessage: String { String(localized: "You can mix Mandarin and English. Audio stays on this device.") }
+
+    static func check() async -> (problem: String?, mixed: Bool) {
         guard #available(macOS 26, iOS 26, *), enabled else {
-            return String(localized: "Use the full workspace for recognition on this Host.")
+            return (String(localized: "Use the full workspace for recognition on this Host."), false)
         }
-        switch await AppleSpeech.status(language) {
-        case "ready": return nil
-        case "missing": return String(localized: "Speech recognition for \(name) isn’t installed on this device.")
-        default: return String(localized: "On-device speech recognition isn’t available for \(name) here.")
+        switch await AppleSpeech.status(language, mixed: true) {
+        case "ready": return (nil, false)
+        case "mixed": return (nil, true)
+        case "missing": return (String(localized: "Speech recognition for \(name) isn’t installed on this device."), false)
+        default: return (String(localized: "On-device speech recognition isn’t available for \(name) here."), false)
         }
     }
 }
@@ -147,6 +150,7 @@ private struct LocalVoiceReview: View {
     @State private var settings = false
     @State private var selection: WorkspaceSession.Selection?
     @State private var correcting = false
+    @State private var mixed = false
     private let language = WorkspaceRecognition.language
 
     private var currentChat: Bool {
@@ -177,6 +181,7 @@ private struct LocalVoiceReview: View {
             case .checking, .starting, .finishing, .sending:
                 ProgressView().frame(maxWidth: .infinity)
             case .ready:
+                if mixed { Text(WorkspaceRecognition.mixedMessage).accessibilityIdentifier("workspace.voice-languages") }
                 Text(instruction)
                 VoiceAction(title: String(localized: "Start"), id: "start") {
                     stage = .starting
@@ -254,13 +259,14 @@ private struct LocalVoiceReview: View {
                     stage = .unavailable
                     return
                 }
-                let issue = await WorkspaceRecognition.problem()
+                let plan = await WorkspaceRecognition.check()
                 guard !Task.isCancelled, stage == .checking else { return }
-                if let issue {
+                if let issue = plan.problem {
                     problem = issue
                     stage = .unavailable
                     return
                 }
+                mixed = plan.mixed
                 stage = .ready
             } catch {
                 guard !Task.isCancelled, stage == .checking else { return }
@@ -315,7 +321,7 @@ private struct LocalVoiceReview: View {
     private func eligible() async throws -> Bool {
         guard let client = session.client, session.uses(client), currentChat,
               try await client.voiceEngine(in: target) == "auto" else { return false }
-        return await AppleSpeech.status(language) == "ready"
+        return await AppleSpeech.status(language, mixed: mixed) == (mixed ? "mixed" : "ready")
     }
 
     private func unavailable(_ error: any Error) {
@@ -366,7 +372,7 @@ private struct LocalVoiceReview: View {
                 }
             }
             let capture = UUID()
-            _ = try await speech.handle(["action": "start", "id": capture.uuidString, "language": language])
+            _ = try await speech.handle(["action": "start", "id": capture.uuidString, "language": language, "mode": mixed ? "mixed" : "single"])
             try Task.checkCancellation()
             guard phase == .active, session.uses(client), currentChat,
                   AppModel.shared.webView?.microphoneCaptureState != .active else { throw AppleSpeech.Failure.interrupted }

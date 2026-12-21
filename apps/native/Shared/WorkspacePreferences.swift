@@ -209,7 +209,9 @@ struct WorkspaceVoiceSettings: View {
                 options = try await client.voiceSettings()
                 problem = nil
                 if session.index?.localSpeech == true {
-                    localStatus = await WorkspaceRecognition.problem() ?? String(localized: "Automatic recognizes \(WorkspaceRecognition.name) on this device. Audio stays here.")
+                    let plan = await WorkspaceRecognition.check()
+                    localStatus = plan.problem ?? (plan.mixed ? WorkspaceRecognition.mixedMessage :
+                        String(localized: "Automatic recognizes \(WorkspaceRecognition.name) on this device. Audio stays here."))
                 } else { localStatus = String(localized: "Use the full workspace for recognition on this Host.") }
             }
             catch { if !Task.isCancelled { problem = error.localizedDescription } }

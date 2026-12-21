@@ -1,4 +1,5 @@
 import AVFAudio
+import CoreMedia
 import Foundation
 import Speech
 
@@ -10,14 +11,32 @@ final class AppleSpeech {
     private var active: Capture?
     private var expiry: Task<Void, Never>?
 
-    private static func language(_ tag: String) async -> (status: String, locale: Locale?) {
-        guard tag.count <= 32, SpeechTranscriber.isAvailable,
-              let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: tag)) else { return ("unsupported", nil) }
-        guard await SpeechTranscriber.installedLocales.contains(locale) else { return ("missing", nil) }
-        return ("ready", locale)
+    private static let mixedEnabled = ["OXLocalSpeech", "OXMixedSpeech"].allSatisfy {
+        (Bundle.main.object(forInfoDictionaryKey: $0) as? String)?.uppercased() == "YES"
     }
 
-    static func status(_ tag: String) async -> String { await language(tag).status }
+    private static func languages(_ tag: String, mixed: Bool) async -> (status: String, locales: [Locale]) {
+        guard !tag.isEmpty, tag.count <= 32, SpeechTranscriber.isAvailable else { return ("unsupported", []) }
+        let requested = Locale(identifier: tag)
+        let preferred = await SpeechTranscriber.supportedLocale(equivalentTo: requested)
+        let installed = await SpeechTranscriber.installedLocales
+        if mixed, mixedEnabled, ["en", "zh"].contains(requested.language.languageCode?.identifier),
+           let mandarin = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "zh-CN")),
+           installed.contains(mandarin) {
+            let english = installed.filter { $0.language.languageCode?.identifier == "en" }
+            if let choice = english.first(where: { $0 == preferred }) ?? english.first(where: { $0.identifier(.bcp47) == "en-US" })
+                ?? english.sorted(by: { $0.identifier < $1.identifier }).first {
+                return ("mixed", [choice, mandarin])
+            }
+        }
+        guard let preferred else { return ("unsupported", []) }
+        guard installed.contains(preferred) else { return ("missing", []) }
+        return ("ready", [preferred])
+    }
+
+    static func status(_ tag: String, mixed: Bool = false) async -> String {
+        await languages(tag, mixed: mixed).status
+    }
 
     func cancel() {
         expiry?.cancel()
@@ -33,7 +52,8 @@ final class AppleSpeech {
 
     func handle(_ body: [String: String]) async throws -> String {
         guard let action = body["action"] else { throw Failure.invalid }
-        if action == "status", let tag = body["language"] { return await Self.status(tag) }
+        let mixed = body["mode"] == "mixed"
+        if action == "status", let tag = body["language"] { return await Self.status(tag, mixed: mixed) }
         guard let key = body["id"], let id = UUID(uuidString: key) else { throw Failure.invalid }
         if action == "cancel" {
             if active?.id == id { cancel() }
@@ -51,9 +71,11 @@ final class AppleSpeech {
         do {
             switch action {
             case "start":
-                guard let tag = body["language"], let locale = await Self.language(tag).locale else { throw Failure.unavailable }
+                guard let tag = body["language"] else { throw Failure.invalid }
+                let plan = await Self.languages(tag, mixed: mixed)
+                guard plan.status == (mixed ? "mixed" : "ready") else { throw Failure.unavailable }
                 guard active === capture else { throw Failure.interrupted }
-                try await capture.begin(locale)
+                try await capture.begin(plan.locales)
                 guard active === capture else { throw Failure.interrupted }
                 return ""
             case "audio":
@@ -79,29 +101,47 @@ final class AppleSpeech {
         let id: UUID
         private let input = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(16))
         private var analyzer: SpeechAnalyzer?
-        private var reader: Task<String, Error>?
+        private var readers: [Task<Void, Error>] = []
+        private var failed = false
+        private var single = ""
+        private var tracks = [SpeechTrack(), SpeechTrack()]
         private var format: AVAudioFormat?
         private var preview = ""
         private var received = 0
 
         init(id: UUID) { self.id = id }
 
-        func begin(_ locale: Locale) async throws {
-            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
+        func begin(_ locales: [Locale]) async throws {
+            let mixed = locales.count == 2
+            let modules = locales.map { locale in
+                mixed ? SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+                                          attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+                      : SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            }
+            let analyzer = SpeechAnalyzer(modules: modules)
             self.analyzer = analyzer
             guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false) else {
                 throw Failure.unavailable
             }
-            reader = Task { [weak self] in
-                var final = ""
-                for try await result in transcriber.results {
-                    try Task.checkCancellation()
-                    let words = String(result.text.characters)
-                    self?.preview = final + words
-                    if result.isFinal { final += words }
+            readers = modules.enumerated().map { index, module in
+                Task { [weak self] in
+                    do {
+                        for try await result in module.results {
+                            try Task.checkCancellation()
+                            guard let self else { return }
+                            if mixed {
+                                try self.tracks[index].update(result.text, range: result.range, final: result.isFinal)
+                                self.preview = SpeechTrack.resolve(self.tracks[0].recent, self.tracks[1].recent)
+                            } else {
+                                self.preview = self.single + String(result.text.characters)
+                                if result.isFinal { self.single = self.preview }
+                            }
+                        }
+                    } catch {
+                        self?.failed = true
+                        throw error
+                    }
                 }
-                return final
             }
             try await analyzer.prepareToAnalyze(in: format)
             guard self.analyzer != nil else { throw Failure.interrupted }
@@ -110,6 +150,7 @@ final class AppleSpeech {
         }
 
         func append(_ data: Data) throws -> String {
+            guard !failed else { throw Failure.interrupted }
             guard let format, (2...4096).contains(data.count), data.count.isMultiple(of: 2), received + data.count <= 301 * 32000,
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
                   let samples = buffer.int16ChannelData?.pointee else { throw Failure.invalid }
@@ -121,18 +162,104 @@ final class AppleSpeech {
         }
 
         func finish() async throws -> String {
-            guard let analyzer, let reader, format != nil else { throw Failure.interrupted }
+            guard let analyzer, !readers.isEmpty, format != nil else { throw Failure.interrupted }
             format = nil
             input.continuation.finish()
             try await analyzer.finalizeAndFinishThroughEndOfInput()
-            return try await reader.value
+            for reader in readers { try await reader.value }
+            return readers.count == 1 ? single : SpeechTrack.resolve(tracks[0].confirmed, tracks[1].confirmed)
         }
 
         func cancel() {
             input.continuation.finish()
-            reader?.cancel()
+            for reader in readers { reader.cancel() }
             if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
             analyzer = nil
+        }
+    }
+
+    private struct SpeechTrack {
+        struct Word {
+            var text: String
+            let start, end, confidence: Double
+            var duration: Double { end - start }
+
+            func precedes(_ other: Word) -> Bool {
+                let overlap = end - other.start
+                return (overlap * 1_000).rounded() <= 60 && overlap < min(duration, other.duration) / 2
+            }
+        }
+
+        private static let previewLimit = 48
+        private(set) var confirmed: [Word] = []
+        private var interim: [Word] = []
+        var recent: [Word] { confirmed.suffix(Self.previewLimit - interim.count) + interim }
+
+        mutating func update(_ text: AttributedString, range: CMTimeRange, final: Bool) throws {
+            var words: [Word] = []
+            var prefix = ""
+            for run in text.runs {
+                let raw = String(text[run.range].characters)
+                guard let time = run.audioTimeRange, time.duration.seconds > 0 else {
+                    if raw.allSatisfy({ $0.isPunctuation || $0.isWhitespace }) {
+                        if words.isEmpty { prefix += raw } else { words[words.count - 1].text += raw }
+                        continue
+                    }
+                    guard range.start.seconds.isFinite, range.start.seconds >= 0, range.end.seconds.isFinite, range.duration.seconds > 0 else {
+                        if final { throw AppleSpeech.Failure.invalid }
+                        return
+                    }
+                    words = [Word(text: String(text.characters), start: range.start.seconds, end: range.end.seconds, confidence: 0)]
+                    break
+                }
+                let start = time.start.seconds, end = time.end.seconds
+                let confidence = run.transcriptionConfidence ?? 0
+                guard start.isFinite, end.isFinite, start >= 0, (0...1).contains(confidence) else { throw AppleSpeech.Failure.invalid }
+                words.append(Word(text: prefix + raw, start: start, end: end, confidence: confidence))
+                prefix = ""
+            }
+            if final {
+                confirmed.append(contentsOf: words)
+                interim.removeAll()
+            } else { interim = Array(words.suffix(Self.previewLimit)) }
+        }
+
+        static func resolve(_ english: [Word], _ mandarin: [Word]) -> String {
+            var left = english[...], right = mandarin[...], result = ""
+            var previousEnglish: Bool?
+            func append(_ span: ArraySlice<Word>, isEnglish: Bool) {
+                let text = span.map(\.text).joined()
+                if let previousEnglish, previousEnglish != isEnglish {
+                    let next = text.drop(while: \.isWhitespace)
+                    if let first = next.first, !first.isPunctuation, let last = result.last, !last.isWhitespace {
+                        result += " "
+                    }
+                    result.append(contentsOf: next)
+                } else { result += text }
+                previousEnglish = isEnglish
+            }
+            func score(_ words: ArraySlice<Word>) -> Double {
+                words.reduce(0) { $0 + $1.confidence * $1.duration }
+            }
+            while let a = left.first, let b = right.first {
+                if a.precedes(b) { append(left.prefix(1), isEnglish: true); left.removeFirst(); continue }
+                if b.precedes(a) { append(right.prefix(1), isEnglish: false); right.removeFirst(); continue }
+                var i = left.startIndex + 1, j = right.startIndex + 1
+                while true {
+                    if i < left.endIndex, !right[j - 1].precedes(left[i]) { i += 1 }
+                    else if j < right.endIndex, !left[i - 1].precedes(right[j]) { j += 1 }
+                    else { break }
+                }
+                let first = left[..<i], second = right[..<j]
+                let difference = score(first) - score(second)
+                let useEnglish = difference == 0 ? previousEnglish ?? true : difference > 0
+                append(useEnglish ? first : second, isEnglish: useEnglish)
+                left = left[i...]
+                right = right[j...]
+            }
+            if !left.isEmpty { append(left, isEnglish: true) }
+            if !right.isEmpty { append(right, isEnglish: false) }
+            return result.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 }
