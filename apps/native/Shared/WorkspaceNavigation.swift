@@ -724,6 +724,15 @@ struct TabGlyph: Shape {
         case "menu":
             line(.init(x: 4, y: 9), .init(x: 20, y: 9))
             line(.init(x: 4, y: 15), .init(x: 14, y: 15))
+        case "close":
+            line(.init(x: 6, y: 6), .init(x: 18, y: 18))
+            line(.init(x: 18, y: 6), .init(x: 6, y: 18))
+        case "file":
+            line(.init(x: 7, y: 3), .init(x: 14, y: 3), .init(x: 19, y: 8), .init(x: 19, y: 21), .init(x: 7, y: 21))
+            path.addArc(center: .init(x: 7, y: 19), radius: 2, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+            path.addLine(to: .init(x: 5, y: 5))
+            path.addArc(center: .init(x: 7, y: 5), radius: 2, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+            line(.init(x: 14, y: 3), .init(x: 14, y: 8), .init(x: 19, y: 8))
         case "chat":
             path.move(to: CGPoint(x: 20, y: 11.5))
             path.addArc(center: CGPoint(x: 12, y: 11.5), radius: 8, startAngle: .zero, endAngle: .degrees(90), clockwise: false)

@@ -266,7 +266,8 @@ struct WorkspaceDocumentView: View {
                     guard !Task.isCancelled, session.uses(client) else { return }
                     playback = WorkspacePlayback(content, client: client)
                 } else if WorkspaceFile.isPicture(file.path) {
-                    let image = try await client.picture(file.path)
+                    let target: String? = if case .search(let id) = file.source { id } else { nil }
+                    let image = try await client.picture(file.path, searchTarget: target)
                     guard !Task.isCancelled, session.uses(client) else { return }
                     picture = image
                 } else {

@@ -14,16 +14,56 @@ extension WorkspaceClient.Block.Kind.Note {
 
 extension WorkspaceClient {
     nonisolated struct Search: Decodable, Sendable {
+        struct Match: Decodable, Sendable {
+            let start, end: Int
+
+            func range(in text: String) -> Range<String.Index>? {
+                guard start >= 0, end > start, end <= text.utf16.count else { return nil }
+                return Range(NSRange(location: start, length: end - start), in: text)
+            }
+        }
+
+        struct Coverage: Decodable, Sendable {
+            struct Problem: Decodable, Sendable {
+                let code: String
+                let count: Int
+            }
+            let sources: Int
+            let issues: [Problem]
+        }
+
         struct Hit: Decodable, Identifiable, Sendable {
-            struct Source: Decodable, Sendable { let path: String? }
+            struct Source: Decodable, Sendable {
+                let conversationId: Int?
+                let mainChat: Bool?
+                let fileId, path: String?
+            }
             let id, title, kind, snippet: String
             let request: String?
             let source: Source?
+            let match: Match?
+
+            var matchedText: String? { match?.range(in: snippet).map { String(snippet[$0]) } }
+
+            var valid: Bool {
+                guard UUID(uuidString: id) != nil, let source, match == nil || matchedText != nil else { return false }
+                switch kind {
+                case "file":
+                    guard let path = source.path, Document.validPath(path) else { return false }
+                    return source.fileId?.isEmpty == false && source.conversationId == nil && request == nil
+                case "conversation", "message":
+                    guard source.conversationId != nil, source.mainChat != nil, source.fileId == nil, source.path == nil else { return false }
+                    return request == nil || kind == "message" && (request == "feed" || request == "ideas")
+                default: return false
+                }
+            }
         }
         let available: Bool
         let requestId: UUID
         let epoch: Int
+        let query: String
         let items: [Hit]
+        let coverage: Coverage
         let nextCursor: String?
         let complete: Bool
     }
@@ -31,14 +71,37 @@ extension WorkspaceClient {
     nonisolated struct Target: Decodable, Sendable {
         let kind: String
         let conversationId: Int?
-        let source, path, text: String?
+        let source, fileId, path, text: String?
+        let range: Search.Match?
+        var matchedText: String? {
+            guard let text, let span = range?.range(in: text) else { return nil }
+            return String(text[span])
+        }
     }
 
     nonisolated func search(_ query: String, request: UUID, cursor: String? = nil) async throws -> Search {
         let suffix = cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? ""
         let page: Search = try await get("search?q=\(ComputerAPI.segment(query))&requestId=\(request.uuidString.lowercased())" + suffix)
         guard page.available, page.epoch == epoch, page.requestId == request else { throw Issue.replaced }
+        guard page.query == query.trimmingCharacters(in: .whitespacesAndNewlines), page.items.count <= 50,
+              page.items.allSatisfy(\.valid), Set(page.items.map(\.id)).count == page.items.count,
+              page.coverage.sources >= 0, page.coverage.issues.allSatisfy({ $0.count > 0 }),
+              !page.complete || page.nextCursor == nil && page.coverage.issues.isEmpty,
+              page.nextCursor.map({ UUID(uuidString: $0) != nil && $0 != cursor }) ?? true else { throw Issue.incompatible }
         return page
+    }
+
+    nonisolated func searchTarget(_ hit: Search.Hit) async throws -> Target {
+        guard hit.valid, let source = hit.source else { throw Issue.incompatible }
+        let target = try await searchTarget(hit.id)
+        if hit.kind == "file" {
+            guard target.kind == "file", target.fileId == source.fileId, let path = target.path, Document.validPath(path),
+                  target.range == nil || target.matchedText != nil else { throw Issue.incompatible }
+        } else {
+            guard target.kind == "chat", target.conversationId == source.conversationId,
+                  hit.kind == "conversation" ? target.source == nil : target.source?.isEmpty == false else { throw Issue.incompatible }
+        }
+        return target
     }
 
     nonisolated func searchTarget(_ id: String) async throws -> Target {

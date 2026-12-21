@@ -189,11 +189,18 @@ extension WorkspaceClient {
         Document.validPath(path) && ["png", "jpg", "jpeg", "gif", "webp"].contains((path as NSString).pathExtension.lowercased())
     }
 
-    nonisolated func picture(_ path: String) async throws -> CGImage {
+    nonisolated func picture(_ path: String, searchTarget: String? = nil) async throws -> CGImage {
         guard Self.supportsPicture(path), let expected = UTType(filenameExtension: (path as NSString).pathExtension.lowercased()) else {
             throw Issue.preview
         }
-        let data = try await fileContents(path, limit: 8 * 1024 * 1024)
+        let data: Data
+        if let searchTarget {
+            guard let id = UUID(uuidString: searchTarget) else { throw Issue.preview }
+            data = try await mediaBytes(path, limit: 8 * 1024 * 1024, searchTarget: id)
+            try await verifyAccessScope(permissions: false)
+        } else {
+            data = try await fileContents(path, limit: 8 * 1024 * 1024)
+        }
         return try Self.decodePicture(data, expected: expected)
     }
 

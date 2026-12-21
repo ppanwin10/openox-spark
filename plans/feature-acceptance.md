@@ -470,6 +470,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-269 | On the phone move Connectors and compare the drawer and tabs. | Original marks and selected weight without changing hit targets, order or motion. |
 | NXW-270/271 | Open Search from Chats, rail and phone drawer; compare a public file, Main, Side, generation request and Unicode message. | Empty query uses real mixed Recents, excerpts use the original ranges, safe request labels and file paths. No new chat. |
 | NXW-272/273 | Replace a pending query, clear, page, fail a continuation, retry and cancel with a draft behind the dialog. | Only the current request can show. Explain partial coverage and retain earlier rows on transient continuation failure. Release on exit. |
+| NXW-272a | Enter the dialog and change focus when opening a checked file. | One initial Recents read, no restart or early release on blur, and the native text control exposes the literal match. |
 | NXW-274 | Arrow through matches, keep typing, confirm marked input, then deliberately submit. | Visible selection, original field focus, no premature open or Send. |
 | NXW-275/276 | Open same-name text and image results and a Side message, then return. | Original checked source and read-only match, never a later file at the same path. Preserve media controls and Main draft. |
 | NXW-277 | Change inventory or epoch, expire a reference or close while its target is loading. | Abandon the stale request and prevent obsolete opening. Retry starts a new request. |

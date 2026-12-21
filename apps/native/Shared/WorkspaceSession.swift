@@ -48,6 +48,7 @@ final class WorkspaceSession {
     private(set) var portraitProblem: String?
     private(set) var selection = Selection.main
     var searchSource: String?
+    private(set) var searchRevision = 0
     private(set) var page: WorkspaceClient.Page? {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
     }
@@ -1116,6 +1117,7 @@ final class WorkspaceSession {
         do {
             for try await event in try await client.events() {
                 guard current, !Task.isCancelled else { return }
+                if event.name == "library" || event.name == "conversation" { searchRevision += 1 }
                 switch event.name {
                 case "content":
                     fail(WorkspaceClient.Issue.replaced)
