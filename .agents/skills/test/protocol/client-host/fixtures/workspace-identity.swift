@@ -42,6 +42,17 @@ struct AgentJourney {
             print(input.action)
             return
         }
+        if input.action == "display" {
+            guard initial.agentProfile == nil, let portrait = initial.agentPortrait else { throw WorkspaceClient.Issue.incompatible }
+            let image = try await client.portrait(portrait)
+            precondition(image.width == 8 && image.height == 5 && initial.agentName == "Juniper")
+            do {
+                _ = try await client.currentAgent()
+                preconditionFailure("Display offered an editor")
+            } catch WorkspaceClient.Issue.replaced {}
+            print(input.action)
+            return
+        }
         guard let original = initial.agentProfile, original.documentAvailable else { throw WorkspaceClient.Issue.incompatible }
         if input.action == "reset" {
             guard original.name == "Juniper Grove", let portrait = original.portrait else { throw WorkspaceClient.Issue.replaced }

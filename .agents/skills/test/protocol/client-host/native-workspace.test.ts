@@ -710,6 +710,12 @@ test("NXW-47/48: only the reviewed image and original revision can change a pair
     expect((await f.json("/api/identity")).portrait).toBeUndefined();
     process.env.OPENOX_NATIVE_AGENT_IDENTITY = "0";
     expect((await read()).nativeEdit).toBeUndefined();
+    expect((await read()).portrait).toBeUndefined();
+    const display = await f.json("/api/identity?native=1&display=1");
+    expect(display.nativeEdit).toBeUndefined();
+    expect(display.nativeDisplay).toEqual(nativeEdit);
+    expect(display.portrait).toEqual(replacement);
+    expect(display.agent.avatarPath).toBe("artifacts/River.png");
     expect((await write({ expectedRevision: updated.agent.revision, avatarPath: null })).status).toBe(403);
     expect((await read()).agent).toEqual(updated.agent);
     await f.restart();
@@ -746,6 +752,9 @@ test.if(process.platform === "darwin")("NXW-49/50: the paired Swift editor and b
       expect(current.agent.avatarPath).toMatch(/^artifacts\/avatar-[0-9a-f-]+\.png$/);
       expect((await f.json("/api/library?category=images")).items).toHaveLength(3);
       expect(Buffer.from(await (await f.api("/api/files/content?path=" + encodeURIComponent(current.agent.avatarPath))).arrayBuffer())).toEqual(trail);
+      process.env.OPENOX_NATIVE_AGENT_IDENTITY = "0";
+      await journey("display");
+      process.env.OPENOX_NATIVE_AGENT_IDENTITY = "1";
       expect((await f.json("/api/identity/document")).text).toBe("First\r\nSecond\n");
       const page = await f.open(f.mac, 1200);
       page.setDefaultTimeout(8_000);

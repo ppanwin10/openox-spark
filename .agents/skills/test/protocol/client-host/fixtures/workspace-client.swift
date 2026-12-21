@@ -203,7 +203,13 @@ struct WorkspaceJourney {
         let goals = try await client.collection(.goals)
         precondition(goals.rows.contains { $0.title == "Museum visit" && $0.body.contains("Plan the afternoon") })
         let connectors = try await client.collection(.connectors)
-        precondition(connectors.rows.contains { $0.title == "GitHub" })
+        guard let github = connectors.rows.first(where: { $0.title == "GitHub" })?.connector else {
+            throw WorkspaceClient.Issue.incompatible
+        }
+        precondition(github.domain == "github.com" && github.category == .business && github.featured)
+        precondition(github.iconURL?.lastPathComponent == "favicon.png")
+        precondition(github.matches("GITHUB.COM") && !github.matches("nonexistent.example"))
+        precondition(!github.status.connected)
         let skills = try await client.collection(.skills)
         precondition(skills.rows.contains { $0.title == "review-notes" && $0.enabled == true })
         let instructions = try await client.skill("review-notes").instructions

@@ -147,6 +147,7 @@ test("NXW-47: a direct agent portrait offer is not transferable to the relay", a
     const remote = await r.get(path + "?native=1", { token: true });
     expect(remote.status).toBe(200);
     expect(remote.json()).toEqual(await r.f.json(path));
+    expect((await r.get(path + "?native=1&display=1", { token: true })).json()).toEqual(await r.f.json(path));
     const body = { name: "Not applied", expectedRevision: direct.agent.revision, nativeEdit: direct.nativeEdit };
     expect((await r.send({ method: "PATCH", path, token: true, body: JSON.stringify(body) })).status).toBe(403);
     expect((await r.f.json(path)).agent).toEqual(direct.agent);
