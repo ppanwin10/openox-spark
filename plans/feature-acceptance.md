@@ -449,6 +449,13 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-253 | Compare English and Chinese prompt and message baselines with adjacent controls. | Center text vertically and use the existing localized app display name. |
 | NXW-254 | Repeat phone attachments, Return, expansion and submission. | Unchanged 44 pt touch actions, hidden idle Send, no submission on Return or duplicate attachment. |
 | NXW-254a | Reopen and clear a draft at maximum Chinese text. | Either the full localized prompt or the complete field purpose fits, without ellipsis or shrinking input. |
+| NXW-255 | Match the desktop list with no Side, working and pinned rows at 1280 and 1024. | Search above Main. New on the Side heading. Stable 238 pt list after the 78 pt rail and 36 pt rows. |
+| NXW-256 | Type distinct drafts in Main, New and an existing Side. Reselect and return to each. | Show the selected unsaved Side without a write or row menu. Preserve each draft, selection and real ID. |
+| NXW-257 | Open Chats at 1023, 940 and 768. Dismiss and resize through the pinned boundary. | Overlay starts at x=78. No input, read effect or click-through behind it. One owner for a Side question. |
+| NXW-258 | Open Search or Switch computer from the list. | Reuse the original Search and only the offered, protected computer picker; opening does not submit or switch. |
+| NXW-259 | Inspect a selected Side, More, cancelled Rename and stale or unavailable actions. | Fill the row; no label movement on hover or change to the wrong chat. |
+| NXW-260 | Inspect the phone drawer before creating a Side and after typing on New. | No invented empty item. Show the selected unsaved row without an action menu. Return to Main with no model turn. |
+| NXW-261 | Compare long lists, large text, marked input, same-row return and earlier Hosts. | Keep the last row reachable, the original draft and the earlier presentation when not offered. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

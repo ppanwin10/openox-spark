@@ -190,6 +190,59 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
+test("NXW-255–258: desktop Chats keeps three separate drafts and never reserves a Side on selection", () => fixture(async f => {
+  const model = await useModel(f);
+  const main = (await f.json("/api/conversations/main", "POST", {})).id;
+  const side = await newChat(f);
+  await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Garden route" });
+  expect((await f.until(() => view(f, side), value => !value.busy)).busy).toBeFalse();
+  const ids = async () => (await f.json<{ items: { id: number }[] }>("/api/conversations")).items.map(item => item.id);
+  const before = await ids();
+  const page = await f.open(f.mac, 1280);
+  const writes: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && /^\/api\/conversations(?:\/main|\/\d+\/messages)?$/.test(path)) writes.push(path);
+  });
+  const field = page.getByTestId("composer-input"), list = page.getByTestId("muse-sidebar");
+  const add = list.getByTestId("app-new-chat"), unsaved = list.getByTestId("conversation-new-side");
+  const existing = list.getByTestId(`conversation-${side}`);
+  await existing.waitFor();
+  await field.fill("Keep Main");
+  await add.click();
+  await unsaved.waitFor();
+  expect(await unsaved.getAttribute("aria-current")).toBe("page");
+  expect(await unsaved.getByRole("button").count()).toBe(0);
+  await field.fill("Not submitted");
+  await existing.click();
+  await page.getByText("Answer 1", { exact: true }).first().waitFor();
+  expect(await unsaved.count()).toBe(0);
+  await field.fill("Keep Side");
+  await list.getByTestId("app-row-chat").click();
+  await page.waitForURL("**/#/main");
+  expect(await field.inputValue()).toBe("Keep Main");
+  await page.setViewportSize({ width: 940, height: 660 });
+  const chats = page.locator('[data-testid="app-menu-button"][data-chats]');
+  await chats.click();
+  expect(await list.boundingBox()).toMatchObject({ x: 78, width: 238 });
+  await page.keyboard.press("Escape");
+  await list.waitFor({ state: "hidden" });
+  expect(await field.inputValue()).toBe("Keep Main");
+  await chats.click();
+  await add.click();
+  await page.waitForURL("**/#/side");
+  expect(await field.inputValue()).toBe("Not submitted");
+  await chats.click();
+  await existing.click();
+  await page.getByText("Answer 1", { exact: true }).first().waitFor();
+  expect(await field.inputValue()).toBe("Keep Side");
+  expect((await f.json("/api/conversations/main")).id).toBe(main);
+  expect(await ids()).toEqual(before);
+  expect(writes).toEqual([]);
+  expect(model.requests).toHaveLength(1);
+  await page.context().close();
+}, agentOptions, { name: "chat-list-drafts" }), 60_000);
+
 test("AS-36d checked native Send delivers the selected photo, not just its name, once", async () => {
   const inputs: unknown[] = [];
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
