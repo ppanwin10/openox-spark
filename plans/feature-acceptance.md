@@ -427,6 +427,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-238 | Regenerate the earlier reply and interrupt its acknowledgement. | One original request and a read-only proof, no stale target or extra model call. |
 | NXW-239 | Change a reviewed source or leave work pending. Withhold the result. | Visible recovery; no automatic replay or draft transfer to an unverified conversation. |
 | NXW-239a | Fail the first destination read after a known replacement. Separately withhold the receipt indefinitely. | Recover by checking the same operation. Allow an explicit return to chats with both texts available, without assigning old work to an unverified destination. |
+| NXW-239b | Another client replaces Main while a revised request and an unsent draft are present. | Preserve both texts in the original session. No native write, automatic transfer, workspace sign-out or loss of other drafts. A genuine device, Profile or epoch change still expires the session. |
 | NXW-240 | Compare both languages and themes, large type, long content, Branch, attachments, quotes and off controls. | Clear touch targets, focus and visible results. Keep signed and hardware acceptance separate. |
 | NXW-240a | Enlarge the reply menu and replacement confirmation to maximum type. | The full warning about later messages and earlier actions remains visible above both working choices. |
 
