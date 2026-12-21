@@ -243,9 +243,11 @@ struct WorkspaceMessageRow: View {
             ShareLink(item: item.export) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
                 .accessibilityIdentifier("workspace.share.\(item.id)")
             if let branch = item.branch {
-                Button(String(localized: "Branch from this reply"), systemImage: "arrow.triangle.branch") {
+                Button {
                     revealed = false
                     session.branchReview = branch
+                } label: {
+                    Label(String(localized: "Branch from this reply"), image: "ChatBranch")
                 }
                 .disabled(!session.canBranch(branch))
                 .accessibilityIdentifier("workspace.branch.\(item.id)")
@@ -299,6 +301,7 @@ struct WorkspaceMessagePress: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var menuHeight: CGFloat = 0
+    @State private var textHeight: CGFloat?
     @State private var presented = false
 
     var body: some View {
@@ -307,7 +310,8 @@ struct WorkspaceMessagePress: View {
             let inset = max(12, min(edge, proxy.size.width - 286))
             let available = max(0, proxy.size.height - 24)
             let room = available - menuHeight - 70
-            let preview = min(item.frame.height, max(96, room))
+            let width = max(1, min(proxy.size.width - inset - 12, typeSize.isAccessibilitySize ? .infinity : item.frame.width))
+            let preview = min(textHeight ?? item.frame.height, max(96, room))
             let start = max(12, item.frame.minY - 62)
             let top = max(12, min(start, 12 + room - preview))
             ZStack(alignment: item.mine ? .topTrailing : .topLeading) {
@@ -318,9 +322,9 @@ struct WorkspaceMessagePress: View {
                     .accessibilityLabel(String(localized: "Close")).accessibilityIdentifier("workspace.press-dismiss")
                 Group {
                     if room < preview {
-                        ScrollView { content(preview: preview) }.frame(height: available)
+                        ScrollView { content(preview: preview, width: width) }.frame(height: available)
                     } else {
-                        content(preview: preview)
+                        content(preview: preview, width: width)
                     }
                 }
                 .padding(item.mine ? .trailing : .leading, inset)
@@ -336,15 +340,17 @@ struct WorkspaceMessagePress: View {
         .accessibilityAction(.escape, dismiss)
     }
 
-    private func content(preview: CGFloat) -> some View {
+    private func content(preview: CGFloat, width: CGFloat) -> some View {
         VStack(alignment: item.mine ? .trailing : .leading, spacing: 8) {
             reactions.opacity(presented ? 1 : 0)
             let text = MessageText(text: item.text, mine: item.mine)
-            if preview < item.frame.height {
+            let measured = text.frame(width: width, alignment: item.mine ? .trailing : .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+            if preview < (textHeight ?? item.frame.height) {
                 ScrollView {
-                    text.padding(.bottom, 24)
+                    measured.padding(.bottom, 24)
                 }
-                .frame(width: item.frame.width, height: preview)
+                .frame(width: width, height: preview)
                 .background(text.fill, in: text.shape)
                 .clipShape(text.shape)
                 .mask {
@@ -356,7 +362,7 @@ struct WorkspaceMessagePress: View {
                 .scrollIndicatorsFlash(onAppear: true)
                 .accessibilityIdentifier("workspace.press-text")
             } else {
-                text.frame(width: item.frame.width).allowsHitTesting(false)
+                measured.allowsHitTesting(false)
             }
             menu.opacity(presented ? 1 : 0)
         }
@@ -385,16 +391,16 @@ struct WorkspaceMessagePress: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
-            choice(String(localized: "Reply"), icon: "arrowshape.turn.up.left", id: "reply") {
+            choice(String(localized: "Reply"), icon: Image(systemName: "arrowshape.turn.up.left"), id: "reply") {
                 dismiss()
                 item.reply(in: session)
             }.disabled(session.destination == nil)
-            choice(String(localized: "Copy"), icon: "doc.on.doc", id: "copy") { session.copyMessage(item.export); dismiss() }
-            choice(String(localized: "Select"), icon: "crop", id: "select", action: select)
-            ShareLink(item: item.export) { label(String(localized: "Share"), icon: "square.and.arrow.up") }
+            choice(String(localized: "Copy"), icon: Image(systemName: "doc.on.doc"), id: "copy") { session.copyMessage(item.export); dismiss() }
+            choice(String(localized: "Select"), icon: Image(systemName: "crop"), id: "select", action: select)
+            ShareLink(item: item.export) { label(String(localized: "Share"), icon: Image(systemName: "square.and.arrow.up")) }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.press-share")
             if let branch = item.branch {
-                choice(String(localized: "Branch from this reply"), icon: "arrow.triangle.branch", id: "branch") {
+                choice(String(localized: "Branch from this reply"), icon: Image("ChatBranch"), id: "branch") {
                     dismiss()
                     session.branchReview = branch
                 }.disabled(!session.canBranch(branch))
@@ -414,14 +420,14 @@ struct WorkspaceMessagePress: View {
             .shadow(color: Color(light: 0x18274B, dark: 0x000000).opacity(scheme == .dark ? 0.5 : 0.1), radius: 14, y: 8)
     }
 
-    private func choice(_ text: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+    private func choice(_ text: String, icon: Image, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { label(text, icon: icon) }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.press-\(id)")
     }
 
-    private func label(_ text: String, icon: String) -> some View {
+    private func label(_ text: String, icon: Image) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 18)).frame(width: 20).accessibilityHidden(true)
+            icon.font(.system(size: 18)).frame(width: 20).accessibilityHidden(true)
             Text(verbatim: text).font(.callout)
         }.padding(.horizontal, 16).padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())

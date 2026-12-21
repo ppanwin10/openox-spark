@@ -115,7 +115,7 @@ test("NXW-225/227: a checked branch copies only the chosen turn, never its recei
   const branch = firstBranch(await detail(f, id)), key = crypto.randomUUID();
   const result = await fork(f, id, branch, key);
   expect(result.status).toBe(201);
-  const created = await result.json() as { id: number };
+  const created = await result.json() as { id: number; requestId: string; branch: typeof branch };
   expect(created).toEqual({ id: expect.any(Number), requestId: key, branch });
   expect(created.id).not.toBe(id);
   const receipt = `${branchPath(id)}/${key}`;
