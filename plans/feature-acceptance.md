@@ -415,6 +415,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-228a | Give the earlier answer a direct offer. Hold it on the paired phone and interrupt the paired Swift caller’s acknowledgement. | A real selectable Branch action, not just an offer. One write and one lookup by its owner, no action using a peer’s review. |
 | NXW-229 | Change the source on a peer during review. Separately lose the response with and without a readable result. | Reject stale work, open only a proven destination, otherwise show recovery in the original chat without resending. |
 | NXW-230 | Compare English/light, Chinese/dark, long text, large type, the off path and original message and Side actions. | Reachable controls and clear focus return. Keep mounted Mac, signed input and physical-device results separate. |
+| NXW-230a | With a quote and peer reaction, enlarge text to maximum while the short reply is lifted. | Remeasure the preview, including its width. Bring the final choice into the safe area and actually tap it. Keep long replies independently scrollable. |
+| NXW-230b | Compare the rendered Branch icon in the 402 pt English phone lift, More and Chinese dark mode. | Match the original two open nodes and curved junction, not two arrows. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
