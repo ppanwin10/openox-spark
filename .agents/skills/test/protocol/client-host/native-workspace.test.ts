@@ -329,6 +329,41 @@ test("NXW-242: disabled native reading does not affect web speech", () => fixtur
   expect(media.spoken.map(chunk => chunk.input)).toEqual(["Still available"]);
 }, { ...readingSettings, OPENOX_NATIVE_READ_ALOUD: "0" }, { name: "read-legacy", browser: false }), 30_000);
 
+test.if(process.platform === "darwin")("NXW-243: the paired Apple reader decodes the selected reply and refuses malformed audio and wrong or oversized results", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-reading-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-reading");
+    await fixture(async f => {
+      const media = reader(f), model = await useModel(f), chat = await newChat(f);
+      model.plan = () => completions("**First** stop.\n\n继续前行。");
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Where next?" });
+      expect(await f.until(() => view(f, chat), state => !state.busy)).toMatchObject({ busy: false, error: null });
+      await f.json("/api/media/voice", "PUT", { voice: "river" });
+      let calls = 0;
+      const handle = f.host.withContentRequest.bind(f.host);
+      f.host.withContentRequest = async <T>(request: Request, mutation: boolean, run: () => Promise<T>) => {
+        const result = await handle(request, mutation, run);
+        if (new URL(request.url).pathname !== "/api/media/reading" || !(result instanceof Response)) return result;
+        expect(result.status).toBe(200);
+        calls++;
+        if (calls === 2) result.headers.set("x-openox-reading", "wrong");
+        if (calls === 3) result.headers.set("content-type", "text/html");
+        if (calls === 4) result.headers.set("content-length", String(32 * 1_048_576 + 1));
+        if (calls === 5) throw new HTTPError(302, "No redirect");
+        return result;
+      };
+      const input = { origin: f.origin, cookie: f.phone, connection: f.host.profile.id, chat };
+      const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(caller.stdout).text();
+      expect(await caller.exited).toBe(0);
+      expect(result.trim()).toBe("Verified original speech");
+      expect(calls).toBe(5);
+      expect(media.spoken.map(row => row.input)).toEqual(Array(5).fill("First stop.\n继续前行。"));
+      expect(model.requests).toHaveLength(1);
+    }, readingSettings, { browser: false, name: "reading-call" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 90_000);
+
 test.if(process.platform === "darwin")("NXW-62/63: the paired viewer plays only a bounded original file, never an expired Search or replacement", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-playback-"));
   try {
