@@ -153,6 +153,7 @@ struct WorkspaceJourney {
         precondition(initial.main == nil && initial.chats.map(\.id) == [input.side])
         let original = try await client.chat(input.side)
         precondition(original.blocks.compactMap(\.message) == ["Existing side chat", "Answer 1"])
+        precondition(original.presence(in: initial) == nil)
         precondition(initial.checkedTalk)
         let speech = try await client.startTalk(in: input.side, model: original.summary.model!, task: nil, activity: original.summary.lastActivity)
         precondition(speech.state == .ready && speech.target == .chat)
@@ -343,6 +344,9 @@ struct WorkspaceJourney {
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let pending = view.pendingPrompt, view.decision?.kind.promptKind == "choice" else { throw WorkspaceClient.Issue.incompatible }
+        let waiting = try await client.index()
+        precondition(view.presence(in: waiting)?.label == String(localized: "Waiting for you"))
+        precondition(view.presence(in: waiting)?.start == nil)
         precondition(pending.options == ["Markdown", "PDF"])
         do {
             try await peer.answer(pending, in: chat, option: "   ")
@@ -400,6 +404,12 @@ struct WorkspaceJourney {
 
     static func active(_ client: WorkspaceClient, peer: WorkspaceClient, id: Int) async throws {
         let chat = try await client.chat(id)
+        let options = try await client.index()
+        let status = chat.presence(in: options)
+        precondition(status?.label == String(localized: "Thinking") && status?.start != nil)
+        var earlier = options
+        earlier.runSignals = false
+        precondition(chat.presence(in: earlier)?.start == nil)
         guard let target = chat.queueTarget, let model = chat.summary.model else { throw WorkspaceClient.Issue.incompatible }
         let speech = try await client.startTalk(in: id, model: model, task: target, activity: nil)
         precondition(speech.target == .task && speech.state == .ready)
