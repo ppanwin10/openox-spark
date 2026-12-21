@@ -47,7 +47,7 @@ final class WorkspaceSession {
     private(set) var portrait: CGImage?
     private(set) var portraitProblem: String?
     private(set) var selection = Selection.main
-    var searchSource: String?
+    private(set) var searchMatch: WorkspaceClient.SearchMatch?
     private(set) var searchRevision = 0
     private(set) var page: WorkspaceClient.Page? {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
@@ -134,6 +134,7 @@ final class WorkspaceSession {
 
     func parkMainWorkspace() {
         guard let client else { return }
+        searchMatch = nil
         parked = (client.connection, client.device, client.epoch, index?.main)
         self.client = nil
         index = nil
@@ -226,7 +227,7 @@ final class WorkspaceSession {
             let created = try await client.reserve(main: false, model: choice)
             guard current, !expired else { throw WorkspaceClient.Issue.replaced }
             selection = .side(created)
-            searchSource = nil
+            searchMatch = nil
             chat = nil
             chatProblem = nil
         } else {
@@ -687,10 +688,17 @@ final class WorkspaceSession {
         }
     }
 
-    func select(_ next: Selection) {
+    func select(_ next: Selection, match: WorkspaceClient.SearchMatch? = nil) {
         guard !sending, !offline, pendingRerun == nil else { return }
         page = nil
         resetChat(next)
+        if let match, match.window.summary.id == chatID { searchMatch = match }
+    }
+
+    func returnToLatest() {
+        guard searchMatch != nil else { return }
+        searchMatch = nil
+        chatRequest += 1
     }
 
     private func resetChat(_ next: Selection) {
@@ -699,7 +707,7 @@ final class WorkspaceSession {
         rerunReview = nil
         if selection != next { outbox = nil }
         selection = next
-        searchSource = nil
+        searchMatch = nil
         chat = nil
         chatUpdates = nil
         chatProblem = nil
@@ -711,6 +719,7 @@ final class WorkspaceSession {
     func navigate(_ path: String) {
         guard !sending, pendingRerun == nil else { return }
         reader.stop()
+        searchMatch = nil
         messageEdit = nil
         rerunReview = nil
         guard let next = WorkspaceClient.Page.allCases.first(where: { $0.path == path }) else { openFull(path); return }
@@ -1375,6 +1384,7 @@ final class WorkspaceSession {
     }
 
     private func fail(_ error: any Error) {
+        searchMatch = nil
         if stayInChat(error) { return }
         let status = (error as? ComputerAPI.Failure)?.status
         switch error {
@@ -1527,6 +1537,7 @@ final class WorkspaceSession {
             notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
             return
         }
+        searchMatch = nil
         sending = true
         notice = nil
         defer { sending = false; chatRequest += 1 }

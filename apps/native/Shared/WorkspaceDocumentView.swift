@@ -18,6 +18,7 @@ struct WorkspaceFile: Identifiable {
 struct WorkspaceText: View {
     let text: String
     let markdown: Bool
+    var highlight: String?
 
     private static func parsed(_ text: String) -> AttributedString? {
         guard text.utf8.count <= 200 * 1024 else { return nil }
@@ -35,8 +36,17 @@ struct WorkspaceText: View {
     }
 
     private var content: Text {
-        guard markdown, let parsed = Self.parsed(text) else { return Text(verbatim: text) }
-        return Text(parsed)
+        let parsed = markdown ? Self.parsed(text) : nil
+        if let highlight, !highlight.isEmpty {
+            var value = parsed ?? AttributedString(text)
+            if let range = value.range(of: highlight) {
+                value[range].backgroundColor = Color(red: 234 / 255, green: 187 / 255, blue: 82 / 255)
+                value[range].foregroundColor = Color(red: 36 / 255, green: 34 / 255, blue: 27 / 255)
+            }
+            return Text(value)
+        }
+        if let parsed { return Text(parsed) }
+        return Text(verbatim: text)
     }
 
     var body: some View {
@@ -154,6 +164,9 @@ struct WorkspaceDocumentView: View {
                     .disabled(!dirty || text.utf8.count > 200 * 1024 || saving)
                     .accessibilityIdentifier("workspace.document-save")
                 } else {
+                    if case .search(let id) = file.source, let client = session.client {
+                        WorkspaceSearchDownload(client: client, session: session, id: id, name: file.name)
+                    }
                     if original?.editable == true {
                         Button { editing = true } label: {
                             Text(String(localized: "Edit")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())

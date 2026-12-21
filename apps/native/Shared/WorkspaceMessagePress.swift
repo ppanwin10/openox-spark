@@ -49,6 +49,7 @@ struct WorkspacePressedMessage: Identifiable {
 private struct MessageText: View {
     let text: String
     let mine: Bool
+    var highlight: String?
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var sentSize: CGFloat = 15
     @ScaledMetric(relativeTo: .body) private var replySize: CGFloat = 16
@@ -61,7 +62,7 @@ private struct MessageText: View {
     var shape: RoundedRectangle { RoundedRectangle(cornerRadius: mine ? 24 : 22) }
 
     var body: some View {
-        WorkspaceText(text: text, markdown: !mine)
+        WorkspaceText(text: text, markdown: !mine, highlight: highlight)
             #if os(iOS)
             .font(.system(size: mine ? sentSize : replySize)).lineSpacing(4).foregroundStyle(Theme.text)
             #else
@@ -141,7 +142,7 @@ struct WorkspaceMessageRow: View {
     }
 
     @ViewBuilder private var text: some View {
-        let label = MessageText(text: message, mine: block.fromPerson)
+        let label = MessageText(text: message, mine: block.fromPerson, highlight: session.searchMatch?.highlight(in: block))
         #if os(iOS)
         if let item {
             label.overlay {

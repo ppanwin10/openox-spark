@@ -12,6 +12,14 @@ extension WorkspaceClient.Block.Kind.Note {
     }
 }
 
+extension WorkspaceClient.Chat {
+    nonisolated func searchBlock(_ source: String) -> WorkspaceClient.Block? {
+        blocks.lazy.flatMap(\.visibleParts).first { block in
+            block.kind.source == source || block.kind.items?.first?.source == source
+        }
+    }
+}
+
 extension WorkspaceClient {
     nonisolated struct Search: Decodable, Sendable {
         struct Match: Decodable, Sendable {
@@ -73,10 +81,47 @@ extension WorkspaceClient {
         let conversationId: Int?
         let source, fileId, path, text: String?
         let range: Search.Match?
+        let view: Chat?
         var matchedText: String? {
             guard let text, let span = range?.range(in: text) else { return nil }
             return String(text[span])
         }
+
+        func messageMatch(for hit: Search.Hit) throws -> SearchMatch {
+            guard kind == "chat", hit.kind == "message", let source, let view, view.summary.visible,
+                  view.summary.id == conversationId, conversationId == hit.source?.conversationId,
+                  let block = view.searchBlock(source) else { throw Issue.incompatible }
+            return SearchMatch(id: hit.id, source: source, block: block, match: hit.request == nil ? hit.matchedText : nil, window: view)
+        }
+    }
+
+    nonisolated struct SearchMatch: Identifiable, Sendable {
+        enum Location: Equatable { case current(String), historical }
+        let id, source: String
+        let block: Block
+        let match: String?
+        let window: Chat
+
+        func highlight(in row: Block) -> String? {
+            guard row.kind.source == source || row.kind.items?.first?.source == source else { return nil }
+            return row.message == block.message ? match : nil
+        }
+
+        func location(in chat: Chat) -> Location? {
+            guard window.summary.id == chat.summary.id, chat.summary.visible else { return nil }
+            guard let original = chat.searchBlock(source) else { return .historical }
+            guard original.message == block.message else { return nil }
+            return .current(original.id)
+        }
+    }
+
+    nonisolated func searchDownload(_ id: String) async throws -> Data {
+        guard let reference = UUID(uuidString: id) else { throw Issue.incompatible }
+        let target = try await searchTarget(id)
+        guard target.kind == "file", let path = target.path, Document.validPath(path) else { throw Issue.incompatible }
+        let data = try await mediaBytes(path, limit: 32 * 1024 * 1024, searchTarget: reference)
+        try await verifyAccessScope(permissions: false)
+        return data
     }
 
     nonisolated func search(_ query: String, request: UUID, cursor: String? = nil) async throws -> Search {

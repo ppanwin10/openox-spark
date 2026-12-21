@@ -872,8 +872,15 @@ private struct WorkspaceChat: View {
                     Button(String(localized: "Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
                 }
             } else if let chat = session.chat {
+                if session.searchMatch != nil {
+                    WorkspaceSearchBar(latest: session.returnToLatest)
+                }
                 GeometryReader { viewport in
-                    transcript(chat, height: viewport.size.height)
+                    if let match = session.searchMatch, match.location(in: chat) == .historical {
+                        WorkspaceSearchHistory(original: match)
+                    } else {
+                        transcript(chat, height: viewport.size.height)
+                    }
                 }
                 .id(chat.summary.id)
             } else if session.chatID != nil {
@@ -1053,20 +1060,20 @@ private struct WorkspaceChat: View {
                     WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
                 }
             }
-            .task(id: session.searchSource) {
-                guard let source = session.searchSource else { return }
-                if let matched = chat.blocks.lazy.flatMap(\.visibleParts).first(where: { block in
-                    block.kind.source == source || block.kind.items?.contains { $0.source == source } == true
-                }) {
-                    reader.scrollTo(matched.id, anchor: .center)
-                } else { session.notice = String(localized: "Open full workspace to see the original result.") }
-                session.searchSource = nil
+            .task(id: session.searchMatch?.id) {
+                guard let match = session.searchMatch, chat.summary.id == session.chatID, !Task.isCancelled,
+                      case .current(let id) = match.location(in: chat) else { return }
+                following = false
+                reader.scrollTo(id, anchor: .center)
+            }
+            .onChange(of: session.searchMatch?.id) { old, next in
+                if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }
             }
             .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered) {
                 if phase == .active && chat.summary.unread && !chat.busy && !chatCovered { await session.markRead(chat.summary.id) }
             }
-            .onChange(of: chat.blocks.last) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
-            .onChange(of: chat.queued) { _, _ in if following { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: chat.blocks.last) { _, _ in if following && session.searchMatch == nil { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: chat.queued) { _, _ in if following && session.searchMatch == nil { reader.scrollTo("end", anchor: .bottom) } }
         }
     }
 
@@ -1236,7 +1243,7 @@ private struct WorkspaceChat: View {
                     WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session)
                         .accessibilityElement(children: .contain)
                 } else {
-                    WorkspaceText(text: message, markdown: !block.fromPerson).textSelection(.enabled)
+                    WorkspaceText(text: message, markdown: !block.fromPerson, highlight: session.searchMatch?.highlight(in: block)).textSelection(.enabled)
                 }
             }
                 #if os(macOS)

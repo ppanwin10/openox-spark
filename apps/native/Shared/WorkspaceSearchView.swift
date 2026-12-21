@@ -1,5 +1,6 @@
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #else
@@ -92,7 +93,7 @@ struct WorkspaceSearchView: View {
             if WorkspaceFile.isMedia(result.path) || WorkspaceFile.isPicture(result.path) {
                 WorkspaceDocumentView(file: WorkspaceFile(path: result.path, source: .search(result.id)), session: session)
             } else {
-                WorkspaceSearchDocument(path: result.path, original: result.original)
+                WorkspaceSearchDocument(client: client, session: session, id: result.id, path: result.path, original: result.original)
             }
         }
     }
@@ -126,7 +127,7 @@ struct WorkspaceSearchView: View {
                 .accessibilityLabel(String(localized: "Clear search")).accessibilityIdentifier("workspace.search-clear")
             }
         }
-        .padding(.leading, 24).padding(.trailing, 18)
+        .padding(.leading, 24).padding(.trailing, query.isEmpty ? 18 : 12)
         .frame(minHeight: max(70, fieldSize + 20))
         .overlay(alignment: .bottom) { Theme.outline.frame(height: 1) }
         .overlay {
@@ -143,10 +144,10 @@ struct WorkspaceSearchView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id("search-start")
                     if let problem {
-                        Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 10)
                             .foregroundStyle(Color(light: 0xA32822, dark: 0xFF918A)).accessibilityIdentifier("workspace.search-error")
                         Button(String(localized: "Try Again")) { start(query); focused = true }
-                            .accessibilityIdentifier("workspace.search-retry").padding(.bottom, 6)
+                            .accessibilityIdentifier("workspace.search-retry").padding(.leading, 12).padding(.bottom, 6)
                     }
                     if problem == nil || !items.isEmpty {
                         Text(recents ? String(localized: "Recents") : String(localized: "Results"))
@@ -188,6 +189,7 @@ struct WorkspaceSearchView: View {
         if !page.coverage.issues.isEmpty {
             let reasons = page.coverage.issues.map { "\($0.label): \($0.count.formatted())." }
             Text(verbatim: ([String(localized: "Partial search.")] + reasons).joined(separator: " "))
+                .font(.system(size: labelSize * 12 / 13)).frame(minHeight: 18)
                 .padding(.horizontal, 12).padding(.top, 10).accessibilityIdentifier("workspace.search-partial")
         }
         if let cursor = page.nextCursor, let active {
@@ -199,6 +201,7 @@ struct WorkspaceSearchView: View {
         }
         if !page.complete {
             Text(String(localized: "\(page.coverage.sources) sources checked. This is not a complete search."))
+                .font(.system(size: labelSize * 12 / 13)).frame(minHeight: 18)
                 .padding(.horizontal, 12).padding(.top, 10).accessibilityIdentifier("workspace.search-progress")
         }
     }
@@ -284,8 +287,8 @@ struct WorkspaceSearchView: View {
                     file = FileResult(id: hit.id, path: path, original: target)
                 } else if let chat = target.conversationId {
                     guard (session.index?.main == chat) == (hit.source?.mainChat == true) else { throw WorkspaceClient.Issue.incompatible }
-                    session.select(chat == session.index?.main ? .main : .side(chat))
-                    session.searchSource = target.source
+                    let match = hit.kind == "message" ? try target.messageMatch(for: hit) : nil
+                    session.select(chat == session.index?.main ? .main : .side(chat), match: match)
                     dismiss()
                 }
             } catch { failed(error, request: id) }
@@ -385,7 +388,117 @@ private struct SearchRow: View {
     }
 }
 
+struct WorkspaceSearchBar: View {
+    let latest: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { label; Spacer(); button }.fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 0) { label; button }
+        }
+        .padding(.horizontal, 16).frame(maxWidth: .infinity)
+        .background(Theme.surface)
+    }
+
+    private var label: some View {
+        Text(String(localized: "Search match")).font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+    }
+
+    private var button: some View {
+        Button(action: latest) {
+            Text(String(localized: "Return to latest messages")).font(.callout.weight(.medium))
+                .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.search-latest")
+    }
+}
+
+struct WorkspaceSearchHistory: View {
+    let original: WorkspaceClient.SearchMatch
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    ForEach(original.window.blocks.flatMap(\.visibleParts)) { row in
+                        if let message = row.message {
+                            WorkspaceText(text: message, markdown: !row.fromPerson, highlight: original.highlight(in: row))
+                                .textSelection(.enabled).padding(14)
+                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+                                .frame(maxWidth: .infinity, alignment: row.fromPerson ? .trailing : .leading)
+                                .id(row.id)
+                        }
+                    }
+                }
+                .frame(maxWidth: 700).padding(16)
+            }
+            .defaultScrollAnchor(.bottom)
+            .task(id: original.id) { reader.scrollTo(original.block.id, anchor: .center) }
+            .accessibilityIdentifier("workspace.search-history")
+        }
+    }
+}
+
+struct WorkspaceSearchDownload: View {
+    private nonisolated struct Original: FileDocument {
+        static let readableContentTypes: [UTType] = [.data]
+        let bytes: Data
+
+        init(bytes: Data) { self.bytes = bytes }
+        init(configuration: ReadConfiguration) throws {
+            guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+            bytes = data
+        }
+
+        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+            FileWrapper(regularFileWithContents: bytes)
+        }
+    }
+
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let id: String
+    let name: String
+    @State private var loading = false
+    @State private var original: Original?
+    @State private var issue: String?
+
+    var body: some View {
+        WorkspaceAction(title: String(localized: "Download"), icon: "arrow.down.to.line", id: "search-download", size: 44) {
+            guard session.uses(client), !loading, original == nil else { return }
+            loading = true
+        }
+        .disabled(loading || original != nil || !session.uses(client))
+        .overlay { if loading { ProgressView().controlSize(.small).background(Color.workspaceBackground) } }
+        .task(id: loading) {
+            guard loading else { return }
+            defer { loading = false }
+            do {
+                let bytes = try await client.searchDownload(id)
+                guard !Task.isCancelled, session.uses(client) else { return }
+                original = Original(bytes: bytes)
+            } catch {
+                guard !Task.isCancelled, session.uses(client) else { return }
+                session.accessFailed(error, from: client)
+                issue = error.localizedDescription
+            }
+        }
+        .fileExporter(isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } }),
+                      document: original, contentType: .data, defaultFilename: name) { result in
+            original = nil
+            if case .failure(let error) = result { issue = error.localizedDescription }
+        }
+        .alert(String(localized: "The download didn't finish. \(issue ?? "")"),
+               isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
+            Button(String(localized: "Done"), role: .cancel) {}
+        }
+    }
+}
+
 private struct WorkspaceSearchDocument: View {
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let id: String
     let path: String
     let original: WorkspaceClient.Target
     @Environment(\.dismiss) private var dismiss
@@ -396,6 +509,8 @@ private struct WorkspaceSearchDocument: View {
                 WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "search-file-close", size: 44) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Text(verbatim: (path as NSString).lastPathComponent).font(.headline).lineLimit(2).truncationMode(.middle)
+                Spacer(minLength: 0)
+                WorkspaceSearchDownload(client: client, session: session, id: id, name: (path as NSString).lastPathComponent)
             }
             if let text = original.text {
                 Text(String(localized: "Original file text · read-only")).font(.callout).foregroundStyle(Theme.workspaceSecondary)

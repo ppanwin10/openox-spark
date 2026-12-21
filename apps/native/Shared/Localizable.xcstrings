@@ -8510,6 +8510,21 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法继续搜索。下方保留了此前的结果，请重试以刷新。" } }
       }
     },
+    "Download": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下载" } }
+      }
+    },
+    "Search match": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索匹配项" } }
+      }
+    },
+    "Return to latest messages": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "返回最新消息" } }
+      }
+    },
     "Original file text · read-only": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "原文件文本 · 只读" } }
