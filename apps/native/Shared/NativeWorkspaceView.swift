@@ -526,7 +526,10 @@ private struct WorkspaceChat: View {
                     Button(String(localized: "Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
                 }
             } else if let chat = session.chat {
-                transcript(chat).id(chat.summary.id)
+                GeometryReader { viewport in
+                    transcript(chat, height: viewport.size.height)
+                }
+                .id(chat.summary.id)
             } else if session.chatID != nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -591,7 +594,7 @@ private struct WorkspaceChat: View {
         }
     }
 
-    private func transcript(_ chat: WorkspaceClient.Chat) -> some View {
+    private func transcript(_ chat: WorkspaceClient.Chat, height: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 16) {
@@ -611,7 +614,7 @@ private struct WorkspaceChat: View {
                         .onAppear { following = true }.onDisappear { following = false }
                 }
                 .frame(maxWidth: 768).padding(.horizontal, 16).padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: height, alignment: .bottom)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
