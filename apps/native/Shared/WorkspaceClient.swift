@@ -248,6 +248,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var approvalHistory = false
         var richPages = false
         var proactiveAgent = false
+        var nativeChatServices = false
     }
 
     private struct Settings: Decodable {
@@ -257,6 +258,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let permissions: Bool?
             let approvalHistory: Bool?
             let proactiveAgent: Bool?
+            let nativeChatServices: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
@@ -463,7 +465,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      permissions: settings.features?.permissions == true,
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
                      approvalHistory: settings.features?.approvalHistory == true,
-                     richPages: settings.features?.richPages == true, proactiveAgent: settings.features?.proactiveAgent == true)
+                     richPages: settings.features?.richPages == true, proactiveAgent: settings.features?.proactiveAgent == true,
+                     nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
