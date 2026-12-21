@@ -190,7 +190,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
-test("NXW-255–258: desktop Chats keeps three separate drafts and never reserves a Side on selection", () => fixture(async f => {
+test("NXW-255–258, NXW-263/267: desktop Chats keeps three separate drafts and never reserves a Side on selection", () => fixture(async f => {
   const model = await useModel(f);
   const main = (await f.json("/api/conversations/main", "POST", {})).id;
   const side = await newChat(f);
@@ -236,6 +236,20 @@ test("NXW-255–258: desktop Chats keeps three separate drafts and never reserve
   await existing.click();
   await page.getByText("Answer 1", { exact: true }).first().waitFor();
   expect(await field.inputValue()).toBe("Keep Side");
+  const rail = page.getByTestId("desktop-rail");
+  const chat = rail.getByTestId("desktop-chat");
+  expect(await chat.getAttribute("aria-current")).toBe("page");
+  await chat.click();
+  await list.locator('[data-testid="app-row-chat"][aria-current="page"]').waitFor({ state: "attached" });
+  expect(await field.inputValue()).toBe("Keep Main");
+  for (const [action, dialog] of [["muse-shortcuts", "muse-shortcuts-dialog"], ["muse-report", "muse-report-unavailable"]] as const) {
+    await rail.getByTestId("muse-menu").click();
+    await page.getByTestId(action).click();
+    await page.getByTestId(dialog).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByTestId(dialog).waitFor({ state: "hidden" });
+    expect(await field.inputValue()).toBe("Keep Main");
+  }
   expect((await f.json("/api/conversations/main")).id).toBe(main);
   expect(await ids()).toEqual(before);
   expect(writes).toEqual([]);

@@ -457,6 +457,14 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-259 | Inspect a selected Side, More, cancelled Rename and stale or unavailable actions. | Fill the row; no label movement on hover or change to the wrong chat. |
 | NXW-260 | Inspect the phone drawer before creating a Side and after typing on New. | No invented empty item. Show the selected unsaved row without an action menu. Return to Main with no model turn. |
 | NXW-261 | Compare long lists, large text, marked input, same-row return and earlier Hosts. | Keep the last row reachable, the original draft and the earlier presentation when not offered. |
+| NXW-262 | Match 1280 × 820 and 768 × 560, both themes and the earlier Mac control. | Original 22 pt marks in 44 pt controls, no divider before a regular page. |
+| NXW-263 | Select Chat from Side, a page and current Main with independent drafts. | Return to Main without submitting, losing the Side or resetting the same Main. |
+| NXW-264 | Move into full Tabs and back. Compare real Space and peer order changes. | Show the divider before the first Space, not at the tabs limit. One original save per move, stale order refused. |
+| NXW-265 | Compare short and full heights, non-chat portrait and long list. | Reach Create above fixed More, preserve window controls and keyboard access. |
+| NXW-266 | Hover, press, focus, dismiss and cancel a drag. | Anchor the hint to the target, show the Search shortcut, prevent stale actions and respect reduced motion. |
+| NXW-267 | Exercise More, keyboard guide, report notice, Host offers and Settings. | Only offered actions. No message or report sent and no shortcut behind a modal surface. |
+| NXW-268 | Choose a Library section and inspect Agent on non-chat pages. | Original portrait and selection family, no second Agent or lost draft. |
+| NXW-269 | On the phone move Connectors and compare the drawer and tabs. | Original marks and selected weight without changing hit targets, order or motion. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
