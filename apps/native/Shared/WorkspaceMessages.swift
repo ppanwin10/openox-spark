@@ -3,9 +3,11 @@ import Foundation
 extension WorkspaceClient {
     nonisolated struct Step: Decodable, Equatable, Identifiable, Sendable {
         enum State: String, CodingKey { case running, failed, succeeded }
+        struct FilePaths: Decodable, Equatable, Sendable { let path, from: String? }
         let id, name, purpose: String
         let state: State
-        private enum Keys: String, CodingKey { case id, name, purpose, outcome }
+        let files: FilePaths?
+        private enum Keys: String, CodingKey { case id, name, purpose, outcome, args }
 
         init(from decoder: Decoder) throws {
             let row = try decoder.container(keyedBy: Keys.self)
@@ -15,6 +17,9 @@ extension WorkspaceClient {
             let keys = try row.nestedContainer(keyedBy: State.self, forKey: .outcome).allKeys
             guard keys.count == 1, let result = keys.first else { throw Issue.incompatible }
             state = result
+            if state == .succeeded && ["ox.fs.write", "ox.fs.edit", "ox.fs.copy", "ox.fs.move", "ox.fs.rm"].contains(name) {
+                files = try row.decodeIfPresent(FilePaths.self, forKey: .args)
+            } else { files = nil }
         }
     }
 
@@ -241,6 +246,44 @@ private extension WorkspaceClient.Step {
 }
 
 extension WorkspaceClient.Chat {
+    nonisolated var conversationFiles: [String] {
+        var paths: [String] = []
+        var seen = Set<String>()
+        func normalized(_ value: String) -> String {
+            var parts: [Substring] = []
+            for part in value.split(separator: "/") where part != "." {
+                if part == ".." { _ = parts.popLast() }
+                else { parts.append(part) }
+            }
+            return parts.joined(separator: "/")
+        }
+        func add(_ value: String) {
+            let path = normalized(value)
+            guard WorkspaceClient.Document.validPath(path), path != "MEMORY.md", path != "app", !path.hasPrefix("app/"),
+                  !path.split(separator: "/").dropLast().contains("skills"), seen.insert(path).inserted else { return }
+            paths.append(path)
+        }
+        func remove(_ value: String) {
+            let path = normalized(value)
+            paths.removeAll { entry in
+                guard entry == path || entry.hasPrefix(path + "/") else { return false }
+                seen.remove(entry)
+                return true
+            }
+        }
+        for block in blocks {
+            if block.kind.type == "userText" { block.kind.files?.forEach(add) }
+            guard block.kind.type == "thinking", let trace = block.kind.trace else { continue }
+            for entry in trace.entries {
+                guard let step = entry.invocation, let paths = step.files, let path = paths.path, !path.isEmpty else { continue }
+                if step.name == "ox.fs.move", let from = paths.from { remove(from) }
+                if step.name == "ox.fs.rm" { remove(path) }
+                else { add(path) }
+            }
+        }
+        return paths
+    }
+
     nonisolated func presence(in index: WorkspaceClient.Index) -> (label: String, start: Date?)? {
         guard index.richPages else { return nil }
         if index.clearStatus, let pendingPrompt, !busy || pendingPrompt.handedOff != true {
