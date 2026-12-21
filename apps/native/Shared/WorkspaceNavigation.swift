@@ -154,7 +154,11 @@ struct WorkspaceSpaceMark: View {
     }
 }
 
-private struct WorkspaceDestination {
+extension Color {
+    static let drawerSelection = Color(light: 0xF1F1F1, dark: 0x2D2D2D)
+}
+
+struct WorkspaceDestination {
     let title: String
     let icon: String
     let path: String
@@ -189,7 +193,7 @@ private struct WorkspaceDestination {
     static let create = "create-space?from=%23%2Flibrary%2Fspaces"
 }
 
-private struct WorkspaceMoves: View {
+struct WorkspaceMoves: View {
     let key: String
     let order: WorkspaceClient.Order
     let session: WorkspaceSession
@@ -490,12 +494,7 @@ struct WorkspacePhonePages: View {
                 .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 10))
             }
             .onMove { offsets, destination in
-                let order = index.order
-                guard let source = offsets.first, offsets.count == 1 else { return }
-                let position = source < destination ? destination - 1 : destination
-                guard source != position else { return }
-                let top = position < order.tabs.count
-                session.move(order.moving(order.all[source], toTabs: top, at: top ? position : position - order.tabs.count))
+                session.movePages(offsets, to: destination, in: index.order)
             }
             .disabled(session.saving || session.loading)
         }

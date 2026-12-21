@@ -2000,6 +2000,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "控制电脑" } }
       }
     },
+    "Close sidebar": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭边栏" } }
+      }
+    },
+    "Arrange tabs": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "调整标签页" } }
+      }
+    },
     "Close preview": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出预览" } }

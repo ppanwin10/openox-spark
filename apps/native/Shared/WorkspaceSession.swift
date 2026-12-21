@@ -47,6 +47,7 @@ final class WorkspaceSession {
     var goalIssue: WorkspaceClient.GoalIssue?
     var sideEditor: WorkspaceSideEditor?
     var sideNotice: String?
+    private(set) var orderProblem: String?
     @ObservationIgnored private var sideRevision = 0
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
@@ -1396,8 +1397,19 @@ final class WorkspaceSession {
         try await client.send(words, to: id, model: model, requestID: request)
     }
 
+    func movePages(_ offsets: IndexSet, to destination: Int, in order: WorkspaceClient.Order) {
+        guard order == index?.order, let source = offsets.first, offsets.count == 1,
+              order.all.indices.contains(source), (0...order.all.count).contains(destination) else { return }
+        let position = source < destination ? destination - 1 : destination
+        guard source != position else { return }
+        let top = position < order.tabs.count
+        move(order.moving(order.all[source], toTabs: top, at: top ? position : position - order.tabs.count))
+    }
+
     func move(_ next: WorkspaceClient.Order) {
         guard let client, let previous = index?.order, current, !saving, !loading, previous != next else { return }
+        if let orderProblem, notice == orderProblem { notice = nil }
+        orderProblem = nil
         index?.order = next
         saving = true
         Task {
@@ -1406,6 +1418,7 @@ final class WorkspaceSession {
             catch {
                 guard current else { return }
                 index?.order = previous
+                orderProblem = error.localizedDescription
                 notice = error.localizedDescription
                 reload += 1
             }
