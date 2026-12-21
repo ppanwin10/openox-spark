@@ -219,7 +219,7 @@ test("NXW-255–258: desktop Chats keeps three separate drafts and never reserve
   expect(await unsaved.count()).toBe(0);
   await field.fill("Keep Side");
   await list.getByTestId("app-row-chat").click();
-  await page.waitForURL("**/#/main");
+  await list.locator('[data-testid="app-row-chat"][aria-current="page"]').waitFor();
   expect(await field.inputValue()).toBe("Keep Main");
   await page.setViewportSize({ width: 940, height: 660 });
   const chats = page.locator('[data-testid="app-menu-button"][data-chats]');
@@ -230,7 +230,7 @@ test("NXW-255–258: desktop Chats keeps three separate drafts and never reserve
   expect(await field.inputValue()).toBe("Keep Main");
   await chats.click();
   await add.click();
-  await page.waitForURL("**/#/side");
+  await unsaved.waitFor({ state: "attached" });
   expect(await field.inputValue()).toBe("Not submitted");
   await chats.click();
   await existing.click();

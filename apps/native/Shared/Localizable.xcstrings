@@ -7655,6 +7655,26 @@
         }
       }
     },
+    "Start a conversation": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开始对话" } }
+      }
+    },
+    "New side chat": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "新建分支对话" } }
+      }
+    },
+    "Switch computer": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "切换电脑" } }
+      }
+    },
+    "Pinned": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已置顶" } }
+      }
+    },
     "Message %@": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "给 %@ 发消息" } }

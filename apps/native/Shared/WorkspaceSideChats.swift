@@ -44,18 +44,20 @@ struct WorkspaceSideRow<Content: View>: View {
     let session: WorkspaceSession
     let modal: Bool
     let button: Content
+    var desktop = false
     @State private var hovered = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        HStack(spacing: 0) {
+        let layout = desktop ? AnyLayout(ZStackLayout(alignment: .trailing)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             button.contextMenu { actions }
             Menu { actions } label: {
                 Image(systemName: "ellipsis")
                     #if os(macOS)
                     .font(.system(size: 15)).opacity(hovered || focused ? 1 : 0)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 32, height: desktop ? 32 : 36)
                     #else
                     .font(.system(size: 18)).frame(width: 48, height: 48)
                     #endif
@@ -65,6 +67,7 @@ struct WorkspaceSideRow<Content: View>: View {
             .accessibilityLabel(String(localized: "More: \(title)"))
             .accessibilityIdentifier("workspace.side-menu.\(chat.id)")
             .disabled(session.loading || session.saving)
+            .padding(.trailing, desktop ? 2 : 0)
         }
         .onHover { hovered = $0 }
         .animation(reduced ? nil : .easeOut(duration: 0.1), value: hovered)

@@ -65,16 +65,18 @@ struct WorkspaceChatHeader<More: View>: View {
         #if os(iOS)
         let label = String(localized: "Open sidebar")
         let size: CGFloat = 44
+        let glyph: CGFloat = 20
         #else
         let label = width < 1024 ? String(localized: "Chats") :
             listVisible ? String(localized: "Hide sidebar") : String(localized: "Show sidebar")
         let size: CGFloat = 36
+        let glyph: CGFloat = index.desktopShell && (768..<1024).contains(width) ? 16 : 20
         #endif
         return Button(action: chats) {
             HStack(spacing: 6) {
                 SidebarGlyph()
-                    .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                    .frame(width: 20, height: 20).accessibilityHidden(true)
+                    .stroke(style: StrokeStyle(lineWidth: glyph == 16 ? 1.25 : 1.5, lineCap: .round))
+                    .frame(width: glyph, height: glyph).accessibilityHidden(true)
                 #if os(macOS)
                 if width < 1024 { Text(verbatim: label).font(.system(size: 14, weight: .medium)) }
                 #endif

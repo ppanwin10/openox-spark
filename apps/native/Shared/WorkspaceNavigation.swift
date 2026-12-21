@@ -220,6 +220,31 @@ struct WorkspaceMoves: View {
 }
 
 #if os(macOS)
+struct WorkspaceHostPicker: View {
+    let session: WorkspaceSession
+    let close: () -> Void
+    @Environment(AppModel.self) private var model
+
+    private var available: Bool {
+        AppModel.nativeHostSwitch && model.hostCommandsEnabled && model.switchingSession === session &&
+            !session.holdsHostSwitch && model.store.selected.map(session.matches) == true
+    }
+
+    var body: some View {
+        let title = String(localized: "Switch computer")
+        Button {
+            guard available else { return }
+            close()
+            model.sheet = .hosts
+            model.showMainWindow?()
+        } label: {
+            Image("NavHost").frame(width: 30, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).help(title).accessibilityLabel(title)
+        .accessibilityIdentifier("workspace.list-hosts").disabled(!available)
+    }
+}
+
 struct WorkspaceRail: View {
     let session: WorkspaceSession
     let client: WorkspaceClient

@@ -20,8 +20,10 @@ enum Theme {
     static let buttonHeight: CGFloat = 36
     static let edge: CGFloat = 32
     static let desktopRule = Color(light: 0xE4E4E4, dark: 0x343435)
+    static let desktopSelection = Color(light: 0xECECEE, dark: 0x272727)
     #endif
     static let workspaceSecondary = Color(light: 0x626365, dark: 0xB0B1B5)
+    static let workspaceAccent = Color(light: 0x2559B8, dark: 0x4591F7)
 }
 
 extension Color {

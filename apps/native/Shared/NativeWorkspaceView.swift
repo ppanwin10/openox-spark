@@ -47,8 +47,8 @@ private struct WorkspaceScreen: View {
     #if os(iOS)
     @State private var plus: WorkspacePlusAction?
     @State private var keyboardVisible = false
-    @State private var drawerOpen = false
     #endif
+    @State private var drawerOpen = false
     @State private var panel = false
     @State private var hideList = false
     @Environment(\.dismiss) private var dismiss
@@ -65,7 +65,11 @@ private struct WorkspaceScreen: View {
                     #if os(macOS)
                     let desktop = index.richPages && index.desktopShell && geometry.size.width >= 768
                     let rule = Theme.desktopRule.frame(width: 1).allowsHitTesting(false)
-                    let showList = geometry.size.width >= 1024 && !hideList
+                    let column = desktop && session.page == nil
+                    let reviewingSide = session.sideEditor?.modal == false
+                    let showList = geometry.size.width >= 1024 && (!hideList || column && reviewingSide)
+                    let canOverlay = column && geometry.size.width < 1024
+                    let overlaid = canOverlay && (drawerOpen || reviewingSide)
                     let showPanel = panel && geometry.size.width >= 1080
                     #else
                     let showList = false
@@ -75,12 +79,12 @@ private struct WorkspaceScreen: View {
                         #if os(macOS)
                         WorkspaceRail(session: session, client: client, index: index) { sheet = .search }
                             .overlay(alignment: .trailing) { if desktop { rule } }
+                            .padding(.trailing, column && showList ? 238 : 0)
                         if !desktop { Divider() }
-                        if showList && session.page == nil {
+                        if !desktop && showList && session.page == nil {
                             WorkspaceChatList(session: session, index: index)
                                 .frame(width: 238)
-                                .overlay(alignment: .trailing) { if desktop { rule } }
-                            if !desktop { Divider() }
+                            Divider()
                         }
                         #endif
                         VStack(spacing: 0) {
@@ -101,7 +105,8 @@ private struct WorkspaceScreen: View {
                                 WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: sheet != nil || selecting != nil || drawerOpen,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, desktop: desktop, covered: sheet != nil || selecting != nil,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, desktop: desktop,
+                                              covered: sheet != nil || selecting != nil || overlaid || reviewingSide || AppModel.shared.sheet != nil,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting)
                                 #endif
                             }
@@ -122,6 +127,15 @@ private struct WorkspaceScreen: View {
                         }
                         #endif
                     }
+                    #if os(macOS)
+                    .disabled(overlaid)
+                    .allowsHitTesting(!overlaid)
+                    .accessibilityHidden(overlaid)
+                    .overlay(alignment: .leading) {
+                        if column { desktopChats(index, visible: showList || overlaid, overlaid: overlaid) }
+                    }
+                    .onChange(of: canOverlay) { _, available in drawerOpen = available && reviewingSide }
+                    #endif
                     .workspaceHints(reduced: reduced)
                     #if os(iOS)
                     .modifier(WorkspaceDrawerLayer(session: session, index: index, width: geometry.size.width, open: $drawerOpen,
@@ -255,8 +269,8 @@ private struct WorkspaceScreen: View {
             WorkspaceGoalSheet(review: review, session: session) { goalHandoff = $0; session.goalReview = nil }
         }
         .task(id: session.reload) { await session.connect() }
-        #if os(iOS)
         .onChange(of: session.offline || session.index == nil) { _, unavailable in if unavailable { drawerOpen = false } }
+        #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let screen = note.object as? UIScreen,
                   let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
@@ -310,11 +324,47 @@ private struct WorkspaceScreen: View {
         #if os(macOS)
         if session.page != nil { session.showChat(); return }
         if width >= 1024 { hideList.toggle(); return }
+        if width >= 768, session.index?.desktopShell == true, session.index?.richPages == true {
+            drawerOpen.toggle()
+            return
+        }
         #else
         if width < 900 && session.index?.richPages == true { drawerOpen = true; return }
         #endif
         sheet = .chats
     }
+
+    #if os(macOS)
+    private func closeChats() {
+        if session.sideEditor == nil { drawerOpen = false }
+    }
+
+    private func desktopChats(_ index: WorkspaceClient.Index, visible: Bool, overlaid: Bool) -> some View {
+        ZStack(alignment: .leading) {
+            if overlaid {
+                Button(action: closeChats) {
+                    Color.black.opacity(0.34).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).keyboardShortcut(session.sideEditor == nil ? .cancelAction : nil)
+                .disabled(session.sideEditor != nil)
+                .accessibilityLabel(String(localized: "Close sidebar"))
+                .accessibilityIdentifier("workspace.close-list")
+            }
+            WorkspaceChatList(session: session, index: index, drawer: .init(close: closeChats, search: {
+                closeChats()
+                sheet = .search
+            }))
+            .frame(width: 238)
+            .overlay(alignment: .trailing) { Theme.desktopRule.frame(width: 1).allowsHitTesting(false) }
+            .padding(.leading, 78)
+            .focusSection()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(overlaid ? .isModal : [])
+        .opacity(visible ? 1 : 0).disabled(!visible)
+        .accessibilityHidden(!visible).allowsHitTesting(visible)
+    }
+    #endif
 
     private func openAgent(width: CGFloat) {
         #if os(macOS)
@@ -458,6 +508,10 @@ struct WorkspaceChatList: View {
     @State private var query = ""
     @FocusState private var focused: Bool
     @State private var searching = false
+    #if os(macOS)
+    @State private var hovered: String?
+    @ScaledMetric(relativeTo: .body) private var rowSize: CGFloat = 14
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .callout) private var noticeHeight: CGFloat = 46
 
@@ -466,8 +520,10 @@ struct WorkspaceChatList: View {
     }
 
     private func choose(_ target: WorkspaceSession.Selection) {
-        guard !session.sending else { return }
-        session.select(target)
+        guard !session.sending, session.pendingRerun == nil else { return }
+        if drawer == nil || target != session.selection || session.page != nil || session.chatProblem != nil {
+            session.select(target)
+        }
         if let drawer { drawer.close() }
         else if modal { dismiss() }
     }
@@ -491,9 +547,64 @@ struct WorkspaceChatList: View {
             WorkspacePhoneDrawer(session: session, index: index, drawer: drawer, leave: leave) { sideChats }
         } else { list }
         #else
-        list
+        if let drawer { desktopList(drawer) }
+        else { list }
         #endif
     }
+
+    #if os(macOS)
+    private func desktopList(_ drawer: Drawer) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Button(action: drawer.search) {
+                        HStack(spacing: 8) {
+                            Image("NavSearch").resizable().frame(width: 16, height: 16).accessibilityHidden(true)
+                            Text(String(localized: "Search")).font(.system(size: rowSize))
+                        }
+                        .padding(.horizontal, 13)
+                        .frame(maxWidth: .infinity, minHeight: 35, alignment: .leading)
+                        .foregroundStyle(Theme.workspaceSecondary)
+                        .background(hovered == "search" ? Theme.desktopSelection : Color(light: 0xF4F4F4, dark: 0x333333), in: Capsule())
+                        .overlay { Capsule().strokeBorder(Theme.desktopRule) }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).onHover { hover("search", $0) }
+                    .accessibilityIdentifier("workspace.list-search")
+                    if AppModel.nativeHostSwitch {
+                        WorkspaceHostPicker(session: session, close: drawer.close)
+                    }
+                }
+                .padding(.bottom, 10)
+                row(.main, String(localized: "Main chat"), id: "main", summary: index.chats.first { $0.id == index.main })
+                HStack(spacing: 4) {
+                    Text(String(localized: "Side chats")).font(.system(size: rowSize + 1, weight: .medium))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button { choose(.new) } label: {
+                        Image("ChatPlus").resizable().frame(width: 17, height: 17)
+                            .frame(width: 32, height: 32)
+                            .background(hovered == "new" ? Theme.desktopSelection : .clear, in: Circle())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).onHover { hover("new", $0) }
+                    .help(String(localized: "New chat")).accessibilityLabel(String(localized: "New chat"))
+                    .accessibilityIdentifier("workspace.new")
+                }
+                .foregroundStyle(Theme.workspaceSecondary).padding(.leading, 10).frame(minHeight: 36)
+                sideChats
+            }
+            .padding(12).padding(.trailing, 1)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("workspace.chat-list")
+    }
+
+    private func hover(_ id: String, _ inside: Bool) {
+        if inside { hovered = id }
+        else if hovered == id { hovered = nil }
+    }
+    #endif
 
     private var list: some View {
         VStack(spacing: 0) {
@@ -581,48 +692,74 @@ struct WorkspaceChatList: View {
     @ViewBuilder private var sideChats: some View {
         let items = matches
         let drafts = session.discussions
+        if drawer != nil && session.selection == .new && session.page == nil {
+            row(.new, String(localized: "New side chat"), id: "new-side")
+        }
         ForEach(drafts, id: \.path) { draft in
             row(.discussion(draft.path), String(localized: "Draft: \(draft.title)"), id: "discussion.\(draft.path)")
         }
-        if items.isEmpty && drafts.isEmpty {
+        if drawer == nil && items.isEmpty && drafts.isEmpty {
             Text(query.isEmpty ? String(localized: "No side chats yet") : String(localized: "No matching chats"))
                 .font(.callout).foregroundStyle(Theme.secondaryText).padding(12)
         }
         ForEach(items) { chat in
             let title = chat.title.isEmpty ? String(localized: "New chat") : chat.title
-            let button = row(.side(chat.id), title, id: "side.\(chat.id)", summary: chat)
             if let review = chat.sideActions, review.id == chat.id, chat.visible, chat.mainChat != true, !chat.busy {
-                WorkspaceSideRow(chat: chat, title: title, session: session, modal: modal, button: button)
+                WorkspaceSideRow(chat: chat, title: title, session: session, modal: modal,
+                                 button: row(.side(chat.id), title, id: "side.\(chat.id)", summary: chat, menu: true),
+                                 desktop: drawer != nil && !modal)
                     .id(review.revision)
                     .listRowInsets(drawer == nil ? EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8) : EdgeInsets())
-            } else { button }
+            } else { row(.side(chat.id), title, id: "side.\(chat.id)", summary: chat) }
         }
     }
 
-    private func row(_ target: WorkspaceSession.Selection, _ label: String, id: String, summary: WorkspaceClient.Summary? = nil) -> some View {
+    private func row(_ target: WorkspaceSession.Selection, _ label: String, id: String,
+                     summary: WorkspaceClient.Summary? = nil, menu: Bool = false) -> some View {
         let current = target == session.selection && (drawer == nil || session.page == nil)
         return Button { choose(target) } label: {
             HStack(spacing: 8) {
-                if summary?.favorite == true { Image(systemName: "pin.fill").font(.caption) }
+                if drawer == nil && summary?.favorite == true { Image(systemName: "pin.fill").font(.caption) }
                 Text(verbatim: label).lineLimit(typeSize.isAccessibilitySize && (summary?.sideActions != nil || drawer != nil) ? 3 : 1)
                     #if os(macOS)
-                    .font(.system(size: 14))
+                    .font(.system(size: drawer == nil ? 14 : rowSize))
                     #else
                     .font(drawer == nil ? .body : .callout.weight(.medium))
                     #endif
                 Spacer(minLength: 0)
                 if summary?.busy == true { ProgressView().controlSize(.small) }
+                if drawer != nil && summary?.favorite == true {
+                    Image("NavPin").foregroundStyle(Theme.workspaceSecondary).accessibilityLabel(String(localized: "Pinned"))
+                }
                 if let chat = target == .main ? index.main : summary?.id, let count = session.updateCounts?[chat] {
                     WorkspaceUnreadCount(count: count)
-                } else if summary?.busy != true && summary?.unread == true { Circle().fill(Theme.accent).frame(width: 7, height: 7) }
+                } else if summary?.unread == true && (drawer != nil || summary?.busy != true) {
+                    let diameter: CGFloat = drawer == nil ? 7 : 8
+                    Circle().fill(drawer == nil ? Theme.accent : Theme.workspaceAccent)
+                        .frame(width: diameter, height: diameter).accessibilityLabel(String(localized: "Unread"))
+                }
             }
+            #if os(macOS)
+            .padding(.leading, drawer == nil ? 12 : 10)
+            .padding(.trailing, drawer == nil ? 12 : menu ? 44 : 10)
+            .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+            .contentShape(Rectangle())
+            .background(drawer == nil ? (current ? Theme.surface : .clear) :
+                          (current || hovered == id ? Theme.desktopSelection : .clear),
+                        in: RoundedRectangle(cornerRadius: 12, style: drawer == nil ? .continuous : .circular))
+            #else
             .padding(.horizontal, drawer == nil ? 12 : 10)
             .frame(maxWidth: .infinity, minHeight: drawer == nil ? Theme.buttonHeight : 44)
             .contentShape(Rectangle())
             .background(current ? (drawer == nil ? Theme.surface : Color.drawerSelection) : Color.clear,
                         in: RoundedRectangle(cornerRadius: drawer == nil ? 12 : 14, style: .continuous))
+            #endif
         }
         .buttonStyle(WorkspacePress())
+        #if os(macOS)
+        .onHover { if drawer != nil { hover(id, $0) } }
+        .help(label)
+        #endif
         .listRowInsets(drawer == nil ? EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8) : EdgeInsets())
         .accessibilityIdentifier("workspace.\(id)")
         .accessibilityAddTraits(current ? .isSelected : [])
@@ -822,6 +959,10 @@ private struct WorkspaceChat: View {
                             Text(verbatim: session.title).font(.title2.weight(.medium)).lineLimit(3)
                         }
                         .multilineTextAlignment(.center).padding(.horizontal, 20)
+                    } else if matchedBox {
+                        Text(String(localized: "Start a conversation"))
+                            .font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                            .padding(.horizontal, 20).accessibilityIdentifier("workspace.new-title")
                     } else {
                         Text(String(localized: "How can I help?")).font(.title2.weight(.medium))
                     }
@@ -1505,7 +1646,7 @@ private struct WorkspaceChat: View {
         return Image(stop ? "ChatStop" : "ChatSend")
             .frame(width: size, height: size)
             .foregroundStyle(.white)
-            .background(Color(light: 0x2559B8, dark: 0x4591F7), in: Circle())
+            .background(Theme.workspaceAccent, in: Circle())
             #if os(iOS)
             .frame(width: 44, height: 44)
             #endif
@@ -1533,7 +1674,7 @@ private struct WorkspaceChat: View {
                     .frame(width: 36, height: 36)
                     #if os(iOS)
                     .foregroundStyle(Color.white)
-                    .background(enabled ? Color(light: 0x2559B8, dark: 0x4591F7) : Theme.secondaryText, in: Circle())
+                    .background(enabled ? Theme.workspaceAccent : Theme.secondaryText, in: Circle())
                     #else
                     .foregroundStyle(enabled ? Color.workspaceBackground : Theme.secondaryText)
                     .background(enabled ? Theme.text : Color.workspaceBackground, in: Circle())
