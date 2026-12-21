@@ -468,6 +468,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-267 | Exercise More, keyboard guide, report notice, Host offers and Settings. | Only offered actions. No message or report sent and no shortcut behind a modal surface. |
 | NXW-268 | Choose a Library section and inspect Agent on non-chat pages. | Original portrait and selection family, no second Agent or lost draft. |
 | NXW-269 | On the phone move Connectors and compare the drawer and tabs. | Original marks and selected weight without changing hit targets, order or motion. |
+| NXW-270/271 | Open Search from Chats, rail and phone drawer; compare a public file, Main, Side, generation request and Unicode message. | Empty query uses real mixed Recents, excerpts use the original ranges, safe request labels and file paths. No new chat. |
+| NXW-272/273 | Replace a pending query, clear, page, fail a continuation, retry and cancel with a draft behind the dialog. | Only the current request can show. Explain partial coverage and retain earlier rows on transient continuation failure. Release on exit. |
+| NXW-274 | Arrow through matches, keep typing, confirm marked input, then deliberately submit. | Visible selection, original field focus, no premature open or Send. |
+| NXW-275/276 | Open same-name text and image results and a Side message, then return. | Original checked source and read-only match, never a later file at the same path. Preserve media controls and Main draft. |
+| NXW-277 | Change inventory or epoch, expire a reference or close while its target is loading. | Abandon the stale request and prevent obsolete opening. Retry starts a new request. |
+| NXW-278/279 | Compare desktop and compact Search, dark and light, large type, keyboard and cancellation with both browser and native journeys. | One dialog, usable controls, focus and draft return, no change to ordinary Chats or device defaults. Record signed and hardware results separately. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

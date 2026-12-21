@@ -20,7 +20,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251: paired chat, files, decisions, models, editors, desktop task controls and access", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251,270–271,275–277: paired chat, original Search references, files, decisions, models, editors, desktop task controls and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = await workspaceCaller(work, "workspace-client");
@@ -189,6 +189,56 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
+
+test("NXW-270–274: mixed Recents and partial Search stay on the original Host and keep a separate draft", () => fixture(async f => {
+  const model = await useModel(f), side = await newChat(f);
+  await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Garden route" });
+  expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+  await f.json(`/api/conversations/${side}`, "PATCH", { title: "Garden plans" });
+  const text = "Résumé · follow the river to the café.";
+  await f.host.profile.writeFile("artifacts/West/Map.md", "West entrance");
+  await f.host.profile.writeFile("artifacts/East/Map.md", text);
+  await f.host.profile.writeFile("artifacts/photo.png", trail);
+  for (const width of [1280, 390]) {
+    const page = await f.open(width === 1280 ? f.mac : f.phone, width, { touch: width === 390, hash: "#/side" });
+    const box = page.getByTestId("composer-input"), panel = page.getByTestId("muse-search");
+    const field = page.getByTestId("muse-search-input"), rows = panel.getByRole("option");
+    const queries: string[] = [], opens: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/search") queries.push(url.searchParams.get("q")!);
+      if (url.pathname.startsWith("/api/search/targets/")) opens.push(url.pathname);
+    });
+    await box.fill("Not sent");
+    if (width === 1280) await page.getByTestId("muse-search-open").click();
+    else { await page.getByTestId("app-menu-button").click(); await page.getByTestId("app-search").click(); }
+    await rows.filter({ hasText: "Garden plans" }).waitFor();
+    expect(await rows.filter({ hasText: "Map.md" }).count()).toBe(2);
+    expect(await rows.first().getAttribute("aria-selected")).toBe("true");
+    const bounds = (await panel.boundingBox())!;
+    expect(bounds.height).toBe(404);
+    expect(Math.abs(bounds.width - Math.min(width - 32, 512))).toBeLessThanOrEqual(2);
+    expect(bounds.x * 2 + bounds.width).toBe(width);
+    await field.press("ArrowDown");
+    expect(await field.evaluate(el => document.activeElement === el)).toBeTrue();
+    await field.fill("cafe\u0301");
+    await panel.getByTestId("muse-search-partial").waitFor();
+    expect(await panel.locator("mark").textContent()).toBe("café");
+    expect(await rows.first().innerText()).toContain("artifacts/East/Map.md");
+    expect(await panel.getByTestId("muse-search-empty").count()).toBe(0);
+    await shot(page, `native-search-${width}`);
+    await page.getByTestId("muse-search-clear").click();
+    await rows.filter({ hasText: "Garden plans" }).waitFor();
+    expect(queries.map(s => s.normalize())).toEqual(["", "café", ""]);
+    await field.press("Escape");
+    await panel.waitFor({ state: "hidden" });
+    expect(await box.inputValue()).toBe("Not sent");
+    expect(opens).toEqual([]);
+    await page.context().close();
+  }
+  expect((await f.json("/api/conversations")).items).toHaveLength(1);
+  expect(model.requests).toHaveLength(1);
+}, agentOptions), 60_000);
 
 test("NXW-255–258, NXW-263/267: desktop Chats keeps three separate drafts and never reserves a Side on selection", () => fixture(async f => {
   const model = await useModel(f);

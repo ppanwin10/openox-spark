@@ -195,7 +195,10 @@ struct WorkspaceJourney {
         let searchID = UUID()
         let matches = try await client.search("existing side", request: searchID)
         guard let hit = matches.items.first(where: { $0.kind == "message" }) else { throw WorkspaceClient.Issue.incompatible }
-        let target = try await client.searchTarget(hit.id)
+        precondition(hit.source?.conversationId == input.side && hit.source?.mainChat == false)
+        precondition(hit.matchedText == "Existing side")
+        precondition(!matches.complete && matches.coverage.issues.contains { $0.code == "source-too-large" && $0.count > 0 })
+        let target = try await client.searchTarget(hit)
         precondition(target.conversationId == input.side && target.source != nil)
         try await client.releaseSearch(searchID)
         do {
@@ -361,8 +364,24 @@ struct WorkspaceJourney {
     }
 
     static func documents(_ client: WorkspaceClient, peer: WorkspaceClient) async throws {
+        let browsing = UUID()
+        let recent = try await client.search("", request: browsing)
+        precondition(recent.items.contains { $0.source?.mainChat == true })
+        guard let picture = recent.items.first(where: { $0.source?.path == "Trail + 河.png" }) else { throw WorkspaceClient.Issue.incompatible }
+        let image = try await client.picture("Trail + 河.png", searchTarget: picture.id)
+        precondition(image.width == 8 && image.height == 5)
+        try await client.releaseSearch(browsing)
+        do {
+            _ = try await client.picture("Trail + 河.png", searchTarget: picture.id)
+            preconditionFailure("Used the ordinary path after the Search reference expired")
+        } catch let error as ComputerAPI.Failure where error.status == 404 {}
+        let request = UUID()
+        let page = try await client.search("Park", request: request)
+        guard let file = page.items.first(where: { $0.source?.path == "route.md" }) else { throw WorkspaceClient.Issue.incompatible }
+        let selected = try await client.searchTarget(file)
         let original = try await client.document("route.md")
         precondition(original.editable && original.text == "# Morning\nPark")
+        precondition(selected.fileId == file.source?.fileId && selected.text == original.text && selected.matchedText == "Park")
         let empty = try await peer.document("empty.txt")
         precondition(!empty.editable && empty.text.isEmpty)
         do {
@@ -370,6 +389,11 @@ struct WorkspaceJourney {
             preconditionFailure("Opened a truncated file as if it was complete")
         } catch WorkspaceClient.Issue.preview {}
         try await peer.saveDocument(original, text: "# Morning\nMuseum")
+        do {
+            _ = try await client.searchTarget(file)
+            preconditionFailure("Opened a replacement at the original path")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
+        try await client.releaseSearch(request)
         do {
             try await client.saveDocument(original, text: "Late change")
             preconditionFailure("Overwrote an edit from another device")
