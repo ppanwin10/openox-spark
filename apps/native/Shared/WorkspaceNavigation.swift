@@ -181,6 +181,11 @@ private struct WorkspaceDestination {
         return WorkspaceSpaceMark(client: client, artwork: artwork)
     }
 
+    func selected(on page: WorkspaceClient.Page?) -> Bool {
+        guard let page else { return false }
+        return page.path == path || path == WorkspaceClient.Page.library.path && WorkspaceClient.Page.libraryPages.contains(page)
+    }
+
     static let create = "create-space?from=%23%2Flibrary%2Fspaces"
 }
 
@@ -262,7 +267,7 @@ struct WorkspaceRail: View {
             ForEach(order.all, id: \.self) { key in
                 let item = WorkspaceDestination(key, in: index)
                 let lifted = drag?.key == key && !cancelled
-                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21, mark: item.mark(client)) {
+                WorkspaceAction(title: item.title, icon: item.icon, id: "page.\(key)", selected: item.selected(on: session.page), size: 44, glyph: 21, mark: item.mark(client)) {
                     if drag == nil { session.navigate(item.path) }
                 }
                 .frame(width: 78, height: pitch)
@@ -314,22 +319,127 @@ struct WorkspaceRail: View {
 struct WorkspacePhoneTabs: View {
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
-    let showDrawer: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var scheme
+    @Namespace private var selection
+    @State private var presses = 0
+
+    private var current: String? {
+        if session.page == nil && session.selection == .main { return "chat" }
+        return index.order.tabs.first { WorkspaceDestination($0, in: index).selected(on: session.page) }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            WorkspaceAction(title: String(localized: "Main chat"), icon: "bubble.left", id: "chat", selected: session.page == nil, size: 44, glyph: 21) {
-                session.select(.main)
-            }.frame(maxWidth: .infinity)
+            tab("chat", title: String(localized: "Main chat")) {
+                if session.page != nil || session.selection != .main { session.select(.main) }
+            }
             ForEach(index.order.tabs, id: \.self) { key in
                 let item = WorkspaceDestination(key, in: index)
-                WorkspaceAction(title: item.title, icon: item.icon, id: "tab.\(key)", selected: session.page?.path == item.path, size: 44, glyph: 21, mark: item.mark(session.client)) {
+                Spacer(minLength: 1)
+                tab(key, title: item.title, mark: item.mark(session.client)) {
                     session.navigate(item.path)
-                }.frame(maxWidth: .infinity)
+                }
             }
-            WorkspaceAction(title: String(localized: "More"), icon: "ellipsis", id: "more", size: 44, glyph: 21, action: showDrawer)
-                .frame(maxWidth: .infinity)
-        }.padding(.horizontal, 8)
+        }
+        .padding(5)
+        .background {
+            Capsule().fill(Color.workspaceBackground)
+                .overlay { Capsule().fill(Color(light: 0xFFFFFF, dark: 0x2E2E32).opacity(scheme == .dark ? 0.62 : 0.7)) }
+                .overlay { Capsule().strokeBorder(Color.primary.opacity(scheme == .dark ? 0.11 : 0.07), lineWidth: 0.5) }
+                .compositingGroup()
+                .shadow(color: Color(light: 0x18274B, dark: 0x000000).opacity(scheme == .dark ? 0.5 : 0.1), radius: 14, y: 8)
+        }
+        .padding(.horizontal, 14).padding(.bottom, 10).padding(.top, 2)
+        .animation(reduced ? nil : .timingCurve(0.34, 1.36, 0.64, 1, duration: 0.4), value: current)
+        .sensoryFeedback(.selection, trigger: presses)
+        .disabled(session.sending)
+    }
+
+    private func tab(_ key: String, title: String, mark: WorkspaceSpaceMark? = nil, action: @escaping () -> Void) -> some View {
+        let active = current == key
+        return Button {
+            if !active { presses += 1 }
+            action()
+        } label: {
+            Group {
+                if let mark { mark.clipShape(RoundedRectangle(cornerRadius: 6)) }
+                else {
+                    TabGlyph(key: key)
+                        .stroke(style: StrokeStyle(lineWidth: active ? 2.1 : 1.82, lineCap: .round, lineJoin: .round))
+                        .frame(width: 23, height: 23)
+                }
+            }
+            .accessibilityHidden(true)
+            .foregroundStyle(active ? Theme.text : Color(light: 0x3A3A3C, dark: 0xD1D1D6))
+            .frame(minWidth: 44, maxWidth: 72, minHeight: 48, maxHeight: 48)
+            .background {
+                if active {
+                    Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.13 : 0.07))
+                        .matchedGeometryEffect(id: "tab", in: selection)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier(key == "chat" ? "workspace.chat" : "workspace.tab.\(key)")
+    }
+}
+
+private struct TabGlyph: Shape {
+    let key: String
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        func line(_ points: CGPoint...) { path.addLines(points) }
+        switch key {
+        case "chat":
+            path.move(to: CGPoint(x: 20, y: 11.5))
+            path.addArc(center: CGPoint(x: 12, y: 11.5), radius: 8, startAngle: .zero, endAngle: .degrees(90), clockwise: false)
+            path.addLine(to: CGPoint(x: 5, y: 19.5))
+            path.addLine(to: CGPoint(x: 2, y: 21.5))
+            path.addLine(to: CGPoint(x: 3.5, y: 16.5))
+            path.addCurve(to: CGPoint(x: 20, y: 11.5), control1: CGPoint(x: 0, y: 1), control2: CGPoint(x: 18, y: -1))
+        case "feed":
+            path.addRoundedRect(in: CGRect(x: 7, y: 3, width: 15, height: 18), cornerSize: CGSize(width: 2, height: 2))
+            line(.init(x: 7, y: 7), .init(x: 2, y: 7), .init(x: 2, y: 21), .init(x: 7, y: 21))
+            line(.init(x: 11, y: 7), .init(x: 18, y: 7))
+            line(.init(x: 11, y: 11), .init(x: 15, y: 11))
+        case "ideas":
+            path.addArc(center: .init(x: 12, y: 10), radius: 7, startAngle: .degrees(125), endAngle: .degrees(415), clockwise: false)
+            path.addLine(to: .init(x: 15, y: 18))
+            path.addLine(to: .init(x: 9, y: 18))
+            path.closeSubpath()
+            line(.init(x: 10, y: 18), .init(x: 10, y: 21), .init(x: 14, y: 21), .init(x: 14, y: 18))
+            line(.init(x: 9, y: 21), .init(x: 15, y: 21))
+        case "goals":
+            path.addRoundedRect(in: CGRect(x: 3, y: 3, width: 18, height: 18), cornerSize: CGSize(width: 2, height: 2))
+            line(.init(x: 7, y: 12), .init(x: 10, y: 15), .init(x: 17, y: 8))
+        case "library":
+            line(.init(x: 6, y: 3), .init(x: 10, y: 7), .init(x: 6, y: 11), .init(x: 2, y: 7))
+            path.closeSubpath()
+            line(.init(x: 17, y: 3), .init(x: 21, y: 11), .init(x: 13, y: 11))
+            path.closeSubpath()
+            path.addEllipse(in: CGRect(x: 3, y: 15, width: 6, height: 6))
+            path.addRect(CGRect(x: 14, y: 15, width: 7, height: 7))
+        case "connectors":
+            for x in [3, 15] {
+                for y in [3, 15] {
+                    path.addRoundedRect(in: CGRect(x: x, y: y, width: 6, height: 6), cornerSize: CGSize(width: 1, height: 1))
+                }
+            }
+        case "computer":
+            path.addRect(CGRect(x: 3, y: 3, width: 18, height: 13))
+            line(.init(x: 12, y: 16), .init(x: 12, y: 21))
+            line(.init(x: 7, y: 21), .init(x: 17, y: 21))
+        default:
+            path.addRoundedRect(in: CGRect(x: 3, y: 3, width: 18, height: 18), cornerSize: CGSize(width: 2, height: 2))
+            line(.init(x: 8, y: 12), .init(x: 16, y: 12))
+            line(.init(x: 12, y: 8), .init(x: 12, y: 16))
+        }
+        return path.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
     }
 }
 

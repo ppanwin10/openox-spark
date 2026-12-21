@@ -43,6 +43,7 @@ private struct WorkspaceScreen: View {
     @State private var sheet: Sheet?
     #if os(iOS)
     @State private var plus: WorkspacePlusAction?
+    @State private var keyboardVisible = false
     #endif
     @State private var panel = false
     @State private var hideList = false
@@ -88,8 +89,9 @@ private struct WorkspaceScreen: View {
                                 #endif
                             }
                             #if os(iOS)
-                            if !index.order.tabs.isEmpty {
-                                WorkspacePhoneTabs(session: session, index: index) { sheet = .chats }
+                            if !index.order.tabs.isEmpty && !keyboardVisible {
+                                WorkspacePhoneTabs(session: session, index: index)
+                                    .transition(reduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                             }
                             #endif
                         }
@@ -180,6 +182,14 @@ private struct WorkspaceScreen: View {
             WorkspaceGoalSheet(review: review, session: session) { goalHandoff = $0; session.goalReview = nil }
         }
         .task(id: session.reload) { await session.connect() }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let screen = note.object as? UIScreen,
+                  let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let visible = screen.bounds.intersects(frame) && frame.maxY >= screen.bounds.maxY
+            withAnimation(reduced ? nil : .easeOut(duration: 0.2)) { keyboardVisible = visible }
+        }
+        #endif
         .task(id: scenePhase == .active && session.index != nil && !session.offline ? session.streamRevision : -1) {
             if scenePhase == .active && session.index != nil && !session.offline { await session.followChanges() }
         }
