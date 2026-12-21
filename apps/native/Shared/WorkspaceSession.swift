@@ -34,6 +34,7 @@ final class WorkspaceSession {
     }
 
     let host: HostRecord
+    let reader = WorkspaceReader()
     private(set) var client: WorkspaceClient?
     private(set) var index: WorkspaceClient.Index? {
         didSet {
@@ -70,7 +71,10 @@ final class WorkspaceSession {
         return unverifiedText
     }
     private(set) var chat: WorkspaceClient.Chat? {
-        didSet { chatFiles = chat?.conversationFiles ?? [] }
+        didSet {
+            chatFiles = chat?.conversationFiles ?? []
+            if let source = reader.source, chat?.messageActions?.targets[source.source]?.ref != source { reader.stop() }
+        }
     }
     private(set) var chatFiles: [String] = []
     private(set) var sending = false
@@ -705,6 +709,7 @@ final class WorkspaceSession {
 
     func navigate(_ path: String) {
         guard !sending, pendingRerun == nil else { return }
+        reader.stop()
         messageEdit = nil
         rerunReview = nil
         guard let next = WorkspaceClient.Page.allCases.first(where: { $0.path == path }) else { openFull(path); return }

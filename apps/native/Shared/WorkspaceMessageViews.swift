@@ -265,12 +265,30 @@ extension WorkspaceSession {
     }
 }
 
+struct WorkspaceReadAction: View {
+    let session: WorkspaceSession
+    let target: WorkspaceClient.MessageTarget
+    let answer, id: String
+
+    var body: some View {
+        if !answer.isEmpty, let title = session.reader.title(for: target) {
+            Button {
+                session.reader.toggle(target, answer: answer, in: session)
+            } label: {
+                Label(title, image: "ChatSpeaker")
+            }
+            .accessibilityIdentifier("workspace.reading.\(id)")
+        }
+    }
+}
+
 struct WorkspaceMessageMenu: View {
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat
     let block: WorkspaceClient.Block
     let message: String
     let target: WorkspaceClient.MessageTarget?
+    var replyText = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -299,6 +317,9 @@ struct WorkspaceMessageMenu: View {
                 }
                 Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
                     .accessibilityIdentifier("workspace.copy.\(block.id)")
+                if let target {
+                    WorkspaceReadAction(session: session, target: target, answer: replyText, id: block.id)
+                }
             } label: {
                 Group {
                     if let reaction = target?.emoji { Text(verbatim: reaction) }

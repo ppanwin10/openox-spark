@@ -242,6 +242,7 @@ struct WorkspaceMessageRow: View {
         Button(String(localized: "Copy"), systemImage: "doc.on.doc") { session.copyMessage(item?.export ?? message) }
             .accessibilityIdentifier("workspace.copy.\(block.id)")
         if let item {
+            WorkspaceReadAction(session: session, target: item.target, answer: item.export, id: block.id)
             Button(String(localized: "Select"), systemImage: "crop") { selecting = item }
                 .accessibilityIdentifier("workspace.select.\(item.id)")
             ShareLink(item: item.export) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
@@ -413,6 +414,12 @@ struct WorkspaceMessagePress: View {
             choice(String(localized: "Select"), icon: Image(systemName: "crop"), id: "select", action: select)
             ShareLink(item: item.export) { label(String(localized: "Share"), icon: Image(systemName: "square.and.arrow.up")) }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.press-share")
+            if let title = session.reader.title(for: item.target) {
+                choice(title, icon: Image("ChatSpeaker"), id: "reading") {
+                    dismiss()
+                    session.reader.toggle(item.target, answer: item.export, in: session)
+                }
+            }
             if let branch = item.branch {
                 choice(String(localized: "Branch from this reply"), icon: Image("ChatBranch"), id: "branch") {
                     dismiss()

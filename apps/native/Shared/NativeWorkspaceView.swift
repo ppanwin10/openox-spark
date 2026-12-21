@@ -806,6 +806,12 @@ private struct WorkspaceChat: View {
                 #endif
         }
         .task(id: phase == .active ? session.chatRequest : -1) { if phase == .active { await session.readChat() } }
+        .task(id: phase == .active && session.index?.nativeReadAloud == true ? session.reload : nil) {
+            if phase == .active { await session.reader.prepare(in: session) }
+        }
+        .onChange(of: covered || voice != nil || file != nil || mediaSelected || session.rerunReview != nil) { _, blocked in
+            if blocked { session.reader.stop() }
+        }
         .task(id: phase == .active ? session.chatID : nil) {
             if phase == .active { await session.checkOutbox() }
         }
@@ -859,7 +865,7 @@ private struct WorkspaceChat: View {
             }
         }
         #endif
-        .onDisappear { upload?.cancel() }
+        .onDisappear { upload?.cancel(); session.reader.stop() }
         .onChange(of: chatCovered) { _, presented in
             if presented {
                 resumeEditing = editing ? session.destination : nil
@@ -880,7 +886,15 @@ private struct WorkspaceChat: View {
             services = WorkspaceServiceMenu()
         }
         .onChange(of: session.chatFiles) { _, _ in choosingChatFile = false }
-        .onChange(of: phase) { _, next in if next != .active { choosingChatFile = false } }
+        .onChange(of: phase) { _, next in if next != .active { choosingChatFile = false; session.reader.stop() } }
+    }
+
+    private var mediaSelected: Bool {
+        #if os(iOS)
+        mediaPicker != nil
+        #else
+        choosingFiles
+        #endif
     }
 
     @ViewBuilder private func updateDetail(_ item: WorkspaceClient.AgentUpdate) -> some View {
@@ -1106,12 +1120,12 @@ private struct WorkspaceChat: View {
             WorkspaceMessageRow(session: session, block: block, message: message, item: item,
                                 pressed: $pressed, selecting: $selecting)
         } else {
-            standardBubble(message, block: block, chat: chat, target: target, answer: answer)
+            standardBubble(message, block: block, chat: chat, target: target, answer: answer, replyText: replyText)
         }
     }
 
     private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
-                                target: WorkspaceClient.MessageTarget?, answer: WorkspaceAnswer?) -> some View {
+                                target: WorkspaceClient.MessageTarget?, answer: WorkspaceAnswer?, replyText: String) -> some View {
         let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
         return HStack(alignment: .bottom, spacing: 4) {
@@ -1139,7 +1153,7 @@ private struct WorkspaceChat: View {
                 .accessibilityIdentifier("workspace.message.\(block.id)")
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
             if !block.fromPerson {
-                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
+                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target, replyText: replyText)
             }
         }
         .frame(maxWidth: 660, alignment: alignment)
@@ -1228,6 +1242,7 @@ private struct WorkspaceChat: View {
                 .font(.callout.weight(.medium)).buttonStyle(WorkspacePress())
             }
             if let problem = session.readProblem { WorkspaceChatReadProblem(session: session, problem: problem) }
+            if session.reader.source != nil { WorkspaceReadingBar(session: session) }
             if let state = session.outbox {
                 WorkspaceOutboxStatus(session: session, state: state)
             } else if case .retry = session.delivery {

@@ -93,6 +93,13 @@ nonisolated struct WorkspaceMedia: Sendable {
 }
 
 extension WorkspaceClient {
+    nonisolated func readingPart(_ target: MessageTarget, answer: String, offer: ReadingOffer, index: Int) async throws -> (WorkspaceMedia, Int) {
+        let (bytes, count) = try await readingBytes(target, answer: answer, offer: offer, index: index, limit: WorkspaceMedia.limit)
+        let audio = try await WorkspaceMedia(path: "reply.wav", data: bytes)
+        try Task.checkCancellation()
+        return (audio, count)
+    }
+
     nonisolated enum MediaSource: Sendable {
         case attachment, search(String), library(Page, LibraryFile)
     }

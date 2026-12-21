@@ -340,17 +340,21 @@ test.if(process.platform === "darwin")("NXW-243: the paired Apple reader decodes
       expect(await f.until(() => view(f, chat), state => !state.busy)).toMatchObject({ busy: false, error: null });
       await f.json("/api/media/voice", "PUT", { voice: "river" });
       let calls = 0;
-      const handle = f.host.withContentRequest.bind(f.host);
-      f.host.withContentRequest = async <T>(request: Request, mutation: boolean, run: () => Promise<T>) => {
-        const result = await handle(request, mutation, run);
-        if (new URL(request.url).pathname !== "/api/media/reading" || !(result instanceof Response)) return result;
-        expect(result.status).toBe(200);
-        calls++;
-        if (calls === 2) result.headers.set("x-openox-reading", "wrong");
-        if (calls === 3) result.headers.set("content-type", "text/html");
-        if (calls === 4) result.headers.set("content-length", String(32 * 1_048_576 + 1));
-        if (calls === 5) throw new HTTPError(302, "No redirect");
-        return result;
+      const route = f.host.route.bind(f.host);
+      f.host.route = group => {
+        const original = route(group);
+        if (group !== "media" || !original) return original;
+        return async (...args) => {
+          const result = await original(...args);
+          if (args[1].pathname !== "/api/media/reading") return result;
+          expect(result.status).toBe(200);
+          calls++;
+          if (calls === 2) result.headers.set("x-openox-reading", "wrong");
+          if (calls === 3) result.headers.set("content-type", "text/html");
+          if (calls === 4) return new Response(new Uint8Array(32 * 1_048_576 + 1), { headers: result.headers });
+          if (calls === 5) return new Response(null, { status: 302, headers: { location: "/api/media" } });
+          return result;
+        };
       };
       const input = { origin: f.origin, cookie: f.phone, connection: f.host.profile.id, chat };
       const caller = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });

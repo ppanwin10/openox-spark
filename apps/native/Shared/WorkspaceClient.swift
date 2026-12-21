@@ -255,6 +255,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var runSignals = false
         var proactiveAgent = false
         var nativeChatServices = false
+        var nativeReadAloud = false
     }
 
     private struct Settings: Decodable {
@@ -265,6 +266,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let approvalHistory: Bool?
             let proactiveAgent: Bool?
             let nativeChatServices: Bool?
+            let nativeReadAloud: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
@@ -474,7 +476,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      approvalHistory: settings.features?.approvalHistory == true,
                      richPages: settings.features?.richPages == true, clearStatus: settings.features?.clearStatus == true,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
-                     nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil)
+                     nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
+                     nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
@@ -510,6 +513,38 @@ nonisolated struct WorkspaceClient: Sendable {
     func mediaBytes(_ path: String, limit: Int, searchTarget: UUID? = nil) async throws -> Data {
         do { return try await api.mediaContents(path, searchTarget: searchTarget, limit: limit, contentEpoch: epoch) }
         catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw Issue.preview }
+    }
+
+    struct ReadingOffer: Decodable, Equatable, Sendable {
+        let connection, device, voice: String
+        let epoch: Int
+        var scope: NativeScope { NativeScope(connection: connection, device: device, epoch: epoch) }
+    }
+
+    func readingOffer() async throws -> ReadingOffer? {
+        struct Status: Decodable { let nativeReading: ReadingOffer? }
+        let status: Status = try await get("media?native=1")
+        if let offer = status.nativeReading { try checkScope(offer.scope) }
+        return status.nativeReading
+    }
+
+    func readingBytes(_ target: MessageTarget, answer: String, offer: ReadingOffer, index: Int, limit: Int) async throws -> (Data, Int) {
+        struct Input: Encodable {
+            let device, voice: String
+            let ref: MessageRef
+            let answer: String
+            let index: Int
+        }
+        guard target.role == "assistant", !answer.isEmpty, answer.utf16.count <= 100_000, (0..<256).contains(index) else { throw Issue.incompatible }
+        try checkScope(offer.scope)
+        try validate(target.ref, in: target.ref.conversationId)
+        let digest = Self.digest(Data(answer.utf8))
+        let input = Input(device: offer.device, voice: offer.voice, ref: target.ref, answer: digest, index: index)
+        let (data, response) = try await api.reading(JSONEncoder().encode(input), limit: limit, contentEpoch: epoch)
+        guard response.mimeType == "audio/wav", let value = response.value(forHTTPHeaderField: "X-OpenOx-Reading"),
+              let raw = value.split(separator: ":").last, let count = Int(raw), count > index, count <= 256,
+              value == "\(digest):\(index):\(count)" else { throw Issue.preview }
+        return (data, count)
     }
 
     func cardPicture(_ url: URL) async throws -> CGImage {

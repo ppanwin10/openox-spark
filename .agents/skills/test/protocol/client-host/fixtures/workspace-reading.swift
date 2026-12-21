@@ -38,7 +38,7 @@ import Foundation
         for step in 1...4 {
             do {
                 _ = try await client.readingPart(target, answer: request.replyText, offer: offer, index: 0)
-                preconditionFailure("Accepted an invalid speech response")
+                preconditionFailure("Accepted an invalid speech response at step \(step)")
             } catch WorkspaceClient.Issue.preview where step <= 2 {
             } catch let error as URLError where step == 3 && error.code == .dataLengthExceedsMaximum {
             } catch let error as ComputerAPI.Failure where step == 4 && error.status == 302 {}

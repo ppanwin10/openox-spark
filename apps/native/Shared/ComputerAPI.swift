@@ -147,9 +147,21 @@ nonisolated struct ComputerAPI: Sendable {
         var request = try authorized("GET", route)
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
         request.setValue("page", forHTTPHeaderField: "X-OpenOx-View")
+        return try await mediaData(request, limit: limit).0
+    }
+
+    func reading(_ body: Data, limit: Int, contentEpoch: Int) async throws -> (Data, HTTPURLResponse) {
+        var request = try authorized("POST", "/api/media/reading")
+        request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await mediaData(request, limit: limit, timeout: 300)
+    }
+
+    private func mediaData(_ request: URLRequest, limit: Int, timeout: TimeInterval = 15) async throws -> (Data, HTTPURLResponse) {
         let (stream, output) = AsyncThrowingStream<Data, any Error>.makeStream()
         let receiver = MediaReceiver(limit: limit, output: output, trust: ProbeDelegate(origin: origin, fingerprint: caFingerprint))
-        let connection = URLSession(configuration: configuration(timeout: 15, resource: 60), delegate: receiver, delegateQueue: nil)
+        let connection = URLSession(configuration: configuration(timeout: timeout, resource: max(60, timeout)), delegate: receiver, delegateQueue: nil)
         defer { connection.invalidateAndCancel() }
         let task = connection.dataTask(with: request)
         try Task.checkCancellation()
@@ -160,10 +172,10 @@ nonisolated struct ComputerAPI: Sendable {
             data.append(chunk)
         }
         try Task.checkCancellation()
-        guard let response = task.response, response.expectedContentLength < 0 || data.count == response.expectedContentLength else {
+        guard let response = task.response as? HTTPURLResponse, response.expectedContentLength < 0 || data.count == response.expectedContentLength else {
             throw URLError(.badServerResponse)
         }
-        return data
+        return (data, response)
     }
 
     private final class MediaReceiver: NSObject, URLSessionDataDelegate, Sendable {

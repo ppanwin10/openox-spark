@@ -7655,6 +7655,31 @@
         }
       }
     },
+    "Read aloud": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "朗读" } }
+      }
+    },
+    "Reading aloud": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在朗读" } }
+      }
+    },
+    "Stop reading": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止朗读" } }
+      }
+    },
+    "Couldn’t check Read aloud. Refresh to try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认朗读是否可用，请刷新后重试。" } }
+      }
+    },
+    "Couldn’t read this reply aloud. Try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法朗读这条回复，请稍后重试。" } }
+      }
+    },
     "Edit message": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑消息" } }

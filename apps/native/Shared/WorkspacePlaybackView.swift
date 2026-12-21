@@ -2,6 +2,167 @@ import AVFoundation
 import Combine
 import SwiftUI
 
+@Observable
+final class WorkspaceReader {
+    private struct Reading {
+        let target: WorkspaceClient.MessageTarget
+        let answer: String
+        let client: WorkspaceClient
+        let offer: WorkspaceClient.ReadingOffer
+        let id = UUID()
+    }
+
+    private(set) var offer: WorkspaceClient.ReadingOffer?
+    private(set) var playback: WorkspacePlayback?
+    private var reading: Reading?
+    @ObservationIgnored private var position = 0
+    @ObservationIgnored private var total = 0
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var next: Task<(WorkspaceMedia, Int), any Error>?
+    var source: WorkspaceClient.MessageRef? { reading?.target.ref }
+
+    func prepare(in session: WorkspaceSession) async {
+        stop()
+        offer = nil
+        guard session.index?.nativeReadAloud == true, session.index?.richPages == true,
+              let client = session.client, session.uses(client), client.matchesAccessHost(session.host) else { return }
+        do {
+            let result = try await client.readingOffer()
+            guard !Task.isCancelled, session.uses(client), session.index?.nativeReadAloud == true else { return }
+            offer = result
+        } catch {
+            guard !Task.isCancelled, session.uses(client) else { return }
+            session.accessFailed(error, from: client)
+            session.notice = String(localized: "Couldn’t check Read aloud. Refresh to try again.")
+        }
+    }
+
+    func title(for target: WorkspaceClient.MessageTarget) -> String? {
+        guard offer != nil, target.role == "assistant" else { return nil }
+        return source == target.ref ? String(localized: "Stop reading") : String(localized: "Read aloud")
+    }
+
+    func toggle(_ target: WorkspaceClient.MessageTarget, answer: String, in session: WorkspaceSession) {
+        let same = source == target.ref
+        stop()
+        guard !same else { return }
+        guard let offer, let client = session.client, session.uses(client), session.index?.nativeReadAloud == true,
+              session.page == nil, session.chatID == target.ref.conversationId, session.pendingRerun == nil,
+              target.role == "assistant", session.chat?.messageActions?.targets[target.ref.source]?.ref == target.ref else {
+            session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+            return
+        }
+        let request = Reading(target: target, answer: answer, client: client, offer: offer)
+        session.notice = nil
+        reading = request
+        load(request, in: session)
+    }
+
+    func stop() {
+        reading = nil
+        loading?.cancel()
+        loading = nil
+        next?.cancel()
+        next = nil
+        playback?.stop()
+        playback = nil
+        total = 0
+        position = 0
+    }
+
+    func ended(_ item: WorkspacePlayback, in session: WorkspaceSession, failed: Bool) {
+        guard playback === item, let reading else { return }
+        if failed || position + 1 >= total {
+            stop()
+            if failed { session.notice = String(localized: "Couldn’t read this reply aloud. Try again.") }
+            return
+        }
+        position += 1
+        item.stop()
+        playback = nil
+        load(reading, in: session)
+    }
+
+    private func load(_ request: Reading, in session: WorkspaceSession) {
+        let index = position
+        let fetch = next ?? Task {
+            try await request.client.readingPart(request.target, answer: request.answer, offer: request.offer, index: index)
+        }
+        next = fetch
+        loading = Task { [weak self, weak session] in
+            do {
+                let (media, count) = try await fetch.value
+                guard !Task.isCancelled, let self, let session, self.reading?.id == request.id else { return }
+                guard session.uses(request.client), session.chatID == request.target.ref.conversationId,
+                      session.chat?.messageActions?.targets[request.target.ref.source]?.ref == request.target.ref,
+                      self.total == 0 || self.total == count else { self.stop(); return }
+                total = count
+                next = nil
+                playback = WorkspacePlayback(media, client: request.client)
+                if index + 1 < count {
+                    next = Task {
+                        try await request.client.readingPart(request.target, answer: request.answer, offer: request.offer, index: index + 1)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, let self, self.reading?.id == request.id else { return }
+                stop()
+                guard let session, session.uses(request.client) else { return }
+                session.accessFailed(error, from: request.client)
+                session.notice = String(localized: "Couldn’t read this reply aloud. Try again.")
+            }
+        }
+    }
+}
+
+struct WorkspaceReadingBar: View {
+    let session: WorkspaceSession
+    @State private var playing = false
+
+    var body: some View {
+        let reader = session.reader
+        HStack(spacing: 8) {
+            if playing {
+                Image(systemName: "waveform").accessibilityLabel(String(localized: "Reading aloud"))
+                    .accessibilityIdentifier("workspace.reading-playing")
+            } else {
+                ProgressView().controlSize(.small).accessibilityIdentifier("workspace.reading-loading")
+            }
+            Button { reader.stop() } label: {
+                Label(String(localized: "Stop reading"), systemImage: "stop.fill")
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.reading-stop")
+        }
+        .font(.callout.weight(.medium)).padding(.horizontal, 14)
+        .background(Theme.surface, in: Capsule())
+        .background {
+            if let playback = reader.playback {
+                Color.clear
+                    .id(ObjectIdentifier(playback))
+                    .onReceive(playback.item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
+                        guard reader.playback === playback else { return }
+                        if status == .failed { reader.ended(playback, in: session, failed: true) }
+                        else if status == .readyToPlay { playback.player.play() }
+                    }
+                    .onReceive(playback.player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)) { status in
+                        if reader.playback === playback { playing = status == .playing }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: playback.item)) { _ in
+                        reader.ended(playback, in: session, failed: false)
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: playback.item)) { _ in
+                        reader.ended(playback, in: session, failed: true)
+                    }
+            }
+        }
+        .onChange(of: reader.playback == nil) { _, empty in if empty { playing = false } }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in reader.stop() }
+        #endif
+    }
+}
+
 final class WorkspacePlayback {
     let media: WorkspaceMedia
     let client: WorkspaceClient
