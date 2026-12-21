@@ -291,7 +291,8 @@ test("NXW-241/242: the original web and native reader use only the selected answ
   expect(media.spoken.every(chunk => chunk.voice === "river")).toBeTrue();
   expect((await f.json("/api/media")).nativeReading).toBeUndefined();
   const offer = (await f.json("/api/media?native=1")).nativeReading;
-  expect(offer).toMatchObject({ device: expect.any(String), connection: f.host.profile.id, epoch: f.host.contentEpoch, voice: "river" });
+  expect(offer).toMatchObject({ connection: f.host.profile.id, epoch: f.host.contentEpoch, voice: "river" });
+  expect(offer.device).toBeString();
   const chat = await f.json<{ messageActions: MessageActionsView }>(path);
   const targets = Object.values(chat.messageActions.targets), ref = targets.find(t => t.role === "assistant")!.ref;
   const answer = createHash("sha256").update(text).digest("hex");
@@ -299,6 +300,7 @@ test("NXW-241/242: the original web and native reader use only the selected answ
   const read = (change: object) => f.api("/api/media/reading", "POST", { ...input, ...change });
   for (const [index, chunk] of chunks.entries()) {
     const response = await read({ index });
+    if (!response.ok) throw Error(`Read part ${index}: HTTP ${response.status} ${await response.text()}`);
     expect(response.status).toBe(200);
     expect(response.headers.get("x-openox-reading")).toBe(`${answer}:${index}:${chunks.length}`);
     expect(response.headers.get("cache-control")).toBe("no-store");

@@ -2,8 +2,14 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { officeDocument, officePDF, OxError, type FunctionCall } from "@openox/agent/linux";
 import { bodyBytes, HTTPError, json, payload } from "../http";
-import { MediaClient, MediaError } from "../media";
-import { richAnswersEnabled } from "../config";
+import { Value } from "typebox/value";
+import { messageRefSchema } from "../../../../packages/agent/src/adapters/linux/message-actions";
+import type { MessageRef } from "../../../../packages/agent/src/adapters/linux/message-actions-contract";
+import { MediaClient, MediaError, type MediaHealth } from "../media";
+import { nativeReadAloudEnabled, richAnswersEnabled } from "../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
+import { speakable, speechChunks } from "../speech-text";
+import { isObject, sha256 } from "./services/support";
 import type { VMContext, VMFactory } from "./context";
 import { profilePath, readProfileFile } from "./web/attach";
 import { mimeTypeFor } from "./web/media";
@@ -114,6 +120,36 @@ async function pages(context: VMContext, call: FunctionCall) {
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+const directReader = (request: Request) => nativeReadAloudEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
+const canRead = (health: MediaHealth) => health.reachable && health.capabilities.some(item => item.id === "speech" && item.state !== "not_installed");
+const readingChanged = () => new HTTPError(409, "Select the current reply and voice again.");
+
+async function readingText(context: VMContext, ref: MessageRef, answer: string) {
+  const view = await context.profile().view(ref.conversationId);
+  const target = view.messageActions?.targets[ref.source];
+  if (target?.role !== "assistant" || target.ref.revision !== ref.revision ||
+      view.summary.archived || view.summary.temporary || view.summary.background) throw readingChanged();
+  let found = false;
+  const parts: string[] = [];
+  for (const block of view.blocks) {
+    if (!isObject(block) || !isObject(block.kind)) continue;
+    const kind = block.kind;
+    if (kind.run || kind.type === "userText" && !kind.steer) {
+      if (found) break;
+      parts.length = 0;
+    }
+    if (kind.type !== "agentContent" || kind.failure || !Array.isArray(kind.items)) continue;
+    for (const item of kind.items) {
+      if (!isObject(item) || typeof item.text !== "string" || !item.text) continue;
+      if (item.source === ref.source) found = true;
+      parts.push(item.text);
+    }
+  }
+  const text = parts.join("\n\n");
+  if (!found || text.length > 100_000 || sha256(text) !== answer) throw readingChanged();
+  return speechChunks(speakable(text));
+}
+
 export const mediaModule: VMFactory = (context: VMContext) => {
   const media = new MediaClient(), voice = voiceInput(context, media);
   const handlers: Record<string, (call: FunctionCall) => Promise<unknown>> = {
@@ -166,9 +202,15 @@ export const mediaModule: VMFactory = (context: VMContext) => {
     limitations: ["Audio and video attachments are not sent to the model directly: transcribe audio with ox.media.transcribe and look at videos with ox.media.inspectVideo. Images you generate with ox.media.generateImage are saved in the conversation folder."],
     routes: {
       ...(voice.enabled ? { "voice-input": (request: Request) => voice.settings(request) } : {}),
-      media: async (request, url, parts) => {
+      media: async (request, url, parts, owner) => {
         // Voice input gate: the mic shows on any Host; where speech becomes text is decided per chat (see voice-input.ts).
-        if (!parts.length && request.method === "GET") return json({ ...await media.health(), ...(voice.enabled ? { dictation: true } : {}) });
+        if (!parts.length && request.method === "GET") {
+          const health = await media.health();
+          const reading = url.search === "?native=1" && owner && directReader(request) && canRead(health) && await context.ownerActive?.(owner)
+            ? { device: owner, connection: context.settings().profile.id, epoch: context.contentEpoch?.() ?? 0, voice: context.settings().speechVoice ?? "" }
+            : undefined;
+          return json({ ...health, ...(voice.enabled ? { dictation: true } : {}), nativeReading: reading });
+        }
         if (voice.enabled && parts.length === 1 && parts[0] === "dictation" && request.method === "GET") return voice.engine(url);
         const call = async <T>(work: () => Promise<T>) => {
           try { return await work(); }
@@ -178,6 +220,28 @@ export const mediaModule: VMFactory = (context: VMContext) => {
               error.kind === "unreachable" || error.kind === "timeout" || error.kind === "not_installed" ? "speech_unavailable" : undefined);
           }
         };
+        if (parts.length === 1 && parts[0] === "reading" && request.method === "POST" && nativeReadAloudEnabled()) {
+          if (!owner || !directReader(request)) throw new HTTPError(403, "Use the direct paired workspace to read a reply.");
+          const input = await payload<{ device: string; ref: MessageRef; answer: string; index: number; voice: string }>(request, 4096);
+          if (url.search || !input || Object.keys(input).length !== 5 || !Value.Check(messageRefSchema, input.ref) ||
+              typeof input.device !== "string" || typeof input.voice !== "string" || !Number.isSafeInteger(input.index) || input.index < 0 ||
+              typeof input.answer !== "string" || !/^[a-f0-9]{64}$/.test(input.answer)) throw new HTTPError(400, "Choose a reply and part.");
+          const { ref, answer, index } = input;
+          const verify = async () => {
+            if (input.device !== owner || !await context.ownerActive?.(owner) || !directReader(request) || request.signal.aborted ||
+                context.contentBlocked?.() || ref.profileId !== context.profile().id || ref.epoch !== context.contentEpoch?.() ||
+                input.voice !== (context.settings().speechVoice ?? "")) throw readingChanged();
+          };
+          await verify();
+          const chunks = await readingText(context, ref, answer);
+          const text = chunks[index];
+          if (!text || text.length > 2_000 || !canRead(await media.health())) throw readingChanged();
+          await verify();
+          const audio = await call(() => media.speech(text, input.voice || undefined, request.signal));
+          await verify();
+          return new Response(audio, { headers: { "content-type": "audio/wav", "cache-control": "no-store",
+            "x-openox-reading": `${answer}:${index}:${chunks.length}` } });
+        }
         if (parts.length === 1 && parts[0] === "transcriptions" && request.method === "POST") {
           const data = await bodyBytes(request, recordingLimit, "Recordings are limited to 25 MB");
           if (!data.length) throw new HTTPError(400, "The recording is empty");

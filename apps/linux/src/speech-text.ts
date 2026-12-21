@@ -1,0 +1,31 @@
+export function speakable(markdown: string) {
+  return markdown
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
+    .replace(/(\*\*|__|\*|_|~~)(?=\S)([^*_~]*?\S)\1/g, "$2")
+    .replace(/^\s*\|?\s*:?-{3,}.*$/gm, " ")
+    .replace(/\|/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim()
+    .slice(0, 8_000);
+}
+
+const wide = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g;
+const weight = (text: string) => text.length + (text.match(wide)?.length ?? 0);
+
+export function speechChunks(text: string) {
+  const sentences = text.match(/[^。！？!?.\n]+[。！？!?.]*\n?|\n/g) ?? [text];
+  const chunks: string[] = [];
+  let current = "";
+  for (const sentence of sentences) {
+    const limit = [120, 180, 360][chunks.length] ?? 480;
+    if (current && weight(current) >= 40 && weight(current + sentence) > limit) { chunks.push(current.trim()); current = ""; }
+    current += sentence.length > 1_900 ? sentence.slice(0, 1_900) : sentence;
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks.filter(Boolean);
+}
