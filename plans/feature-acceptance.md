@@ -478,6 +478,10 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-280/281 | Choose an original Side message from Main, then an older result beyond the latest 600 entries and return to latest. | The original source and conversation, never a stale warning from a different chat. A historical view cannot issue current commands. Preserve the draft. |
 | NXW-282 | Download the selected text or image by reference. Replace the file or release the request. | Exact bounded original bytes only on explicit request, never the current file at a reused path. No implicit save. |
 | NXW-283–285 | Exercise type-ahead focus, composition, late targets, peer edits and Escape on compact and desktop clients. | No accidental Send or open. Stale reads cannot navigate; match reference with original draft restored. |
+| NXW-280a/b | Inspect the selected old question, then the latest answer on desktop and phone. | Center and outline only the checked message. No conversation or update read while viewing an earlier source. Ordinary reads resume on live return. |
+| NXW-281a | Compare two real windows in the same 625-entry Side and deliberately exchange references. | A missing later entry is not earlier history. Reject mismatched references; never substitute another message or use its actions. |
+| NXW-282a | Request the original download, cancel the save panel, then try changed and expired references. | One direct content request per export, no second metadata read, name-based lookup or write on cancel. |
+| NXW-284a | Clear a held query, replace a file during an open and confirm marked Pinyin while a result is selected. | Only a deliberate new selection may open, and only the revised original after retry. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

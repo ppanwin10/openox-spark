@@ -20,7 +20,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251,270–271,275–277: paired chat, original Search references, files, decisions, models, editors, desktop task controls and access", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251,270–271,275–277,280–282a: paired chat, original Search references, files, decisions, models, editors, desktop task controls and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = await workspaceCaller(work, "workspace-client");
@@ -68,6 +68,16 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
         const result = await new Response(client.stdout).text();
         expect(await client.exited).toBe(0);
         return result.trim();
+      };
+      const targets = new Map<string, string[]>();
+      const search = f.host.globalSearch.route.bind(f.host.globalSearch);
+      f.host.globalSearch.route = async (request, url, parts, owner) => {
+        if (parts[0] === "targets" && parts[1]) {
+          const calls = targets.get(parts[1]) ?? [];
+          calls.push(parts[2] ?? "resolve");
+          targets.set(parts[1], calls);
+        }
+        return search(request, url, parts, owner);
       };
       const main = Number(await journey());
       expect((await f.json("/api/conversations/main")).id).toBe(main);
@@ -185,6 +195,7 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
         model: [{ role: "user" as const, content: i === 0 ? "Earliest café meeting" : `Later note ${i}`, timestamp: 1_700_000_000_000 + i }],
       })) });
       expect(await journey(undefined, undefined, undefined, history)).toBe("original search window");
+      expect([...targets.values()]).toContainEqual(["resolve", "content", "resolve", "content"]);
       expect(model.requests).toHaveLength(10);
       expect(f.opened).toEqual([]);
     }, { ...settings, OPENOX_DESKTOP_SHELL: "1" }, { name: "native-workspace" });
@@ -755,6 +766,45 @@ test("NXW-167a/170: a chat approval is not described as task-only in decision de
     expect(f.opened).toEqual([]);
   }, { ...settings, OPENOX_AGENT_PRESENCE: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" });
 }, 60_000);
+
+for (const width of [1280, 390]) test(`NXW-280b: finding an earlier question at ${width} does not read its later answer`, () => fixture(async f => {
+  const model = await useModel(f), side = await newChat(f), path = `/api/conversations/${side}`;
+  const store = f.host.profile.inbox;
+  await f.json(`${path}/messages`, "POST", { text: "Look for the copper bell" });
+  expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+  await f.json(`${path}/messages`, "POST", { text: "Change the route" });
+  expect((await f.until(() => view(f, side), item => !item.busy)).summary.unread).toBeTrue();
+  const unread = async () => (await store.list()).notifications.filter(row => row.targetUrl === `/#/c/${side}` && !row.readAt && !row.cancelledAt);
+  const notices = await f.until(unread, rows => rows.length > 0);
+  expect(notices.length).toBeGreaterThan(0);
+  const page = await f.open(width === 1280 ? f.mac : f.phone, width, { hash: "#/side", touch: width < 600 });
+  try {
+    const reads: string[] = [];
+    page.on("request", request => {
+      const name = new URL(request.url()).pathname;
+      if (name === `${path}/read` || name === "/api/notifications/read") reads.push(name);
+    });
+    await page.getByTestId("composer-input").fill("Keep these words");
+    if (width === 1280) await page.getByTestId("muse-search-open").click();
+    else { await page.getByTestId("app-menu-button").click(); await page.getByTestId("app-search").click(); }
+    await page.getByTestId("muse-search-input").fill("copper bell");
+    await page.locator('[role="option"][data-search-kind="message"]').filter({ hasText: "copper bell" }).click();
+    const match = page.locator('[data-search-hit="true"]');
+    await match.waitFor();
+    expect(await match.innerText()).toContain("Look for the copper bell");
+    expect(await page.getByText("Answer 2", { exact: true }).count()).toBe(0);
+    await shot(page, `search-earlier-${width}`);
+    expect(reads).toEqual([]);
+    expect((await view(f, side)).summary.unread).toBeTrue();
+    expect((await unread()).map(row => row.id)).toEqual(notices.map(row => row.id));
+    await page.getByTestId("search-anchor-latest").click();
+    await page.getByText("Answer 2", { exact: true }).waitFor();
+    expect(await f.until(unread, rows => rows.length === 0)).toEqual([]);
+    expect((await view(f, side)).summary.unread).toBeFalse();
+    expect(await match.count()).toBe(0);
+    expect(model.requests).toHaveLength(2);
+  } finally { await page.context().close(); }
+}, updateOptions), 45_000);
 
 test("NXW-67/68: only a direct caller can acknowledge the original chat snapshot, never a later or cancelled item", async () => {
   await fixture(async f => {

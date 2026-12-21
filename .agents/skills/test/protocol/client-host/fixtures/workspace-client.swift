@@ -99,6 +99,17 @@ struct WorkspaceJourney {
             precondition(anchor.location(in: latest) == .historical)
             precondition(anchor.block.message == "Earliest café meeting" && anchor.match == "Earliest café")
             precondition(latest.blocks.last?.message == "Later note 624")
+            let second = UUID()
+            let last = try await client.search("Later note 624", request: second)
+            guard let recent = last.items.first else { throw WorkspaceClient.Issue.incompatible }
+            let newest = try await client.searchTarget(recent).messageMatch(for: recent)
+            precondition(newest.location(in: latest) == .current(newest.block.id))
+            precondition(newest.location(in: anchor.window) == nil, "A later result was treated as older history")
+            do {
+                _ = try target.messageMatch(for: recent)
+                preconditionFailure("Accepted a different result from the same chat")
+            } catch WorkspaceClient.Issue.incompatible {}
+            try await client.releaseSearch(second)
             try await client.releaseSearch(request)
             print("original search window")
             return
@@ -399,6 +410,10 @@ struct WorkspaceJourney {
         do {
             _ = try await client.picture("Trail + 河.png", searchTarget: picture.id)
             preconditionFailure("Used the ordinary path after the Search reference expired")
+        } catch let error as ComputerAPI.Failure where error.status == 404 {}
+        do {
+            _ = try await client.searchDownload(picture.id)
+            preconditionFailure("Exported an expired picture")
         } catch let error as ComputerAPI.Failure where error.status == 404 {}
         let request = UUID()
         let page = try await client.search("Park", request: request)
