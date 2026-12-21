@@ -462,7 +462,9 @@ test.if(process.platform === "darwin")("NXW-124/127, NXW-228a: paired Swift edit
       expect(output.trim()).toBe("Side actions verified");
       expect(writes).toEqual(["PATCH", "PATCH", "PATCH", "DELETE"]);
       expect(operations).toEqual(["POST", "GET"]);
-      const remaining = await list(f);
+      const rows = await list(f);
+      expect(rows.filter(row => row.archived).map(row => row.id)).toEqual([id]);
+      const remaining = rows.filter(row => !row.archived);
       expect(remaining).toHaveLength(1);
       const kept = await detail(f, remaining[0]!.id);
       expect(kept.blocks.map(block => block.kind)).toMatchObject([{ text: "Museum" }, { items: [{ text: "Answer 2" }] }]);

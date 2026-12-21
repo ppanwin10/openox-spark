@@ -72,6 +72,17 @@ extension WorkspaceClient {
         let limited: Bool?
     }
 
+    nonisolated struct BranchOffer: Decodable, Sendable {
+        let review: SideReview
+        let entries: [String: Int]
+    }
+
+    nonisolated struct Branch: Codable, Equatable, Sendable {
+        let review: SideReview
+        let entry: Int
+        let source: String
+    }
+
     nonisolated struct Quote: Codable, Equatable, Sendable {
         let ref: MessageRef
         let excerpt: String
@@ -185,6 +196,35 @@ extension WorkspaceClient {
         let result: Quote = try await get("conversations/\(ref.conversationId)/message-source?" + query)
         guard result.ref == ref else { throw Issue.replaced }
         return result
+    }
+
+    nonisolated func branch(_ choice: Branch, in chat: Chat) async throws -> Int {
+        struct Receipt: Decodable {
+            let requestId: UUID
+            let branch: Branch
+            let id: Int
+        }
+        try checkScope(choice.review.scope)
+        guard nativeSideChats, let target = chat.messageActions?.targets[choice.source],
+              chat.branch(for: target) == choice else { throw Issue.incompatible }
+        try validate(target.ref, in: chat.summary.id)
+        let request = UUID()
+        let path = "conversations/\(chat.summary.id)/branches"
+        func verify(_ result: Receipt) throws -> Int {
+            guard result.requestId == request, result.branch == choice, result.id >= 0, result.id != chat.summary.id else {
+                throw Issue.branchUnconfirmed
+            }
+            return result.id
+        }
+        do { return try verify(try await write("POST", path, choice, request: request)) }
+        catch {
+            guard (error as? ComputerAPI.Failure)?.deliveryUncertain == true || error is DecodingError ||
+                    error as? Issue == .branchUnconfirmed else { throw error }
+        }
+        try Task.checkCancellation()
+        do { return try verify(try await get(path + "/" + request.uuidString.lowercased())) }
+        catch let failure as ComputerAPI.Failure where failure.status == 401 || failure.status == 403 { throw failure }
+        catch { throw Issue.branchUnconfirmed }
     }
 
     nonisolated func react(_ emoji: String, to target: MessageTarget, in chat: Chat) async throws {
@@ -325,6 +365,16 @@ extension WorkspaceClient.Chat {
               target.ref.source == source, target.ref.conversationId == summary.id,
               target.role == (block.fromPerson ? "user" : "assistant") else { return nil }
         return target
+    }
+
+    nonisolated func branch(for target: WorkspaceClient.MessageTarget) -> WorkspaceClient.Branch? {
+        let ref = target.ref
+        guard !busy, !summary.busy, !needsAttention, summary.visible, summary.model?.pinned == true,
+              target.role == "assistant", messageActions?.targets[ref.source] == target,
+              let offer = nativeBranches, offer.review.id == summary.id, ref.conversationId == summary.id,
+              offer.review.scope.connection == ref.profileId, offer.review.scope.epoch == ref.epoch,
+              offer.review.revision.utf8.count == 64, let entry = offer.entries[ref.source], entry >= 0 else { return nil }
+        return WorkspaceClient.Branch(review: offer.review, entry: entry, source: ref.source)
     }
 
     nonisolated var decision: WorkspaceClient.Block? {

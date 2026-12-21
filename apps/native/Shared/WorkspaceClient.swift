@@ -9,6 +9,7 @@ extension ComputerAPI.Failure {
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
         case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, checkUnavailable, unanswered, attachment, reaction, preview
+        case branchUnconfirmed
 
         var errorDescription: String? {
             switch self {
@@ -23,6 +24,7 @@ nonisolated struct WorkspaceClient: Sendable {
             case .unanswered: String(localized: "Your message was received, but the task ended without a reply.")
             case .attachment: String(localized: "Choose up to 10 files from this chat, each no larger than 1 GiB.")
             case .reaction: String(localized: "Couldn’t confirm the reaction. Refresh the chat to check it.")
+            case .branchUnconfirmed: String(localized: "Couldn’t confirm the branch. Check Side chats before trying again.")
             case .preview: String(localized: "Open the full workspace to view this file.")
             }
         }
@@ -194,6 +196,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let pendingPrompt: Prompt?
         let proactive: ChatEvents?
         let messageActions: MessageActions?
+        let nativeBranches: BranchOffer?
         let nativeReplies: Bool?
         var queued: [Queued]?
         let queueTarget: String?

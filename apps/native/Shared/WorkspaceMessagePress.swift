@@ -6,6 +6,7 @@ struct WorkspacePressedMessage: Identifiable {
     let revision: Int
     let text: String
     let export: String
+    var branch: WorkspaceClient.Branch?
     var frame = CGRect.zero
 
     var mine: Bool { target.role == "user" }
@@ -16,7 +17,8 @@ struct WorkspacePressedMessage: Identifiable {
               session.page == nil, session.chatProblem == nil, session.chatID == ref.conversationId,
               client.connection == ref.profileId, client.epoch == ref.epoch,
               let actions = session.chat?.messageActions else { return false }
-        return actions.revision == revision && actions.targets[ref.source] == target
+        return actions.revision == revision && actions.targets[ref.source] == target &&
+            (branch == nil || session.chat?.branch(for: target) == branch)
     }
 
     func reply(in session: WorkspaceSession) {
@@ -240,6 +242,14 @@ struct WorkspaceMessageRow: View {
                 .accessibilityIdentifier("workspace.select.\(item.id)")
             ShareLink(item: item.export) { Label(String(localized: "Share"), systemImage: "square.and.arrow.up") }
                 .accessibilityIdentifier("workspace.share.\(item.id)")
+            if let branch = item.branch {
+                Button(String(localized: "Branch from this reply"), systemImage: "arrow.triangle.branch") {
+                    revealed = false
+                    session.branchReview = branch
+                }
+                .disabled(!session.canBranch(branch))
+                .accessibilityIdentifier("workspace.branch.\(item.id)")
+            }
         }
     }
 }
@@ -383,8 +393,14 @@ struct WorkspaceMessagePress: View {
             choice(String(localized: "Select"), icon: "crop", id: "select", action: select)
             ShareLink(item: item.export) { label(String(localized: "Share"), icon: "square.and.arrow.up") }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.press-share")
+            if let branch = item.branch {
+                choice(String(localized: "Branch from this reply"), icon: "arrow.triangle.branch", id: "branch") {
+                    dismiss()
+                    session.branchReview = branch
+                }.disabled(!session.canBranch(branch))
+            }
         }
-        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 200)
+        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : item.branch == nil ? 200 : 226)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 6).background { surface(RoundedRectangle(cornerRadius: 20)) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }

@@ -7655,6 +7655,31 @@
         }
       }
     },
+    "Branch from this reply": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从这条回复分支" } }
+      }
+    },
+    "Branch into a new conversation?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从这里开始新对话？" } }
+      }
+    },
+    "A new Side chat opens with the conversation up to this reply. The original stays unchanged.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "新对话会保留到这条回复为止的聊天记录，原对话不变。" } }
+      }
+    },
+    "Branch": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "分支" } }
+      }
+    },
+    "Couldn’t confirm the branch. Check Side chats before trying again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认是否已创建分支。请先查看分支对话，再决定是否重试。" } }
+      }
+    },
     "Message actions": {
       "localizations": {
         "zh-Hans": {

@@ -52,6 +52,7 @@ final class WorkspaceSession {
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
     var generationDecision: WorkspaceClient.Generation.Decision?
+    var branchReview: WorkspaceClient.Branch?
     private(set) var chat: WorkspaceClient.Chat? {
         didSet { chatFiles = chat?.conversationFiles ?? [] }
     }
@@ -179,7 +180,7 @@ final class WorkspaceSession {
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty }
     var holdsHostSwitch: Bool {
         sending || saving || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
-            sideEditor != nil || drafts.values.contains { $0.delivery != nil }
+            sideEditor != nil || branchReview != nil || drafts.values.contains { $0.delivery != nil }
     }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && index?.modelChoice == true &&
@@ -466,6 +467,50 @@ final class WorkspaceSession {
         catch { operationFailed(error) }
     }
 
+    func canBranch(_ choice: WorkspaceClient.Branch) -> Bool {
+        guard let client, uses(client), client.nativeSideChats, client.matchesAccessHost(host),
+              index?.richPages == true, destination?.id == choice.review.id, !saving, outbox == nil,
+              sideEditor == nil, client.device == choice.review.scope.device,
+              let chat, let target = chat.messageActions?.targets[choice.source] else { return false }
+        return chat.branch(for: target) == choice
+    }
+
+    func branch(_ choice: WorkspaceClient.Branch) async {
+        guard let client, let chat, canBranch(choice), !Task.isCancelled else {
+            notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            return
+        }
+        let original = selection
+        let known = Set(index?.chats.map(\.id) ?? [])
+        sending = true
+        sideRevision += 1
+        notice = nil
+        defer {
+            sending = false
+            sideRevision += 1
+            if selection == original { chatRequest += 1 }
+        }
+        do {
+            let id = try await client.branch(choice, in: chat)
+            guard uses(client), selection == original, page == nil, !Task.isCancelled else { return }
+            let rows = try await client.chatList()
+            guard uses(client), selection == original, page == nil, !Task.isCancelled else { return }
+            guard !known.contains(id), sideClear(id), id != index?.main,
+                  let created = rows.first(where: { $0.id == id }), created.mainChat != true,
+                  created.model == chat.summary.model else { throw WorkspaceClient.Issue.branchUnconfirmed }
+            try replaceChats(rows)
+            resetChat(.side(id))
+        } catch {
+            guard uses(client), selection == original else { return }
+            accessFailed(error, from: client)
+            if (error as? ComputerAPI.Failure)?.status == 409 {
+                notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            } else if uses(client) {
+                notice = WorkspaceClient.Issue.branchUnconfirmed.localizedDescription
+            }
+        }
+    }
+
     func select(_ next: Selection) {
         guard !sending, !offline else { return }
         page = nil
@@ -473,6 +518,7 @@ final class WorkspaceSession {
     }
 
     private func resetChat(_ next: Selection) {
+        branchReview = nil
         if selection != next { outbox = nil }
         selection = next
         searchSource = nil

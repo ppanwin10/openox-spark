@@ -200,6 +200,21 @@ private struct WorkspaceScreen: View {
         .onChange(of: (pressed ?? selecting)?.current(in: session)) { _, current in
             if current == false { dismissMessage() }
         }
+        .onChange(of: session.branchReview.map(session.canBranch)) { _, current in
+            if current == false { session.branchReview = nil }
+        }
+        .alert(String(localized: "Branch into a new conversation?"),
+               isPresented: Binding(get: { session.branchReview != nil }, set: { if !$0 { session.branchReview = nil } }),
+               presenting: session.branchReview) { choice in
+            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.branch-cancel")
+            Button(String(localized: "Branch")) {
+                guard scenePhase == .active else { return }
+                Task { await session.branch(choice) }
+            }
+            .accessibilityIdentifier("workspace.branch-confirm")
+        } message: { _ in
+            Text(String(localized: "A new Side chat opens with the conversation up to this reply. The original stays unchanged."))
+        }
         .sheet(item: $session.editingFeed) { prompt in
             WorkspaceFeedEditor(prompt: prompt, session: session) { session.reload += 1 }
         }
@@ -230,6 +245,7 @@ private struct WorkspaceScreen: View {
             if scenePhase == .active && session.index != nil && !session.offline { await session.followChanges() }
         }
         .onChange(of: scenePhase) { old, phase in
+            if phase != .active { session.branchReview = nil }
             if phase == .active && old != .active && !session.loading { session.reload += 1 }
         }
     }
@@ -240,6 +256,7 @@ private struct WorkspaceScreen: View {
         #endif
         pressed = nil
         selecting = nil
+        session.branchReview = nil
     }
 
     private func chooseModel(recovering: Bool) {
@@ -723,7 +740,8 @@ private struct WorkspaceChat: View {
         #else
         if choosingFiles { return true }
         #endif
-        return covered || pressed != nil || update != nil || file != nil || choosingChatFile || voice != nil || choosingVoice || voiceSettings || reviewWaiting
+        return covered || pressed != nil || session.branchReview != nil || update != nil || file != nil || choosingChatFile ||
+            voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
     private var reviewingDiscussion: Bool {
@@ -1058,7 +1076,8 @@ private struct WorkspaceChat: View {
         if session.index?.richPages == true, ordinary, block.fromPerson || !WorkspaceText.containsLink(message) {
             let item: WorkspacePressedMessage? = if let target, let revision = chat.messageActions?.revision {
                 WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: message,
-                                        export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText)
+                                        export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText,
+                                        branch: chat.branch(for: target))
             } else { nil }
             WorkspaceMessageRow(session: session, block: block, message: message, item: item,
                                 pressed: $pressed, selecting: $selecting)

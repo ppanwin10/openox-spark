@@ -668,6 +668,7 @@ export class Host {
         return { result, status: 200 };
       }
       if (this.profile.busy(id)) throw sideConflict();
+      let admitted = false;
       const created = await this.profile.branch(id, entry, async (request, last) => {
         const part = Number(source.split(":")[0]);
         if (request !== entry || !Number.isSafeInteger(part) || part < entry || part > last) throw sideConflict();
@@ -677,6 +678,11 @@ export class Host {
         if (!current || current.review.revision !== review.revision || current.entries[source] !== entry ||
             !held.summary.model || queueRouteKey(this.providers.validChoice(held.summary.model)) !== queueRouteKey(held.summary.model)) throw sideConflict();
         this.chatVersions.set(id, crypto.randomUUID());
+        admitted = true;
+      }).catch((error: unknown) => {
+        if (!admitted) throw error;
+        this.logs.warning("conversation", `branch unconfirmed conversation=${id} entry=${entry}: ${describe(error)}`);
+        throw new HTTPError(503, "The branch result is unverified. Check Side chats before trying again.");
       });
       if (this.relayChats.has(id)) this.relayChats.add(created);
       const result = { requestId: key, branch, id: created };
