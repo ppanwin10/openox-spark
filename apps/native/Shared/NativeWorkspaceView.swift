@@ -538,8 +538,16 @@ private struct WorkspaceChat: View {
     @State private var file: WorkspaceFile?
     @State private var update: WorkspaceClient.AgentUpdate?
     @FocusState private var editing: Bool
+    @State private var resumeEditing: WorkspaceSession.Destination?
     @State private var reviewWaiting = false
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var chatCovered: Bool {
+        #if os(iOS)
+        if choosingSource || mediaPicker != nil { return true }
+        #endif
+        return covered || update != nil || file != nil || choosingFiles || voice != nil || choosingVoice || voiceSettings || reviewWaiting
+    }
 
     private var reviewingDiscussion: Bool {
         if case .discussion = session.selection { return true }
@@ -611,8 +619,17 @@ private struct WorkspaceChat: View {
             }
         }
         .onDisappear { upload?.cancel() }
-        .onChange(of: session.quote) { _, quote in if quote != nil { editing = true } }
-        .onChange(of: session.selection) { _, _ in following = true }
+        .onChange(of: chatCovered) { _, presented in
+            if presented {
+                resumeEditing = editing ? session.destination : nil
+                editing = false
+            } else {
+                if let resumeEditing, resumeEditing == session.destination, phase == .active { editing = true }
+                resumeEditing = nil
+            }
+        }
+        .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
+        .onChange(of: session.selection) { _, _ in following = true; resumeEditing = nil }
     }
 
     @ViewBuilder private func updateDetail(_ item: WorkspaceClient.AgentUpdate) -> some View {
@@ -650,8 +667,7 @@ private struct WorkspaceChat: View {
             .accessibilityIdentifier("workspace.transcript")
             .backgroundPreferenceValue(WorkspaceChatBounds.self) { frames in
                 if AppModel.nativeChatUpdates {
-                    WorkspaceChatReadObserver(session: session, frames: frames, covered: covered || update != nil ||
-                        file != nil || choosingFiles || voice != nil || choosingVoice || voiceSettings || reviewWaiting)
+                    WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
                 }
             }
             .task(id: session.searchSource) {
@@ -916,7 +932,7 @@ private struct WorkspaceChat: View {
                     .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : visibleLines))
                     .font(.body)
                     .focused($editing)
-                    .disabled(session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
+                    .disabled(chatCovered || session.sending || session.delivery != nil || (session.chatID != nil && session.chat == nil))
                     .padding(.leading, 13)
                     #if os(macOS)
                     .padding(.top, 8).padding(.bottom, 12)
@@ -972,7 +988,7 @@ private struct WorkspaceChat: View {
                     .accessibilityIdentifier("workspace.send")
                     .buttonStyle(WorkspacePress())
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!session.canSend)
+                    .disabled(chatCovered || !session.canSend)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
