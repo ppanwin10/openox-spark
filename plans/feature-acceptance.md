@@ -417,6 +417,16 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-230 | Compare English/light, Chinese/dark, long text, large type, the off path and original message and Side actions. | Reachable controls and clear focus return. Keep mounted Mac, signed input and physical-device results separate. |
 | NXW-230a | With a quote and peer reaction, enlarge text to maximum while the short reply is lifted. | Remeasure the preview, including its width. Bring the final choice into the safe area and actually tap it. Keep long replies independently scrollable. |
 | NXW-230b | Compare the rendered Branch icon in the 402 pt English phone lift, More and Chinese dark mode. | Match the original two open nodes and curved junction, not two arrows. |
+| NXW-231 | Inspect the web warning, cancel, edit and run again from an earlier request. | Replacement retires the old ID and later history. No claim that both chats remain. Cancel keeps the draft. |
+| NXW-232 | Regenerate an earlier Main reply and edit a Side request. | One checked admission per action, correct prefix, words, role and pinned route. No cloned receipts or reactions. |
+| NXW-233 | Change caller, role, chat, source, version, model or work state. Include files and the off path. | No unchecked replacement, lost work, alternate model or unrequested turn. |
+| NXW-234 | Lose an acknowledgement, repeat or change an operation, interrupt admission and restart. | Scoped recovery without a second send. A replacement ID alone does not mean input was accepted. |
+| NXW-235 | Hold the original renderer with and without a draft, then finish a replacement. | Protect offscreen work. Only the matching hold may return the exact replacement to its page. |
+| NXW-236 | Use paired Swift callers with separate identities. | Verify exact replacement, input and role on the Host; reject peer or stale review. |
+| NXW-237 | Edit in the phone composer over a draft, cancel either stage and confirm. Compare Mac. | Original words and editing chip, deliberate confirmation, correct resulting draft and answer. |
+| NXW-238 | Regenerate the earlier reply and interrupt its acknowledgement. | One original request and a read-only proof, no stale target or extra model call. |
+| NXW-239 | Change a reviewed source or leave work pending. Withhold the result. | Visible recovery; no automatic replay or draft transfer to an unverified conversation. |
+| NXW-240 | Compare both languages and themes, large type, long content, Branch, attachments, quotes and off controls. | Clear touch targets, focus and visible results. Keep signed and hardware acceptance separate. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
