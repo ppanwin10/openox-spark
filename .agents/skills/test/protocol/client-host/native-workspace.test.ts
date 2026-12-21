@@ -597,9 +597,12 @@ test.if(process.platform === "darwin")("NXW-59–61 / NXW-171–173: paired Acti
       await page.getByTestId("muse-tasks-all").waitFor();
       expect(await page.getByTestId("muse-task-count").innerText()).toBe("4 scheduled tasks");
       expect(await page.locator("#muse-task-list .scheduled-task-row").count()).toBe(3);
+      expect(await page.getByTestId(`muse-task-${activity.daily}`).locator("small").innerText()).toBe("Paused · Daily at 7:15 AM");
       expect(await page.getByTestId(`muse-watch-${activity.watch}`).innerText()).toContain("Paused");
       await page.getByTestId("muse-tasks-all").click();
-      await page.getByTestId(`task-row-${activity.weekly}`).click();
+      const weekly = page.getByTestId(`task-row-${activity.weekly}`);
+      expect(await weekly.locator("small").innerText()).toMatch(/^Paused · Thu at 7:15 AM/);
+      await weekly.click();
       expect(await page.getByTestId("task-status").innerText()).toBe("Paused");
       await page.getByTestId("task-close").click();
       await page.getByTestId("task-dialog").waitFor({ state: "detached" });
