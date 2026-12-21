@@ -22,30 +22,54 @@ extension WorkspaceClient.AgentUpdate {
 struct WorkspaceUpdateRow: View {
     let item: WorkspaceClient.AgentUpdate
     let sourceTitle: String?
+    let opening, sending: Bool
+    let openChat: (() -> Void)?
+    let inspect: () -> Void
+
+    private var subtitle: String {
+        let date = item.saved.formatted(date: Calendar.current.isDateInToday(item.saved) ? .omitted : .abbreviated, time: .shortened)
+        return [item.cancelled ? item.status : nil, sourceTitle, date].compactMap { $0 }.joined(separator: " · ")
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: item.chat == nil ? "tray" : "bubble.left")
-                .font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(width: 40, height: 40)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: item.title).font(.body.weight(item.unread ? .semibold : .medium)).lineLimit(2)
-                Text(verbatim: item.body).font(.callout).lineLimit(3)
-                if let sourceTitle {
-                    Text(verbatim: sourceTitle).font(.callout).lineLimit(2).foregroundStyle(Theme.secondaryText)
+        HStack(spacing: 4) {
+            Button(action: openChat ?? inspect) {
+                HStack(spacing: 8) {
+                    Image(systemName: openChat == nil ? "list.bullet" : "bubble.left")
+                        .font(.system(size: 15)).frame(width: 16).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: item.title)
+                            #if os(macOS)
+                            .font(.system(size: 13, weight: .medium))
+                            #else
+                            .font(.subheadline.weight(.medium))
+                            #endif
+                            .foregroundStyle(Theme.text)
+                        Text(verbatim: item.body).lineLimit(2)
+                        Text(verbatim: subtitle)
+                    }
+                    #if os(macOS)
+                    .font(.system(size: 12))
+                    #else
+                    .font(.footnote)
+                    #endif
+                    .foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if opening { ProgressView().controlSize(.small) }
+                    else if item.unread {
+                        Circle().fill(Theme.accent).frame(width: 8, height: 8).accessibilityHidden(true)
+                    }
                 }
-                Text(verbatim: item.status + " · " + item.saved.formatted(date: .abbreviated, time: .shortened))
-                    .font(.footnote).foregroundStyle(item.unread ? Theme.text : Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading).padding(.vertical, 10).frame(minHeight: 50).contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption.weight(.medium)).accessibilityHidden(true)
+            .buttonStyle(WorkspacePress()).accessibilityValue(item.status)
+            .disabled(sending && openChat != nil)
+            .accessibilityHint(openChat == nil ? String(localized: "Update details") : String(localized: "Open original chat"))
+            .accessibilityIdentifier("workspace.update.\(item.id)")
+            WorkspaceAction(title: String(localized: "Update details"), icon: "ellipsis", id: "update-detail.\(item.id)",
+                            glyph: 16, action: inspect)
+                .accessibilityHint(Text(verbatim: "\(item.title) · \(item.body)"))
         }
-        .multilineTextAlignment(.leading)
-        .padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 }
 

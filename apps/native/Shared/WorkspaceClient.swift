@@ -679,6 +679,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var revision: String?
         var update: AgentUpdate?
         var sourceTitle: String?
+        var linkedChat: Int?
     }
 
     struct PageCheck: Decodable, Identifiable, Equatable, Sendable {

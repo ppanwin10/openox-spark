@@ -193,14 +193,17 @@ extension WorkspaceClient {
         let entries = try page.notifications.map { notice in
             let update = try notice.update(scope)
             let context: String?
+            var linkedChat: Int?
             if let chat = update.chat {
                 if let source = page.chats?[String(chat)] {
+                    if !update.cancelled && source.temporary != true { linkedChat = chat }
                     if source.mainChat == true { context = String(localized: "Main chat") }
                     else if source.temporary == true { context = String(localized: "Temporary conversation") }
                     else { context = source.title.isEmpty ? String(localized: "Untitled") : source.title }
                 } else { context = String(localized: "Original chat unavailable") }
             } else { context = nil }
-            return PanelItem(id: update.id, title: update.title, detail: update.body, update: update, sourceTitle: context)
+            return PanelItem(id: update.id, title: update.title, detail: update.body, update: update,
+                             sourceTitle: context, linkedChat: linkedChat)
         }
         guard entries.filter({ $0.update?.unread == true }).count == page.unreadCount else { throw Issue.incompatible }
         return entries

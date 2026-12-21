@@ -35,6 +35,8 @@ struct WorkspaceAgentPanel: View {
     @State private var skillsFailed = false
     @State private var approval: WorkspaceClient.ApprovalRecord?
     @State private var update: WorkspaceClient.AgentUpdate?
+    @State private var openingChat: WorkspaceClient.AgentUpdate?
+    @State private var unavailableChat: String?
     @State private var source: WorkspaceClient.UpdateSource?
     @State private var visibleUpdates = 30
     @Environment(\.scenePhase) private var phase
@@ -76,10 +78,9 @@ struct WorkspaceAgentPanel: View {
                     }
                     if selected == .activity {
                         WorkspaceAgentWork(client: client, session: session, index: index) { path in
-                            guard phase == .active, session.uses(client), !session.sending else { return }
-                            close()
-                            session.openFull(path)
+                            open(.full(path))
                         }
+                        .disabled(openingChat != nil)
                     }
                     if selected == .approvals {
                         WorkspaceApprovalHistory(client: client, session: session, index: index) { approval = $0 }
@@ -126,6 +127,12 @@ struct WorkspaceAgentPanel: View {
                 return entries.first { $0.id == item.id }?.update
             }) { source = $0 }
         }
+        .task(id: openingChat) {
+            if let openingChat { await follow(openingChat) }
+        }
+        .onChange(of: phase) { _, next in if next != .active { openingChat = nil } }
+        .onChange(of: session.selection) { _, _ in openingChat = nil }
+        .onChange(of: session.page) { _, _ in openingChat = nil }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
             if current != .activity { page = .loading }
@@ -180,11 +187,35 @@ struct WorkspaceAgentPanel: View {
     private func finishUpdate() {
         retry += 1
         defer { source = nil }
-        guard let source, phase == .active, session.uses(client), !session.sending else { return }
+        if let source { open(source) }
+    }
+
+    private func open(_ source: WorkspaceClient.UpdateSource) {
+        guard phase == .active, session.uses(client), !session.sending else { return }
         close()
         switch source {
         case .chat(let id): session.select(id == session.index?.main ? .main : .side(id))
         case .full(let path): session.openFull(path)
+        }
+    }
+
+    private func follow(_ item: WorkspaceClient.AgentUpdate) async {
+        defer { if !Task.isCancelled, openingChat == item { openingChat = nil } }
+        guard phase == .active, session.uses(client), !session.sending else { return }
+        do {
+            let target = try await client.updateSource(item)
+            guard !Task.isCancelled, openingChat == item, selected == .activity, update == nil else { return }
+            guard case .chat(let id) = target, case .content(let entries) = page,
+                  let current = entries.first(where: { $0.id == item.id }),
+                  current.linkedChat == id, current.update?.matches(item) == true else {
+                unavailableChat = item.id
+                return
+            }
+            open(target)
+        } catch {
+            guard !Task.isCancelled, openingChat == item else { return }
+            if error is ComputerAPI.Failure { session.accessFailed(error, from: client) }
+            unavailableChat = item.id
         }
     }
 
@@ -194,6 +225,8 @@ struct WorkspaceAgentPanel: View {
                 let active = selected == tab
                 Button {
                     guard !active else { return }
+                    openingChat = nil
+                    unavailableChat = nil
                     page = .loading
                     visibleUpdates = 30
                     withAnimation(reduced ? nil : .smooth(duration: 0.27)) { selected = tab }
@@ -246,7 +279,7 @@ struct WorkspaceAgentPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
                 layout {
-                    Text(String(localized: "Updates")).font(.headline)
+                    Text(String(localized: "Updates")).font(.body.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.section.updates")
                     if entries.first?.update != nil {
@@ -261,11 +294,19 @@ struct WorkspaceAgentPanel: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(entries.prefix(visibleUpdates)) { entry in
                         if let item = entry.update {
-                            Button { update = item } label: {
-                                WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle)
+                            WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle, opening: openingChat?.id == item.id,
+                                               sending: session.sending, openChat: entry.linkedChat == nil ? nil : {
+                                unavailableChat = nil
+                                openingChat = item
+                            }) {
+                                unavailableChat = nil
+                                update = item
                             }
-                            .buttonStyle(WorkspacePress())
-                            .accessibilityIdentifier("workspace.update.\(item.id)")
+                            .disabled(openingChat != nil)
+                            if unavailableChat == item.id {
+                                Text(String(localized: "Original chat unavailable")).font(.callout)
+                                    .padding(.bottom, 8).accessibilityIdentifier("workspace.update-unavailable.\(item.id)")
+                            }
                         } else { row(entry).padding(.vertical, 8) }
                         Divider()
                     }
