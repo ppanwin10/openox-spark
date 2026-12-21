@@ -351,6 +351,41 @@ test("NXW-185/187: checked composer service changes apply once to the reviewed c
   }, serviceOptions, { browser: false, name: "native-chat-services" });
 }, 60_000);
 
+test.if(process.platform === "darwin")("NXW-186–188: paired Services use the original chip and scripted turn context, not a second catalog", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-services-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-services");
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f), other = await newChat(f);
+      const domain = "en.wikipedia.org";
+      await f.json(`/api/services/${domain}/saved`, "PUT", { saved: true });
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, chat, other, domain };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe("attached");
+      expect(model.requests).toHaveLength(0);
+      const turn = async (text: string) => {
+        await f.json(`/api/conversations/${chat}/messages`, "POST", { text });
+        expect((await f.until(() => view(f, chat), current => !current.busy)).busy).toBeFalse();
+        return model.requests.at(-1)?.messages.filter(message => message.role === "system").map(message => message.content).join("\n");
+      };
+      expect(await turn("The garden")).toContain(`- ${domain} —`);
+      const page = await f.open(f.mac, 390, { hash: `#/c/${chat}`, touch: true });
+      const chip = page.locator(`[data-testid="service-chip"][data-domain="${domain}"]`);
+      await chip.waitFor();
+      await shot(page, "composer-service-attached");
+      await chip.getByTestId("service-chip-remove").tap();
+      await chip.waitFor({ state: "detached" });
+      expect(await f.host.attachedServices(chat)).toEqual([]);
+      expect(await turn("The museum")).toContain("No services are attached.");
+      expect(await f.host.attachedServices(other)).toEqual([]);
+      expect(model.requests).toHaveLength(2);
+      expect(f.opened).toEqual([]);
+    }, serviceOptions, { name: "native-service-caller" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 const updateOptions = { ...settings, OPENOX_NATIVE_UPDATES: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 const updateDraft = (targetUrl: string, id: string = crypto.randomUUID()) => ({
   id, targetUrl, tag: "workspace-update", urgency: "normal" as const, occurredAt: new Date().toISOString(),
