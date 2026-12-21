@@ -426,7 +426,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-237 | Edit in the phone composer over a draft, cancel either stage and confirm. Compare Mac. | Original words and editing chip, deliberate confirmation, correct resulting draft and answer. |
 | NXW-238 | Regenerate the earlier reply and interrupt its acknowledgement. | One original request and a read-only proof, no stale target or extra model call. |
 | NXW-239 | Change a reviewed source or leave work pending. Withhold the result. | Visible recovery; no automatic replay or draft transfer to an unverified conversation. |
+| NXW-239a | Fail the first destination read after a known replacement. Separately withhold the receipt indefinitely. | Recover by checking the same operation. Allow an explicit return to chats with both texts available, without assigning old work to an unverified destination. |
 | NXW-240 | Compare both languages and themes, large type, long content, Branch, attachments, quotes and off controls. | Clear touch targets, focus and visible results. Keep signed and hardware acceptance separate. |
+| NXW-240a | Enlarge the reply menu and replacement confirmation to maximum type. | The full warning about later messages and earlier actions remains visible above both working choices. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
