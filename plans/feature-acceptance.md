@@ -334,6 +334,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-168 | Start empty, then inspect more than 30 records. Change the history between pages, retry a failed continuation and add a decision on a peer. | Only load supported history. Keep list errors distinct from empty, refresh a changed snapshot before appending and never mix pages or duplicate decisions. |
 | NXW-169 | Inspect and dismiss a decision. Try Open original chat before and after the chat is removed. Compare a page decision. | Only the actual visible chat can open. No guessed destination, site navigation, approval, replay or lost draft. |
 | NXW-170 | Compare actual Mac and paired phone lists, long detail, continuation, unavailable state and return with desktop and touch web controls. | One selected tab, readable English/light and Chinese/dark content, scrolling and reachable controls at large text. |
+| NXW-170a | Compare ordinary decision, page and missing-chat detail to the phone bottom sheet and resize to large text. | At normal type the last line or action is within 120 pt of the safe-area bottom. At larger type keep the full detail scrollable with a reachable Close. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
