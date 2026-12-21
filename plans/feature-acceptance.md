@@ -369,6 +369,12 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-195 | Record the marker moving across actual phone tabs in both appearances, larger type and reduced motion. | Single sliding selection or no glide with reduced motion. At least 44 pt targets within the compact bar. |
 | NXW-195a | Sample the selected and idle capsule interiors against the same full workspace in light and dark. | No additional material tint, maximum two channel steps at the matched interior samples; do not score the whole page from them. |
 | NXW-196 | Return to Message, type, open a sheet and compare actual keyboard insets. | Keep the newest reply and composer clear. Hide for a software keyboard, not focus alone. |
+| NXW-197 | Compare ordinary sent and received text on the paired phone, Mac and web. | Use the compact or desktop bubble colors and insets. No permanent idle ellipsis for eligible text. |
+| NXW-198 | Tap twice, hold and release either side, drag, cancel with Escape or outside, then type. | Reveal actual actions; six ordered reactions above the lifted bubble, supported actions below. No tap-through, extra send, read or draft loss. |
+| NXW-199 | Set, recover and remove a reaction on an original assistant part. Change the record from a peer. | Correct source and revision, exactly the deliberate writes. No implicit model request or stale selection. |
+| NXW-200 | Stage Reply with text present, cancel, then reply and submit. Check the actual model input. | No creation or Send before submission. Preserve original draft, quoted source and attachment, one reviewed request only. |
+| NXW-201 | Select original text and dismiss. Inspect copy, system sharing entry and desktop keyboard controls. | Actual selectable content, no automatic external transfer, no false success. Preserve native link and card actions. |
+| NXW-202 | Compare both languages, large text and reduced motion; repeat attachment and scrolling journeys. | Reachable controls, readable transcript, original focus, no stale menu. Retain legacy and offline behavior. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
