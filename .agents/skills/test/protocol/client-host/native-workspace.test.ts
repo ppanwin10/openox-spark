@@ -188,6 +188,44 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
+test("AS-36d checked native Send delivers the selected photo, not just its name, once", async () => {
+  const inputs: unknown[] = [];
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
+    const body = await request.json() as { messages: { role: string; content: unknown }[] };
+    inputs.push(body.messages.findLast(message => message.role === "user")?.content);
+    return completions("A garden.");
+  } });
+  try {
+    await fixture(async f => {
+      await f.host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
+      const chat = await newChat(f), other = await newChat(f);
+      const photo = `conversations/${chat}/Garden.png`, unrelated = `conversations/${other}/Other.png`;
+      await f.host.profile.writeFile(photo, trail);
+      await f.host.profile.writeFile(unrelated, trail);
+      const send = (body: object) => f.api(`/api/conversations/${chat}/messages`, "POST", body);
+      const read = () => f.json<{ busy: boolean; summary: { model: object }; messageActions: MessageActionsView }>(`/api/conversations/${chat}`);
+      const ordinary = { text: "Describe this", attachments: [photo] };
+      expect((await send(ordinary)).status).toBe(202);
+      const first = await f.until(read, result => !result.busy);
+      expect(first.busy).toBeFalse();
+      const image = { type: "image_url", image_url: { url: `data:image/png;base64,${trail.toString("base64")}` } };
+      expect(inputs[0]).toMatchObject([{ type: "text" }, image]);
+      const checked = { ...ordinary, expectedModel: first.summary.model, requestId: crypto.randomUUID() };
+      expect((await send(checked)).status).toBe(202);
+      expect((await f.until(read, result => !result.busy)).busy).toBeFalse();
+      expect(inputs[1]).toMatchObject([{ type: "text", text: expect.stringContaining(`[Attachment: ${photo}]`) }, image]);
+      expect(await (await send(checked)).json()).toMatchObject({ replayed: true, inputApplied: false });
+      expect(inputs).toHaveLength(2);
+      const reply = Object.values(first.messageActions.targets).find(target => target.role === "assistant")!.ref;
+      expect((await send({ ...checked, requestId: crypto.randomUUID(), reply, attachments: [unrelated, photo] })).status).toBe(202);
+      expect((await f.until(read, result => !result.busy)).busy).toBeFalse();
+      expect(inputs[2]).toMatchObject([{ type: "text" }, { type: "text", text: expect.stringContaining("Quoted message") }, image]);
+      expect(inputs[2]).toHaveLength(3);
+    }, settings, { browser: false, name: "native-image" });
+  } finally { model.stop(true); }
+}, 60_000);
+
 test.if(process.platform === "darwin")("NXW-62/63: the paired viewer plays only a bounded original file, never an expired Search or replacement", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-playback-"));
   try {
