@@ -437,6 +437,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-245 | Interrupt one read; start again deliberately and complete or select another answer. | Visible error, single playback owner and no stale restart. |
 | NXW-246 | Change chat or enter another audio surface, then return. Compare native Mac and browser keyboard. | Release the first reply; no background resume, microphone use or cross-chat audio. |
 | NXW-247 | Compare both appearances and languages, enlarged text, a missing service and the off path. | Reachable controls, correct focus and unchanged other actions. Separate silent fixtures from real audio. |
+| NXW-247a | Compare the seven actual icons on a paired 402 pt lift and inspect regular and maximum text. | Match all outlines in order; 200 pt minimum, fit the labels and keep all actions reachable. |
+| NXW-247b | Remove the chat during speech generation. Separately play a multi-chunk answer. | Refuse late content. Play valid chunks once in order, without automatic replay. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

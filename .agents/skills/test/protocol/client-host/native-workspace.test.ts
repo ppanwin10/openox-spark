@@ -329,6 +329,29 @@ test("NXW-242: disabled native reading does not affect web speech", () => fixtur
   expect(media.spoken.map(chunk => chunk.input)).toEqual(["Still available"]);
 }, { ...readingSettings, OPENOX_NATIVE_READ_ALOUD: "0" }, { name: "read-legacy", browser: false }), 30_000);
 
+test("NXW-247b: a removed answer cannot finish a held audio read", () => fixture(async f => {
+  const media = reader(f), model = await useModel(f), id = await newChat(f);
+  const path = `/api/conversations/${id}`;
+  await f.json(path + "/messages", "POST", { text: "Read the original" });
+  expect(await f.until(() => view(f, id), chat => !chat.busy)).toMatchObject({ busy: false, error: null });
+  const chat = await f.json<{ messageActions: MessageActionsView }>(path);
+  const ref = Object.values(chat.messageActions.targets).find(t => t.role === "assistant")!.ref;
+  const { device, voice } = (await f.json("/api/media?native=1")).nativeReading;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.on("https://reader.invalid/v1/audio/speech", async () => {
+    entered.resolve();
+    await release.promise;
+    return new Response(media.wav, { headers: { "content-type": "audio/wav" } });
+  });
+  const request = f.api("/api/media/reading", "POST", { device, voice, ref, index: 0, answer: ref.revision });
+  try {
+    await Promise.race([entered.promise, request.then(() => { throw Error("Reading did not reach the fixture"); })]);
+    await f.json(path, "DELETE");
+  } finally { release.resolve(); }
+  expect((await request).status).toBe(409);
+  expect(model.requests).toHaveLength(1);
+}, readingSettings, { name: "reading-removed", browser: false }), 45_000);
+
 test.if(process.platform === "darwin")("NXW-243: the paired Apple reader decodes the selected reply and refuses malformed audio and wrong or oversized results", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-reading-"));
   try {
