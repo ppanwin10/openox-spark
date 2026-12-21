@@ -452,6 +452,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-255 | Match the desktop list with no Side, working and pinned rows at 1280 and 1024. | Search above Main. New on the Side heading. Stable 238 pt list after the 78 pt rail and 36 pt rows. |
 | NXW-256 | Type distinct drafts in Main, New and an existing Side. Reselect and return to each. | Show the selected unsaved Side without a write or row menu. Preserve each draft, selection and real ID. |
 | NXW-257 | Open Chats at 1023, 940 and 768. Dismiss and resize through the pinned boundary. | Overlay starts at x=78. No input, read effect or click-through behind it. One owner for a Side question. |
+| NXW-257a | Compare the closed Chats button in both locales. | Use the 16 pt title-adjacent mark and match width within 1 pt, not the wider icon-only variant. |
 | NXW-258 | Open Search or Switch computer from the list. | Reuse the original Search and only the offered, protected computer picker; opening does not submit or switch. |
 | NXW-259 | Inspect a selected Side, More, cancelled Rename and stale or unavailable actions. | Fill the row; no label movement on hover or change to the wrong chat. |
 | NXW-260 | Inspect the phone drawer before creating a Side and after typing on New. | No invented empty item. Show the selected unsaved row without an action menu. Return to Main with no model turn. |
