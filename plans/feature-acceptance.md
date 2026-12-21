@@ -381,6 +381,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-203 | Reselect a large photo on the paired phone and send the reviewed two-line caption. Tap the caption twice. | Match the ordinary sender without a permanent menu. Separate file, local Copy only if no target, one original image in the scripted request. |
 | NXW-204 | Compare an above-budget attachment source, a checked neighbor and an earlier non-rich offer in Mac and browser layouts. | The rich caption keeps its desktop color without gaining React or Reply. Preserve the original limits, file and controls. |
 | NXW-205 | Sample the pressed answer before, during and after its first lift, both motion modes. | The message never disappears. Keep the original source, scrolling, cancellation and peer replacement. |
+| NXW-205a | Compare the bounded conversation with the complete one and an earlier client offer. | One status for an explicit action limit only. A missing action alone never implies the Host reported a size or reference limit. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
