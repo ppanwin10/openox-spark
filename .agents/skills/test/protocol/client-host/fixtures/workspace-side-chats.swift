@@ -6,6 +6,7 @@ import Foundation
         let cookie, peer, connection: String
         let id, other: Int
         let rerun: Bool?
+        let skill: Bool?
     }
 
     static func main() async throws {
@@ -20,6 +21,23 @@ import Foundation
         }
         let first = try await paired(input.cookie)
         let second = try await paired(input.peer)
+        if input.skill == true {
+            for client in [first, second] {
+                let chat = try await client.chat(input.id)
+                guard let request = chat.requests.first?.header, let plain = chat.requests.last?.header,
+                      request.kind.skill?.name == "tidy", request.kind.files == ["conversations/\(input.id)/Walk.txt"],
+                      let item = chat.pressedMessage(for: request, replyText: ""),
+                      item.text == "The trail", item.export == item.text, item.rerun == nil,
+                      (try await client.source(item.target.ref)).excerpt == item.text,
+                      plain.kind.skill?.name == "tidy", plain.kind.skill?.argument == "",
+                      chat.pressedMessage(for: plain, replyText: "") == nil,
+                      (try await client.skill("tidy")).instructions == "Keep the route notes tidy." else {
+                    throw WorkspaceClient.Issue.incompatible
+                }
+            }
+            print("Skill argument verified")
+            return
+        }
         if input.rerun == true {
             let main = try await first.chat(input.id), side = try await second.chat(input.other)
             guard let answer = main.requests.first?.body.first, let assistant = main.target(for: answer),

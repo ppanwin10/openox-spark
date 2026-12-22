@@ -97,7 +97,7 @@ test("NXW-314/317: edit then regenerate the actual quote and file, never caller-
   expect(await rows(f)).toHaveLength(1);
 }, withInputs, { name: "rerun-quote-files", browser: false }), 50_000);
 
-test("NXW-315: the image sent with a caption is not reloaded from the same path", async () => {
+for (const web of [false, true]) test(`${web ? "NXW-324" : "NXW-315"}: the image sent with a caption is not reloaded from the same path`, async () => {
   const inputs: unknown[] = [];
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
@@ -108,20 +108,52 @@ test("NXW-315: the image sent with a caption is not reloaded from the same path"
   try {
     await fixture(async f => {
       await f.host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
-      const id = await newChat(f), file = `conversations/${id}/Garden.png`;
+      const id = web ? await main(f) : await newChat(f), file = `conversations/${id}/Garden.png`;
       const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
       await f.host.profile.writeFile(file, photo);
       await f.json(path(id) + "/messages", "POST", { text: "Describe this", attachments: [file], requestId: crypto.randomUUID() });
       const first = await settled(f, id);
       expect(inputs[0]).toMatchObject([{ type: "text" }, { image_url: { url: `data:image/png;base64,${photo.toString("base64")}` } }]);
-      await f.host.profile.writeFile(file, Buffer.from("different bytes"));
-      const response = await replace(f, id, retained(first, 1, "files"), crypto.randomUUID());
-      expect(response.status).toBe(202);
-      await settled(f, (await response.json() as Receipt).id);
+      const changed = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+      await f.host.profile.writeFile(file, changed);
+      const calls: string[] = [];
+      if (web) {
+        const original = f.host.withContentRequest.bind(f.host);
+        f.host.withContentRequest = async <T>(req: Request, mutation: boolean, run: () => Promise<T>) => {
+          const value = await original(req, mutation, run);
+          const route = new URL(req.url).pathname;
+          if (route.startsWith(path(id) + "/rerun")) {
+            calls.push(req.method + " " + route);
+            if (route.endsWith("/reruns") && mutation) throw new HTTPError(503, "Interrupted after admission");
+          }
+          return value;
+        };
+        const page = await f.open(f.mac, 1280);
+        page.setDefaultTimeout(8_000);
+        try {
+          await page.getByText("A garden.", { exact: true }).first().waitFor();
+          await page.getByTestId("composer-input").fill("Parked");
+          const reply = page.getByTestId("agent-message").first();
+          await reply.hover();
+          await reply.getByTestId("message-more").click();
+          await page.getByTestId("regenerate-reply").click();
+          await page.getByTestId("dialog-confirm").click();
+          const { id: next } = await f.until(() => f.json<{ id: number | null }>("/api/conversations/main"), row => row.id != null && row.id !== id);
+          if (next == null || next === id) throw new Error("The expected Main replacement did not arrive");
+          await settled(f, next);
+          await page.waitForURL(`**/#/c/${next}`);
+          expect(await page.getByTestId("composer-input").inputValue()).toBe("Parked");
+        } finally { await page.context().close(); }
+      } else {
+        const response = await replace(f, id, retained(first, 1, "files"), crypto.randomUUID());
+        expect(response.status).toBe(202);
+        await settled(f, (await response.json() as Receipt).id);
+      }
       expect(inputs).toHaveLength(2);
       expect(inputs[1]).toMatchObject([{ text: expect.stringContaining(`[Attachment: ${file}]`) },
         { image_url: { url: `data:image/png;base64,${photo.toString("base64")}` } }]);
-    }, withInputs, { name: "rerun-image", browser: false });
+      if (web) expect(calls).toEqual([`POST ${path(id)}/reruns`, expect.stringContaining(`GET ${path(id)}/reruns/`)]);
+    }, withInputs, { name: "rerun-image", browser: web });
   } finally { model.stop(true); }
 }, 50_000);
 
@@ -167,7 +199,7 @@ test("NXW-317: missing and unrelated attachments cannot replace the source or st
   expect(model.requests).toHaveLength(2);
 }, withInputs, { name: "rerun-missing", browser: false }), 45_000);
 
-test("NXW-319/320: review the submitted file in both web layouts without sending the parked draft", () => fixture(async f => {
+test("NXW-319/320/325: review the submitted file in both web layouts without sending the parked draft", () => fixture(async f => {
   const model = await useModel(f), id = await main(f), file = `conversations/${id}/Map.txt`;
   await f.host.profile.writeFile(file, "A trail by the lake.");
   await f.json(path(id) + "/messages", "POST", { text: "Review the trail", attachments: [file] });
@@ -197,10 +229,94 @@ test("NXW-319/320: review the submitted file in both web layouts without sending
       await page.getByTestId("dialog-cancel").click();
       if (phone) await page.getByTestId("editing-chip").tap();
       expect(await input.inputValue()).toBe("Keep this draft");
+      expect(model.requests).toHaveLength(1);
+      if (phone) {
+        if (!await turn.getByTestId("message-more").isVisible()) await turn.getByText("Review the trail", { exact: true }).tap();
+        await turn.getByTestId("message-more").tap();
+        await page.getByTestId("edit-message").click();
+        await input.fill("Walk by the lake");
+        await page.getByTestId("send").tap();
+        const response = page.waitForResponse(r => r.request().method() === "POST" && r.url().includes(path(id) + "/rerun"));
+        await page.getByTestId("dialog-confirm").tap();
+        const receipt = await response;
+        expect(receipt.url()).toBe(f.origin + path(id) + "/reruns");
+        expect(receipt.status()).toBe(202);
+        await page.getByText("Answer 2", { exact: true }).first().waitFor();
+        expect(await input.inputValue()).toBe("Keep this draft");
+        expect(lastUser(model.requests[1]!)).toBe(`Walk by the lake\n\n[Attachment: ${file}]`);
+        await shot(page, "web-caption-result");
+      }
     } finally { await page.context().close(); }
   }
-  expect(model.requests).toHaveLength(1);
+  expect(model.requests).toHaveLength(2);
 }, withInputs, { name: "rerun-web-files" }), 65_000);
+
+test("NXW-326/327: a disabled skill cannot be repeated from an open dialog or fall back to an ordinary action", () => fixture(async f => {
+  const model = await useModel(f), id = await main(f);
+  await f.host.profile.writeFile("skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidy notes.\n---\nTidy the notes.");
+  await f.json(path(id) + "/messages", "POST", { skill: "tidy", text: "the garden" });
+  await settled(f, id);
+  const page = await f.open(f.phone, 390, { touch: true });
+  page.setDefaultTimeout(7_000);
+  try {
+    const input = page.getByTestId("composer-input");
+    await page.getByTestId("skill-bubble").waitFor();
+    await input.fill("Parked");
+    const reply = page.getByTestId("agent-message").first();
+    await reply.getByText("Answer 1", { exact: true }).tap();
+    await reply.getByTestId("message-more").tap();
+    await page.getByTestId("regenerate-reply").click();
+    await page.getByTestId("dialog-confirm").waitFor();
+    await f.json("/api/skills/tidy/enabled", "PUT", { enabled: false });
+    const response = page.waitForResponse(r => r.request().method() === "POST" && r.url().includes(path(id) + "/rerun"));
+    await page.getByTestId("dialog-confirm").click();
+    expect((await response).status()).toBe(409);
+    await page.getByTestId("toast-error").waitFor();
+    expect(await input.inputValue()).toBe("Parked");
+    expect(await main(f)).toBe(id);
+    expect(model.requests).toHaveLength(1);
+    await shot(page, "web-skill-off");
+  } finally { await page.context().close(); }
+}, withInputs, { name: "rerun-web-skill" }), 45_000);
+
+test.if(process.platform === "darwin")("NXW-328–332: the skill is a control, not part of selected or quoted words", async () => {
+  const work = await mkdtemp(join(tmpdir(), "skill-turn-"));
+  try {
+    const app = await workspaceCaller(work, "workspace-side-chats");
+    await fixture(async f => {
+      const model = await useModel(f), id = await main(f), file = `conversations/${id}/Walk.txt`;
+      await f.host.profile.writeFile("skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidy notes.\n---\nKeep the route notes tidy.");
+      await f.host.profile.writeFile(file, "Go east.");
+      await f.json(path(id) + "/messages", "POST", { skill: "tidy", text: "The trail", attachments: [file] });
+      await settled(f, id);
+      await f.json(path(id) + "/messages", "POST", { skill: "tidy" });
+      await settled(f, id);
+      const page = await f.open(f.mac, 1280);
+      page.setDefaultTimeout(6_000);
+      try {
+        const input = page.getByTestId("composer-input");
+        await page.getByText("Answer 2", { exact: true }).first().waitFor();
+        expect(await page.getByTestId("skill-bubble").allInnerTexts()).toEqual(["/tidy", "/tidy"]);
+        expect(await page.getByTestId("skill-argument").allInnerTexts()).toEqual(["The trail"]);
+        await input.fill("Unsent");
+        await shot(page, "web-skill-turn");
+        await page.getByTestId("skill-bubble").first().click();
+        await page.getByTestId("skill-instructions").waitFor();
+        expect(await page.getByTestId("skill-title").innerText()).toBe("/tidy");
+        expect(await page.getByTestId("skill-instructions").innerText()).toContain("Keep the route notes tidy.");
+        await shot(page, "web-skill-detail");
+        await page.getByTestId("skill-close").click();
+        expect(await input.inputValue()).toBe("Unsent");
+      } finally { await page.context().close(); }
+      const input = { origin: f.origin, cookie: f.mac, peer: f.phone, connection: f.host.profile.id, id, other: id, skill: true };
+      const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
+      const output = await new Response(caller.stdout).text();
+      expect(await caller.exited).toBe(0);
+      expect(output.trim()).toBe("Skill argument verified");
+      expect(model.requests).toHaveLength(2);
+    }, withInputs, { name: "skill-turn" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
 
 test("NXW-231: the web warning describes replacement; cancelling either review preserves the unsent draft", () => fixture(async f => {
   const model = await useModel(f), id = await main(f);

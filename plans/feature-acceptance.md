@@ -508,6 +508,9 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-318 | Use both paired callers for richer Main and Side replacements with dropped acknowledgements. | Same scoped read-only proof, exact request and role, one model admission. |
 | NXW-319/320 | Review original inputs, cancel, edit and repeat in both languages with a separate draft. | Descriptive confirmation, later-history warning and correct return on web, Mac and paired iPhone. |
 | NXW-321–323 | Compare actual Send arrow, prompt, Voice and typed lines at two desktop widths. Return on the paired phone. | Keep the arrow legible in the disabled disc, type aligned, real editor and action semantics unchanged. Preserve separate phone layout. |
+| NXW-324–327 | Confirm the original photo and caption from web menus. Change a reviewed request or interrupt the response. | Verify the same checked write and input as on Apple clients. No new image bytes, silent retry, skipped confirmation or unchecked fallback. Keep the independent draft. |
+| NXW-328/329 | Open a skill from a message with and without an argument. Compare the browser and paired clients. | Show the named control, files and original argument separately. Only user action loads current details. No expanded prompt, new run or fabricated action on an empty argument. |
+| NXW-330–332 | Inspect, cancel a personal edit, retry an unavailable detail and return to the argument and draft. | Scope the original skill and revision. No chat-level administrative action, intervening send or draft loss. Quote and Select use only the argument. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
