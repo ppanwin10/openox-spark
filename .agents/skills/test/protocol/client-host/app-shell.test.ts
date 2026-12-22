@@ -12324,9 +12324,20 @@ test("LPS-28/29/33: only the pinned, current original can cross the frame limit,
     const { body } = await response.json() as { body: string };
     expect([body.includes(original), body.includes("ox-call")]).toEqual([true, false]);
     process.env.OPENOX_PORTABLE_SPACE = `${sha256("other")}.${sha256(s.fileId)}`;
-    expect([(await frame()).ok, (await portable("3")).status]).toEqual([false, 404]);
+    expect([(await frame()).ok, (await portable("3")).status, await probe()]).toEqual([false, 404, null]);
     process.env.OPENOX_PORTABLE_SPACE = s.pin;
     const open = profile.openFile.bind(profile);
+    const other = await f.host.devices.add("Reader", "cli");
+    profile.openFile = async path => {
+      const opened = await open(path);
+      if (path === s.entry) await f.host.devices.revoke(other.device.id);
+      return opened;
+    };
+    try {
+      const response = await fetch(`${f.origin}/api/files/frame?path=${s.entry}&linked=${s.id}&epoch=${epoch}`,
+        { headers: { authorization: `Bearer ${other.token}` } });
+      expect(response.status).toBe(409);
+    } finally { profile.openFile = open; }
     profile.openFile = async path => {
       const opened = await open(path);
       if (path === s.entry) await writeFile(file, original.replace("Home", "Away"));
@@ -12337,7 +12348,43 @@ test("LPS-28/29/33: only the pinned, current original can cross the frame limit,
     expect([(await frame()).status, (await portable("3")).status]).toEqual([413, 413]);
     await writeFile(file, original);
     expect((await f.api("/api/spaces", "POST", { name: "Other", entryPath: s.entry })).status).toBe(201);
-    expect([(await frame()).ok, (await portable("3")).status]).toEqual([false, 404]);
+    expect([(await frame()).ok, (await portable("3")).status, await probe()]).toEqual([false, 404, null]);
+  }));
+}, 120_000);
+
+test("LPS-30a: an older paired viewer keeps its last playable copy after the linked page grows", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "1" }, () => keptPagesFixture(async f => {
+    const s = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = s.pin;
+    const phone = await f.open(390, { phone: true, native: true, keptViewer: true, portableViewer: 2, network: { fill: true }, hash: s.route });
+    await until(async () => (await keptCalls(phone)).opens.length === 1, "small page");
+    await finishViewer(phone, "done");
+    await until(async () => { await background(phone); return !!await storedPage(phone, s.entry); }, "prior copy", 30_000);
+    const previous = (await storedPage(phone, s.entry))!;
+    expect(previous.text).toContain(portableSample("Front"));
+    await visit(phone, ["#/main"]);
+    await f.host.profile.writeFile(s.entry, new TextEncoder().encode(`${portableSample("New")}<!--${"x".repeat(17 * 1024 * 1024)}-->`));
+    const keeping = phone.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/files/frame" && url.searchParams.get("linked") === s.id && url.searchParams.get("kept") === "1";
+    });
+    await visit(phone, [s.route]);
+    await phone.getByTestId("space-error").waitFor();
+    await (await keeping).finished();
+    await background(phone);
+    await visit(phone, ["#/main"]);
+    f.stopHost();
+    await until(() => hostAwayNow(phone), "disconnected", 20_000);
+    await visit(phone, [s.route]);
+    const retained = (await storedPage(phone, s.entry))!;
+    expect([retained.kept, sha256(retained.text)]).toEqual([previous.kept, sha256(previous.text)]);
+    await phone.getByTestId("kept-open").click();
+    await until(async () => (await keptCalls(phone)).opens.length === 2, "previous copy");
+    const shown = (await keptCalls(phone)).opens[1]!;
+    expect([shown.page.sha256, Reflect.get(shown, "portableVersion")]).toEqual([sha256(previous.text), 2]);
+    expect(shown.text.line).toContain("Kept on this iPhone");
+    await finishViewer(phone, "done");
+    await phone.context().close();
   }));
 }, 120_000);
 
