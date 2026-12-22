@@ -5910,6 +5910,26 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "按名称排序" } }
       }
     },
+    "Recent": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近" } }
+      }
+    },
+    "No recent activity": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近没有动态" } }
+      }
+    },
+    "Space · %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "空间 · %@" } }
+      }
+    },
+    "Details for %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看“%@”的详情" } }
+      }
+    },
     "All spaces": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "所有空间" } }

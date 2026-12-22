@@ -16,7 +16,7 @@ export type LibrarySection = "spaces" | LibraryCategory;
 type FileRow = LibraryItem & { removal?: FileRemovalTarget };
 type Row = Space | FileRow;
 type RemovalCapability = FileRemovalScope & { available: true; limits: FileRemovalLimits };
-type Listing = { available: boolean; total: number; nextCursor: string | null; items?: LibraryItem[]; spaces?: Space[] };
+type Listing = { available: boolean; total: number; nextCursor: string | null; items?: LibraryItem[]; spaces?: Space[]; iconPreview?: string };
 const sections: { id: LibrarySection; label: StringKey; glyph: IconName }[] = [
   { id: "spaces", label: "librarySpaces", glyph: "globe" }, { id: "documents", label: "libraryDocuments", glyph: "file" },
   { id: "images", label: "libraryImages", glyph: "image" }, { id: "videos", label: "libraryVideos", glyph: "play" },
@@ -42,11 +42,11 @@ const spaceWhen = (modified: number | null) => {
   return new Date(modified).toDateString() === new Date().toDateString() ? t("libraryToday") : new Date(modified).toLocaleDateString(undefined, { weekday: "short" });
 };
 const previewScale = new ResizeObserver(entries => { for (const entry of entries) (entry.target as HTMLElement).style.setProperty("--preview-scale", String(entry.contentRect.width / 800)); });
-function spacePreview(row: Space) {
+function spacePreview(row: Space, iconOnly: boolean) {
   const thumb = h("div", { className: "library-space-thumb", "aria-hidden": "true" });
   // Decision 0107 (0105, step 2, 2d-1): without the Host a preview runs nothing: its Space's tile, with when its page was kept here.
   if (keptPagesOffered() && hostAwayNow()) thumb.append(previewTile(row, hostLine()));
-  else if (row.entryPath && !row.missing) thumb.append(h("iframe", { className: "library-space-frame", sandbox: "", tabindex: "-1", loading: "lazy", referrerpolicy: "no-referrer", title: "",
+  else if (!iconOnly && row.entryPath && !row.missing) thumb.append(h("iframe", { className: "library-space-frame", sandbox: "", tabindex: "-1", loading: "lazy", referrerpolicy: "no-referrer", title: "",
     src: `/api/files/frame?path=${encodeURIComponent(row.entryPath)}${row.modified ? `&v=${row.modified}` : ""}` }));
   else thumb.append(row.missing ? icon("warning", 36) : spaceIcon(row, 56, 36));
   previewScale.observe(thumb);
@@ -487,6 +487,7 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
   let rows: Row[] = [], cursor: string | null = null, total = 0, selecting = false, saving = false, loading = false, loaded = false, issue = false, request = 0;
   const selected = new Set<string>();
   let capability: RemovalCapability | undefined;
+  let iconPreview: string | undefined;
   const page = h("div", { className: "muse-library-page", "data-testid": "library-page" });
   const switcher = richPages() ? h("button", { type: "button", className: "library-phone-title", "aria-haspopup": "menu", "aria-label": `${title(section)}. ${t("libraryChooseSection")}`,
     "data-testid": "library-phone-title", onclick: () => menu(switcher!, sections.map(item => ({ label: t(item.label), icon: item.glyph, checked: item.id === section,
@@ -655,12 +656,13 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
         onchange: (event: Event) => { if ((event.target as HTMLInputElement).checked) selected.add(row.id); else selected.delete(row.id); drawControls(); } })) : null;
     const card = (row: Row) => {
       if (spaceRow(row)) {
+        const iconOnly = row.id === iconPreview && !row.missing && !hostAwayNow();
         const options = h("button", { type: "button", className: "icon-button", disabled: saving || issue, "aria-label": `${t("moreOptions")}: ${row.name}`, "data-testid": `library-space-menu-${row.id}`,
           onclick: () => menu(options, spaceActions(row, mutate)) }, icon("more", 18));
         if (richPages()) return h("article", { className: `library-space-card rich${row.missing ? " missing" : ""}` }, checkbox(row),
           h("button", { type: "button", className: "library-space-open", disabled: saving, "data-testid": `library-space-${row.id}`,
-            onclick: () => { location.hash = spaceWorkbenchLink(libraryHash(), spaceHash(row.id)); } }, spacePreview(row),
-            h("div", { className: "library-space-meta" }, h("span", { className: "library-space-icon" }, row.missing ? icon("warning", 24) : spaceIcon(row, 36, 24)),
+            onclick: () => { location.hash = spaceWorkbenchLink(libraryHash(), spaceHash(row.id)); } }, spacePreview(row, iconOnly),
+            h("div", { className: "library-space-meta" }, iconOnly ? null : h("span", { className: "library-space-icon" }, row.missing ? icon("warning", 24) : spaceIcon(row, 36, 24)),
               h("span", {}, h("strong", {}, row.name), h("small", {}, row.missing ? t("spaceMissing") : `${t("librarySpaceKind")} · ${spaceWhen(row.modified)}`)))), options);
         return h("article", { className: `library-space-card${row.missing ? " missing" : ""}` }, checkbox(row),
           h("button", { type: "button", className: "library-space-open", disabled: saving, "data-testid": `library-space-${row.id}`,
@@ -726,6 +728,7 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
       const received = section === "spaces" ? state.spaces : state.items;
       if (state.available !== true || !Array.isArray(received) || !Number.isSafeInteger(state.total) || state.total < 0
         || state.nextCursor !== null && typeof state.nextCursor !== "string") throw new Error(t("personalDataInvalid"));
+      if (!append || state.iconPreview !== undefined) iconPreview = state.iconPreview;
       rows = append ? [...rows, ...received] : received; total = state.total; cursor = state.nextCursor; capability = removal;
       const ids = new Set(rows.map(row => row.id)); for (const id of selected) if (!ids.has(id)) selected.delete(id);
       status.replaceChildren(); loaded = true; loading = false; draw();

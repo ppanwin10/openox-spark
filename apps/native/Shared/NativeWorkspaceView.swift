@@ -74,7 +74,8 @@ private struct WorkspaceScreen: View {
                     let reviewingSide = session.sideEditor?.modal == false
                     let showList = geometry.size.width >= 1024 && (!hideList || column && reviewingSide)
                     let libraryColumn = desktop && library != nil && geometry.size.width >= 1024
-                    let libraryLayout: WorkspaceLibraryView.Layout = libraryColumn ? (showList ? .sidebar : .collapsed) : .compact
+                    let libraryLayout: WorkspaceLibraryView.Layout = libraryColumn ? (showList ? .sidebar : .collapsed) :
+                        (desktop ? .compactDesktop : .compact)
                     let canOverlay = desktop && (!column || geometry.size.width < 1024) && (!libraryColumn || reviewingSide)
                     let overlaid = canOverlay && (drawerOpen || reviewingSide)
                     let commandsCovered = searching || sheet != nil || selecting != nil || railHelp != nil || reviewingSide || AppModel.shared.sheet != nil

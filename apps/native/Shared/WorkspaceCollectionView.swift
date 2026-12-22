@@ -208,7 +208,7 @@ struct WorkspaceCollectionView: View {
         } else if let connector = row.connector, !row.missing {
             WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session) { retry += 1 }
         } else {
-            WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
+            WorkspaceItemView(item: row, client: client, session: session, spaceDetails: page == .library && session.librarySection == page) { retry += 1 }
         }
     }
 
@@ -327,6 +327,7 @@ private struct WorkspaceItemView: View {
     let item: WorkspaceClient.Collection.Row
     let client: WorkspaceClient
     let session: WorkspaceSession
+    let spaceDetails: Bool
     let changed: () -> Void
     @State private var saving = false
     @State private var problem: String?
@@ -338,7 +339,7 @@ private struct WorkspaceItemView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(verbatim: item.title).font(.title2.weight(.semibold)).lineLimit(2)
+                Text(verbatim: spaceDetails ? String(localized: "Space") : item.title).font(.title2.weight(.semibold)).lineLimit(2)
                 Spacer()
                 if let skill, skill.personal && skill.removalRevision != nil {
                     WorkspaceAction(title: String(localized: "Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
@@ -349,6 +350,9 @@ private struct WorkspaceItemView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if spaceDetails {
+                        Text(verbatim: item.title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(verbatim: skill?.description ?? item.body)
                     if let skill { Divider(); WorkspaceText(text: skill.instructions, markdown: true) }
                     else if item.enabled != nil && problem == nil { ProgressView() }

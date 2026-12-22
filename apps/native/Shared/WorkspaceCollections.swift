@@ -272,12 +272,18 @@ extension WorkspaceClient {
             var document: String?
             var libraryFile: LibraryFile?
             var spaceIcon: Artwork?
+            var spaceModified: Date?
             var goal: Goal?
             var connector: Connector.Listing?
             var enabled: Bool?
             var learned = false
             var missing = false
             var discovery: Discovery?
+
+            func recentSpaceDate(at now: Date) -> Date? {
+                guard !missing, let spaceModified, now.timeIntervalSince(spaceModified) <= 7 * 86_400 else { return nil }
+                return spaceModified
+            }
         }
         let rows: [Row]
         var cursor: String?
@@ -641,8 +647,9 @@ extension WorkspaceClient {
             let destination = page == .library ? "spaces/" + ComputerAPI.segment(id) : path.map(WorkspaceClient.filePath)
             let detail = description ?? size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
             let icon = page == .library && !missing ? iconRevision.map { Artwork(id: id, sha256: $0) } : nil
+            let date = page == .library ? modified.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil } : nil
             return Collection.Row(id: id, title: name, body: detail, path: destination, document: page == .library ? nil : path,
-                                  libraryFile: page == .library ? nil : self, spaceIcon: icon, missing: missing)
+                                  libraryFile: page == .library ? nil : self, spaceIcon: icon, spaceModified: date, missing: missing)
         }
     }
 
@@ -670,6 +677,12 @@ extension WorkspaceClient {
         let rows: [Collection.Row]
         let total: Int
         let cursor: String?
+
+        func recentSpaces(at now: Date) -> [Collection.Row] {
+            guard section == .library, filter.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+            return rows.compactMap { row in row.recentSpaceDate(at: now).map { (date: $0, row: row) } }
+                .sorted { $0.date > $1.date }.prefix(3).map(\.row)
+        }
     }
 
     nonisolated func library(_ section: Page, filter: LibraryFilter, after previous: LibraryPage? = nil) async throws -> LibraryPage {

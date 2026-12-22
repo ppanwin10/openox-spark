@@ -160,7 +160,11 @@ struct WorkspaceLibrarySidebar: View {
 #endif
 
 struct WorkspaceLibraryView: View {
-    enum Layout { case sidebar, collapsed, compact }
+    enum Layout {
+        case sidebar, collapsed, compactDesktop, compact
+
+        var titleMenu: Bool { self == .compactDesktop || self == .compact }
+    }
     typealias Row = WorkspaceClient.Collection.Row
     typealias Filter = WorkspaceClient.LibraryFilter
     let page: WorkspaceClient.Page
@@ -175,26 +179,24 @@ struct WorkspaceLibraryView: View {
     @State private var choosing = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .headline) private var sectionSize: CGFloat = 18
 
     private var filter: Filter { session.libraryFilters[page] ?? .init() }
     private var current: Bool { session.librarySection == page && session.uses(client) }
 
     var body: some View {
         GeometryReader { bounds in
+            let inset: CGFloat = layout.titleMenu && bounds.size.width < 822 ? 20 : 64
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     heading.padding(.bottom, 21)
                     if layout != .sidebar && (finding || !filter.query.isEmpty) {
                         LibraryField(page: page, session: session, finding: $finding).padding(.bottom, 16)
                     }
-                    if page == .library {
-                        Text(String(localized: "All spaces")).font(.title3.weight(.medium)).accessibilityAddTraits(.isHeader)
-                            .frame(minHeight: 26).padding(.bottom, 16)
-                    }
-                    results
+                    results(width: bounds.size.width - 2 * inset)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, layout == .compact && bounds.size.width < 822 ? 20 : 64)
+                .padding(.horizontal, inset)
                 .padding(.top, 4).padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -220,7 +222,7 @@ struct WorkspaceLibraryView: View {
                     Spacer(minLength: 0)
                     controls
                         #if os(macOS)
-                        .padding(.top, layout == .compact ? 0 : 4)
+                        .padding(.top, layout.titleMenu ? 0 : 4)
                         #endif
                 }
             }
@@ -228,7 +230,7 @@ struct WorkspaceLibraryView: View {
     }
 
     @ViewBuilder private var title: some View {
-        if layout == .compact {
+        if layout.titleMenu {
             #if os(iOS)
             Button { choosing = true } label: { choice }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.library")
@@ -334,7 +336,20 @@ struct WorkspaceLibraryView: View {
         }.fixedSize()
     }
 
-    @ViewBuilder private var results: some View {
+    @ViewBuilder private func results(width: CGFloat) -> some View {
+        let now = Date.now
+        let column: GridItem.Size = typeSize.isAccessibilitySize || width < 365 ? .flexible(minimum: 0) :
+            layout == .compact ? .adaptive(minimum: 240) : .adaptive(minimum: 365, maximum: 365)
+        if page == .library {
+            if let listing, listing.filter == filter {
+                let recent = listing.recentSpaces(at: now)
+                if !recent.isEmpty {
+                    sectionTitle(String(localized: "Recent"))
+                    cards(recent, from: listing, column: column, recent: true, now: now).padding(.bottom, 28)
+                }
+            }
+            sectionTitle(String(localized: "All spaces"))
+        }
         if let listing, listing.filter == filter {
             if listing.rows.isEmpty {
                 let filtered = !filter.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -343,15 +358,18 @@ struct WorkspaceLibraryView: View {
                 Text(filtered ? String(localized: "No matching items") : empty)
                     .foregroundStyle(Theme.secondaryText).padding(.vertical, 20)
                     .accessibilityIdentifier(filtered ? "workspace.library-no-matches" : "workspace.library-empty")
-            }
-            LazyVStack(spacing: 4) {
-                ForEach(listing.rows) { row in
-                    Button {
-                        if current, filter == listing.filter { selected = row }
-                    } label: {
-                        LibraryRow(row: row, page: page, client: client)
+            } else if page == .library {
+                cards(listing.rows, from: listing, column: column, recent: false, now: now)
+            } else {
+                LazyVStack(spacing: 4) {
+                    ForEach(listing.rows) { row in
+                        Button {
+                            if current, filter == listing.filter { selected = row }
+                        } label: {
+                            LibraryRow(row: row, page: page)
+                        }
+                        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
                 }
             }
             if listing.cursor != nil && pending == nil {
@@ -375,6 +393,41 @@ struct WorkspaceLibraryView: View {
             }
         } else if pending != nil {
             ProgressView().padding(20).frame(maxWidth: .infinity).accessibilityIdentifier("workspace.library-loading")
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(verbatim: text).font(.system(size: sectionSize, weight: .medium)).accessibilityAddTraits(.isHeader)
+            .frame(minHeight: 26).padding(.bottom, 16)
+    }
+
+    private func cards(_ rows: [Row], from listing: WorkspaceClient.LibraryPage, column: GridItem.Size, recent: Bool, now: Date) -> some View {
+        let gap: CGFloat = layout == .compact ? 24 : 20
+        func ready() -> Bool {
+            #if os(macOS)
+            guard !session.railBlocked else { return false }
+            #endif
+            return current && filter == listing.filter && !session.sending && !session.saving && selected == nil
+        }
+        return LazyVGrid(columns: [GridItem(column, spacing: gap, alignment: .topLeading)], alignment: .leading, spacing: gap) {
+            ForEach(rows) { row in
+                ZStack(alignment: .topTrailing) {
+                    Button {
+                        guard ready(), !row.missing, let path = row.path else { return }
+                        session.navigate(path)
+                    } label: {
+                        LibrarySpaceCard(row: row, client: client, now: now)
+                    }
+                    .buttonStyle(WorkspacePress()).disabled(!ready() || row.missing)
+                    .accessibilityHint(row.missing ? "" : String(localized: "Open full workspace"))
+                    .accessibilityIdentifier(recent ? "workspace.library-recent.\(row.id)" : "workspace.item.\(row.id)")
+                    WorkspaceAction(title: String(localized: "Details for \(row.title)"), icon: "info.circle",
+                                    id: (recent ? "library-recent-info." : "library-info.") + row.id, size: 44) {
+                        if ready() { selected = row }
+                    }
+                    .disabled(!ready()).padding(8)
+                }
+            }
         }
     }
 
@@ -412,10 +465,58 @@ struct WorkspaceLibraryView: View {
     }
 }
 
+private struct LibrarySpaceCard: View {
+    let row: WorkspaceClient.Collection.Row
+    let client: WorkspaceClient
+    let now: Date
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var nameSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .callout) private var detailSize: CGFloat = 14
+
+    private var detail: String {
+        if row.missing { return String(localized: "Entry file unavailable") }
+        let day: String
+        if let date = row.recentSpaceDate(at: now) {
+            day = Calendar.current.isDate(date, inSameDayAs: now) ? String(localized: "Today") : date.formatted(.dateTime.weekday(.abbreviated))
+        } else {
+            day = String(localized: "No recent activity")
+        }
+        return String(localized: "Space · \(day)")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        VStack(spacing: 0) {
+            Theme.surface.aspectRatio(1.6, contentMode: .fit)
+                .overlay {
+                    if row.missing {
+                        Image(systemName: "exclamationmark.triangle").font(.system(size: 32))
+                    } else if let icon = row.spaceIcon {
+                        WorkspaceSpaceMark(client: client, artwork: icon, size: 56)
+                    } else {
+                        TabGlyph(key: "globe").stroke(style: .navigation(36)).frame(width: 36, height: 36)
+                    }
+                }
+                .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: row.title).font(.system(size: nameSize, weight: .medium))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                Text(verbatim: detail).font(.system(size: detailSize)).foregroundStyle(Theme.workspaceSecondary)
+            }
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+            .overlay(alignment: .top) { Theme.outline.frame(height: 1) }
+        }
+        .foregroundStyle(Theme.text).background(Theme.surface).clipShape(shape)
+        .overlay { shape.strokeBorder(Theme.outline).allowsHitTesting(false) }
+        .contentShape(shape)
+    }
+}
+
 private struct LibraryRow: View {
     let row: WorkspaceClient.Collection.Row
     let page: WorkspaceClient.Page
-    let client: WorkspaceClient
     @ScaledMetric(relativeTo: .subheadline) private var nameSize: CGFloat = 15
     @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 12
 
@@ -439,7 +540,6 @@ private struct LibraryRow: View {
         HStack(spacing: 14) {
             Group {
                 if row.missing { Image(systemName: "exclamationmark.triangle").font(.system(size: 22)) }
-                else if let icon = row.spaceIcon { WorkspaceSpaceMark(client: client, artwork: icon, size: 36) }
                 else { TabGlyph(key: glyph).stroke(style: .navigation(24)).frame(width: 24, height: 24) }
             }
             .foregroundStyle(Theme.secondaryText).frame(width: 48, height: 48)

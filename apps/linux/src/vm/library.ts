@@ -296,7 +296,13 @@ export const libraryModule: VMFactory = context => {
           if (pinned !== null && !["true", "false"].includes(pinned)) throw new HTTPError(400, "Invalid Space pin filter.");
           const items = (await store().listSpaces()).filter(item => pinned === null || item.pinned === (pinned === "true"));
           const result = page(items, query(url, true), `spaces:${pinned ?? "all"}`);
-          return json({ available: true, spaces: result.items, total: result.total, nextCursor: result.nextCursor });
+          let iconPreview: string | undefined;
+          if (largeLinkedPageEnabled() && owner && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request)) {
+            for (const item of result.items) {
+              if (await portable(item)) { iconPreview = item.id; break; }
+            }
+          }
+          return json({ available: true, spaces: result.items, total: result.total, nextCursor: result.nextCursor, iconPreview });
         }
         if (!parts.length && request.method === "POST") {
           const draft = libraryInput(spaceDraftSchema, await payload(request)); navigationInput(draft);
