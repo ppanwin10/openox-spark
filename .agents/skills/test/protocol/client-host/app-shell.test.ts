@@ -12175,17 +12175,16 @@ test("LPS-34/36: the first protected opening shows progress, not a second Open b
         await open.tap();
         await phone.getByTestId("space-error").waitFor();
         expect(await status.count()).toBe(0);
-        expect(await phone.getByTestId("space-retry").isVisible()).toBeTrue();
         expect([reads, (await keptCalls(phone)).opens.length]).toEqual([2, 2]);
         await shot(phone, zh ? "lps34-refused-zh" : "lps34-refused-en");
-        await phone.getByTestId("space-retry").tap();
+        expect(await phone.getByTestId("space-page").getByRole("button", { name: zh ? "打开" : "Open", exact: true }).count()).toBe(0);
+        expect(await tile.getByRole("alert").allTextContents()).toEqual([zh ? "无法打开这个空间。" : "Couldn’t open this Space."]);
+        await tile.getByRole("button", { name: zh ? "重试" : "Try again", exact: true }).tap();
         await phone.getByTestId("space-error").waitFor({ state: "detached" });
-        await open.waitFor();
-        expect(reads).toBe(2);
-        await open.tap();
         await until(async () => (await keptCalls(phone)).opens.length === 3, "deliberate reopen");
         await finishViewer(phone, "done");
         await open.waitFor();
+        expect(await open.innerText()).toBe(zh ? "打开" : "Open");
         expect(reads).toBe(3);
       } finally { release(); await phone.context().close(); }
     }
@@ -12226,6 +12225,7 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     await savedOpen.waitFor();
     const savedLine = await appTile(phone).locator(".kept-tile-line").innerText();
     const deliver = await holdViewerPart(phone);
+    await phone.evaluate(() => { (window as unknown as { __kept: { refuse: boolean } }).__kept.refuse = true; });
     await savedOpen.click();
     try {
       await until(async () => (await keptCalls(phone)).parts.length === 2, "saved transfer");
@@ -12234,14 +12234,19 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
       expect(await appTile(phone).getByRole("status").allTextContents()).toEqual(["Opening Space…"]);
       expect(await appTile(phone).locator(".kept-tile-line").innerText()).toBe(savedLine);
     } finally { await deliver.evaluate(release => release()); }
-    const kept = await opened(2);
+    await phone.getByTestId("space-error").waitFor();
+    expect(await savedOpen.innerText()).toBe("Try again");
+    expect(await appTile(phone).locator(".kept-tile-line").innerText()).toBe(savedLine);
+    await savedOpen.click();
+    const kept = await opened(3);
+    expect(kept.page.sha256).toBe((await keptCalls(phone)).opens[1]!.page.sha256);
     expect(kept.text.line).toContain("Kept on this iPhone");
     await f.host.profile.writeFile(space.entry, portableSample("A new view"));
     await f.startHost();
     await until(async () => (await keptCalls(phone)).backs.includes(true), "same viewer offered live", 30_000);
-    expect([(await keptCalls(phone)).opens.length, loads]).toEqual([2, [`${space.url}/portable`]]);
+    expect([(await keptCalls(phone)).opens.length, loads]).toEqual([3, [`${space.url}/portable`]]);
     await finishViewer(phone, "live");
-    const current = await opened(3);
+    const current = await opened(4);
     expect(current.page.sha256).not.toBe(first.page.sha256);
     expect(loads).toEqual([`${space.url}/portable`, `${space.url}/portable`]);
     await finishViewer(phone, "done");
@@ -12255,7 +12260,7 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     await visit(phone, ["#/main"]);
     release();
     await phone.getByTestId("composer-input").waitFor();
-    expect((await keptCalls(phone)).opens.length).toBe(3);
+    expect((await keptCalls(phone)).opens.length).toBe(4);
     await phone.context().close();
   }));
 }, 120_000);

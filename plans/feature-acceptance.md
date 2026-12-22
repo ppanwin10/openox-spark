@@ -652,6 +652,7 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | LPS-34 | Hold the first linked document and an explicit re-open during foreground catch-up. | One visible opening status, no second Open action or transfer, original name and read-only line. Done restores a deliberate Open. |
 | LPS-34a | Compare the settled tile before and after Done, including the entrance animation and reduced motion. | Keep the name in place without counting the bar’s own motion twice. Check the usable canvas against the real header. |
 | LPS-35/36 | Hold a saved transfer, reconnect, refuse a presentation and compare ordinary viewers, changed entries and Clear. | Preserve the saved date and exit. Progress follows only this binding, clears on refusal and cannot relaunch an earlier document. Check the actual first tap on both iPhone paths. |
+| LPS-35a | Refuse protected presentation, then retry on the original live and dated tiles. | Show a single localized recovery action. Only one intentional retry, no extra metadata step or silent switch from the copy to live. |
 | PUX-11–12 | Open a long pending question and approval while the Run bar is shown and change connection status. | First lines visible before scrolling; all choices reachable, including Deny, with a single unobscured status. |
 
 ## Computer observation and timing preflight
