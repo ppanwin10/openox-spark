@@ -2613,6 +2613,8 @@ for (const touch of [false, true]) test(`NXW-290/292: a ${touch ? "phone" : "des
     expect(await latest.innerText()).toBe(touch ? "返回输入框" : "Back to composer");
     expect(await page.locator('[data-search-hit="true"]').innerText()).toContain("Answer 1");
     expect(await answer.count()).toBe(0);
+    await link.filter({ hasText: "Answer 1" }).waitFor();
+    expect(await link.isEnabled()).toBeTrue();
     await shot(page, `reply-original-${name}`);
     await latest.click();
     await answer.waitFor();
@@ -2648,11 +2650,14 @@ for (const touch of [false, true]) test(`NXW-290/292: a ${touch ? "phone" : "des
 }, agentOptions), 40_000);
 
 for (const touch of [false, true]) test(`NXW-295a: Send from a ${touch ? "phone" : "desktop"} quotation returns to the new live answer`, () => fixture(async f => {
-  const model = await useModel(f), side = await newChat(f), path = `/api/conversations/${side}`;
+  const model = await useModel(f);
+  const side = touch ? (await f.json<{ id: number }>("/api/conversations/main", "POST", {})).id : await newChat(f);
+  const path = `/api/conversations/${side}`;
   await f.json(`${path}/messages`, "POST", { text: "Find the station" });
   expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
-  const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1280, { touch, hash: `#/c/${side}` });
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1280, { touch, hash: touch ? "#/main" : `#/c/${side}` });
   try {
+    page.setDefaultTimeout(8_000);
     const part = page.locator(".message-part").first(), box = page.getByTestId("composer-input");
     if (touch) await part.tap(); else await part.hover();
     await part.getByTestId("message-reply").click();
@@ -2661,6 +2666,7 @@ for (const touch of [false, true]) test(`NXW-295a: Send from a ${touch ? "phone"
     await page.getByTestId("search-anchor-latest").waitFor();
     await page.getByTestId("reply-source").filter({ hasText: "Answer 1" }).waitFor();
     expect(model.requests).toHaveLength(1);
+    expect(new URL(page.url()).hash).toBe(touch ? "#/main" : `#/c/${side}`);
     await page.getByTestId("send").click();
     const sent = await f.until(() => f.json<{ busy: boolean; blocks: { kind: { type: string; text?: string } }[] }>(path),
       state => !state.busy && model.requests.length === 2);
