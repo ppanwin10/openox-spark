@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleAPI } from "../../../../../apps/linux/src/api";
@@ -13,13 +13,14 @@ const folder = "~/Documents/Trail notes";
 const action = "ox.settings.requestFolder";
 const task = "Read the route in ~/Documents/Trail notes on this computer.";
 
-async function project(work: (f: Fixture, path: string, marker: string) => Promise<void>, browser = false, enabled = true) {
+async function project(work: (f: Fixture, path: string, marker: string) => Promise<void>, browser = false, enabled = true, report = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "chat-folders-")));
   const home = join(root, "Home"), path = join(home, "Documents/Trail notes"), data = join(home, "Library/Test host");
   const marker = crypto.randomUUID();
   try {
     await mkdir(path, { recursive: true });
     await mkdir(data, { recursive: true });
+    if (report) await mkdir(join(home, "Library/Application Support/Publisher"), { recursive: true, mode: 0o700 });
     await mkdir(join(home, ".private"));
     await writeFile(join(path, "route.txt"), marker);
     await writeFile(join(path, ".hidden"), "Hidden");
@@ -30,7 +31,9 @@ async function project(work: (f: Fixture, path: string, marker: string) => Promi
       expect(f.host.paths.data.startsWith(data + "/")).toBeTrue();
       await work(f, path, marker);
     }, { HOME: home, TMPDIR: data, OPENOX_FOLDER_ACCESS: "1", OPENOX_CHAT_SETTINGS: "1",
-      OPENOX_CHAT_FOLDER_ACCESS: enabled ? "1" : "0", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" },
+      OPENOX_CHAT_FOLDER_ACCESS: enabled ? "1" : "0", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1",
+      OPENOX_PORTABLE_SPACE: "", OPENOX_CHAT_LINK_REPORT: report ? join(home, "Library/Application Support/Publisher/link.status") : "",
+      ...report ? { OPENOX_NATIVE_APPS: "1", OPENOX_SAFE_SPACE: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_KEPT_PAGES: "1" } : {} },
     { browser, name: "project-access" });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -74,6 +77,122 @@ async function finish(f: Fixture, id: number) {
   expect(state.busy).toBeFalse();
   return state;
 }
+
+const hash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
+
+async function published(f: Fixture) {
+  const page = `<title>Trail</title>${crypto.randomUUID()}`, entryPath = "artifacts/trail.html";
+  await f.host.profile.writeFile(entryPath, page);
+  const { space } = await f.json<{ space: { id: string; fileId: string } }>("/api/spaces", "POST",
+    { name: "Trail", entryPath }, { "idempotency-key": crypto.randomUUID() });
+  process.env.OPENOX_PORTABLE_SPACE = `${hash(space.id)}.${hash(space.fileId)}`;
+  const path = join(f.host.profile.content, entryPath), info = await lstat(path, { bigint: true });
+  const original = hash(`${path}\0${info.dev}:${info.ino}:${hash(page)}`);
+  const report = process.env.OPENOX_CHAT_LINK_REPORT!;
+  const save = (status: string, checked = Date.now(), proof = original) =>
+    writeFile(report, JSON.stringify({ version: 1, checked, original: proof, status }), { mode: 0o600 });
+  return { space, page, entryPath, report, original, save };
+}
+
+async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | "temporary" | "unlisted" | "phone" = "approve") {
+  const id = option === "temporary" ? (await f.json("/api/conversations", "POST", { temporary: true })).id : await newChat(f);
+  let step = 0, result = "";
+  model.plan = input => {
+    if (!step++) return callTool("execute", { purpose: "Check the existing update",
+      source: `const list = await ox.space.list({purpose:"Check the existing Space",q:"${option === "unlisted" ? "Other" : "Trail"}"});
+        return {publication:list.publication ?? null};` });
+    result = textOf(input.messages.at(-1)?.content);
+    return completions(result.includes("needs_viewer") ? "新版需要兼容的查看器，已保留上次可用的版本。" : "Checked.");
+  };
+  await f.json(`/api/conversations/${id}/messages`, "POST", { text: "帮我检查现有空间的自动更新。" });
+  const waiting = await f.until(() => view(f, id), state => !!state.pendingPrompt || !state.busy);
+  expect(waiting.pendingPrompt?.id).toBeString();
+  expect(waiting.pendingPrompt.prompt).not.toContain("~/");
+  if (option === "phone") {
+    const phone = await f.open(f.phone, 390, { hash: `#/c/${id}`, touch: true, language: "zh", dark: true });
+    const desktop = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+    try {
+      await phone.getByTestId("pending-approval").waitFor();
+      expect(await phone.getByTestId("chat-open-settings").count()).toBe(0);
+      const [reply] = await Promise.all([phone.waitForResponse(r => r.url().endsWith(`/api/conversations/${id}/respond`)),
+        phone.getByTestId("approval-approve").tap()]);
+      expect(reply.status()).toBe(200);
+      const final = await finish(f, id);
+      expect(final.blocks.filter((b: { kind: { type: string } }) => b.kind.type === "userText")).toHaveLength(1);
+      expect(result).toContain("needs_viewer");
+      for (const page of [phone, desktop]) await page.getByText("新版需要兼容的查看器，已保留上次可用的版本。", { exact: true }).waitFor({ timeout: 5_000 });
+      await shot(phone, "nac-publication-held");
+    } finally { await phone.context().close(); await desktop.context().close(); }
+  } else {
+    await f.json(`/api/conversations/${id}/respond`, "POST", { promptId: waiting.pendingPrompt.id, answer: option === "deny" ? "Deny" : "Approve" });
+    await finish(f, id);
+  }
+  expect(step).toBe(2);
+  return result;
+}
+
+test("NAC-14: approval checks the publisher in the original conversation without asking for project access", async () => {
+  await project(async f => {
+    const model = await useModel(f), link = await published(f);
+    const checked = Date.now();
+    await link.save("needs_viewer", checked);
+    const observed = await checkLink(f, model, "phone");
+    expect(observed).toContain(link.space.id);
+    expect(observed).toContain(new Date(checked).toISOString());
+    expect(observed).toContain("needs_viewer");
+    await link.save("matched");
+    expect(await checkLink(f, model)).toContain("matched");
+    const sent = JSON.stringify(model.requests);
+    expect(sent).toContain("ox.space.list");
+    for (const privateItem of [link.report, link.original, link.page, process.env.OPENOX_PORTABLE_SPACE!]) expect(sent).not.toContain(privateItem);
+    expect(await f.json("/api/folders")).toEqual({ folders: [], home: "~" });
+    expect((await f.host.profile.approvalHistory.list()).map(r => r.action)).toEqual(["ox.space.list", "ox.space.list"]);
+    expect((await f.json(`/api/spaces/${link.space.id}`)).publication).toBeUndefined();
+    expect(f.opened).toEqual([]);
+  }, true, true, true);
+}, 60_000);
+
+test("NAC-15/16: stale, replaced and unrelated publications never authorize a claim of freshness", async () => {
+  await project(async f => {
+    const model = await useModel(f), link = await published(f);
+    const unknown = async () => {
+      const value = await checkLink(f, model);
+      expect(value).toContain("unverified");
+      expect(value).not.toContain("checkedAt");
+      expect(value).not.toContain(link.report);
+    };
+    await unknown();
+    await link.save("matched", Date.now() - 240_000);
+    await unknown();
+    await link.save("matched", Date.now() + 240_000);
+    await unknown();
+    await link.save("matched", Date.now(), hash("different"));
+    await unknown();
+    await writeFile(link.report, "invalid");
+    await unknown();
+    await writeFile(link.report, " ".repeat(1025));
+    await unknown();
+    await link.save("matched");
+    await rename(link.report, link.report + ".other");
+    await symlink(link.report + ".other", link.report);
+    await unknown();
+    await rm(link.report);
+    await link.save("matched");
+    delete process.env.OPENOX_CHAT_LINK_REPORT;
+    try { expect(await checkLink(f, model)).not.toContain(link.space.id); }
+    finally { process.env.OPENOX_CHAT_LINK_REPORT = link.report; }
+    for (const mode of ["deny", "temporary", "unlisted"] as const) {
+      const result = await checkLink(f, model, mode);
+      expect(result).not.toContain("matched");
+      expect(result).not.toContain(link.space.id);
+    }
+    await f.host.profile.writeFile(link.entryPath, "<title>Other</title>");
+    await unknown();
+    await f.json("/api/spaces", "POST", { name: "Another", entryPath: link.entryPath }, { "idempotency-key": crypto.randomUUID() });
+    expect(await checkLink(f, model)).not.toContain(link.space.id);
+    expect((await f.json("/api/folders")).folders).toEqual([]);
+  }, false, true, true);
+}, 75_000);
 
 test("NAC-07/11/12 approve one folder in the original chat, continue reading, never create a saved share", async () => {
   await project(async (f, path, marker) => {
