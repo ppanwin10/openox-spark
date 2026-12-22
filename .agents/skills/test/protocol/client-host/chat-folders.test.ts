@@ -99,7 +99,7 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
   let step = 0, result = "";
   model.plan = input => {
     if (!step++) return callTool("execute", { purpose: "Check the existing update",
-      source: `const list = await ox.space.list({purpose:"Check the existing Space",q:"${option === "unlisted" ? "Other" : "Trail"}"});
+      source: `const list = await ox.space.list({purpose:"核对现有空间",q:"${option === "unlisted" ? "Other" : "Trail"}"});
         return {publication:list.publication ?? null};` });
     result = textOf(input.messages.at(-1)?.content);
     return completions(result.includes("needs_viewer") ? "新版需要兼容的查看器，已保留上次可用的版本。" : "Checked.");
@@ -112,7 +112,14 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
     const phone = await f.open(f.phone, 390, { hash: `#/c/${id}`, touch: true, language: "zh", dark: true });
     const desktop = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
     try {
-      await phone.getByTestId("pending-approval").waitFor();
+      const card = phone.getByTestId("pending-approval");
+      await card.waitFor();
+      expect(await card.innerText()).toContain("查看空间及更新状态");
+      expect(await card.innerText()).toContain("不会共享项目文件夹或文件内容");
+      expect(await desktop.getByTestId("pending-approval").innerText()).toContain("last update check");
+      expect(await card.locator(".request-options button").evaluateAll(buttons =>
+        buttons.length === 4 && buttons.every(button => button.getBoundingClientRect().height >= 44))).toBeTrue();
+      await shot(phone, "nac-publication-permission");
       expect(await phone.getByTestId("chat-open-settings").count()).toBe(0);
       const [reply] = await Promise.all([phone.waitForResponse(r => r.url().endsWith(`/api/conversations/${id}/respond`)),
         phone.getByTestId("approval-approve").tap()]);
@@ -121,6 +128,8 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
       expect(final.blocks.filter((b: { kind: { type: string } }) => b.kind.type === "userText")).toHaveLength(1);
       expect(result).toContain("needs_viewer");
       for (const page of [phone, desktop]) await page.getByText("新版需要兼容的查看器，已保留上次可用的版本。", { exact: true }).waitFor({ timeout: 5_000 });
+      expect(await phone.getByTestId("resolved-approval").innerText()).toContain("查看空间及更新状态");
+      expect(await desktop.getByTestId("resolved-approval").innerText()).toContain("Check Spaces and updates");
       await shot(phone, "nac-publication-held");
     } finally { await phone.context().close(); await desktop.context().close(); }
   } else {
