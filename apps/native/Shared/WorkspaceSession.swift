@@ -59,6 +59,12 @@ final class WorkspaceSession {
     private(set) var page: WorkspaceClient.Page? {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
     }
+    var libraryFilters: [WorkspaceClient.Page: WorkspaceClient.LibraryFilter] = [:]
+    var librarySection: WorkspaceClient.Page? {
+        guard let page, WorkspaceClient.Page.libraryPages.contains(page), index?.richLibrary == true,
+              let client, client.chatScope != nil, client.matchesAccessHost(host) else { return nil }
+        return page
+    }
     private var pageRevision = 0
     var goalReview: GoalReview?
     var goalIssue: WorkspaceClient.GoalIssue?
@@ -1437,6 +1443,7 @@ final class WorkspaceSession {
             editingFeed = nil
             feedAttempt = nil
             drafts.removeAll()
+            libraryFilters.removeAll()
             uncheckedServices.removeAll()
             updateCounts = nil
             readProblems.removeAll()

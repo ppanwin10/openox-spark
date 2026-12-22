@@ -14,16 +14,23 @@ struct WorkspaceChatHeader<More: View>: View {
     @ScaledMetric(relativeTo: .caption) private var statusSize: CGFloat = 12
 
     var body: some View {
+        #if os(macOS)
+        let showIdentity = !panelVisible && (session.page == nil || !index.desktopShell || width < 768)
+        #else
+        let showIdentity = true
+        #endif
         ZStack(alignment: .top) {
             HStack(alignment: .top, spacing: 0) {
                 sidebar
                 Spacer(minLength: 0)
                 #if os(iOS)
-                if width < 900, index.computerTakeOver, session.host.kind == .remote, let client = session.client {
+                if session.page != nil {
+                    more()
+                } else if width < 900, index.computerTakeOver, session.host.kind == .remote, let client = session.client {
                     WorkspaceChatScreenButton(client: client, session: session, compact: true)
                 }
                 #else
-                if width >= 900, index.voiceInput, index.talk, session.chat?.pendingPrompt == nil,
+                if session.page == nil, width >= 900, index.voiceInput, index.talk, session.chat?.pendingPrompt == nil,
                    session.stagedServices.isEmpty, !session.needsServiceCheck,
                    session.chatID != nil || index.localSpeech {
                     Button(action: talk) {
@@ -41,7 +48,7 @@ struct WorkspaceChatHeader<More: View>: View {
                 more()
                 #endif
             }
-            if !panelVisible {
+            if showIdentity {
                 presence
                     .frame(maxWidth: 420)
                     #if os(iOS)
@@ -56,7 +63,7 @@ struct WorkspaceChatHeader<More: View>: View {
         .frame(minHeight: 92, alignment: .top)
         #else
         .padding(.horizontal, 12).padding(.top, 12)
-        .frame(minHeight: panelVisible ? 60 : 92, alignment: .top)
+        .frame(minHeight: showIdentity ? 92 : (session.page == nil ? 60 : 52), alignment: .top)
         .background { WorkspaceWindowHandle() }
         #endif
     }
@@ -92,12 +99,12 @@ struct WorkspaceChatHeader<More: View>: View {
             #endif
         }
         .buttonStyle(WorkspacePress()).help(label)
-        .accessibilityLabel(label).accessibilityValue(session.title + " · " + session.host.name)
+        .accessibilityLabel(label).accessibilityValue((session.page?.title ?? session.title) + " · " + session.host.name)
         .accessibilityIdentifier("workspace.chats")
     }
 
     @ViewBuilder private var presence: some View {
-        if let status = session.chat?.presence(in: index) {
+        if session.page == nil, let status = session.chat?.presence(in: index) {
             if let start = status.start {
                 TimelineView(.periodic(from: start, by: 60)) { tick in
                     let minutes = max(0, Int(tick.date.timeIntervalSince(start) / 60))

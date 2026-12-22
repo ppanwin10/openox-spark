@@ -8,6 +8,7 @@ struct WorkspaceCollectionView: View {
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     var identitySheet = false
+    var libraryLayout = WorkspaceLibraryView.Layout.compact
     @State private var records: WorkspaceClient.Collection?
     @State private var selected: Row?
     @State private var query = ""
@@ -41,6 +42,9 @@ struct WorkspaceCollectionView: View {
             WorkspaceComputerView(client: client, session: session)
         } else if page == .goals, AppModel.nativeGoals, index.richGoals, client.chatScope != nil, client.matchesAccessHost(session.host) {
             WorkspaceGoalsView(client: client, session: session)
+        } else if page == session.librarySection {
+            WorkspaceLibraryView(page: page, client: client, session: session, layout: libraryLayout, selected: $selected)
+                .sheet(item: $selected, content: detail)
         } else if page == .settings {
             settings
                 .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
@@ -192,17 +196,19 @@ struct WorkspaceCollectionView: View {
             .sheet(isPresented: $creating) {
                 WorkspaceRecordEditor(page == .skills ? .skill(nil) : .goal(nil), client: client, session: session) { retry += 1 }
             }
-            .sheet(item: $selected) { row in
-                if let path = row.document, let original = row.libraryFile, !row.missing, WorkspaceFile.supports(path) {
-                    WorkspaceDocumentView(file: WorkspaceFile(path: path, source: .library(page, original)), session: session)
-                } else if let goal = row.goal {
-                    WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
-                } else if let connector = row.connector, !row.missing {
-                    WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session) { retry += 1 }
-                } else {
-                    WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
-                }
-            }
+            .sheet(item: $selected, content: detail)
+        }
+    }
+
+    @ViewBuilder private func detail(_ row: Row) -> some View {
+        if let path = row.document, let original = row.libraryFile, !row.missing, WorkspaceFile.supports(path) {
+            WorkspaceDocumentView(file: WorkspaceFile(path: path, source: .library(page, original)), session: session)
+        } else if let goal = row.goal {
+            WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
+        } else if let connector = row.connector, !row.missing {
+            WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session) { retry += 1 }
+        } else {
+            WorkspaceItemView(item: row, client: client, session: session) { retry += 1 }
         }
     }
 

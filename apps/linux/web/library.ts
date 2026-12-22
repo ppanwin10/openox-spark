@@ -3,6 +3,7 @@ import type { LibraryCategory, LibraryItem, Space } from "@openox/agent/linux";
 import { api, APIError, ask, clearInfoToasts, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, menu, relativeTime, returnFocus, sheet, toast, type MenuItem } from "./client";
 import { keepFocus, type PageHost } from "./capabilities";
 import { h, icon, pagePreview, type IconName } from "./dom";
+import { polished } from "./overlay-kit";
 import { fileEmbed, fileIcon, fileURL, hostAwayNow, hostLine, openFile, watchHostAway } from "./file-viewer";
 import { hostText, t, type StringKey } from "./i18n";
 import { keptPagesOffered, keptPageTile, onCopyWiped, pageShown } from "./offline-copy";
@@ -25,6 +26,7 @@ export const isLibrarySection = (value: string): value is LibrarySection => sect
 const queries = new Map<LibrarySection, string>(), sorts = new Map<LibrarySection, "name" | "modified">();
 let generation = 0, searchTimer: ReturnType<typeof setTimeout> | undefined, refreshTimer: ReturnType<typeof setTimeout> | undefined;
 type LibraryView = { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean;
+  filter?: (section: LibrarySection, field: HTMLInputElement) => void;
   portable?: { id: string; fileId: string; opening?: AbortController } };
 let active: LibraryView | undefined;
 export const portableSpaceActive = (id: string) => active?.portable?.id === id;
@@ -154,13 +156,19 @@ export function refreshLibrary() {
     if (!deferRefreshWhileDialogOpen(refreshLibrary, view.lifetime.signal)) view.refresh();
   }, 100);
 }
+function librarySearch(section: LibrarySection, testID: string) {
+  const search = h("input", { type: "search", name: "q", autocomplete: "off", placeholder: t("museSearch"), "aria-label": t("librarySearch"), maxlength: 200,
+    value: queries.get(section) ?? "", "data-testid": testID, oninput: () => {
+      if (!search.isConnected) return;
+      if (active?.filter) { active.filter(section, search); return; }
+      queries.set(section, search.value); clearTimeout(searchTimer); searchTimer = setTimeout(refreshLibrary, 150);
+    } });
+  return search;
+}
 export function renderLibrarySidebar(element: HTMLElement, section: LibrarySection, open: () => void) {
   element.setAttribute("aria-label", t("museLibrary"));
   element.setAttribute("data-testid", "library-sidebar");
-  const search = h("input", { type: "search", placeholder: t("museSearch"), "aria-label": t("librarySearch"), maxlength: 200,
-    value: queries.get(section) ?? "", "data-testid": "library-search", oninput: () => {
-      queries.set(section, search.value); clearTimeout(searchTimer); searchTimer = setTimeout(refreshLibrary, 150);
-    } });
+  const search = librarySearch(section, "library-search");
   const links = (start: number, end: number) => sections.slice(start, end).map(item => h("a", {
     href: libraryHash(item.id), className: `library-category${item.id === section ? " selected" : ""}`,
     "aria-current": item.id === section ? "page" : null, "data-testid": `library-category-${item.id}`, onclick: open,
@@ -494,6 +502,46 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
     : section === "system" ? [] : [unavailable]), status, list, continuation);
   context.main.replaceChildren(page);
   active = { context, lifetime: new AbortController(), refresh: () => void load(), busy: () => saving || issue };
+  const column = () => page.closest(".shell[data-list-column][data-collapsed=false]");
+  const sidebarSearch = () => page.closest(".shell")?.querySelector<HTMLInputElement>('[data-testid="library-search"]');
+  const search = polished() && richPages() ? librarySearch(section, "library-inline-search") : null;
+  let showSearch: (() => void) | undefined;
+  if (search) {
+    const cancel = () => {
+      if (saving || issue || !here()) return;
+      if (search.value) { search.value = ""; change(section, search); }
+      bar.hidden = true;
+      heading.querySelectorAll<HTMLButtonElement>(".library-options, .library-phone-options").forEach(button => {
+        if (button.getClientRects().length) button.focus();
+      });
+    };
+    const bar = h("div", { className: "library-search library-inline-filter", hidden: !search.value },
+      h("label", {}, icon("search", 18), search),
+      h("button", { type: "button", className: "button secondary", "data-testid": "library-filter-cancel", onclick: cancel }, t("cancel")));
+    heading.after(bar);
+    search.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); cancel(); }
+    });
+    showSearch = () => {
+      if (!here() || saving || issue) return;
+      if (column()) { sidebarSearch()?.focus(); return; }
+      bar.hidden = false;
+      search.focus();
+    };
+    const change = (category: LibrarySection, field: HTMLInputElement) => {
+      if (!here() || section !== category) return;
+      if (saving || issue) { field.value = queries.get(section) ?? ""; return; }
+      queries.set(section, field.value);
+      const other = field === search ? sidebarSearch() : search;
+      if (other) other.value = field.value;
+      bar.hidden = field !== search && !field.value;
+      clearTimeout(searchTimer); clearTimeout(refreshTimer);
+      request++; loading = true; rows = []; cursor = null;
+      draw();
+      searchTimer = setTimeout(refreshLibrary, 150);
+    };
+    active.filter = change;
+  }
   // Decision 0107 (2d-1): Space previews follow the Host going and coming back (a tile without it).
   if (section === "spaces") active.lifetime.signal.addEventListener("abort", watchHostAway(() => { if (here() && loaded && keptPagesOffered()) draw(); }), { once: true });
   const failure = (error: unknown, action = false) => { issue = true; status.replaceChildren(
@@ -567,6 +615,7 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
     const select = h("button", { type: "button", className: "button secondary", disabled: saving || issue || section === "system", "aria-pressed": String(selecting),
       "data-testid": "library-select", onclick: () => { selecting = !selecting; selected.clear(); draw(); } }, t(selecting ? "done" : "librarySelect"));
     const sortItems = (): MenuItem[] => [
+      ...showSearch && !column() ? [{ label: t("museSearch"), icon: "search" as const, testID: "library-find", run: showSearch }] : [],
       { label: t("librarySortModified"), icon: "clock", testID: "library-sort-modified", run: () => { sorts.set(section, "modified"); void load(); } },
       { label: t("librarySortName"), icon: "file", testID: "library-sort-name", run: () => { sorts.set(section, "name"); void load(); } },
       { label: t("spaceRegister"), icon: "globe", testID: "library-register-existing", run: () => void editSpace().catch(failed) },
@@ -586,7 +635,7 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
       phoneActions.replaceChildren(phoneOptions, phoneCreate);
     }
     controls.replaceChildren(select, options, selecting
-      ? h("button", { type: "button", className: "button secondary", disabled: saving || issue || !selected.size || fileDeletionUnavailable,
+      ? h("button", { type: "button", className: "button secondary", disabled: saving || issue || !targets.length || fileDeletionUnavailable,
         "aria-describedby": fileDeletionUnavailable ? "library-file-delete-unavailable" : null,
         "data-testid": "library-remove-selected", onclick: () => void removeSelected() },
         t("librarySelection", { count: selected.size }), icon("trash", 16))
@@ -649,6 +698,7 @@ export function renderLibrary(context: PageHost, section: LibrarySection, create
   }
   async function load(append = false) {
     if (append && (loading || !cursor)) return;
+    if (search) clearTimeout(searchTimer);
     const current = ++request;
     loading = true; issue = false;
     page.setAttribute("aria-busy", "true");

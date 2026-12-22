@@ -5875,6 +5875,71 @@
         }
       }
     },
+    "Choose a library section": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "切换资料库分类" } }
+      }
+    },
+    "Library options": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "资料库选项" } }
+      }
+    },
+    "Search Library names and paths": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按名称和路径搜索资料库" } }
+      }
+    },
+    "Use up to 200 characters to search.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索内容不能超过 200 个字符。" } }
+      }
+    },
+    "Media": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "媒体" } }
+      }
+    },
+    "Recently modified": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最近修改" } }
+      }
+    },
+    "Name A-Z": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按名称排序" } }
+      }
+    },
+    "All spaces": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所有空间" } }
+      }
+    },
+    "Entry file unavailable": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "入口文件不可用" } }
+      }
+    },
+    "No matching items": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配的项目" } }
+      }
+    },
+    "No Spaces yet. Create one in chat or add an existing HTML artifact.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有空间。可以在对话中创建，或登记已有的 HTML 产物。" } }
+      }
+    },
+    "No files in this category yet.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此分类还没有文件。" } }
+      }
+    },
+    "The Library changed. Refresh to see the latest items.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "资料库已更新，请刷新查看最新内容。" } }
+      }
+    },
     "Limit reached": {
       "localizations": {
         "zh-Hans": {

@@ -737,6 +737,47 @@ struct TabGlyph: Shape {
             path.addLine(to: .init(x: 5, y: 5))
             path.addArc(center: .init(x: 7, y: 5), radius: 2, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
             line(.init(x: 14, y: 3), .init(x: 14, y: 8), .init(x: 19, y: 8))
+        case "globe":
+            path.addEllipse(in: CGRect(x: 3, y: 3, width: 18, height: 18))
+            line(.init(x: 3.6, y: 9), .init(x: 20.4, y: 9))
+            line(.init(x: 3.6, y: 15), .init(x: 20.4, y: 15))
+            let angle = asin(9.0 / 14)
+            path.move(to: .init(x: 12, y: 3))
+            path.addArc(center: .init(x: 12 - sqrt(115), y: 12), radius: 14, startAngle: .radians(-angle), endAngle: .radians(angle), clockwise: false)
+            path.move(to: .init(x: 12, y: 3))
+            path.addArc(center: .init(x: 12 + sqrt(115), y: 12), radius: 14, startAngle: .radians(.pi + angle), endAngle: .radians(.pi - angle), clockwise: true)
+        case "image":
+            path.addRoundedRect(in: CGRect(x: 4, y: 4, width: 16, height: 16), cornerSize: CGSize(width: 1, height: 1))
+            line(.init(x: 4, y: 16), .init(x: 8.5, y: 11.5), .init(x: 12.5, y: 15.5), .init(x: 15.5, y: 12.5), .init(x: 20, y: 16))
+            path.addEllipse(in: CGRect(x: 14.5, y: 7, width: 2, height: 2))
+        case "play":
+            line(.init(x: 8, y: 5), .init(x: 8, y: 19), .init(x: 19, y: 12))
+            path.closeSubpath()
+        case "speaker":
+            line(.init(x: 4, y: 9.5), .init(x: 4, y: 14.5), .init(x: 8, y: 14.5), .init(x: 13, y: 18.5), .init(x: 13, y: 5.5), .init(x: 8, y: 9.5))
+            path.closeSubpath()
+            path.move(to: .init(x: 16.5, y: 9))
+            path.addArc(center: .init(x: 16.5 - sqrt(7), y: 12), radius: 4, startAngle: .radians(-asin(0.75)), endAngle: .radians(asin(0.75)), clockwise: false)
+            path.move(to: .init(x: 19, y: 6.5))
+            path.addArc(center: .init(x: 19 - sqrt(26), y: 12), radius: 7.5, startAngle: .radians(-asin(5.5 / 7.5)), endAngle: .radians(asin(5.5 / 7.5)), clockwise: false)
+        case "folder":
+            line(.init(x: 5, y: 5), .init(x: 9, y: 5), .init(x: 11, y: 7), .init(x: 19, y: 7))
+            path.addArc(center: .init(x: 19, y: 9), radius: 2, startAngle: .degrees(-90), endAngle: .zero, clockwise: false)
+            path.addLine(to: .init(x: 21, y: 17))
+            path.addArc(center: .init(x: 19, y: 17), radius: 2, startAngle: .zero, endAngle: .degrees(90), clockwise: false)
+            path.addLine(to: .init(x: 5, y: 19))
+            path.addArc(center: .init(x: 5, y: 17), radius: 2, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+            path.addLine(to: .init(x: 3, y: 7))
+            path.addArc(center: .init(x: 5, y: 7), radius: 2, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        case "sort":
+            line(.init(x: 4, y: 6), .init(x: 20, y: 6))
+            line(.init(x: 7, y: 12), .init(x: 17, y: 12))
+            line(.init(x: 10, y: 18), .init(x: 14, y: 18))
+        case "plus":
+            line(.init(x: 12, y: 5), .init(x: 12, y: 19))
+            line(.init(x: 5, y: 12), .init(x: 19, y: 12))
+        case "chevron":
+            line(.init(x: 9, y: 6), .init(x: 15, y: 12), .init(x: 9, y: 18))
         case "chat":
             path.move(to: CGPoint(x: 20, y: 11.5))
             path.addArc(center: CGPoint(x: 12, y: 11.5), radius: 8, startAngle: .zero, endAngle: .degrees(90), clockwise: false)

@@ -632,14 +632,77 @@ extension WorkspaceClient {
 
     nonisolated struct LibraryFile: Decodable, Sendable {
         let id, name: String
-        let description, path, sha256, iconRevision: String?
+        let description, path, sha256, iconRevision, category: String?
         let size: Int64?
+        let modified: Double?
         let missing: Bool
+
+        func row(in page: Page) -> Collection.Row {
+            let destination = page == .library ? "spaces/" + ComputerAPI.segment(id) : path.map(WorkspaceClient.filePath)
+            let detail = description ?? size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+            let icon = page == .library && !missing ? iconRevision.map { Artwork(id: id, sha256: $0) } : nil
+            return Collection.Row(id: id, title: name, body: detail, path: destination, document: page == .library ? nil : path,
+                                  libraryFile: page == .library ? nil : self, spaceIcon: icon, missing: missing)
+        }
     }
+
     nonisolated struct Listing: Decodable, Sendable {
         let available: Bool?
         let spaces, items: [LibraryFile]?
+        let total: Int?
         let nextCursor: String?
+    }
+
+    nonisolated struct LibraryFilter: Equatable, Sendable {
+        enum Sort: String, CaseIterable, Sendable { case modified, name }
+        var query = ""
+        var sort = Sort.modified
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.sort == rhs.sort && lhs.query.utf8.elementsEqual(rhs.query.utf8)
+        }
+    }
+
+    nonisolated struct LibraryPage: Sendable {
+        let scope: HostRecord.ChatScope
+        let section: Page
+        let filter: LibraryFilter
+        let rows: [Collection.Row]
+        let total: Int
+        let cursor: String?
+    }
+
+    nonisolated func library(_ section: Page, filter: LibraryFilter, after previous: LibraryPage? = nil) async throws -> LibraryPage {
+        guard let chatScope, Page.libraryPages.contains(section), filter.query.utf16.count <= 200 else { throw Issue.incompatible }
+        if let previous {
+            guard previous.scope == chatScope, previous.section == section, previous.filter == filter, previous.cursor != nil else {
+                throw Issue.replaced
+            }
+        }
+        let query = "q=" + ComputerAPI.segment(filter.query) + "&sort=" + filter.sort.rawValue + "&limit=60"
+        let next = previous?.cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? ""
+        let path = section == .library ? "spaces?" + query : "library?" + query + "&category=" + section.rawValue
+        let listing: Listing = try await get(path + next)
+        guard listing.available == true, let items = section == .library ? listing.spaces : listing.items,
+              let total = listing.total, items.count <= 60, total == 0 || !items.isEmpty else { throw Issue.incompatible }
+        let count = (previous?.rows.count ?? 0) + items.count
+        guard count <= total, previous == nil || previous?.total == total, (count < total) == (listing.nextCursor != nil) else {
+            throw Issue.incompatible
+        }
+        if let cursor = listing.nextCursor {
+            guard cursor != previous?.cursor, cursor.range(of: #"^[A-Za-z0-9_-]{1,512}$"#, options: .regularExpression) != nil else {
+                throw Issue.incompatible
+            }
+        }
+        var rows = previous?.rows ?? []
+        var seen = Set(rows.map(\.id))
+        for file in items {
+            guard !file.id.isEmpty, seen.insert(file.id).inserted, !file.name.isEmpty,
+                  file.category == (section == .library ? nil : section.rawValue),
+                  section == .library || file.missing || file.path.map(Document.validPath) == true else { throw Issue.incompatible }
+            rows.append(file.row(in: section))
+        }
+        return LibraryPage(scope: chatScope, section: section, filter: filter, rows: rows, total: total, cursor: listing.nextCursor)
     }
 
     nonisolated func collection(_ page: Page, cursor: String? = nil) async throws -> Collection {
@@ -691,13 +754,7 @@ extension WorkspaceClient {
         case .library, .documents, .images, .videos, .podcasts, .system:
             let list: Listing = try await get(page == .library ? "spaces" + query : "library" + query + "&category=" + page.rawValue)
             guard let items = page == .library ? list.spaces : list.items else { throw Issue.incompatible }
-            return Collection(rows: items.map { file in
-                let path = page == .library ? "spaces/" + ComputerAPI.segment(file.id) : file.path.map(Self.filePath)
-                let description = file.description ?? file.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
-                let icon = page == .library && !file.missing ? file.iconRevision.map { Artwork(id: file.id, sha256: $0) } : nil
-                return Row(id: file.id, title: file.name, body: description, path: path, document: page == .library ? nil : file.path,
-                           libraryFile: page == .library ? nil : file, spaceIcon: icon, missing: file.missing)
-            }, cursor: list.nextCursor)
+            return Collection(rows: items.map { $0.row(in: page) }, cursor: list.nextCursor)
         case .settings, .computer: throw Issue.incompatible
         }
     }

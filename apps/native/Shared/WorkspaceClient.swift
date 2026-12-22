@@ -251,6 +251,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let voiceInput, localSpeech, talk, checkedTalk, chatSettings: Bool
         let finishedLine, runLimits, permissions: Bool
         var richGoals = false
+        var richLibrary = false
         var approvalHistory = false
         var richPages = false
         var desktopShell = false
@@ -281,7 +282,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let computerTakeOver: Bool?
             let remoteControl: Bool?
             let connectors: Bool?
-            let library: Bool?
+            let library, spaces: Bool?
             let personalInitiative, voiceInput, localSpeech, voiceSteer, checkedTalk, chatSettings, runLimits: Bool?
             var pages: [String] {
                 var keys: [String] = []
@@ -478,6 +479,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      finishedLine: settings.proactiveMessages == true, runLimits: settings.features?.runLimits == true,
                      permissions: settings.features?.permissions == true,
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
+                     richLibrary: settings.features?.richPages == true && settings.features?.library == true && settings.features?.spaces == true,
                      approvalHistory: settings.features?.approvalHistory == true,
                      richPages: settings.features?.richPages == true, desktopShell: settings.features?.desktopShell == true,
                      clearStatus: settings.features?.clearStatus == true,

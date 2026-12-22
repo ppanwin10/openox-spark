@@ -66,19 +66,23 @@ private struct WorkspaceScreen: View {
                 WorkspaceOfflineChat(session: session, chat: chat)
             } else if let index = session.index, let client = session.client {
                 GeometryReader { geometry in
+                    let library = session.librarySection
                     #if os(macOS)
                     let desktop = index.richPages && index.desktopShell && geometry.size.width >= 768
                     let rule = Theme.desktopRule.frame(width: 1).allowsHitTesting(false)
                     let column = desktop && session.page == nil
                     let reviewingSide = session.sideEditor?.modal == false
                     let showList = geometry.size.width >= 1024 && (!hideList || column && reviewingSide)
-                    let canOverlay = desktop && (!column || geometry.size.width < 1024)
+                    let libraryColumn = desktop && library != nil && geometry.size.width >= 1024
+                    let libraryLayout: WorkspaceLibraryView.Layout = libraryColumn ? (showList ? .sidebar : .collapsed) : .compact
+                    let canOverlay = desktop && (!column || geometry.size.width < 1024) && (!libraryColumn || reviewingSide)
                     let overlaid = canOverlay && (drawerOpen || reviewingSide)
                     let commandsCovered = searching || sheet != nil || selecting != nil || railHelp != nil || reviewingSide || AppModel.shared.sheet != nil
                     let showPanel = panel && geometry.size.width >= 1080
                     #else
                     let showList = false
                     let showPanel = false
+                    let libraryLayout = WorkspaceLibraryView.Layout.compact
                     #endif
                     HStack(spacing: 0) {
                         #if os(macOS)
@@ -90,6 +94,11 @@ private struct WorkspaceScreen: View {
                             .padding(.trailing, column && showList ? 238 : 0)
                             .disabled(desktop && (commandsCovered || session.railBlocked))
                         if !desktop { Divider() }
+                        if let library, libraryLayout == .sidebar {
+                            WorkspaceLibrarySidebar(page: library, session: session)
+                                .frame(width: 238)
+                            rule
+                        }
                         if !desktop && showList && session.page == nil {
                             WorkspaceChatList(session: session, index: index)
                                 .frame(width: 238)
@@ -97,17 +106,25 @@ private struct WorkspaceScreen: View {
                         }
                         #endif
                         VStack(spacing: 0) {
-                            if session.page == nil && index.richPages {
+                            if session.page == nil && index.richPages || library != nil {
                                 WorkspaceChatHeader(session: session, index: index, width: geometry.size.width,
                                                     listVisible: showList, panelVisible: showPanel,
                                                     chats: { openChats(width: geometry.size.width) },
-                                                    agent: { openAgent(width: geometry.size.width) },
-                                                    talk: { sheet = .talk }) { menu(index) }
+                                                    agent: {
+                                                        if library != nil { session.select(.main) }
+                                                        openAgent(width: geometry.size.width)
+                                                    }, talk: { sheet = .talk }) {
+                                    #if os(iOS)
+                                    WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "done", size: 44) { dismiss() }
+                                    #else
+                                    menu(index)
+                                    #endif
+                                }
                             } else {
                                 header(index, width: geometry.size.width)
                             }
                             if let page = session.page {
-                                WorkspaceCollectionView(page: page, client: client, session: session, index: index)
+                                WorkspaceCollectionView(page: page, client: client, session: session, index: index, libraryLayout: libraryLayout)
                                     .id(page)
                             } else {
                                 #if os(iOS)
@@ -357,6 +374,10 @@ private struct WorkspaceScreen: View {
 
     private func openChats(width: CGFloat) {
         #if os(macOS)
+        if width >= 1024, session.index?.desktopShell == true, session.librarySection != nil {
+            hideList.toggle()
+            return
+        }
         if width >= 768, session.index?.desktopShell == true, session.index?.richPages == true,
            session.page != nil || width < 1024 {
             railHint = nil
