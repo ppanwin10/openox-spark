@@ -169,14 +169,21 @@ struct WorkspaceJourney {
             let parts = body.compactMap { value.target(for: $0) }
             precondition(parts.count == 2, "The second answer part must retain its own actions")
             precondition(parts[0].ref.source != parts[1].ref.source && value.requests.count == 1)
-            precondition(value.requests[0].replyText == "Visit the museum.\n\nStop at the pier.")
+            let linked = "Visit the [museum](https://museum.example/open)."
+            let reply = value.requests[0].replyText
+            guard let paragraph = body.first(where: { $0.message == linked }),
+                  let action = value.pressedMessage(for: paragraph, replyText: reply) else { throw WorkspaceClient.Issue.incompatible }
+            precondition(action.text == linked && action.export == "\(linked)\n\nStop at the pier.")
+            precondition(action.target == parts[0] && action.revision == value.messageActions?.revision)
+            precondition(action.branch == nil && action.rerun == nil)
+            precondition(body.filter { $0.note != nil }.allSatisfy { value.pressedMessage(for: $0, replyText: reply) == nil })
             let quote = try await client.source(parts[1].ref)
             precondition(quote.excerpt == "Stop at the pier.")
             let source = try await client.quotedSource(quote, in: id)
             precondition(source.matches(body.first(where: { $0.message == quote.excerpt })!))
             precondition(source.block.message == "Stop at the pier." && source.match == nil)
             precondition(source.location(in: value) == .current(source.block.id))
-            precondition(!source.matches(body.first(where: { $0.message == "Visit the museum." })!))
+            precondition(!source.matches(paragraph))
             do {
                 _ = try await client.quotedSource(quote, in: input.side)
                 preconditionFailure("Opened a quotation in a different chat")

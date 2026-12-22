@@ -20,7 +20,7 @@ const settings = { OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1", OPEN
   OPENOX_LEARNED_SKILLS: "1", OPENOX_SKILLS_FROM_HISTORY: "1", OPENOX_PERSONAL_LEARNING: "1", OPENOX_MEMORY_REMEMBER: "1",
   OPENOX_DEVICE_CONTINUITY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
-test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251,270–271,275–277,280–282a: paired chat, original Search references, files, decisions, models, editors, desktop task controls and access", async () => {
+test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28–30,251,270–271,275–277,280–282a,310: paired chat, original Search references, files, decisions, models, editors, desktop task controls and access", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-workspace-"));
   try {
     const executable = await workspaceCaller(work, "workspace-client");
@@ -149,9 +149,10 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       expect(lastUser(model.requests[8]!)).toStartWith("Use the north gate");
       expect(lastUser(model.requests[9]!)).toBe("Then plan lunch");
       expect(JSON.stringify(complete.blocks)).not.toContain("Unused correction");
+      const linked = "Visit the [museum](https://museum.example/open).";
       const multipart = await f.host.profile.adopt({ title: "Two stops", files: [], messages: () => [{ model: [
         { role: "user", content: "Plan a walk", timestamp: Date.now() },
-        { role: "assistant", content: [{ type: "text", text: "Visit the museum." }, { type: "text", text: "Stop at the pier." }],
+        { role: "assistant", content: [{ type: "text", text: linked }, { type: "text", text: "Stop at the pier." }],
           provider: "fixture", model: "fixture", api: "openai-completions", timestamp: Date.now() + 1, stopReason: "stop",
           usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
       ] }] });
@@ -159,6 +160,17 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       await f.host.profile.postNotice(multipart, { kind: "finished", name: "Check the map", chat: main });
       const reply = await view(f, multipart);
       expect(reply.blocks.some((block: { kind: { items?: unknown[] } }) => block.kind.items?.length === 2)).toBeTrue();
+      const article = await f.open(f.mac, 1280, { hash: `#/c/${multipart}` });
+      try {
+        article.setDefaultTimeout(5_000);
+        await article.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
+          value: { writeText: async (text: string) => { document.body.dataset.copied = text; } } }));
+        const part = article.locator(".message-part").filter({ hasText: "Visit the museum." });
+        await part.hover();
+        await part.getByTestId("message-more").click();
+        await article.getByTestId("copy-reply").click();
+        expect(await article.locator("body").getAttribute("data-copied")).toBe(`${linked}\n\nStop at the pier.`);
+      } finally { await article.context().close(); }
       await journey(undefined, multipart);
       const check = await view(f, multipart);
       expect(check.blocks.filter((block: { kind: { type: string } }) => block.kind.type === "userText")).toHaveLength(1);

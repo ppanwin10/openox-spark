@@ -32,6 +32,9 @@ struct ContentJourney {
               case .choices(let choices) = parts[6], choices == ["River walk", "Museum garden"],
               let model = chat.summary.model, let target = chat.target(for: block),
               chat.replyState(for: block) == .ready(target.ref) else { throw WorkspaceClient.Issue.incompatible }
+        guard let reply = chat.requests.first(where: { $0.body.contains(block) })?.replyText,
+              let action = chat.pressedMessage(for: block, replyText: reply) else { throw WorkspaceClient.Issue.incompatible }
+        precondition(action.target == target && action.export == reply && !action.export.isEmpty)
         let source = try await client.source(target.ref)
         precondition(source.excerpt.hasPrefix("An afternoon outside."))
         let invalid = try await client.chat(input.inactive, nativeReplies: true)

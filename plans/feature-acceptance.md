@@ -501,6 +501,8 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-307/308 | Inspect details and open directly from both grids in normal and large text on Mac and paired iPhone. | Independent accessible actions, correct original and one launch; missing entries cannot launch. Keep the chat draft and readable title and day at compact and desktop widths. |
 | NXW-308a | Compare a narrow desktop with its rail but no section column; inspect a missing Space with a long name. | Keep the desktop card widths even with the compact title. The complete name remains readable in details without hiding dismissal. |
 | NXW-309 | Recheck filters, original documents, updated artwork, older viewers, saved launch and reconnection. | No new authority, model result, registration, file change or automatic jump to live play. |
+| NXW-310/311 | Compare actions on a linked paragraph in a multipart answer, then inspect and cancel the link and Select with a draft. | The menu uses the whole original reply for Copy, Share and reading. Select, React and Reply keep the individual source. Link review remains independent. |
+| NXW-312/313 | Compare a structured response, an ordinary part and a non-message. Check with and without Branch and Regenerate offers. | Preserve native component controls and selection without exposing serialized card data in Select. No invented actions, writes, request or navigation. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
