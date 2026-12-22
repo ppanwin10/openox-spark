@@ -471,6 +471,76 @@ struct WorkspaceDecisionReceipt: View {
     }
 }
 
+private struct SpaceRead {
+    struct Field: Identifiable {
+        let id, label, value: String
+    }
+    let filter: String
+    let fields: [Field]
+
+    init?(_ kind: WorkspaceClient.Block.Kind) {
+        guard kind.promptKind == "approval", kind.title == "Check Spaces and updates",
+              kind.secure != true, kind.persistentScope == nil else { return nil }
+        let detail = kind.detail ?? "{}"
+        guard detail.utf8.count <= 32_768,
+              let args = try? JSONSerialization.jsonObject(with: Data(detail.utf8)) as? [String: Any] else { return nil }
+        let query = args["q"] as? String
+        filter = query.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? String(localized: "All spaces")
+        var rows: [Field] = []
+        if query != nil { rows.append(Field(id: "q", label: String(localized: "Search filter"), value: filter)) }
+        if let raw = args["sort"] as? String, let sort = WorkspaceClient.LibraryFilter.Sort(rawValue: raw) {
+            rows.append(Field(id: "sort", label: String(localized: "Sort by"),
+                              value: sort == .name ? String(localized: "Name A-Z") : String(localized: "Recently modified")))
+        }
+        if let number = args["limit"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+           let limit = number as? Int, (1...30).contains(limit) {
+            rows.append(Field(id: "limit", label: String(localized: "Results per page"), value: limit.formatted()))
+        }
+        if let cursor = args["cursor"] as? String {
+            rows.append(Field(id: "cursor", label: String(localized: "Page token"), value: cursor))
+        }
+        guard rows.count == args.count else { return nil }
+        fields = rows
+    }
+}
+
+private struct SpaceReadDetails: View {
+    let request: SpaceRead
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(String(localized: "Request details")).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "space-read-close", size: 44) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(request.fields) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: row.label).foregroundStyle(Theme.secondaryText)
+                            Text(verbatim: row.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("workspace.space-read-\(row.id)")
+                    }
+                }
+                .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .padding(20).background(Color.workspaceBackground)
+        #if os(macOS)
+        .frame(width: 440, height: 360)
+        #else
+        .presentationDetents(typeSize >= .xxLarge ? [.large] : [.medium, .large]).presentationDragIndicator(.visible)
+        #endif
+    }
+}
+
 struct WorkspaceDecisionCard: View {
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat
@@ -480,6 +550,7 @@ struct WorkspaceDecisionCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var custom = ""
     @State private var expanded = false
+    @State private var inspecting = false
 
     private func publication(_ names: [String], detail: String, page: WorkspaceClient.Page) -> some View {
         let disclosure = "These semantic objects are shared with this model. Sources are not independently verified. Publication does not run an Idea, create a Goal, schedule work or modify MEMORY."
@@ -523,8 +594,27 @@ struct WorkspaceDecisionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let titles = review.flatMap { block.publicationTitles(for: $0.source.run) }
+            let spaces = SpaceRead(block.kind)
             if let titles, let detail = block.kind.detail, let page = review?.source.run.kind {
                 publication(titles, detail: detail, page: page)
+            } else if let spaces, let body = block.kind.prompt {
+                HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 10) {
+                    Image(systemName: "shield").font(.callout).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(String(localized: "Check Spaces and updates")).font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.secondaryText).accessibilityAddTraits(.isHeader)
+                        Text(String(localized: "Search filter: \(spaces.filter)")).font(.callout.weight(.medium))
+                            .accessibilityIdentifier("workspace.space-read-filter")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    if !spaces.fields.isEmpty {
+                        WorkspaceAction(title: String(localized: "View request details"), icon: "info.circle", id: "space-read-details", size: 44) {
+                            inspecting = true
+                        }
+                        .sheet(isPresented: $inspecting) { SpaceReadDetails(request: spaces) }
+                    }
+                }
+                Text(verbatim: block.permissionText(body)).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(verbatim: block.permissionText(prompt.prompt)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
             }
@@ -537,7 +627,7 @@ struct WorkspaceDecisionCard: View {
                 }
                 .padding(14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
                 .textSelection(.enabled)
-            } else if titles == nil, let detail = block.kind.detail {
+            } else if titles == nil, spaces == nil, let detail = block.kind.detail {
                 Text(verbatim: detail).font(.callout).textSelection(.enabled)
             }
             let simple = block.kind.promptKind == "approval" && prompt.options == ["Approve", "Deny"]
@@ -545,7 +635,9 @@ struct WorkspaceDecisionCard: View {
             layout {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
-                    let title = approval?.label(site: block.kind.persistentScope == "site") ?? option
+                    let title = spaces != nil && approval == .always ? String(localized: "Always allow listing Spaces") :
+                        spaces != nil && approval == .approve ? String(localized: "Approve once") :
+                        approval?.label(site: block.kind.persistentScope == "site") ?? option
                     Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {
                         Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                             .font(.body.weight(.medium)).padding(.vertical, 10).padding(.horizontal, 14)

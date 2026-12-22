@@ -7835,6 +7835,46 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看空间及更新状态" } }
       }
     },
+    "Search filter: %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索条件：%@" } }
+      }
+    },
+    "Search filter": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索条件" } }
+      }
+    },
+    "View request details": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看请求详情" } }
+      }
+    },
+    "Request details": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请求详情" } }
+      }
+    },
+    "Sort by": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "排序方式" } }
+      }
+    },
+    "Results per page": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每页上限" } }
+      }
+    },
+    "Page token": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "翻页标记" } }
+      }
+    },
+    "Always allow listing Spaces": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "始终允许查看空间列表" } }
+      }
+    },
     "The selected model can see Space details and the last update check, if available. This does not share the project folder or file contents.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选模型可以查看空间信息。如果有更新检查记录，也会看到最近一次的结果。不会共享项目文件夹或文件内容。" } }

@@ -1065,8 +1065,7 @@ private struct WorkspaceChat: View {
             #endif
             let requests = session.sourceTranscript?.requests ?? chat.requests
             let compact = requests.count <= 4 && requests.allSatisfy { $0.body.count <= 1 } && session.chatUpdates?.cards.isEmpty != false
-            let readingScope = session.sourceWindow == nil && typeSize.isAccessibilitySize && chat.decision?.scopedRead == true
-            let readPrompt = readingScope ? chat.pendingPrompt?.id : nil
+            let readPrompt = session.sourceWindow == nil && chat.decision?.scopedRead == true ? chat.pendingPrompt?.id : nil
             ScrollView {
                 transcriptStack(compact: compact) {
                     ForEach(requests) { request in
@@ -1102,7 +1101,7 @@ private struct WorkspaceChat: View {
                 #endif
                 .frame(maxWidth: .infinity, minHeight: viewport, alignment: .bottom)
             }
-            .defaultScrollAnchor(readingScope ? .top : .bottom)
+            .defaultScrollAnchor(readPrompt == nil ? .bottom : .top)
             #if os(iOS)
             .frame(height: viewport)
             .frame(height: height, alignment: .bottom)
@@ -1131,6 +1130,9 @@ private struct WorkspaceChat: View {
                     following = true
                     reader.scrollTo("end", anchor: .bottom)
                 }
+            }
+            .onChange(of: typeSize) { _, _ in
+                if let readPrompt { reader.scrollTo(readPrompt, anchor: .top) }
             }
             .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered && session.sourceWindow == nil) {
                 if phase == .active && chat.summary.unread && !chat.busy && !chatCovered && session.sourceWindow == nil {

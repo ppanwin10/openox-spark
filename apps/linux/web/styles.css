@@ -678,6 +678,12 @@ details.code pre.result { color: var(--text-secondary); }
 /* Decision 0118: the command's card with its fifth answer is crowded on a phone, and two of its answers differ by a word: each button is 44 points high there. */
 @media (pointer: coarse) { .request-card[data-chat] .request-options .button { min-height: 44px; } }
 .watch-approval .request-head .request-info { width: 44px; height: 44px; min-width: 44px; }
+.scoped-read .request-info { width: 44px; height: 44px; min-width: 44px; }
+.scoped-read .request-source { white-space: normal; overflow-wrap: anywhere; }
+.space-read-filter { display: block; font-weight: 400; color: var(--text); }
+.space-read-filter bdi { white-space: pre-wrap; font-weight: 600; }
+.request-detail.fields.space-read-fields { grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 10px 14px; }
+.request-detail.fields.space-read-fields dt { font: inherit; font-weight: 500; }
 .watch-approval-target { overflow-wrap: anywhere; }
 .request-custom { display: flex; gap: 8px; }
 /* Decision 0113 (§3, OPENOX_CODING_ASK): the question card on a phone. A long question or label wraps inside the card, and every button is 44 points high. */
@@ -3507,10 +3513,10 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   :root[data-app-shell]:has(.transcript .scoped-read) .app-avatar { flex: none; width: 44px; height: 44px; }
   :root[data-app-shell]:has(.transcript .scoped-read) .app-name-pill { margin-top: 0; min-width: 0; }
   :root[data-app-shell] .transcript .scoped-read { grid-template-columns: minmax(0, 1fr) 43%; gap: 4px 16px; padding: 8px 12px; }
-  :root[data-app-shell] .scoped-read .request-info { width: 44px; height: 44px; margin: -8px -8px -4px 0; }
+  :root[data-app-shell] .scoped-read .request-info { margin: -8px -8px -4px 0; }
   :root[data-app-shell] .scoped-read .request-prompt { line-height: 20px; }
   :root[data-app-shell] .scoped-read .request-options { grid-area: 1 / 2 / 3; align-self: center; display: grid; grid-template-columns: auto auto; }
-  :root[data-app-shell] .scoped-read .request-options .button { padding-inline: 10px; text-align: center; }
+  :root[data-app-shell] .scoped-read .request-options .button { padding: 5px 10px; text-align: center; }
 }
 
 /* Tab bar: a floating glass capsule; the selected tab's capsule slides between tabs */

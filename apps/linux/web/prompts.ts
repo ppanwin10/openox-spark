@@ -156,6 +156,22 @@ const sourceLine = (title: string) => title.includes(" - ") ? title.replace(" - 
 
 const commandCards = new Set(["Run a command", "Use the internet for a command"]);
 const commandMore = /^… \+\d+ lines?$/;
+
+function spaceRead(kind: PromptKind) {
+  if (kind.promptKind !== "approval" || kind.title !== "Check Spaces and updates" || kind.secure || kind.persistentScope) return;
+  const args = kind.detail === undefined ? {} : detailObject(kind.detail);
+  if (!args || !ofType(args, "string", ["q", "sort", "cursor"]) ||
+    args.sort !== undefined && args.sort !== "modified" && args.sort !== "name" ||
+    args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 30)) return;
+  const filter = typeof args.q === "string" && args.q.trim() ? args.q : t("libraryAllSpaces");
+  const fields: [string, string][] = [];
+  if (args.q !== undefined) fields.push([t("spaceReadFilter"), filter]);
+  if (args.sort !== undefined) fields.push([t("spaceReadOrder"), t(args.sort === "name" ? "librarySortName" : "librarySortModified")]);
+  if (args.limit !== undefined) fields.push([t("spaceReadLimit"), String(args.limit)]);
+  if (typeof args.cursor === "string") fields.push([t("spaceReadCursor"), args.cursor]);
+  if (fields.length !== Object.keys(args).length) return;
+  return { filter, fields };
+}
 /** The Host writes a command into these cards' words as "$ first line", "> the next lines" and "… +N lines", and ends with one sentence of its own. Found there, counting
  * back from that last line (so that nothing before it, a purpose or a name, can pass for the command), it is drawn as code between the words around it; not found, the words stay as they are. */
 function promptView(kind: PromptKind) {
@@ -174,22 +190,28 @@ function promptView(kind: PromptKind) {
 
 export function approvalCard(kind: PromptKind, context: PromptContext) {
   if (!kind.promptId || !context.pending) return resolved(kind, "resolved-approval");
-  const detail = kind.detail, watch = watchApprovals.has(kind.title ?? "");
-  const info = detail ? h("button", { type: "button", className: "icon-button request-info", "aria-haspopup": "dialog", "aria-label": t("viewArguments"), title: t("viewArguments"),
-    "data-testid": "approval-details", onclick: () => void formDialog({ title: t("arguments"),
-      content: watch ? h("div", { className: "watch-approval-arguments" }, detailView(detail)) : detailView(detail), confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
+  const detail = kind.detail, watch = watchApprovals.has(kind.title ?? ""), spaces = spaceRead(kind);
+  const inspect = t(spaces ? "spaceViewRequest" : "viewArguments");
+  const info = detail ? h("button", { type: "button", className: "icon-button request-info", "aria-haspopup": "dialog", "aria-label": inspect, title: inspect,
+    "data-testid": "approval-details", onclick: () => void formDialog({ title: t(spaces ? "spaceRequestDetails" : "arguments"),
+      content: spaces ? h("dl", { className: "request-detail fields space-read-fields" }, ...spaces.fields.flatMap(([label, value]) =>
+        [h("dt", {}, label), h("dd", { dir: "auto" }, value)])) : watch ? h("div", { className: "watch-approval-arguments" }, detailView(detail)) : detailView(detail),
+      confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
     icon("info", 18)) : null;
   const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
   const scopedRead = kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates";
   const card = h("div", { className: `request-card${watch ? " watch-approval" : scopedRead ? " roomy scoped-read" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
-    h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" }, sourceLine(hostText(kind.title) || t("approve"))), info),
+    h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },
+      sourceLine(hostText(kind.title) || t("approve")), spaces ? h("span", { className: "space-read-filter", "data-testid": "space-read-filter" },
+        t("spaceReadFilter"), ": ", h("bdi", {}, spaces.filter)) : null), info),
     ...promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" || kind.title === "Save actionable Ideas" ? publicationSummary(kind) : scheduleSummary(kind));
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
     "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },
-    kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite") : approvalLabels[option]!()))));
+    kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite")
+      : spaces && option === "Always approve" ? t("spaceReadAlways") : spaces && option === "Approve" ? t("approveOnce") : approvalLabels[option]!()))));
   return card;
 }
 
