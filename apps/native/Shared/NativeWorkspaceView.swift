@@ -828,6 +828,7 @@ private struct WorkspaceChat: View {
     @State private var update: WorkspaceClient.AgentUpdate?
     @FocusState private var editing: Bool
     @State private var resumeEditing: WorkspaceSession.Destination?
+    @State private var focusAfterReturn: Int?
     @State private var reviewWaiting = false
     @State private var reviewingText = false
     @State private var services = WorkspaceServiceMenu()
@@ -870,20 +871,19 @@ private struct WorkspaceChat: View {
                 ContentUnavailableView {
                     Label(String(localized: "Couldn’t open chat"), systemImage: "exclamationmark.bubble")
                 } description: { Text(verbatim: problem) } actions: {
-                    if session.searchMatch != nil {
-                        Button(String(localized: "Return to latest messages"), action: session.returnToLatest)
-                            .accessibilityIdentifier("workspace.search-latest")
+                    if let source = session.sourceWindow {
+                        WorkspaceSourceBar(reply: source.isReply, latest: leaveSource)
                     } else {
                         Button(String(localized: "Try Again")) { session.select(session.selection) }.accessibilityIdentifier("workspace.retry-chat")
                     }
                 }
             } else if let chat = session.chat {
-                if session.searchMatch != nil {
-                    WorkspaceSearchBar(latest: session.returnToLatest)
+                if let source = session.sourceWindow {
+                    WorkspaceSourceBar(reply: source.isReply, latest: leaveSource)
                 }
                 GeometryReader { viewport in
-                    if let match = session.searchMatch, session.searchTranscript == nil {
-                        WorkspaceSearchHistory(original: match)
+                    if let match = session.sourceWindow, session.sourceTranscript == nil {
+                        WorkspaceSourceHistory(original: match)
                     } else {
                         transcript(chat, height: viewport.size.height)
                     }
@@ -979,6 +979,7 @@ private struct WorkspaceChat: View {
         .onDisappear { upload?.cancel(); session.reader.stop() }
         .onChange(of: chatCovered) { _, presented in
             if presented {
+                focusAfterReturn = nil
                 resumeEditing = editing ? session.destination : nil
                 editing = false
             } else {
@@ -987,6 +988,12 @@ private struct WorkspaceChat: View {
             }
         }
         .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
+        .onChange(of: session.sourceWindow?.isReply) { _, active in if active == true { editing = false } }
+        .onChange(of: session.chat?.summary.id) { _, id in
+            guard let id, focusAfterReturn == id else { return }
+            focusAfterReturn = nil
+            if !chatCovered, phase == .active, session.chatID == id, session.sourceWindow == nil { editing = true }
+        }
         .onChange(of: session.messageEdit?.choice) { _, choice in
             if choice != nil && !chatCovered { editing = true }
         }
@@ -994,10 +1001,16 @@ private struct WorkspaceChat: View {
             following = true
             choosingChatFile = false
             resumeEditing = nil
+            focusAfterReturn = nil
             services = WorkspaceServiceMenu()
         }
         .onChange(of: session.chatFiles) { _, _ in choosingChatFile = false }
         .onChange(of: phase) { _, next in if next != .active { choosingChatFile = false; session.reader.stop() } }
+    }
+
+    private func leaveSource() {
+        if session.sourceWindow?.isReply == true { focusAfterReturn = session.chatID }
+        session.returnToLatest()
     }
 
     private var mediaSelected: Bool {
@@ -1025,7 +1038,7 @@ private struct WorkspaceChat: View {
             #endif
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    let requests = session.searchTranscript?.requests ?? chat.requests
+                    let requests = session.sourceTranscript?.requests ?? chat.requests
                     ForEach(requests) { request in
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
@@ -1036,7 +1049,7 @@ private struct WorkspaceChat: View {
                             row(block, in: chat, replyText: replyText, latest: request.id == requests.last?.id)
                         }
                     }
-                    if session.searchMatch == nil {
+                    if session.sourceWindow == nil {
                         footer(chat)
                         ForEach(session.chatUpdates?.cards ?? []) { item in
                             WorkspaceChatUpdate(item: item) { update = item }
@@ -1068,22 +1081,22 @@ private struct WorkspaceChat: View {
                     WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
                 }
             }
-            .task(id: session.searchTranscript?.id) {
+            .task(id: session.sourceTranscript?.id) {
                 guard chat.summary.id == session.chatID, !Task.isCancelled,
-                      let id = session.searchTranscript?.id else { return }
+                      let id = session.sourceTranscript?.id else { return }
                 following = false
                 reader.scrollTo(id, anchor: .center)
             }
-            .onChange(of: session.searchMatch?.id) { old, next in
+            .onChange(of: session.sourceWindow?.id) { old, next in
                 if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }
             }
-            .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered && session.searchMatch == nil) {
-                if phase == .active && chat.summary.unread && !chat.busy && !chatCovered && session.searchMatch == nil {
+            .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered && session.sourceWindow == nil) {
+                if phase == .active && chat.summary.unread && !chat.busy && !chatCovered && session.sourceWindow == nil {
                     await session.markRead(chat.summary.id)
                 }
             }
-            .onChange(of: chat.blocks.last) { _, _ in if following && session.searchMatch == nil { reader.scrollTo("end", anchor: .bottom) } }
-            .onChange(of: chat.queued) { _, _ in if following && session.searchMatch == nil { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: chat.blocks.last) { _, _ in if following && session.sourceWindow == nil { reader.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: chat.queued) { _, _ in if following && session.sourceWindow == nil { reader.scrollTo("end", anchor: .bottom) } }
         }
     }
 
@@ -1109,7 +1122,7 @@ private struct WorkspaceChat: View {
             Label(String(localized: "Schedule: \(schedule)"), systemImage: "clock").font(.caption).foregroundStyle(Theme.secondaryText)
         } else if let generation = block.generation {
             WorkspaceGenerationLabel(kind: generation)
-                .searchOutline(session.searchMatch?.matches(block) == true).id(block.id)
+                .searchOutline(session.sourceWindow?.matches(block) == true).id(block.id)
         }
         let compactFiles = session.index?.richPages == true && block.fromPerson && block.kind.files?.isEmpty == false
         if compactFiles, let files = block.kind.files {
@@ -1242,7 +1255,7 @@ private struct WorkspaceChat: View {
 
     private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
                                 target: WorkspaceClient.MessageTarget?, answer: WorkspaceAnswer?, replyText: String) -> some View {
-        let selected = session.searchMatch?.matches(block) == true
+        let selected = session.sourceWindow?.matches(block) == true
         let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
         return HStack(alignment: .bottom, spacing: 4) {
@@ -1254,7 +1267,7 @@ private struct WorkspaceChat: View {
                     WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session)
                         .accessibilityElement(children: .contain)
                 } else {
-                    WorkspaceText(text: message, markdown: !block.fromPerson, highlight: selected ? session.searchMatch?.match : nil).textSelection(.enabled)
+                    WorkspaceText(text: message, markdown: !block.fromPerson, highlight: selected ? session.sourceWindow?.match : nil).textSelection(.enabled)
                 }
             }
                 #if os(macOS)
@@ -1411,6 +1424,18 @@ private struct WorkspaceChat: View {
         return String(localized: "Message \(name)")
     }
 
+    @ViewBuilder private var replyPreview: some View {
+        if session.index?.richPages == true, let quote = session.quote {
+            WorkspaceReplyPreview(session: session, quote: quote, covered: chatCovered || phase != .active) {
+                if session.sourceWindow?.isReply == true { focusAfterReturn = session.chatID }
+                else { editing = true }
+                session.cancelReply()
+            }
+            .id(quote.ref)
+            .padding(.horizontal, 16).padding(.top, 12)
+        }
+    }
+
     private func messageBox(target: String?, review: Bool) -> some View {
         let disabled = chatCovered || session.sending || session.delivery != nil || session.pendingRerun != nil || (session.chatID != nil && session.chat == nil)
         let tools = session.delivery == nil && session.messageEdit == nil && session.pendingRerun == nil
@@ -1457,18 +1482,21 @@ private struct WorkspaceChat: View {
             editing && !chatCovered && services.accept(in: session, resume: { editing = true }) ? .handled : .ignored
         }
         #if os(iOS)
-        return row
-            .overlay(alignment: .bottomLeading) { if tools { attachmentAction } }
-            .padding(.leading, 4).padding(.trailing, 8)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-                shape.fill(Color(light: 0xFFFFFF, dark: 0x2A2A2E))
-                    .shadow(color: Color.black.opacity(0.1), radius: 12, y: 5)
-                    .overlay { shape.strokeBorder(editing ? Theme.accent.opacity(0.6) : Theme.outline, lineWidth: editing ? 1 : 0.5) }
-            }
+        return VStack(spacing: 0) {
+            replyPreview.padding(.leading, 9).padding(.trailing, 8)
+            row.overlay(alignment: .bottomLeading) { if tools { attachmentAction } }
+                .padding(.leading, 4).padding(.trailing, 8)
+        }
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+            shape.fill(Color(light: 0xFFFFFF, dark: 0x2A2A2E))
+                .shadow(color: Color.black.opacity(0.1), radius: 12, y: 5)
+                .overlay { shape.strokeBorder(editing ? Theme.accent.opacity(0.6) : Theme.outline, lineWidth: editing ? 1 : 0.5) }
+        }
         #else
         let shape = RoundedRectangle(cornerRadius: desktop ? 29 : 28, style: desktop ? .circular : .continuous)
         return VStack(spacing: 0) {
+            replyPreview
             row.frame(minHeight: desktop ? 58 : nil)
             if let target, inlineQueue {
                 WorkspaceQueueOptions(session: session, target: target, inline: true).disabled(chatCovered)

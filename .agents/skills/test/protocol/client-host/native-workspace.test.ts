@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
+import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/node_modules/playwright-core";
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
@@ -2619,18 +2619,18 @@ for (const touch of [false, true]) test(`NXW-290/292: a ${touch ? "phone" : "des
     await page.waitForFunction(() => document.activeElement === document.querySelector('[data-testid="composer-input"]'));
     expect(await box.inputValue()).toBe("Check the path");
     await link.filter({ hasText: "Answer 1" }).waitFor();
-    const window = (url: URL) => url.pathname === `${path}/message-source` && url.searchParams.get("window") === "1";
+    const originalWindow = (url: URL) => url.pathname === `${path}/message-source` && url.searchParams.get("window") === "1";
     let held = false;
-    await page.route(window, async route => {
+    await page.route(originalWindow, async route => {
       const response = await route.fetch();
       held = true;
       await release.promise;
       await route.fulfill({ response });
     });
     const settled = Promise.withResolvers<void>();
-    for (const event of ["requestfinished", "requestfailed"] as const) {
-      page.on(event, request => { if (window(new URL(request.url()))) settled.resolve(); });
-    }
+    const finish = (request: BrowserRequest) => { if (originalWindow(new URL(request.url()))) settled.resolve(); };
+    page.on("requestfinished", finish);
+    page.on("requestfailed", finish);
     await link.click();
     expect(await f.until(async () => held, Boolean)).toBeTrue();
     await page.getByTestId("reply-cancel").click();

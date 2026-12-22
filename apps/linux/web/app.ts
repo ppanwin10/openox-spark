@@ -357,7 +357,7 @@ type ReplySend = { id: number; requestId: string; epoch: number; phase: "sending
 const replySends = new Map<string, ReplySend>();
 let replyProofScope = "";
 let quoteGeneration = 0, quoteController: AbortController | undefined;
-let quotePreview: { key: string; ref: MessageRef; status: "loading" | "ready" | "stale"; excerpt?: string; truncated?: boolean } | undefined;
+let quotePreview: { key: string; ref: MessageRef; status: "loading" | "ready" | "stale"; excerpt?: string; truncated?: boolean; opening?: boolean } | undefined;
 const sameMessageRef = (a: MessageRef | undefined, b: MessageRef | undefined) => a === b || !!a && !!b && a.profileId === b.profileId
   && a.conversationId === b.conversationId && a.source === b.source && a.revision === b.revision && a.epoch === b.epoch;
 const replySignature = (text: string, files: string[], ref: MessageRef | undefined) => JSON.stringify([text.trim(), files, ref ?? null]);
@@ -406,10 +406,18 @@ function selectMessageReply(ref: MessageRef) {
   composerRefs.textarea.focus({ preventScroll: true });
 }
 async function jumpReplySource(ref: MessageRef) {
-  const original = state.route, backHash = location.hash, epoch = state.settings?.contentEpoch;
+  const preview = quotePreview, original = state.route, backHash = location.hash, anchor = searchAnchor;
+  if (!preview || preview.status !== "ready" || preview.opening || !sameMessageRef(preview.ref, ref)) return;
+  const current = () => preview === quotePreview && state.route === original && searchAnchor === anchor &&
+    ref.epoch === state.settings?.contentEpoch && preview.key === draftKey() && sameMessageRef(state.replyDrafts.get(preview.key), ref);
+  const controller = new AbortController();
+  quoteController = controller;
+  preview.opening = true;
+  renderReplyDraft();
   try {
-    const source = await api<MessageSource & { view: View }>(messageSourceURL(ref, true), { signal: AbortSignal.timeout(15_000) });
-    if (state.route !== original || epoch !== state.settings?.contentEpoch || !sameMessageRef(ref, source.ref)) return;
+    const source = await api<MessageSource & { view: View }>(messageSourceURL(ref, true), { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
+    if (!current() || document.querySelector("dialog[open]")) return;
+    if (!sameMessageRef(ref, source.ref) || source.view?.summary.id !== ref.conversationId || source.excerpt !== preview.excerpt) throw new Error(t("mrQuoteStale"));
     clearSearchAnchor();
     const background = contextRoute(), hash = background ? contextHash(background, ref.conversationId, original.name === "chat" && original.discussion ? "discussion" : "space")
       : `#/c/${ref.conversationId}`;
@@ -423,7 +431,11 @@ async function jumpReplySource(ref: MessageRef) {
     viewCache.set(ref.conversationId, source.view);
     if (shownId() === ref.conversationId) { state.view = source.view; renderConversation(true); }
     go(hash); applySearchAnchor();
-  } catch (error) { if (state.route === original && epoch === state.settings?.contentEpoch) failed(error); }
+  } catch (error) { if (current()) failed(error); }
+  finally {
+    if (quoteController === controller) quoteController = undefined;
+    if (quotePreview === preview) { preview.opening = false; renderReplyDraft(); }
+  }
 }
 function renderReplyDraft() {
   const root = composerRefs?.reply;
@@ -450,9 +462,10 @@ function renderReplyDraft() {
     const preview = quotePreview!;
     root.append(h("div", { className: "muse-reply-heading" }, h("span", {}, icon("reply", 14), t("mrReplying")),
       h("button", { type: "button", className: "icon-button", "aria-label": t("mrCancelReply"), title: t("mrCancelReply"), "data-testid": "reply-cancel",
-        onclick: () => { state.replyDrafts.delete(key); retireQuotePreview(); updateComposer(); composerRefs?.textarea.focus({ preventScroll: true }); } }, icon("close", 16))),
+        onclick: () => { state.replyDrafts.delete(key); retireQuotePreview(); searchAnchor?.back?.(); updateComposer(); composerRefs?.textarea.focus({ preventScroll: true }); } }, icon("close", 16))),
     preview.status === "ready" ? h("button", { type: "button", className: "muse-reply-quote", "data-testid": "reply-source", "aria-label": t("mrSource"),
-      onclick: () => void jumpReplySource(ref) }, preview.excerpt ?? "") : h("p", { className: preview.status === "stale" ? "form-error" : "muted",
+      disabled: !!preview.opening, "aria-busy": String(!!preview.opening),
+      onclick: () => void jumpReplySource(ref) }, preview.opening ? t("mrQuoteLoading") : preview.excerpt ?? "") : h("p", { className: preview.status === "stale" ? "form-error" : "muted",
       "data-testid": "reply-source-status", role: preview.status === "stale" ? "alert" : "status" }, t(preview.status === "stale" ? "mrQuoteStale" : "mrQuoteLoading")));
     if (preview.truncated) root.append(h("p", { className: "muted small" }, t("mrQuoteLimited")));
   }

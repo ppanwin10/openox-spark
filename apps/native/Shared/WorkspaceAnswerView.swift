@@ -13,7 +13,7 @@ struct WorkspaceAnswerView: View {
     private var column: CGFloat { min(240, columnWidth) }
 
     var body: some View {
-        let highlight = session.searchMatch?.matches(block) == true ? session.searchMatch?.match : nil
+        let highlight = session.sourceWindow?.matches(block) == true ? session.sourceWindow?.match : nil
         VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(answer.parts.enumerated()), id: \.offset) { index, part in
                 let key = "\(block.id).\(index)"

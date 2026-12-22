@@ -291,7 +291,7 @@ struct WorkspaceSearchView: View {
                     if hit.kind == "message" {
                         let match = try target.messageMatch(for: hit)
                         session.select(next, search: (match, id))
-                        guard session.searchMatch?.id == hit.id else { throw WorkspaceClient.Issue.searchSource }
+                        guard session.sourceWindow?.id == hit.id else { throw WorkspaceClient.Issue.searchSource }
                         active = nil
                     } else { session.select(next) }
                     dismiss()
@@ -395,10 +395,10 @@ private struct SearchRow: View {
 }
 
 extension View {
-    func searchOutline(_ selected: Bool) -> some View {
+    func searchOutline(_ selected: Bool, radius: CGFloat = 10) -> some View {
         overlay {
             if selected {
-                RoundedRectangle(cornerRadius: 10, style: .circular)
+                RoundedRectangle(cornerRadius: radius, style: .circular)
                     .stroke(Color(light: 0x2962CD, dark: 0x4591F7), lineWidth: 2)
                     .padding(-5).allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -416,7 +416,8 @@ struct WorkspaceGenerationLabel: View {
     }
 }
 
-struct WorkspaceSearchBar: View {
+struct WorkspaceSourceBar: View {
+    let reply: Bool
     let latest: () -> Void
     @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 12
     @ScaledMetric(relativeTo: .callout) private var actionSize: CGFloat = 14
@@ -440,12 +441,13 @@ struct WorkspaceSearchBar: View {
     }
 
     private var label: some View {
-        Text(String(localized: "Search match")).font(.system(size: labelSize)).foregroundStyle(Theme.workspaceSecondary)
+        Text(reply ? String(localized: "Original message") : String(localized: "Search match"))
+            .font(.system(size: labelSize)).foregroundStyle(Theme.workspaceSecondary)
     }
 
     private var button: some View {
         Button(action: latest) {
-            Text(String(localized: "Return to latest messages"))
+            Text(reply ? String(localized: "Back to composer") : String(localized: "Return to latest messages"))
                 .font(.system(size: actionSize, weight: .medium)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).padding(.vertical, 5)
                 #if os(iOS)
@@ -456,12 +458,12 @@ struct WorkspaceSearchBar: View {
                 .background(Color(light: 0xEAEAEA, dark: 0x333435), in: Capsule())
                 .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.search-latest")
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier(reply ? "workspace.quote-back" : "workspace.search-latest")
     }
 }
 
-struct WorkspaceSearchHistory: View {
-    let original: WorkspaceClient.SearchMatch
+struct WorkspaceSourceHistory: View {
+    let original: WorkspaceClient.SourceWindow
 
     var body: some View {
         ScrollViewReader { reader in
@@ -472,7 +474,7 @@ struct WorkspaceSearchHistory: View {
                         if let generation = row.generation {
                             WorkspaceGenerationLabel(kind: generation).searchOutline(selected).id(row.id)
                         } else if let message = row.message, !message.isEmpty {
-                            WorkspaceMessageText(text: message, mine: row.fromPerson, search: selected ? original : nil)
+                            WorkspaceMessageText(text: message, mine: row.fromPerson, source: selected ? original : nil)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: row.fromPerson ? .trailing : .leading)
                                 .id(row.id)

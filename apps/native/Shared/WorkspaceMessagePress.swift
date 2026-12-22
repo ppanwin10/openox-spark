@@ -49,7 +49,7 @@ struct WorkspacePressedMessage: Identifiable {
 struct WorkspaceMessageText: View {
     let text: String
     let mine: Bool
-    var search: WorkspaceClient.SearchMatch?
+    var source: WorkspaceClient.SourceWindow?
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var sentSize: CGFloat = 15
     @ScaledMetric(relativeTo: .body) private var replySize: CGFloat = 16
@@ -59,10 +59,10 @@ struct WorkspaceMessageText: View {
     #endif
 
     var fill: Color { mine ? sender : Color(light: 0xE9EAEB, dark: 0x1F1F20) }
-    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: search != nil ? 5 : mine ? 24 : 22) }
+    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: source != nil && mine ? 5 : mine ? 24 : 22) }
 
     var body: some View {
-        WorkspaceText(text: text, markdown: !mine, highlight: search?.match)
+        WorkspaceText(text: text, markdown: !mine, highlight: source?.match)
             #if os(iOS)
             .font(.system(size: mine ? sentSize : replySize)).lineSpacing(4).foregroundStyle(Theme.text)
             #else
@@ -77,7 +77,7 @@ struct WorkspaceMessageText: View {
             .frame(minHeight: 46)
             #endif
             .background(fill, in: shape)
-            .searchOutline(search != nil)
+            .searchOutline(source != nil, radius: mine ? 10 : 27)
             .contentShape(Rectangle())
     }
 }
@@ -94,7 +94,7 @@ struct WorkspaceMessageRow: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @FocusState private var focused: Bool
 
-    private var actions: Bool { revealed || focused || voiceOver || session.searchMatch?.matches(block) == true }
+    private var actions: Bool { revealed || focused || voiceOver || session.sourceWindow?.matches(block) == true }
 
     var body: some View {
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
@@ -143,8 +143,8 @@ struct WorkspaceMessageRow: View {
     }
 
     @ViewBuilder private var text: some View {
-        let selected = session.searchMatch?.matches(block) == true
-        let label = WorkspaceMessageText(text: message, mine: block.fromPerson, search: selected ? session.searchMatch : nil)
+        let selected = session.sourceWindow?.matches(block) == true
+        let label = WorkspaceMessageText(text: message, mine: block.fromPerson, source: selected ? session.sourceWindow : nil)
         #if os(iOS)
         if let item {
             label.overlay {

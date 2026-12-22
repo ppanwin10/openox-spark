@@ -95,24 +95,46 @@ extension WorkspaceClient {
             return String(text[span])
         }
 
-        func messageMatch(for hit: Search.Hit) throws -> SearchMatch {
+        func messageMatch(for hit: Search.Hit) throws -> SourceWindow {
             guard reference == hit.id, hit.valid, kind == "chat", hit.kind == "message", let source, let view, view.summary.visible,
                   view.summary.id == conversationId, conversationId == hit.source?.conversationId,
                   (view.summary.mainChat == true) == (hit.source?.mainChat == true),
                   let block = view.searchBlock(source), block.generation == hit.request,
                   block.message?.isEmpty == false || hit.request != nil else { throw Issue.incompatible }
-            return SearchMatch(hit: hit, source: source, block: block, window: view)
+            return SourceWindow(origin: .search(hit), source: source, block: block, window: view)
         }
     }
 
-    nonisolated struct SearchMatch: Identifiable, Sendable {
+    nonisolated struct SourceWindow: Identifiable, Sendable {
+        enum Origin: Sendable { case search(Search.Hit), reply(Quote) }
         enum Location: Equatable { case current(String), historical }
-        let hit: Search.Hit
+        let origin: Origin
         let source: String
         let block: Block
         let window: Chat
-        var id: String { hit.id }
-        var match: String? { hit.request == nil ? hit.matchedText : nil }
+        var id: String {
+            switch origin {
+            case .search(let hit): hit.id
+            case .reply(let quote): quote.ref.source
+            }
+        }
+        var match: String? {
+            guard case .search(let hit) = origin, hit.request == nil else { return nil }
+            return hit.matchedText
+        }
+        var isReply: Bool {
+            if case .reply = origin { return true }
+            return false
+        }
+
+        func recheck(using client: WorkspaceClient) async throws {
+            let current: SourceWindow
+            switch origin {
+            case .search(let hit): current = try await client.searchTarget(hit).messageMatch(for: hit)
+            case .reply(let quote): current = try await client.quotedSource(quote, in: window.summary.id)
+            }
+            guard matches(current.block) else { throw Issue.searchSource }
+        }
 
         func matches(_ row: Block) -> Bool {
             row.searchSource == source && row.generation == block.generation && row.message == block.message
@@ -145,6 +167,19 @@ extension WorkspaceClient {
                 if let header = live.header, belongs(header) { visible.header = header }
                 visible.body = live.body.filter(belongs)
                 return visible.header == nil && visible.body.isEmpty ? nil : visible
+            }
+        }
+
+        func presentation(in chat: Chat) throws -> (id: String, requests: [Request])? {
+            switch location(in: chat) {
+            case .current(let id):
+                let rows = liveRequests(in: chat)
+                guard rows.contains(where: { $0.header?.id == id || $0.body.contains(where: { $0.id == id }) }) else {
+                    throw Issue.searchSource
+                }
+                return (id, rows)
+            case .historical: return nil
+            case nil: throw Issue.searchSource
             }
         }
     }

@@ -47,14 +47,14 @@ final class WorkspaceSession {
     private(set) var portrait: CGImage?
     private(set) var portraitProblem: String?
     private(set) var selection = Selection.main
-    private var selectedSearch: (match: WorkspaceClient.SearchMatch, request: UUID, owner: WorkspaceClient)? {
+    private var selectedSource: (window: WorkspaceClient.SourceWindow, request: UUID?, owner: WorkspaceClient)? {
         didSet {
-            if let oldValue { oldValue.owner.closeSearch(oldValue.request) }
-            searchTranscript = nil
+            if let oldValue, let request = oldValue.request { oldValue.owner.closeSearch(request) }
+            sourceTranscript = nil
         }
     }
-    var searchMatch: WorkspaceClient.SearchMatch? { selectedSearch?.match }
-    private(set) var searchTranscript: (id: String, requests: [WorkspaceClient.Request])?
+    var sourceWindow: WorkspaceClient.SourceWindow? { selectedSource?.window }
+    private(set) var sourceTranscript: (id: String, requests: [WorkspaceClient.Request])?
     private(set) var searchRevision = 0
     private(set) var page: WorkspaceClient.Page? {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
@@ -141,7 +141,7 @@ final class WorkspaceSession {
 
     func parkMainWorkspace() {
         guard let client else { return }
-        selectedSearch = nil
+        selectedSource = nil
         parked = (client.connection, client.device, client.epoch, index?.main)
         self.client = nil
         index = nil
@@ -234,7 +234,7 @@ final class WorkspaceSession {
             let created = try await client.reserve(main: false, model: choice)
             guard current, !expired else { throw WorkspaceClient.Issue.replaced }
             selection = .side(created)
-            selectedSearch = nil
+            selectedSource = nil
             chat = nil
             chatProblem = nil
         } else {
@@ -442,6 +442,24 @@ final class WorkspaceSession {
     func cancelReply() {
         guard !sending, delivery == nil else { return }
         updateDraft { $0.quote = nil }
+        if sourceWindow?.isReply == true { returnToLatest() }
+    }
+
+    func inspectReply(_ original: WorkspaceClient.Quote, using client: WorkspaceClient) async throws {
+        let request = chatRequest
+        let previous = sourceWindow?.id
+        func available() -> Bool {
+            uses(client) && quote == original && !sending && !saving && delivery == nil && page == nil &&
+                messageEdit == nil && pendingRerun == nil && chatID == original.ref.conversationId &&
+                index?.richPages == true && request == chatRequest && previous == sourceWindow?.id
+        }
+        guard available() else { throw CancellationError() }
+        let window = try await client.quotedSource(original, in: original.ref.conversationId)
+        try Task.checkCancellation()
+        guard available(), let chat else { throw CancellationError() }
+        let shown = try window.presentation(in: chat)
+        selectedSource = (window, nil, client)
+        sourceTranscript = shown
     }
 
     private func operationFailed(_ error: any Error) {
@@ -487,6 +505,7 @@ final class WorkspaceSession {
             let result = try await client.source(target.ref)
             guard current, !expired, chatID == target.ref.conversationId,
                   chat?.messageActions?.targets[target.ref.source]?.ref == target.ref else { throw WorkspaceClient.Issue.replaced }
+            if sourceWindow?.isReply == true { selectedSource = nil }
             updateDraft { $0.quote = result }
             notice = nil
         } catch { operationFailed(error) }
@@ -695,18 +714,18 @@ final class WorkspaceSession {
         }
     }
 
-    func select(_ next: Selection, search: (match: WorkspaceClient.SearchMatch, request: UUID)? = nil) {
+    func select(_ next: Selection, search: (match: WorkspaceClient.SourceWindow, request: UUID)? = nil) {
         guard !sending, !offline, pendingRerun == nil else { return }
         page = nil
         resetChat(next)
         if let search, let client, search.match.window.summary.id == chatID {
-            selectedSearch = (search.match, search.request, client)
+            selectedSource = (search.match, search.request, client)
         }
     }
 
     func returnToLatest() {
-        guard searchMatch != nil else { return }
-        selectedSearch = nil
+        guard sourceWindow != nil else { return }
+        selectedSource = nil
         chat = nil
         chatUpdates = nil
         chatProblem = nil
@@ -719,7 +738,7 @@ final class WorkspaceSession {
         rerunReview = nil
         if selection != next { outbox = nil }
         selection = next
-        selectedSearch = nil
+        selectedSource = nil
         chat = nil
         chatUpdates = nil
         chatProblem = nil
@@ -731,7 +750,7 @@ final class WorkspaceSession {
     func navigate(_ path: String) {
         guard !sending, pendingRerun == nil else { return }
         reader.stop()
-        selectedSearch = nil
+        selectedSource = nil
         messageEdit = nil
         rerunReview = nil
         guard let next = WorkspaceClient.Page.allCases.first(where: { $0.path == path }) else { openFull(path); return }
@@ -981,7 +1000,7 @@ final class WorkspaceSession {
     }
 
     func markRead(_ id: Int) async {
-        guard !Task.isCancelled, current, page == nil, searchMatch == nil, id == chatID, chat?.summary.unread == true, let client else { return }
+        guard !Task.isCancelled, current, page == nil, sourceWindow == nil, id == chatID, chat?.summary.unread == true, let client else { return }
         do {
             try await client.markRead(id)
             guard current, chatID == id else { return }
@@ -1219,7 +1238,7 @@ final class WorkspaceSession {
 
     var canAcknowledge: Bool {
         updateStream && current && !expired && !offline && !loading && !sending && !saving && !checkingRead &&
-            searchMatch == nil && readProblem == nil && page == nil && chatUpdates?.chat == chatID && displayedRequest == chatRequest
+            sourceWindow == nil && readProblem == nil && page == nil && chatUpdates?.chat == chatID && displayedRequest == chatRequest
     }
 
     func acknowledge(_ receipt: WorkspaceClient.ChatRead, request: Int) {
@@ -1396,7 +1415,7 @@ final class WorkspaceSession {
     }
 
     private func fail(_ error: any Error) {
-        selectedSearch = nil
+        selectedSource = nil
         if stayInChat(error) { return }
         let status = (error as? ComputerAPI.Failure)?.status
         switch error {
@@ -1451,7 +1470,7 @@ final class WorkspaceSession {
         default: code = (error as? URLError)?.code
         }
         guard let code, ReachProblem.reachability.contains(code) else { return false }
-        selectedSearch = nil
+        selectedSource = nil
         offline = true
         return true
     }
@@ -1474,24 +1493,14 @@ final class WorkspaceSession {
             while uses(client) && page == nil && request == chatRequest && !Task.isCancelled {
                 let result = try await client.chat(id, nativeReplies: AppModel.nativeRichContent)
                 guard uses(client), request == chatRequest, !Task.isCancelled else { return }
-                if let match = searchMatch {
-                    switch match.location(in: result) {
-                    case .current(let id):
-                        let rows = match.liveRequests(in: result)
-                        guard rows.contains(where: { $0.header?.id == id || $0.body.contains(where: { $0.id == id }) }) else {
-                            throw WorkspaceClient.Issue.searchSource
-                        }
-                        searchTranscript = (id, rows)
-                    case .historical:
-                        if !checkedHistory {
-                            let target = try await client.searchTarget(match.hit)
-                            guard uses(client), request == chatRequest, !Task.isCancelled else { return }
-                            guard match.matches(try target.messageMatch(for: match.hit).block) else { throw WorkspaceClient.Issue.searchSource }
-                            checkedHistory = true
-                        }
-                        searchTranscript = nil
-                    case nil: throw WorkspaceClient.Issue.searchSource
+                if let window = sourceWindow {
+                    let rows = try window.presentation(in: result)
+                    if rows == nil && !checkedHistory {
+                        try await window.recheck(using: client)
+                        guard uses(client), request == chatRequest, !Task.isCancelled, sourceWindow?.id == window.id else { return }
+                        checkedHistory = true
                     }
+                    sourceTranscript = rows
                 }
                 chat = result
                 if let snapshot {
@@ -1516,7 +1525,7 @@ final class WorkspaceSession {
             guard current, request == chatRequest, !Task.isCancelled else { return }
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
             if stayInChat(error) { return }
-            chatProblem = searchMatch == nil ? error.localizedDescription : WorkspaceClient.Issue.searchSource.localizedDescription
+            chatProblem = sourceWindow == nil ? error.localizedDescription : WorkspaceClient.Issue.searchSource.localizedDescription
             chat = nil
         }
     }
@@ -1570,7 +1579,7 @@ final class WorkspaceSession {
             notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
             return
         }
-        selectedSearch = nil
+        selectedSource = nil
         sending = true
         notice = nil
         defer { sending = false; chatRequest += 1 }

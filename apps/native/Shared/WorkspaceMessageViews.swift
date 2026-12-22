@@ -182,12 +182,92 @@ struct WorkspaceRerunText: View {
     }
 }
 
+struct WorkspaceReplyPreview: View {
+    let session: WorkspaceSession
+    let quote: WorkspaceClient.Quote
+    let covered: Bool
+    let cancel: () -> Void
+    @ScaledMetric(relativeTo: .caption) private var headingSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .callout) private var excerptSize: CGFloat = 13
+    @State private var request: UUID?
+    @State private var issue: String?
+
+    private var unavailable: Bool {
+        covered || session.sending || session.saving || session.delivery != nil || session.chat == nil ||
+            session.offline || session.expired || session.quote != quote
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 4) {
+                Button {
+                    guard !unavailable, request == nil else { return }
+                    issue = nil
+                    request = UUID()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Image("ChatReply").resizable().frame(width: 14, height: 14).accessibilityHidden(true)
+                            Text(String(localized: "Replying to a message")).font(.system(size: headingSize))
+                        }
+                        .foregroundStyle(Theme.workspaceSecondary).frame(minHeight: 32)
+                        Text(verbatim: quote.excerpt).font(.system(size: excerptSize)).foregroundStyle(Theme.text)
+                            .multilineTextAlignment(.leading).lineLimit(3).frame(minHeight: 23)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(unavailable || request != nil)
+                .accessibilityLabel(String(localized: "Original message")).accessibilityValue(Text(verbatim: quote.excerpt))
+                .accessibilityIdentifier("workspace.reply-source").help(String(localized: "Original message"))
+                Button(action: cancel) {
+                    TabGlyph(key: "close").stroke(style: .navigation(16)).frame(width: 16, height: 16)
+                        .foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(covered || session.sending || session.delivery != nil)
+                .accessibilityLabel(String(localized: "Cancel reply")).accessibilityIdentifier("workspace.cancel-reply")
+                .help(String(localized: "Cancel reply")).padding(.top, -6)
+            }
+            if quote.truncated {
+                Text(String(localized: "Only the first 4,000 characters will be quoted."))
+                    .font(.caption).foregroundStyle(Theme.workspaceSecondary)
+            }
+            if request != nil {
+                ProgressView(String(localized: "Checking original message…")).controlSize(.small)
+                    .accessibilityIdentifier("workspace.reply-checking")
+            } else if let issue {
+                Text(verbatim: issue).font(.footnote).foregroundStyle(Color(light: 0xA32822, dark: 0xFF918A))
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.reply-issue")
+            }
+        }
+        .padding(.vertical, 8).padding(.leading, 15).padding(.trailing, 8)
+        .background(Color(light: 0xEAEAEA, dark: 0x333435))
+        .overlay(alignment: .leading) { Theme.workspaceAccent.frame(width: 3).allowsHitTesting(false) }
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3, bottomTrailingRadius: 12, topTrailingRadius: 12))
+        .onChange(of: unavailable) { _, blocked in if blocked { request = nil } }
+        .task(id: request) {
+            guard let current = request, let client = session.client else { return }
+            defer { if request == current { request = nil } }
+            do { try await session.inspectReply(quote, using: client) }
+            catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled, request == current, session.uses(client), session.quote == quote else { return }
+                session.accessFailed(error, from: client)
+                let status = (error as? ComputerAPI.Failure)?.status
+                issue = status == 404 || status == 409 || error as? WorkspaceClient.Issue == .incompatible
+                    ? String(localized: "Original message is unavailable or changed. Cancel and select the current source again.")
+                    : String(localized: "Couldn’t open the original message. Select the quote to try again.")
+            }
+        }
+    }
+}
+
 struct WorkspaceDraftAccessories: View {
     let session: WorkspaceSession
     let cancel: () -> Void
 
     var body: some View {
-        if let quote = session.quote {
+        if let quote = session.quote, session.offline || session.index?.richPages != true {
             HStack(spacing: 10) {
                 Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {

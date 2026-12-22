@@ -55,7 +55,7 @@ extension WorkspaceClient {
         }
     }
 
-    nonisolated struct MessageRef: Codable, Equatable, Sendable {
+    nonisolated struct MessageRef: Codable, Hashable, Sendable {
         let profileId, source, revision: String
         let conversationId, epoch: Int
     }
@@ -202,13 +202,36 @@ extension WorkspaceClient {
         guard ref.profileId == connection, ref.epoch == epoch, ref.conversationId == chat else { throw Issue.replaced }
     }
 
-    nonisolated func source(_ ref: MessageRef) async throws -> Quote {
-        try validate(ref, in: ref.conversationId)
+    private nonisolated func messageSourcePath(_ ref: MessageRef, in chat: Int) throws -> String {
+        try validate(ref, in: chat)
         let query = "source=\(ComputerAPI.segment(ref.source))&revision=\(ComputerAPI.segment(ref.revision))" +
             "&profileId=\(ComputerAPI.segment(connection))&epoch=\(epoch)"
-        let result: Quote = try await get("conversations/\(ref.conversationId)/message-source?" + query)
+        return "conversations/\(chat)/message-source?" + query
+    }
+
+    nonisolated func source(_ ref: MessageRef) async throws -> Quote {
+        let result: Quote = try await get(messageSourcePath(ref, in: ref.conversationId))
         guard result.ref == ref else { throw Issue.replaced }
         return result
+    }
+
+    nonisolated func quotedSource(_ quote: Quote, in chat: Int) async throws -> SourceWindow {
+        struct Original: Decodable {
+            let ref: MessageRef
+            let role, excerpt: String
+            let truncated: Bool
+            let view: Chat
+        }
+        let result: Original = try await get(messageSourcePath(quote.ref, in: chat) + "&window=1")
+        let view = result.view
+        guard result.ref == quote.ref, result.excerpt == quote.excerpt, result.truncated == quote.truncated,
+              view.summary.visible, view.summary.id == chat, let block = view.searchBlock(quote.ref.source),
+              let target = view.target(for: block), target.ref == quote.ref, target.role == result.role,
+              let text = block.kind.skill?.argument ?? block.message, !text.isEmpty,
+              String(text.unicodeScalars.prefix(160)) == quote.excerpt, (text.unicodeScalars.count > 4000) == quote.truncated else {
+            throw Issue.incompatible
+        }
+        return SourceWindow(origin: .reply(quote), source: quote.ref.source, block: block, window: view)
     }
 
     nonisolated func branch(_ choice: TurnChoice, in chat: Chat) async throws -> Int {

@@ -1575,6 +1575,36 @@
         }
       }
     },
+    "Replying to a message": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在引用消息" } }
+      }
+    },
+    "Original message": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "原始消息" } }
+      }
+    },
+    "Back to composer": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "返回输入框" } }
+      }
+    },
+    "Checking original message…": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在核对原始消息…" } }
+      }
+    },
+    "Original message is unavailable or changed. Cancel and select the current source again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "原始消息已更改或不可用。请取消引用，重新选择消息。" } }
+      }
+    },
+    "Couldn’t open the original message. Select the quote to try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法打开原始消息。请点按引用重试。" } }
+      }
+    },
     "Cancel reply": {
       "localizations": {
         "zh-Hans": {
