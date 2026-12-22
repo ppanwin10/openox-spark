@@ -175,7 +175,19 @@ function folderRequests(context: VMContext, allowed: (path: string) => Promise<s
     return { id: active.grant.id, info: (path, ctx) => read(() => source.info(path, ctx)),
       list: (path, ctx) => read(() => source.list(path, ctx)), read: (path, ctx) => read(() => source.read(path, ctx)) };
   };
-  return { request, files };
+  const beforeFunction = async (call: FunctionCall) => {
+    if (call.name !== "ox.settings.open") return;
+    const { section, manageSavedFolders } = call.args;
+    if (section !== "folders") {
+      if (manageSavedFolders !== undefined) throw new OxError("invalid_argument", "Only Folders can manage saved shares.");
+      return;
+    }
+    const task = scope(call);
+    if (!task || access.get(task) === null) throw refused();
+    if (manageSavedFolders !== true) throw new OxError("invalid_argument", "Folders settings only manage saved shares. No link was sent.",
+      "Continue here. For a needed folder use ox.settings.requestFolder and read under the returned mount. For an existing Space update check ox.space.list instead. Use manageSavedFolders only for an explicit management request.");
+  };
+  return { request, files, beforeFunction };
 }
 
 export const foldersModule: VMFactory = async (context: VMContext) => {
@@ -209,6 +221,7 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
   return {
     handlers: { ...coding?.handlers, ...temporary ? { [folderRequestAction]: temporary.request } : {} },
     requestFolders: temporary?.files,
+    beforeFunction: temporary?.beforeFunction,
     ...coding ? { close: coding.close, content: coding.content, ...coding.changes ? { changes: coding.changes } : {}, ...coding.captures ? { captures: coding.captures } : {},
       ...coding.chatApprovals ? { chatApprovals: coding.chatApprovals, conversationStopped: coding.conversationStopped, conversationRemoved: coding.conversationRemoved } : {} } : {},
     mounts: [{ path: "mounts", access: "readWrite", source: { kind: "backend", backend: folderBackend(() => grants) } }],

@@ -43,3 +43,12 @@ export const settingsContracts = {
     outputSchema: Type.Object({ domain, enabled: Type.Boolean(), revision: Type.Integer({ minimum: 0 }) }, strict),
   },
 };
+
+const open = settingsContracts["ox.settings.open"];
+export const folderSettingsHandoff = {
+  ...open,
+  description: `${open.description} For a folder read use ox.settings.requestFolder instead. For an existing Space update check ox.space.list first.`,
+  inputSchema: Type.Object({ ...open.inputSchema.properties,
+    manageSavedFolders: Type.Optional(Type.Literal(true, { description: "Required only for section folders, when the person explicitly asks to manage saved shares. Never a grant." })),
+  }, strict),
+};

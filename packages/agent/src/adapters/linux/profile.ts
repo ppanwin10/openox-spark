@@ -1828,6 +1828,9 @@ export class LinuxProfile {
     const current = state ?? this.defaultTurnState();
     const disabled = this.options.personalLearning && this.disabledSkills();
     const sections = composeOxTurnSections(disabled?.size ? { ...current, skills: current.skills.filter(skill => !disabled.has(skill.name)) } : current, { memory: this.memory, hostContext: this.hostContext });
+    if (this.supported.has(folderRequestAction) && !current.fileMounts?.length) {
+      sections.mounted_folders = "Saved shares are not enumerated here. For a known folder needed in a regular personal request, ox.settings.requestFolder reuses matching access or asks in chat. Use the returned mount in this request.";
+    }
     const mode = this.options.directTools && state?.memoryReview;
     if (!mode) return sections;
     if (mode === "temporary") return { ...sections, storage: "This is a temporary conversation. You cannot retain memory facts or submit suggestions from this chat." };

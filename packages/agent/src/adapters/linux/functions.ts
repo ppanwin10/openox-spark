@@ -19,7 +19,7 @@ import { recallContracts } from "./recall-contracts";
 import { childrenContracts, childStart } from "./children-contracts";
 import { searchContracts } from "./search-contracts";
 import { phoneContracts } from "./phone-contracts";
-import { folderRequestAction, settingsContracts } from "./settings-contracts";
+import { folderRequestAction, folderSettingsHandoff, settingsContracts } from "./settings-contracts";
 
 type Contract = { description: string; inputSchema: TSchema; outputSchema: TSchema };
 export const directFunctions = [
@@ -220,6 +220,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (options.computerTrust && name === "ox.computer.act") return trustedAct(contractFor(name, supported, { ...options, computerTrust: false }));
   if (options.fastComputerUse && Object.hasOwn(fastComputerUseContracts, name)) return fastComputerUseContracts[name as keyof typeof fastComputerUseContracts] as unknown as Contract;
   const contract = catalog[name]!;
+  if (name === "ox.settings.open" && supported.has(folderRequestAction)) return folderSettingsHandoff;
   if (supported.has("ox.skill.update") && Object.hasOwn(personalSkillContracts, name)) return personalSkillContracts[name as keyof typeof personalSkillContracts];
   // Decision 0106: where children are offered, start hands a task to a child of this chat.
   if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
