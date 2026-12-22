@@ -66,8 +66,10 @@ final class KeptViewer: Identifiable {
               reads.count <= KeptViewer.mostAnswers, sources.count <= KeptViewer.mostAnswers else { return nil }
         portable = opening["portable"] as? Bool == true
         let version = opening["portableVersion"]
-        if let version, !portable || version as? Int != 2 { return nil }
-        if portable && (!reads.isEmpty || !sources.isEmpty || page.count > (version == nil ? 4 * 1024 * 1024 : Self.portableLimit)) { return nil }
+        if version != nil && !portable { return nil }
+        if portable {
+            guard let limit = Self.portableLimit(version), reads.isEmpty, sources.isEmpty, page.count <= limit else { return nil }
+        }
         var slots: [String: Any] = [:], answers: [String: Any] = [:]
         for read in reads {
             guard let slot = read["slot"] as? String, slot.range(of: "^[a-z][a-z0-9_-]{0,39}$", options: .regularExpression) != nil, let value = read["value"] else { return nil }
@@ -94,7 +96,14 @@ final class KeptViewer: Identifiable {
         self.ended = ended
     }
 
-    static let portableLimit = 16 * 1024 * 1024
+    static func portableLimit(_ version: Any?) -> Int? {
+        guard let version else { return 4 * 1024 * 1024 }
+        switch version as? Int {
+        case 2: return 16 * 1024 * 1024
+        case 3: return 48 * 1024 * 1024
+        default: return nil
+        }
+    }
     private static let mostAnswers = 64
 
     private static func words(_ text: [String: Any]) -> Words? {
@@ -214,8 +223,8 @@ final class NativeKept: NSObject, WKScriptMessageHandlerWithReply {
         let version = body["portableVersion"] as? Int
         if index == 0 { incoming = (id, count, version, 0, Data()) }
         guard incoming?.id == id, incoming?.count == count, incoming?.next == index, incoming?.version == version,
-              body["portableVersion"] == nil || version == 2 && Self.portable(host),
-              let size = incoming?.page.count, version == nil || text.utf8.count <= KeptViewer.portableLimit - size else {
+              let limit = KeptViewer.portableLimit(body["portableVersion"]), version == nil || Self.portable(host),
+              let size = incoming?.page.count, version == nil || text.utf8.count <= limit - size else {
             incoming = nil
             return false
         }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -10,7 +10,7 @@ import { framePolicy, unavailablePage } from "../../../../../apps/linux/src/file
 import { startServer } from "../../../../../apps/linux/src/server";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import type { Recurrence } from "../../../../../apps/linux/src/vm/schedules-recurrence";
-import type { Browser, Page, Route } from "../../../../../apps/linux/node_modules/playwright-core";
+import type { Browser, Page, Request as BrowserRequest, Route } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0056, the Muse app shell (AS-01…): an in-process Host with the owner's gates, the scripted model, a synthetic two-display bridge,
 // and seeded chats and Spaces in every placement.
@@ -57,7 +57,7 @@ type OpenOptions = { language?: "en" | "zh"; region?: string; dark?: boolean; ha
    * hands it (`window.__kept`: the parts, each opening, what the Host's coming and going told it, the closings; `finish(reason)` closes it as Done or Show
    * live would; `refuse` makes the next opening refused). Decision 0107 (2d-3): and each line the page tells it (`lines`). */
   keptViewer?: boolean;
-  portableViewer?: boolean | 2;
+  portableViewer?: boolean | 2 | 3;
   /** Decision 0107 (2b-2b): what this browser has answered whether to keep a full copy (other pages: no). */
   answer?: "yes" };
 type Fixture = { host: Host; origin: string; browser: Browser; mac: string; ids: { main: number; sides: number[]; spaces: Record<string, string> }; modelBase: string;
@@ -245,8 +245,10 @@ async function fixture(shell: boolean, work: (fixture: Fixture) => Promise<void>
         Object.defineProperty(window, "__kept", { value: kept });
         Object.defineProperty(window, "__keptViewer", { value: Object.freeze({
           portable: !!portable,
-          ...portable === 2 ? { portableVersion: 2, discard(id: string) { kept.discarded.push(id); kept.building = ""; return Promise.resolve(true); } } : {},
-          part(id: string, index: number, count: number, text: string) {
+          ...portable === 2 || portable === 3 ? { portableVersion: 2, discard(id: string) { kept.discarded.push(id); kept.building = ""; return Promise.resolve(true); } } : {},
+          ...portable === 3 ? { portableVersions: [2, 3] } : {},
+          part(id: string, index: number, count: number, text: string, version?: number) {
+            if (version === 3 && portable !== 3) throw new Error("Unsupported viewer version");
             kept.parts.push({ id, index, count, length: text.length });
             kept.building = index === 0 ? text : kept.building + text;
             return kept.partReady;
@@ -12290,6 +12292,148 @@ test("LPS-23: a larger protected document requires the current paired viewer and
     expect((await read("2")).status).toBe(413);
   }));
 }, 90_000);
+
+test("LPS-28/29/33: only the pinned, current original can cross the frame limit, without file or service authority", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "" }, () => keptPagesFixture(async f => {
+    const s = await projectFixture(f), profile = f.host.profile;
+    const file = join(profile.content, s.entry), epoch = f.host.contentEpoch;
+    const original = `${portableSample("Home")}<img src="poster.png"><!--${"z".repeat(32 * 1024 * 1024)}猫-->`;
+    await profile.writeFile("artifacts/poster.png", new Uint8Array([1, 2, 3]));
+    await writeFile(file, original);
+    const meta = async () => await (await f.api(s.url)).json() as { portableVersion?: number; fileId: string; modified: number };
+    const frame = (extra = "", at = epoch) => f.api(`/api/files/frame?path=${encodeURIComponent(s.entry)}&linked=${s.id}&epoch=${at}${extra}`);
+    const portable = (version: string) => fetch(`${f.origin}${s.url}/portable`, { headers: { cookie: f.mac,
+      "x-openox-content-epoch": String(epoch), "x-openox-portable-version": version } });
+    const probe = async () => (await fetch(`${f.origin}/api/health`, { headers: { "x-openox-linked-page": "3" } })).headers.get("x-openox-linked-page");
+    process.env.OPENOX_PORTABLE_SPACE = s.pin;
+    expect([(await meta()).portableVersion, (await frame()).ok, (await portable("3")).status, await probe()]).toEqual([undefined, false, 400, null]);
+    process.env.OPENOX_LARGE_LINKED_PAGE = "1";
+    const offered = await meta();
+    expect([offered.fileId, offered.portableVersion, await probe()]).toEqual([s.fileId, 3, "3"]);
+    expect((await f.api("/api/health")).headers.has("x-openox-linked-page")).toBeFalse();
+    expect((await f.api(`/api/files/frame?path=${s.entry}`)).status).toBe(415);
+    expect([(await frame("", epoch + 1)).status, (await portable("2")).status, (await portable("99")).status]).toEqual([409, 413, 400]);
+    for (const extra of ["", `&kept=1&v=${offered.modified}`]) {
+      const response = await frame(extra);
+      expect([response.status, response.headers.get("content-security-policy"), response.headers.get("x-openox-bridge")]).toEqual([200, framePolicy, f.host.pageBridge]);
+      const body = await response.text();
+      expect([body.includes(original), body.includes("ox-call"), body.includes("data:image/png;base64")]).toEqual([true, false, false]);
+    }
+    const response = await portable("3");
+    expect(response.status).toBe(200);
+    const { body } = await response.json() as { body: string };
+    expect([body.includes(original), body.includes("ox-call")]).toEqual([true, false]);
+    process.env.OPENOX_PORTABLE_SPACE = `${sha256("other")}.${sha256(s.fileId)}`;
+    expect([(await frame()).ok, (await portable("3")).status, await probe()]).toEqual([false, 404, null]);
+    process.env.OPENOX_PORTABLE_SPACE = s.pin;
+    const open = profile.openFile.bind(profile);
+    const other = await f.host.devices.add("Reader", "cli");
+    profile.openFile = async path => {
+      const opened = await open(path);
+      if (path === s.entry) await f.host.devices.revoke(other.device.id);
+      return opened;
+    };
+    try {
+      const response = await fetch(`${f.origin}/api/files/frame?path=${s.entry}&linked=${s.id}&epoch=${epoch}`,
+        { headers: { authorization: `Bearer ${other.token}` } });
+      expect(response.status).toBe(409);
+    } finally { profile.openFile = open; }
+    profile.openFile = async path => {
+      const opened = await open(path);
+      if (path === s.entry) await writeFile(file, original.replace("Home", "Away"));
+      return opened;
+    };
+    try { expect((await frame()).status).toBe(409); } finally { profile.openFile = open; }
+    await truncate(file, 47 * 1024 * 1024 + 1);
+    expect([(await frame()).status, (await portable("3")).status]).toEqual([413, 413]);
+    await writeFile(file, original);
+    expect((await f.api("/api/spaces", "POST", { name: "Other", entryPath: s.entry })).status).toBe(201);
+    expect([(await frame()).ok, (await portable("3")).status, await probe()]).toEqual([false, 404, null]);
+  }));
+}, 120_000);
+
+test("LPS-30a: an older paired viewer keeps its last playable copy after the linked page grows", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "1" }, () => keptPagesFixture(async f => {
+    const s = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = s.pin;
+    const phone = await f.open(390, { phone: true, native: true, keptViewer: true, portableViewer: 2, network: { fill: true }, hash: s.route });
+    await until(async () => (await keptCalls(phone)).opens.length === 1, "small page");
+    await finishViewer(phone, "done");
+    await until(async () => { await background(phone); return !!await storedPage(phone, s.entry); }, "prior copy", 30_000);
+    const previous = (await storedPage(phone, s.entry))!;
+    expect(previous.text).toContain(portableSample("Front"));
+    await visit(phone, ["#/main"]);
+    await f.host.profile.writeFile(s.entry, new TextEncoder().encode(`${portableSample("New")}<!--${"x".repeat(17 * 1024 * 1024)}-->`));
+    const settled = new Set<BrowserRequest>();
+    const record = (request: BrowserRequest) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/files/frame" && url.searchParams.get("linked") === s.id && url.searchParams.get("kept") === "1") settled.add(request);
+    };
+    phone.on("requestfinished", record);
+    phone.on("requestfailed", record);
+    await visit(phone, [s.route]);
+    await phone.getByTestId("space-error").waitFor();
+    await until(async () => settled.size > 0, "saved response ended or cancelled");
+    const [request] = settled;
+    expect((await request!.response())?.status()).toBe(200);
+    await background(phone);
+    await visit(phone, ["#/main"]);
+    f.stopHost();
+    await until(() => hostAwayNow(phone), "disconnected", 20_000);
+    await visit(phone, [s.route]);
+    const retained = (await storedPage(phone, s.entry))!;
+    expect([retained.kept, sha256(retained.text)]).toEqual([previous.kept, sha256(previous.text)]);
+    await phone.getByTestId("kept-open").click();
+    await until(async () => (await keptCalls(phone)).opens.length === 2, "previous copy");
+    const shown = (await keptCalls(phone)).opens[1]!;
+    expect([shown.page.sha256, Reflect.get(shown, "portableVersion")]).toEqual([sha256(previous.text), 2]);
+    expect(shown.text.line).toContain("Kept on this iPhone");
+    await finishViewer(phone, "done");
+    await phone.context().close();
+  }));
+}, 120_000);
+
+test("LPS-30: the current Host and app must agree before live or retained handoff beyond 16 MiB", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "" }, () => keptPagesFixture(async f => {
+    const s = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = s.pin;
+    const versions: (string | undefined)[] = [];
+    const open = (portableViewer: 2 | 3) => f.open(390, { phone: true, native: true, keptViewer: true, portableViewer, network: { fill: true }, hash: s.route,
+      beforeOpen: async page => { page.on("request", req => {
+        if (new URL(req.url()).pathname === `${s.url}/portable`) versions.push(req.headers()["x-openox-portable-version"]);
+      }); } });
+    const oldHost = await open(3);
+    await until(async () => (await keptCalls(oldHost)).opens.length === 1, "old Host");
+    expect(versions).toEqual(["2"]);
+    await oldHost.context().close();
+    process.env.OPENOX_LARGE_LINKED_PAGE = "1";
+    await writeFile(join(f.host.profile.content, s.entry), `${portableSample("Home")}<!--${"x".repeat(32 * 1024 * 1024)}猫-->`);
+    const oldPhone = await open(2);
+    await oldPhone.getByTestId("space-error").waitFor();
+    expect([(await keptCalls(oldPhone)).parts.length, await oldPhone.locator(anyFrame).count(), versions]).toEqual([0, 0, ["2", "2"]]);
+    await oldPhone.context().close();
+    const phone = await open(3);
+    await until(async () => (await keptCalls(phone)).opens.length === 1 || await phone.getByTestId("space-error").isVisible(), "new Host and app", 30_000);
+    expect(versions).toEqual(["2", "2", "3"]);
+    const live = await keptCalls(phone);
+    expect(live.parts.map(p => p.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(Reflect.get(live.opens[0]!, "portableVersion")).toBe(3);
+    await finishViewer(phone, "done");
+    await until(async () => { await background(phone); return !!await storedPage(phone, s.entry); }, "large saved page", 45_000);
+    const saved = (await storedPage(phone, s.entry))!;
+    expect(saved.text.includes("ox-call")).toBeFalse();
+    await visit(phone, ["#/main"]);
+    f.stopHost();
+    await until(async () => hostAwayNow(phone), "disconnected", 20_000);
+    await visit(phone, [s.route]);
+    await phone.getByTestId("kept-open").click();
+    await until(async () => (await keptCalls(phone)).opens.length === 2, "saved handoff", 30_000);
+    const copy = (await keptCalls(phone)).opens[1]!;
+    expect([copy.page.sha256, Reflect.get(copy, "portableVersion"), copy.reads, copy.sources]).toEqual([sha256(saved.text), 3, [], []]);
+    await finishViewer(phone, "done");
+    await phone.context().close();
+  }));
+}, 150_000);
 
 test("LPS-24: pass a large page without splitting a character, abandon a held part and reopen only the dated copy", async () => {
   await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "" }, () => keptPagesFixture(async f => {

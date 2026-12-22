@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllowed } from "@openox/agent/linux";
+import { folderRequestAction, OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllowed } from "@openox/agent/linux";
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
@@ -70,6 +70,7 @@ const builtIn = new Set([
   "ox.provider.list", "ox.app.info", "ox.app.profiles", "ox.app.defaultModel", "ox.app.setDefaultModel", "ox.app.actionPolicies", "ox.app.logs", "ox.conversation.search",
 ]);
 const labels: Record<string, string> = {
+  [folderRequestAction]: "Read a folder for this request",
   "ox.secret.list": "List secrets", "ox.secret.add": "Add a secret", "ox.secret.delete": "Delete a secret", "ox.web.search": "Search the web",
   "ox.service.list": "Services", "ox.service.listAttached": "List attached services", "ox.service.inspect": "Inspect a service",
   "ox.service.checkAccess": "Inspect a service", "ox.service.validate": "Validate a service", "ox.service.create": "Create a service",
@@ -195,7 +196,7 @@ export class Approvals {
   private chatGrants = new Map<number, Map<string, ChatGrant>>();
   /** Set by the folders module (with OPENOX_APPROVE_CHAT): told when an approval for a chat is given or ends, and why. */
   chatApprovalNote?: (note: { conversation: number; folder: string; ended?: string }) => void;
-  private leases = new WeakMap<FunctionCall, { revision: number; task?: TaskScope }>();
+  private leases = new WeakMap<FunctionCall, { revision: number; task?: TaskScope; approvedBy?: string }>();
   private declinedSearches = new WeakSet<FunctionCall>();
   private browserRevokers = new Set<() => Promise<void>>();
   private changes = new Set<() => void>();
@@ -503,6 +504,11 @@ export class Approvals {
     const task = this.tasks.get(id);
     return task?.person === true && !task.schedule && !task.goal && task.expires > Date.now();
   }
+  personalScope(call: FunctionCall): object | undefined {
+    const task = this.tasks.get(call.conversationId);
+    return !call.page && !call.signal.aborted && this.personalRequest(call.conversationId) && this.validTask(call, task) ? task : undefined;
+  }
+  approvedBy(call: FunctionCall) { return this.leases.get(call)?.approvedBy; }
   scheduledFollowUp(call: FunctionCall) { return this.tasks.get(call.conversationId)?.followUp === true; }
   discoveryTurn(call: FunctionCall) {
     return !call.page && !call.signal.aborted ? this.discoverySubmission(call.conversationId) : undefined;
@@ -766,7 +772,7 @@ export class Approvals {
           if (!chat) throw permissionDenied();
           this.giveChat(call.conversationId, chat);
         }
-        this.leases.set(call, { revision: this.revision, task: snapshot.task });
+        this.leases.set(call, { revision: this.revision, task: snapshot.task, approvedBy: answer.approvedBy });
       });
     } catch (error) {
       if (answer.kind === "answer" && accepted.includes(answer.text)) await call.update({ answer: "Approval not applied" });

@@ -2863,8 +2863,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .folder-row > svg, .folder-entry > svg:first-child { flex: none; color: var(--text-secondary); }
 .folder-row .icon-button { width: 32px; height: 32px; flex: none; }
 .folder-picker-body { display: flex; flex-direction: column; gap: 12px; }
+.folder-read-error { display: grid; justify-items: start; gap: 12px; padding: 16px; }
+.folder-read-error .button { min-height: 44px; background: var(--bg); }
+.folder-picker .folder-read-error .form-error { color: light-dark(#9D321F, #FFA99C); }
 .folder-path { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.folder-where { overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.folder-where { min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 500; }
 .folder-list { max-height: min(46vh, 360px); overflow-y: auto; }
 .permission-page .folder-list, .folder-picker .folder-list { border-radius: 16px; background: light-dark(#EAEAEA, #414344); }
 .folder-entry { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
@@ -2873,6 +2876,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .folder-access { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; cursor: pointer; }
 .folder-access input { accent-color: var(--accent, #1893FF); }
 .folder-actions { display: flex; justify-content: flex-end; }
+@media (pointer: coarse), (hover: none) {
+  .folder-picker :is(.folder-access, .folder-actions .button, .icon-button) { min-height: 44px; }
+}
 
 /* Rich pages: a file link on its own line is a file card (type badge, name), like a saved attachment. */
 :root[data-rich-pages] a.file-link.file-card-link { display: inline-flex; align-items: center; gap: 12px; max-width: min(100%, 420px); min-height: 56px; padding: 10px 16px 10px 10px;

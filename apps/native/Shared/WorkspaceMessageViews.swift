@@ -436,6 +436,18 @@ struct WorkspaceMessageMenu: View {
     }
 }
 
+extension WorkspaceClient.Block {
+    var folderRequest: Bool { kind.promptKind == "approval" && kind.title == "Read a folder for this request" }
+
+    func permissionText(_ text: String) -> String {
+        guard folderRequest else { return text }
+        return text.components(separatedBy: "\n").map { line in
+            if line.isEmpty || line.hasPrefix("~/") { return line }
+            return Bundle.main.localizedString(forKey: line, value: line, table: nil)
+        }.joined(separator: "\n")
+    }
+}
+
 struct WorkspaceDecisionReceipt: View {
     let block: WorkspaceClient.Block
     let prompt: String
@@ -444,8 +456,8 @@ struct WorkspaceDecisionReceipt: View {
         let kind = block.kind
         if kind.secure != true && (kind.promptKind == "choice" || kind.promptKind == "approval") {
             VStack(alignment: .leading, spacing: 6) {
-                if let title = kind.title { Text(verbatim: title).fontWeight(.medium) }
-                Text(verbatim: prompt).foregroundStyle(Theme.secondaryText)
+                if let title = kind.title { Text(verbatim: block.permissionText(title)).fontWeight(.medium) }
+                Text(verbatim: block.permissionText(prompt)).foregroundStyle(Theme.secondaryText)
                 if let answer = kind.answer {
                     let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site") : nil
                     Label(label ?? answer, systemImage: "person.crop.circle")
@@ -512,7 +524,7 @@ struct WorkspaceDecisionCard: View {
             if let titles, let detail = block.kind.detail, let page = review?.source.run.kind {
                 publication(titles, detail: detail, page: page)
             } else {
-                Text(verbatim: prompt.prompt).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: block.permissionText(prompt.prompt)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
             }
             if let procedure = block.procedure {
                 VStack(alignment: .leading, spacing: 8) {
@@ -542,6 +554,7 @@ struct WorkspaceDecisionCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
+                    .accessibilityHint(block.folderRequest ? block.permissionText(block.kind.prompt ?? "") : "")
                     .accessibilityIdentifier(simple ? "workspace.\(option.lowercased())" : "workspace.option.\(index)")
                 }
             }

@@ -1,7 +1,9 @@
 import { isUtf8 } from "node:buffer";
 import { extname, posix } from "node:path";
-import type { LinuxProfile } from "@openox/agent/linux";
+import type { LinuxProfile, Space } from "@openox/agent/linux";
+import { keptPagesEnabled, largeLinkedPageEnabled, nativeAppsEnabled, phoneHostEnabled, safeSpaceEnabled } from "./config";
 import { HTTPError } from "./http";
+import { sha256 } from "./vm/services/support";
 
 type Element = { getAttribute(name: string): string | null; setAttribute(name: string, value: string): void; removeAttribute(name: string): void; remove(): void };
 export type Unavailable = "missing" | "unsupported" | "failed" | "kept";
@@ -62,6 +64,50 @@ const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg
   ".svg": "image/svg+xml", ".css": "text/css", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav",
   ".m4a": "audio/mp4", ".ogg": "audio/ogg" };
 const pageLimit = 32 * 1024 * 1024, eachLimit = 8 * 1024 * 1024, totalLimit = 16 * 1024 * 1024, lookupLimit = 200;
+const linkedLimit = 47 * 1024 * 1024;
+export const linkedFrameLimit = 48 * 1024 * 1024;
+const documentPage = (body: string, kept: boolean, calls = "") =>
+  `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${kept ? keptGuard : guard}${calls}</head><body>${body}</body></html>`;
+const pageRewriter = () => new HTMLRewriter()
+  .on("img[srcset], source[srcset]", { element(element: Element) { if (!/^\s*(data|blob):/i.test(element.getAttribute("srcset") ?? "")) element.removeAttribute("srcset"); } })
+  .on("meta[http-equiv]", { element(element: Element) { if (/^\s*refresh\s*$/i.test(element.getAttribute("http-equiv") ?? "")) element.remove(); } });
+
+export async function portableSpace(profile: LinuxProfile, space?: Space) {
+  const pin = process.env.OPENOX_PORTABLE_SPACE;
+  if (!pin || !keptPagesEnabled() || !nativeAppsEnabled() || !safeSpaceEnabled() || phoneHostEnabled()) return false;
+  const eligible = (item: Space) => !item.missing && !!item.entryPath && !item.dataGrants?.length && !item.connections?.length &&
+    pin === `${sha256(item.id)}.${sha256(item.fileId)}`;
+  if (space && !eligible(space)) return false;
+  const spaces = await profile.library.listSpaces();
+  const current = space ? spaces.find(item => item.id === space.id) : spaces.find(eligible);
+  return !!current && eligible(current) && (!space || current.entryPath === space.entryPath && current.revision === space.revision) &&
+    spaces.filter(item => item.entryPath === current.entryPath).length === 1;
+}
+
+export async function prepareLinkedPage(profile: LinuxProfile, space: Space, path: string, signal: AbortSignal, version?: string | null) {
+  if (!largeLinkedPageEnabled() || space.entryPath !== path || !/\.html?$/i.test(path) || !await portableSpace(profile, space))
+    throw new HTTPError(404, "Not found");
+  const changed = () => new HTTPError(409, "The Space changed. Reopen it.");
+  const { file, space: original } = await profile.spaceEntryFile(space.id);
+  if (file.path !== path || original.fileId !== space.fileId || original.modified !== space.modified || original.revision !== space.revision ||
+    version && version !== String(file.mtime) && version !== `${file.size}:${file.mtime}`) throw changed();
+  if (file.size > linkedLimit) throw new HTTPError(413, "The linked page is too large.");
+  signal.throwIfAborted();
+  const opened = await profile.openFile(path);
+  if (opened.entry.path !== path || opened.entry.size !== file.size) throw changed();
+  const bytes = new Uint8Array(await opened.file.slice(0, file.size + 1).arrayBuffer());
+  if (bytes.length !== file.size || sha256(bytes) !== file.sha256) throw changed();
+  if (!bytes.length || !isUtf8(bytes)) throw new HTTPError(415, "The linked page must be UTF-8 HTML.");
+  signal.throwIfAborted();
+  const body = documentPage(await pageRewriter().transform(new Response(bytes)).text(), true);
+  if (Buffer.byteLength(body) > linkedFrameLimit) throw new HTTPError(413, "The linked page is too large.");
+  const current = await profile.spaceEntryFile(space.id);
+  if (!largeLinkedPageEnabled() || current.space.fileId !== space.fileId || current.space.revision !== space.revision ||
+    current.file.path !== path || current.file.id !== file.id || current.file.stamp !== file.stamp ||
+    current.file.sha256 !== file.sha256 || !await portableSpace(profile, current.space)) throw changed();
+  signal.throwIfAborted();
+  return body;
+}
 
 /** `kept` (decision 0107, 2d-1): the page's guard and bridge have their top-level mode, for the apps' viewer of a kept page. */
 export async function preparePage(profile: LinuxProfile, path: string, signal?: AbortSignal, contracts?: Record<string, unknown>,
@@ -101,13 +147,11 @@ export async function preparePage(profile: LinuxProfile, path: string, signal?: 
     const data = value === null ? undefined : await inline(value.trim());
     if (data) element.setAttribute(attribute, data);
   } });
-  const body = await new HTMLRewriter()
+  const body = await pageRewriter()
     .on("img[src], video[src], audio[src], source[src]", rewrite("src"))
     .on("video[poster]", rewrite("poster"))
-    .on("img[srcset], source[srcset]", { element(element: Element) { if (!/^\s*(data|blob):/i.test(element.getAttribute("srcset") ?? "")) element.removeAttribute("srcset"); } })
-    .on("meta[http-equiv]", { element(element: Element) { if (/^\s*refresh\s*$/i.test(element.getAttribute("http-equiv") ?? "")) element.remove(); } })
     .on("link[href]", { async element(element: Element) { if (/(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")) await rewrite("href").element(element); } })
     .transform(new Response(bytes)).text();
   const source = opening ? await opening(entry.path, new Bun.CryptoHasher("sha256").update(bytes).digest("hex")) : undefined;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${kept ? keptGuard : guard}${contracts ? bridge(contracts, source, kept) : ""}</head><body>${body}</body></html>`;
+  return documentPage(body, kept, contracts ? bridge(contracts, source, kept) : "");
 }

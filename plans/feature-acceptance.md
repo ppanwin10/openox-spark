@@ -505,6 +505,11 @@ The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). R
 | NAC-01–02 | Ask for configuration in a regular chat, select an exact model/account, and request connector setup, disable or removal. | Use the existing setting owner, respect confirmation and verify actual change. Distinguish a disabled connector from a removed one. |
 | NAC-03–04 | Request sign-in and device-only settings; compare denied, temporary, unsupported, background, gate-off and relay states. | A typed handoff opens the specific trusted surface. No arbitrary URL, credentials, permission escalation or false success. |
 | NAC-05–06 | Change allowed task preferences. Prepare account sign-in and exercise local connector setup/removal with a scripted provider. | The Host rechecks its target on approval, changes only the requested value, keeps private input in the trusted UI, and distinguishes removal, pause and chat detachment. |
+| NAC-07/08 | Ask for an unshared project folder, approve a read and continue; compare denial, Stop, another chat and a subsequent request. | One scoped card and real read in the original turn. No persistent share, write or command. |
+| NAC-09/10 | Check saved shares, replaced paths, disabled gates, temporary or background work, remote answers, stale policy and device revocation. | Reuse existing scope. Only the approved folder on the current direct personal request is readable. No silent retarget, replay or wider access. |
+| NAC-11/12 | Compare browser, Mac and paired phone in both languages. Contrast a folder with a linked Space. | Exact target, read-only duration and disclosure visible. A settings link, mount or registration is not synchronization. |
+| NAC-11a | Increase Dynamic Type while the folder decision is waiting, then read and scroll to its buttons. | A tall permission starts with the target, not a pair of buttons below an off-screen question. No answer, repeated jump or draft loss on resize. |
+| FA-06–08 | Host data under Home; navigate to a project with a held or failed read, retry and share explicitly. | Protected ancestors are browse-only. No stale Share action, private data, duplicate write or broken older management path. |
 
 ## Workspace recovery and task continuity (PUX)
 
@@ -626,6 +631,10 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | LPS-24a | A program fits live but its retained frame with the usual bridge goes over the separate viewer's byte limit. | Report the failure without sending any of that copy, opening a regular frame or changing normal offline storage. |
 | LPS-25 | Construct the actual native viewer with a larger page, excess bytes, extra reads and sources. | Keep the portable byte ceiling and sandbox. Ordinary viewers and other platforms do not take this route. |
 | LPS-26 | Play the full linked program on isolated browser and paired devices. | Check actual motion, choices, replay and deliberate return, not just transfer. Keep the original binding and device data. |
+| LPS-27–29 | Change an externally published original beyond the ordinary frame limit. Verify the real replay position control and stale or changed registrations. | With `OPENOX_LARGE_LINKED_PAGE` and the exact pin, only the direct ungranted original can use the larger read-only frame. No service opening, relative file reads or changes to general file limits. |
+| LPS-30/31 | Compare portable versions, the current Apple bridge, unsupported versions and saved pages. | Only mutually offered version 3 permits up to 48 MiB prepared, 47 MiB original. Preserve 4/16 MiB paths and ordered, bounded transfers. |
+| LPS-32/33 | Inspect the full program live, offline and on return across clients. | Distinguish a current publication from the last working page, an approved read and an installed release. |
+| LPS-30a/33a | Grow an already kept page on an older viewer. Revoke a caller during a read or invalidate the configured registration. | No incompatible replacement of a usable saved copy, late read or positive compatibility response for an ineligible binding. |
 | PUX-11–12 | Open a long pending question and approval while the Run bar is shown and change connection status. | First lines visible before scrolling; all choices reachable, including Deny, with a single unobscured status. |
 
 ## Computer observation and timing preflight

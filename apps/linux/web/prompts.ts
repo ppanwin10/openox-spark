@@ -180,7 +180,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
       content: watch ? h("div", { className: "watch-approval-arguments" }, detailView(detail)) : detailView(detail), confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
     icon("info", 18)) : null;
   const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
-  const card = h("div", { className: `request-card${watch ? " watch-approval" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
+  const card = h("div", { className: `request-card${watch ? " watch-approval" : kind.title === "Read a folder for this request" ? " roomy" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" }, sourceLine(hostText(kind.title) || t("approve"))), info),
     ...promptView(kind),

@@ -38,6 +38,7 @@ import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from 
 import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
+import { folderRequestAction } from "./settings-contracts";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
 import { contentRevision, ReviewStore } from "./review";
@@ -672,10 +673,14 @@ export class LinuxProfile {
       return true;
     });
   }
-  private async spaceEntry(id: string) {
+  async spaceEntryFile(id: string) {
     await this.syncLibrary();
     const space = await this.library.getSpace(id), file = await this.runtime.files.record(space.fileId);
     if (!file || space.missing || !space.entryPath || file.path !== space.entryPath) throw new OxError("permission_denied", "The original Space entry is unavailable.");
+    return { space, file };
+  }
+  private async spaceEntry(id: string) {
+    const { space, file } = await this.spaceEntryFile(id);
     const code = await this.runtime.files.readReference(file.id);
     if (typeof code !== "string") throw new OxError("permission_denied", "The original Space entry is not text.");
     return { space, file, sha256: spaceDataHash(code) };
@@ -1564,7 +1569,7 @@ export class LinuxProfile {
       ...(request.detail ? { detail: request.detail } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
       // Decision 0105 (step 3, 3c): with the gate, the action it approves and whether approving writes a permission, kept with its step, so the Host decides
       // again whether a device may answer it once it no longer waits.
-      ...(this.options.offlineCards ? { ...request.grants ? { grants: true } : {}, ...request.action ? { action: request.action } : {} } : {}) }
+      ...(this.options.offlineCards || request.action === folderRequestAction ? { ...request.grants ? { grants: true } : {}, ...request.action ? { action: request.action } : {} } : {}) }
       : request.kind === "form" ? { kind: "form" as const, title: request.title, fields: request.fields.map(field => ({ ...field })), ...(request.submit ? { submit: request.submit } : {}),
         ...(request.secure ? { secure: true } : {}) }
       : { kind: "page" as const, title: request.title, page: request.page, done: request.done, ...(request.login ? { login: true } : {}), ...(request.saveLogin ? { saveLogin: true } : {}) };
@@ -1767,8 +1772,13 @@ export class LinuxProfile {
     const mounts = app && (operation === "write" || operation === "edit") && (base === "app" || base.startsWith("app/")) ? own
       : search ? [...profileMounts(runtime.files, runtime.conversations, await runtime.files.snapshot(signal, base), records), ...this.options.functions?.mounts ?? [], ...own]
       : [...runtime.env.mounts, ...own];
-    const inputs = mounts.map((mount): FileMount => operation === "read" && mount.source.kind === "backend"
-      ? { path: mount.path, access: mount.access, source: { ...mount.source, backend: this.readable(mount.source.backend) } } : mount);
+    const folders = call && (operation === "read" || operation === "list" || operation === "stat") && (base === "mounts" || base.startsWith("mounts/"))
+      ? this.options.functions?.requestFolders?.(call) : undefined;
+    const inputs = mounts.map((mount): FileMount => {
+      if (mount.source.kind !== "backend") return mount;
+      if (folders && mount.path === "mounts") return { path: mount.path, access: "readOnly", source: { kind: "backend", backend: operation === "read" ? this.readable(folders) : folders } };
+      return operation === "read" ? { path: mount.path, access: mount.access, source: { ...mount.source, backend: this.readable(mount.source.backend) } } : mount;
+    });
     const env = mountedFileSystem(runtime.conversations.profileID, inputs);
     try {
       const invoke = () => runtime.filesystem.invoke(env, operation, args, withAbortSignal(signal, context));
@@ -3247,7 +3257,7 @@ export class LinuxProfile {
     return running;
   }
 
-  respond(id: number, promptID: string, response: PromptResponse) {
+  respond(id: number, promptID: string, response: PromptResponse, approvedBy?: string) {
     const prompt = this.lives.get(id)?.prompt;
     if (!prompt || prompt.id !== promptID) throw new Error("This request is no longer waiting for an answer");
     if (typeof response === "object" && "cancel" in response) {
@@ -3276,7 +3286,10 @@ export class LinuxProfile {
     if (prompt.kind !== "choice" && !prompt.options.includes(text) && !(prompt.kind === "page" && text === prompt.done)) {
       throw new Error(`Answer with one of: ${[...prompt.options, ...(prompt.kind === "page" && prompt.done ? [prompt.done] : [])].join(", ")}`);
     }
-    prompt.resolve({ kind: "answer", text });
+    if (prompt.action === folderRequestAction && text === "Approve") {
+      if (!approvedBy) throw new OxError("permission_denied", "Approve this folder from a direct paired workspace.");
+      prompt.resolve({ kind: "answer", text, approvedBy });
+    } else prompt.resolve({ kind: "answer", text });
   }
 
   /** Decision 0076: a card in this chat waits for the person on its own (its step still holds what it uses, such as the Mac). */

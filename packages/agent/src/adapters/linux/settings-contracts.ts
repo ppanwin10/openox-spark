@@ -8,7 +8,14 @@ const model = Type.Object({ provider: name, modelId: name, connectionId: name, t
 const section = Type.Union(["general", "connections", "models", "profile", "security", "about", "permissions", "services", "repositories",
   "secrets", "data", "voice", "help", "legal", "browser", "skills", "folders", "websearch", "shopping", "voiceinput"].map(key => Type.Literal(key)));
 
+export const folderRequestAction = "ox.settings.requestFolder";
+
 export const settingsContracts = {
+  [folderRequestAction]: {
+    description: "Request read-only access to one specific folder on this computer for the current task. Use a known path such as ~/Documents/Project, never Home. The Host asks in chat when necessary. On success continue immediately with ox.fs.list or ox.fs.read under the returned mount. This is not a Space entry, a permanent share or an automatic sync job.",
+    inputSchema: Type.Object({ purpose, path: Type.String({ minLength: 3, maxLength: 512, pattern: "^~/" }) }, strict),
+    outputSchema: Type.Object({ mount: Type.String(), scope: Type.Union([Type.Literal("request"), Type.Literal("shared")]) }, strict),
+  },
   "ox.settings.change": {
     description: "Change exactly one supported preference after a one-time approval. automaticHelp controls unsolicited updates, not existing reminders. finishedLine controls Main chat summaries. runLimitMinutes is one of 30, 60, 120, 240, 480. Use the matching trusted section for private or device-only settings.",
     inputSchema: Type.Object({ purpose, automaticHelp: Type.Optional(Type.Boolean()), finishedLine: Type.Optional(Type.Boolean()),

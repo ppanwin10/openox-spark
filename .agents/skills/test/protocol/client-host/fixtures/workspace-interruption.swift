@@ -102,8 +102,12 @@ struct InterruptionJourney {
         let small = Data("<button>Choose</button>".utf8)
         var large = Data(repeating: 32, count: 4 * 1024 * 1024)
         large.append(small)
-        guard !NativeKept.portable(host), linked(large) == nil, linked(small, version: 3) == nil,
+        guard !NativeKept.portable(host), linked(large) == nil, linked(small, version: 4) == nil,
               linked(Data(count: 16 * 1024 * 1024 + 1), version: 2) == nil,
+              linked(Data(count: 48 * 1024 * 1024), version: 3) != nil,
+              linked(Data(count: 48 * 1024 * 1024 + 1), version: 3) == nil,
+              linked(small, version: 3, reads: [["slot": "notes", "value": "One"]]) == nil,
+              linked(small, version: 3, sources: [["arguments": ["title": "One"], "value": "Two"]]) == nil,
               linked(small, version: 2, reads: [["slot": "notes", "value": "One"]]) == nil,
               linked(small, version: 2, sources: [["arguments": ["title": "One"], "value": "Two"]]) == nil else { throw Failure.page(#line) }
         for fail in [false, true] {

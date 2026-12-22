@@ -848,14 +848,14 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   keptViewer?: NativeKeptViewer };
 /** Decision 0107 (2d-2): what the app's viewer of a kept Space page is given with the page: its Space's name, the policy kept with it, whether the Host is back,
  * what it answers the page's calls with (the slots its page reads, as last read; the page's own source answers, by their arguments) and its words. */
-export type KeptViewerOpening = { name: string; policy: string; back: boolean; safeSpace?: true; portable?: true; portableVersion?: 2; reads: { slot: string; value: unknown }[];
+export type KeptViewerOpening = { name: string; policy: string; back: boolean; safeSpace?: true; portable?: true; portableVersion?: 2 | 3; reads: { slot: string; value: unknown }[];
   sources: { arguments: Record<string, unknown>; value: unknown }[]; text: { done: string; showLive: string; line: string; back: string; needsHost: string; startupError: string } };
 /** Decision 0107 (2d-2): the page goes in parts (`index` 0 to `count` - 1), then `open`, answered as the viewer closes: "done", "live" (Show live), or "closed"
  * (the copy gone, or another page opened); refused, it rejects. `back` says the Host is back (the line then offers Show live) or away again; `close` closes it.
  * Decision 0107 (2d-3; iPhone build 25, Mac build 28): `line`, the line it shows now (how many of its Space's changes wait for the Host); and the viewer's
  * page's data reads and saves come to the page that opened it (`window.openoxKeptCall`). */
-export type NativeKeptViewer = { portable?: true; portableVersion?: 2; discard?(id: string): Promise<unknown>;
-  part(id: string, index: number, count: number, text: string, portableVersion?: 2): Promise<unknown>; open(id: string, opening: KeptViewerOpening): Promise<string>;
+export type NativeKeptViewer = { portable?: true; portableVersion?: 2; portableVersions?: readonly number[]; discard?(id: string): Promise<unknown>;
+  part(id: string, index: number, count: number, text: string, portableVersion?: 2 | 3): Promise<unknown>; open(id: string, opening: KeptViewerOpening): Promise<string>;
   back(on: boolean): Promise<unknown>; close(): Promise<unknown>; line?(id: string, text: string): Promise<unknown> };
 /** Decision 0085: what a computer's page tells the app: its connection, whether the computer is a Mac, and the agent's name (for the away chat). */
 export type AwayReport = { phase: string; cause: string | null; machine: "mac" | "computer"; agent: string };
@@ -867,3 +867,9 @@ export type NativeAway = { report(report: AwayReport): Promise<AwayState>; set(o
   dismissOffer(): Promise<AwayState>; chooseModel(): Promise<AwayState>; back(): Promise<AwayState> };
 /** Decision 0046: the native OpenOx app's bridge; null in a browser. */
 export const nativeShell = () => (window as Window & { openoxNative?: NativeShell }).openoxNative ?? null;
+export function portableFormat(linked: boolean) {
+  const client = nativeShell(), viewer = client?.keptViewer;
+  if (client?.platform !== "ios" || viewer?.portable !== true || viewer.portableVersion !== undefined && viewer.portableVersion !== 2) return null;
+  const version = linked && viewer.portableVersions?.includes(3) ? 3 as const : viewer.portableVersion;
+  return { version, limit: (version === 3 ? 48 : version === 2 ? 16 : 4) * 1024 * 1024 };
+}
