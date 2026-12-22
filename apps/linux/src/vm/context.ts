@@ -142,6 +142,7 @@ export interface VMModule {
   setSkillEnabled?(name: string, enabled: boolean): Promise<void>;
   forgetSkill?(name: string): Promise<void>;
   skillUsed?(name: string): void;
+  reviewSkill?(name: string): Promise<string | undefined>;
   invokeSkill?(name: string): Promise<{ name: string; instructions: string; services: string[] } | undefined>;
   attachServices?(conversationId: number, domains: string[]): Promise<void>;
   routes?: Record<string, VMRoute>;

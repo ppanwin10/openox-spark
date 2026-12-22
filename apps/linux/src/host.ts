@@ -19,7 +19,7 @@ import { Notifications, noticeText, preview, reviewNotice, type Notice, type Not
 import { reviewName } from "./review-card";
 import { pictureFile, pictureLimit } from "./vm/capture-marks";
 import { NativePush } from "./native-push";
-import { changeFeedEnabled, combineDifferenceEnabled, editOrderEnabled, nativePushEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
+import { changeFeedEnabled, combineDifferenceEnabled, editOrderEnabled, nativePushEnabled, nativeRerunInputsEnabled, offlineEditsEnabled, remoteAccessEnabled } from "./config";
 import { defaultRunLimitMinutes, keepAwakeAfterMs, keepAwakeReleaseMs, keepAwakeRunsEnabled, keepAwakeTickMs, runBeatMs, runCardEnabled, runLimitMsOverride, runLimitStepsOverride, runLimitsEnabled, runTickMs } from "./config";
 import { caffeinateCommand, holdAwake, type Hold } from "./keep-awake";
 import { RelayChats } from "./remote-access/relay-chats";
@@ -49,6 +49,7 @@ import { Approvals } from "./vm/approvals";
 import { requestedPublicLookup } from "./vm/public-lookup";
 import { automaticHelpChoice, discoveryLinks, requestsChatOnly } from "./vm/discovery";
 import { canonicalJSON, isObject, sha256 } from "./vm/services/support";
+import { retainedInputKind } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 /** Decision 0064: what the Host's computer says about itself, for devices' connection status: going to sleep or awake again (from the Mac app), or OpenOx closing. */
 export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
@@ -71,6 +72,7 @@ export type ChatChange = { title?: string; favorite?: boolean; archived?: boolea
 export type SideChange = { title: string } | { favorite: boolean } | { archived: true } | { deleted: true };
 export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
 export type TurnChoice = { review: SideReview; entry: number; source: string };
+type RetainedTurn = { entry: number; kind: NonNullable<ReturnType<typeof retainedInputKind>> };
 type BranchReceipt = { requestId: string; branch: TurnChoice; id: number };
 type RerunReceipt = { requestId: string; choice: TurnChoice; id: number; main: boolean; edited: boolean; submitted: boolean };
 const sideConflict = () => new HTTPError(409, "This chat changed or has work in progress. Review it again.");
@@ -632,33 +634,48 @@ export class Host {
     if (view.busy || !summary.model?.connectionId || !messageActions || this.answersWaiting(summary.id)) return;
     const review = this.chatReview(summary, device);
     if (!review) return;
-    const entries: Record<string, number> = {};
+    const entries: Record<string, number> = {}, inputs: Record<string, RetainedTurn> = {};
+    const includeInputs = action === "rerun" && nativeRerunInputsEnabled();
+    const originals: string[] = [];
     let entry: number | undefined;
+    let retained: RetainedTurn | undefined;
     for (const block of view.blocks) {
       if (!isObject(block) || !isObject(block.kind)) continue;
       const kind = block.kind;
-      if (kind.run) entry = undefined;
+      if (kind.run) { entry = undefined; retained = undefined; }
       if (kind.type === "userText" && !kind.steer) {
+        retained = undefined;
         entry = !kind.schedule && !kind.generationRequest && typeof kind.entry === "number" ? kind.entry : undefined;
         if (action === "rerun") {
-          if (entry === undefined || kind.skill || kind.reply || !Array.isArray(kind.files) || kind.files.length ||
-              typeof kind.source !== "string" || messageActions.targets[kind.source]?.role !== "user" ||
-              typeof kind.text !== "string" || !kind.text.trim() || kind.text.length > 100_000) entry = undefined;
-          else entries[kind.source] = entry;
+          if (entry === undefined || typeof kind.source !== "string" || !Array.isArray(kind.files) || kind.files.length > 10 ||
+              typeof kind.text !== "string" || !kind.text.trim() || kind.text.length > 100_000 ||
+              messageActions.targets[kind.source]?.role !== "user" && !(isObject(kind.skill) && kind.skill.argument === "" && !messageActions.limited)) {
+            entry = undefined;
+            continue;
+          }
+          const input = retainedInputKind(kind.files.length > 0, !!kind.reply, !!kind.skill);
+          if (!input) entries[kind.source] = entry;
+          else if (includeInputs) {
+            retained = { entry, kind: input };
+            originals.push(sha256(JSON.stringify([entry, kind.text, kind.files, kind.reply, kind.skill])));
+            if (!kind.skill) inputs[kind.source] = retained;
+          } else entry = undefined;
         }
       }
       if (entry === undefined || kind.type !== "agentContent" || kind.failure || !Array.isArray(kind.items)) continue;
       for (const item of kind.items) {
         if (isObject(item) && typeof item.source === "string" && messageActions.targets[item.source]?.role === "assistant") {
-          entries[item.source] = entry;
+          if (retained) inputs[item.source] = retained;
+          else entries[item.source] = entry;
         }
       }
     }
-    const sources = Object.keys(entries);
+    const extra = Object.keys(inputs);
+    const sources = [...Object.keys(entries), ...extra];
     if (!sources.length) return;
     const revision = sha256(JSON.stringify([action, review.revision, summary.mainChat, messageActions.revision, entries,
-      sources.map(source => messageActions.targets[source]!.ref.revision)]));
-    return { review: { ...review, revision }, entries };
+      sources.map(source => messageActions.targets[source]!.ref.revision), ...extra.length ? [inputs, originals] : []]));
+    return { review: { ...review, revision }, entries, ...extra.length ? { inputs } : {} };
   }
 
   branchReceipt(id: number, device: string, key: string) {
@@ -675,7 +692,7 @@ export class Host {
     if (action === "rerun" && (await this.profile.workingChildren(id)).length) throw sideConflict();
     await verifyCaller();
     const current = this.turnReview({ ...held, busy: false, summary: { ...held.summary, busy: false } }, review.scope.device, action);
-    if (!current || current.review.revision !== review.revision || current.entries[source] !== entry ||
+    if (!current || current.review.revision !== review.revision || (current.entries[source] ?? current.inputs?.[source]?.entry) !== entry ||
         held.messageActions?.targets[source]?.role !== role || !held.summary.model ||
         queueRouteKey(this.providers.validChoice(held.summary.model)) !== queueRouteKey(held.summary.model)) throw sideConflict();
     this.chatVersions.set(id, crypto.randomUUID());
@@ -718,7 +735,7 @@ export class Host {
   }
 
   rerunChat(id: number, choice: TurnChoice, key: string, text: string | undefined, verifyCaller: () => Promise<void>,
-    submit: (created: number, prompt: string, model: ModelChoice) => Promise<void>) {
+    submit: (created: Awaited<ReturnType<LinuxProfile["rerun"]>>, model: ModelChoice) => Promise<void>) {
     return this.editChat(id, async () => {
       const edited = text !== undefined, digest = sha256(canonicalJSON([choice, text ?? null]));
       await verifyCaller();
@@ -732,7 +749,7 @@ export class Host {
       try {
         const created = await this.profile.rerun(id, choice.entry, text, async (request, last) => {
           checked = await this.checkTurn(id, choice, request, last, "rerun", edited ? "user" : "assistant", verifyCaller);
-        });
+        }, nativeRerunInputsEnabled());
         if (!checked) throw sideConflict();
         const result: RerunReceipt = { requestId: key, choice, id: created.id, main: checked.main, edited, submitted: false };
         if (this.rerunReceipts.size >= 128) this.rerunReceipts.delete(this.rerunReceipts.keys().next().value!);
@@ -741,7 +758,7 @@ export class Host {
         this.editingChat = created.id;
         if (!edited && this.relayChats.has(id)) this.relayChats.add(created.id);
         await verifyCaller();
-        await submit(created.id, created.text, checked.model);
+        await submit(created, checked.model);
         result.submitted = true;
         this.logs.info("conversation", `rerun conversation=${id} entry=${choice.entry} into=${created.id} edited=${edited} checked=1`);
         return { result, status: 202 };

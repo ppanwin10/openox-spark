@@ -101,7 +101,7 @@ function offlineRoute(host: Host, expected: unknown): MessageSubmission["verifyM
 }
 
 export async function messageSubmission(host: Host, request: Request, id: number, body: Record<string, unknown>, owner: string, timeZone?: string,
-  onAdmitted?: () => void, checkTarget?: () => boolean) {
+  onAdmitted?: () => void, checkTarget?: () => boolean, retained?: MessageSubmission["retained"]) {
   admission(request);
   if (Object.keys(body).some(key => !["text", "attachments", "reply", "afterMessage", "requestId", "expectedModel"].includes(key))
     || typeof body.requestId !== "string" || !uuid.test(body.requestId)
@@ -120,7 +120,7 @@ export async function messageSubmission(host: Host, request: Request, id: number
     throw new HTTPError(400, "Choose a short reply to the current message in the direct workspace.");
   }
   const requestId = body.requestId, reply = body.reply as MessageRef | undefined, content = text || "Please review the attached files.";
-  const previous = await host.profile.messageActionsOwner().replayedSubmission(id, content, files, requestId, reply, owner, afterMessage);
+  const previous = await host.profile.messageActionsOwner().replayedSubmission(id, content, files, requestId, reply, owner, afterMessage, retained);
   if (previous) return json({ accepted: true, ...previous });
   if (afterMessage && (host.profile.pendingPrompt(id) || host.profile.waitingOnPerson(id) || host.queue.list(id).length))
     throw new HTTPError(409, "Review the conversation before sending another reply.");
@@ -133,7 +133,7 @@ export async function messageSubmission(host: Host, request: Request, id: number
   await host.profile.ready(id, verifyModel);
   const proof = await new Promise<SubmissionProof>((resolve, reject) => {
     let confirmed = false;
-    host.submit(id, content, files, undefined, requestId, undefined, { owner, epoch: host.contentEpoch, reply, afterMessage, verifyModel,
+    host.submit(id, content, files, retained?.origin, requestId, undefined, { owner, epoch: host.contentEpoch, reply, afterMessage, verifyModel, retained,
       admitted: value => { confirmed = true; if (value.inputApplied) onAdmitted?.(); resolve(value); }, refused: reject }, timeZone).then(outcome => {
       if (!confirmed) reject(new HTTPError(503, "Original submission admission is unconfirmed. Read its receipt before another send."));
       if (outcome.outcome === "failed") host.logs.warning("conversation", `message run failed conversation=${id} request=${requestId}`);

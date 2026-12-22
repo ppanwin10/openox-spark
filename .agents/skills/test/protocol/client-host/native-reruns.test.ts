@@ -52,11 +52,12 @@ const replace = (f: Fixture, id: number, choice: Choice, key: string, text?: str
   f.api(path(id) + "/reruns", "POST", { choice, text }, { "idempotency-key": key });
 
 function retained(chat: Chat, at: number, expected: string) {
-  const offer = chat.nativeReruns, kind = chat.blocks[at]!.kind;
-  const source = kind.source ?? kind.items![0]!.source!;
-  expect(offer?.inputs?.[source]).toEqual({ entry: chat.blocks[0]!.kind.entry, kind: expected });
-  expect(offer!.entries[source]).toBeUndefined();
-  return { review: offer!.review, source, entry: offer!.inputs![source]!.entry };
+  const offer = chat.nativeReruns, kind = chat.blocks[at]?.kind, entry = chat.blocks[0]?.kind.entry;
+  const source = kind?.source ?? kind?.items?.[0]?.source;
+  if (entry === undefined || !source || !offer) throw new Error("Missing original request or review");
+  expect(offer.inputs?.[source]).toEqual({ entry, kind: expected });
+  expect(offer.entries[source]).toBeUndefined();
+  return { review: offer.review, source, entry };
 }
 
 test("NXW-314/317: edit then regenerate the actual quote and file, never caller-supplied context", () => fixture(async f => {

@@ -195,6 +195,9 @@ export function userInput(message: UserMessage, entry?: EntryRecord) {
   // Decision 0120: a steer shows the person's words, not the sentence the agent core puts after them.
   const content = (entry?.kind === "ox.user.reply" || isSteerMessage(message)) && Array.isArray(message.content) && message.content[0]?.type === "text"
     ? message.content[0].text : textOf(message.content);
+  return splitUserInput(content);
+}
+export function splitUserInput(content: string) {
   const lines = content.split("\n");
   return { text: lines.filter(line => !attachment.test(line.trim())).join("\n").trim(), files: lines.flatMap(line => attachment.exec(line.trim())?.[1] ?? []) };
 }

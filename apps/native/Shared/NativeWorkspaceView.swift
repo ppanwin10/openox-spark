@@ -281,7 +281,7 @@ private struct WorkspaceScreen: View {
                 session.notice = String(localized: "This chat changed or has work in progress. Review it again.")
             }
         }
-        .alert(session.rerunReview?.text == nil ? String(localized: "Regenerate this reply?") : String(localized: "Send this edited message?"),
+        .alert(session.rerunTitle,
                isPresented: Binding(get: { session.rerunReview != nil }, set: { if !$0 { session.rerunReview = nil } }),
                presenting: session.rerunReview) { review in
             Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.rerun-cancel")
@@ -1560,7 +1560,7 @@ private struct WorkspaceChat: View {
         return TextField(String(localized: "Message"), text: $session.text, prompt: prompt, axis: .vertical)
             .textFieldStyle(.plain)
             .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : visibleLines))
-            .font(desktop ? .system(size: messageSize) : .body)
+            .font(desktop ? .system(size: messageSize, weight: .light) : .body)
             .lineSpacing(desktop ? 4 : 0)
             .focused($editing)
             .padding(.leading, desktop ? 4 : 13)
@@ -1685,7 +1685,11 @@ private struct WorkspaceChat: View {
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(minHeight: 44).background(Color.workspaceBackground, in: Capsule()).contentShape(Rectangle())
             } else if matchedBox {
+                #if os(macOS)
+                disc(stop: false).compositingGroup().opacity(enabled ? 1 : 0.5)
+                #else
                 disc(stop: false).opacity(enabled ? 1 : 0.5)
+                #endif
             } else {
                 Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))
                     .frame(width: 36, height: 36)
@@ -1823,7 +1827,7 @@ private struct WorkspaceChat: View {
         if desktop {
             HStack(spacing: 5) {
                 Image("ChatMic").accessibilityHidden(true)
-                Text(String(localized: "Voice")).font(.system(size: 14, weight: .medium))
+                Text(String(localized: "Voice")).font(.system(size: 14))
             }
             .foregroundStyle(Theme.text).lineLimit(1).fixedSize()
             .padding(.horizontal, 12).frame(minHeight: 36)

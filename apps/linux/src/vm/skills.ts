@@ -76,6 +76,10 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
   const approvals = FunctionApprovals.for(context.paths.state);
   const preferences = await SkillPreferences.open(context.paths.state);
   const learning = personalLearningEnabled();
+  const available = async (name: string) => {
+    const skill = await resolveSkill(context, name);
+    if ((skill.owner.kind !== "system" || skill.name === "import-memory") && preferences.enabled(skill.name)) return skill;
+  };
   const used = (name: string) => {
     void preferences.markUsed(name).then(() => context.emit({ type: "skills" }), error => context.logs.warning("skills", `usage not saved name=${name}: ${error instanceof Error ? error.message : String(error)}`));
   };
@@ -221,9 +225,10 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
     },
     forgetSkill: async name => { await preferences.forget(name); },
     skillUsed: used,
+    reviewSkill: async name => (await available(name))?.instructions,
     invokeSkill: async name => {
-      const skill = await resolveSkill(context, name).catch(() => undefined);
-      if (!skill || (skill.owner.kind === "system" && skill.name !== "import-memory") || !preferences.enabled(skill.name)) return undefined;
+      const skill = await available(name).catch(() => undefined);
+      if (!skill) return undefined;
       used(skill.name);
       context.logs.info("skills", `invoke name=${skill.name} by=user`);
       return { name: skill.name, instructions: skill.instructions, services: skill.services };

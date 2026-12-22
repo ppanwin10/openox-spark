@@ -86,8 +86,25 @@ extension WorkspaceClient {
     }
 
     nonisolated struct TurnOffer: Decodable, Sendable {
+        struct Input: Decodable, Sendable {
+            let entry: Int
+            let kind: String
+
+            var title: String? {
+                switch kind {
+                case "files": String(localized: "Reuse the original files?")
+                case "quote": String(localized: "Reuse the original quote?")
+                case "quoteFiles": String(localized: "Reuse the quote and files?")
+                case "skill": String(localized: "Run the same skill again?")
+                case "skillFiles": String(localized: "Repeat the skill with files?")
+                default: nil
+                }
+            }
+        }
+
         let review: SideReview
         let entries: [String: Int]
+        let inputs: [String: Input]?
     }
 
     nonisolated struct TurnChoice: Codable, Equatable, Sendable {
@@ -463,16 +480,22 @@ extension WorkspaceClient.Chat {
     }
 
     nonisolated func rerun(for target: WorkspaceClient.MessageTarget) -> WorkspaceClient.TurnChoice? {
-        choice(for: target, offer: nativeReruns)
+        let input = nativeReruns?.inputs?[target.ref.source]
+        if let input {
+            guard input.title != nil, nativeReruns?.entries[target.ref.source] == nil,
+                  target.role == "assistant" || (input.kind != "skill" && input.kind != "skillFiles") else { return nil }
+        }
+        return choice(for: target, offer: nativeReruns, retained: input)
     }
 
-    private nonisolated func choice(for target: WorkspaceClient.MessageTarget, offer: WorkspaceClient.TurnOffer?) -> WorkspaceClient.TurnChoice? {
+    private nonisolated func choice(for target: WorkspaceClient.MessageTarget, offer: WorkspaceClient.TurnOffer?,
+                                    retained: WorkspaceClient.TurnOffer.Input? = nil) -> WorkspaceClient.TurnChoice? {
         let ref = target.ref
         guard !busy, !summary.busy, !needsAttention, summary.visible, summary.model?.pinned == true,
               messageActions?.targets[ref.source] == target,
               let offer, offer.review.id == summary.id, ref.conversationId == summary.id,
               offer.review.scope.connection == ref.profileId, offer.review.scope.epoch == ref.epoch,
-              offer.review.revision.utf8.count == 64, let entry = offer.entries[ref.source], entry >= 0 else { return nil }
+              offer.review.revision.utf8.count == 64, let entry = retained?.entry ?? offer.entries[ref.source], entry >= 0 else { return nil }
         return WorkspaceClient.TurnChoice(review: offer.review, entry: entry, source: ref.source)
     }
 

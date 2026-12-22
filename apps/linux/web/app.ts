@@ -105,7 +105,7 @@ import { noticeConversationID } from "../../../packages/agent/src/adapters/linux
 import { clearSearchHighlight, closeMuseSearch, highlightSearch } from "./search";
 import type { SearchTarget } from "../src/search-contract";
 import { clearMessageActions, closeMessageMenus, messageControls, messageMoreButton, updateMessageControls, type MessageActionHost } from "./message-actions";
-import type { MessageActionsView, MessageRef, MessageSource, MessageTarget, SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
+import { retainedInputKind, type MessageActionsView, type MessageRef, type MessageSource, type MessageTarget, type SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean;
   /** Decision 0113: a review card of this chat still asks. */
@@ -4492,8 +4492,18 @@ async function rerunFrom(id: number, entry: number, text?: string) {
   if (!museMode() || state.route === origin || shownId() === id) go(`#/c/${created}`, museMode() ? !destinationUsed && !keepSource : true);
 }
 
+function rerunTitle(id: number, entry: number, editing: boolean) {
+  if (state.settings?.features?.nativeRerunInputs && state.view?.summary.id === id) {
+    const original = state.view.blocks.find(block => block.kind.type === "userText" && block.kind.entry === entry)?.kind;
+    const input = original && retainedInputKind(Array.isArray(original.files) && original.files.length > 0, !!original.reply, !!original.skill);
+    if (input) return t(({ files: "repeatFiles", quote: "repeatQuote", quoteFiles: "repeatQuoteFiles",
+      skill: "repeatSkill", skillFiles: "repeatSkillFiles" } as const)[input]);
+  }
+  return t(editing ? "editAgainTitle" : "regenerateTitle");
+}
+
 async function regenerate(id: number, entry: number) {
-  if (await ask({ title: t("regenerateTitle"), message: t("regenerateBody"), confirm: t("regenerateConfirm"), destructive: true }) !== "confirm") return;
+  if (await ask({ title: rerunTitle(id, entry, false), message: t("regenerateBody"), confirm: t("regenerateConfirm"), destructive: true }) !== "confirm") return;
   await rerunFrom(id, entry).catch(error => failed(error, t("rerunResultUnknown")));
 }
 
@@ -4932,7 +4942,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   if (editing) {
     if (!text) return;
     if (state.settings?.features?.nativeReruns) {
-      if (await ask({ title: t("editAgainTitle"), message: t("regenerateBody"), confirm: t("send"), destructive: true }) !== "confirm") return;
+      if (await ask({ title: rerunTitle(editing.conversation, editing.entry, true), message: t("regenerateBody"), confirm: t("send"), destructive: true }) !== "confirm") return;
       if (state.sending || state.route !== origin || editingHere() !== editing || isBusy() || composerRefs?.textarea.value.trim() !== text) {
         toast(t("sendAgainChanged"), "error"); return;
       }

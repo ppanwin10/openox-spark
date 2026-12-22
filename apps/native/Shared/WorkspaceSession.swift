@@ -569,6 +569,11 @@ final class WorkspaceSession {
         }
     }
 
+    var rerunTitle: String {
+        if let action = rerunReview, let title = chat?.nativeReruns?.inputs?[action.choice.source]?.title { return title }
+        return rerunReview?.text == nil ? String(localized: "Regenerate this reply?") : String(localized: "Send this edited message?")
+    }
+
     func canRerun(_ action: Rerun) -> Bool {
         let choice = action.choice
         guard let client, uses(client), client.nativeSideChats, client.matchesAccessHost(host),

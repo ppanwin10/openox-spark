@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { chatSettingsEnabled, nativeBranchesEnabled, nativeChatServicesEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
+import { chatSettingsEnabled, nativeBranchesEnabled, nativeChatServicesEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, remoteAccessEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -345,6 +345,7 @@ function workspaceSettings(host: Host) {
       ...(feedPicturesEnabled() ? { feedPictures: true } : {}),
       ...(nativeSideChatsEnabled() ? { nativeSideChats: true } : {}),
       ...(nativeRerunsEnabled() ? { nativeReruns: true } : {}),
+      ...(nativeRerunInputsEnabled() ? { nativeRerunInputs: true } : {}),
       ...(nativeReadAloudEnabled() ? { nativeReadAloud: true } : {}),
       ...(nativeChatServicesEnabled() ? { nativeChatServices: true } : {}),
       ...(localSpeechEnabled() ? { localSpeech: true } : {}),
@@ -416,9 +417,11 @@ async function turnAction(host: Host, request: Request, url: URL, parts: string[
     if (!enabled() || choice.review.id !== id) throw new HTTPError(409, "Review the original chat again.");
   };
   const zone = rerun ? clientTimeZone(request) : undefined;
-  const { result, status } = rerun ? await host.rerunChat(id, choice, key, body?.text, verify, async (created, text, expectedModel) => {
-    const accepted = await messageSubmission(host, request, created, { text, expectedModel, requestId: key }, owner, zone,
-      undefined, () => enabled() && !request.signal.aborted && host.contentEpoch === choice.review.scope.epoch);
+  const { result, status } = rerun ? await host.rerunChat(id, choice, key, body?.text, verify, async (created, expectedModel) => {
+    const accepted = await messageSubmission(host, request, created.id,
+      { text: created.text, attachments: created.files, expectedModel, requestId: key }, owner, zone, undefined,
+      () => enabled() && (!created.retained || nativeRerunInputsEnabled()) && !request.signal.aborted && host.contentEpoch === choice.review.scope.epoch,
+      created.retained);
     if (accepted.status !== 202) throw new HTTPError(503, "Check the original submission.");
   }) : await host.branchChat(id, choice, key, verify);
   return json(result, { status });

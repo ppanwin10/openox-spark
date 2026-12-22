@@ -83,6 +83,7 @@ export async function createVM(context: VMContext, factories: readonly VMFactory
     ...(modules.some(module => module.hiddenFunctions) ? { hiddenFunctions: (id?: number) => modules.flatMap(module => module.hiddenFunctions?.(id) ?? []) } : {}),
     skills: async () => (await Promise.all(modules.map(module => module.skills?.() ?? Promise.resolve([])))).flat(),
     disabledSkills: () => new Set(modules.flatMap(module => [...module.disabledSkills?.() ?? []])),
+    reviewSkill: modules.find(module => module.reviewSkill)?.reviewSkill,
     skillUsed: name => { for (const module of modules) module.skillUsed?.(name); },
   };
   return {

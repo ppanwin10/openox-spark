@@ -59,6 +59,7 @@ export interface HostFunctions {
   appFiles?(call: FunctionCall, request: AppFileRequest): FileBackend;
   skills?(): Promise<TurnState["skills"]>;
   disabledSkills?(): ReadonlySet<string>;
+  reviewSkill?(name: string): Promise<string | undefined>;
   skillUsed?(name: string): void;
   attachedServices?(conversationId: number): Promise<AttachedService[]>;
   conversationRemoved?(conversationId: number): Promise<void>;

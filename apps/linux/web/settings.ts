@@ -59,6 +59,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     feedPictures?: boolean;
     nativeSideChats?: boolean;
     nativeReruns?: boolean;
+    nativeRerunInputs?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;

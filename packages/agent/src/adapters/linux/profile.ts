@@ -35,7 +35,7 @@ import { spaceThumbnail, type ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
-import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
+import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
 import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { folderRequestAction } from "./settings-contracts";
@@ -61,9 +61,9 @@ import type { SoulSnapshot } from "./identity-contracts";
 import { ContentFiles } from "./content-files";
 import { ProfileSearch } from "./search";
 import { RunGuard, type RunLimit, type RunPause } from "./run-guard";
-import { localMessageEntry, messageContent, originalReply, ProfileMessageActions, reactedSources, type MessageSubmission } from "./message-actions";
+import { localMessageEntry, marksOf, messageContent, originalReply, ProfileMessageActions, reactedSources, storeMarks, type MessageMark, type MessageSubmission, type RetainedInput } from "./message-actions";
 import { isSteerMessage, steerContent, steerKind } from "./steer";
-import { reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
+import { messageActionLimits, reactionEmojis, type ReactionEmoji } from "./message-actions-contract";
 import { chatContextOwner, ownsChatContext, defaultSoul, replyVoice, richReplyVoice, unsupportedNames, unsupportedValues, visibleHTMLLines, visibleHTMLText, voiceAnswerSchemaFor, type VoiceAnswer, continuationNote, evidenceActRouteSchema, evidenceSearchActRouteSchema, evidenceAnswerSchema, evidencePublishSchema, evidenceRichPublishSchema, evidenceReadNames, evidenceReply, answerSchemaFor, evidenceResearchRouteSchema, evidenceRichResearchRouteSchema, evidenceRichRouteSchema, evidenceRouteSchema, evidenceSearchDomains, evidenceToolPayload, evidenceTools, lookupReadPrompt, PublicEvidence, stockToolPrompt, withEvidenceWorkflow, type EvidenceRoute } from "./evidence";
 import { resolveLookupFollowup, stockReply, type LookupScope } from "./public-lookup";
 
@@ -319,20 +319,8 @@ const titleFrom = (text: string) => {
 };
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const lineageOf = (fields: JsonObject | undefined) => Array.isArray(fields?.lineage) ? fields.lineage.filter((id): id is number => typeof id === "number") : [];
-type MessageMark = { name: string; skill?: true; argument?: string; continuation?: true; request?: string; entry?: number };
-export type MessageOrigin = { schedule: string } | { skill: string; argument: string } | { continuation: true; handoff?: true } | { reply: NonNullable<ReturnType<typeof originalReply>> };
+export type MessageOrigin = { schedule: string } | { continuation: true; handoff?: true } | NonNullable<RetainedInput["origin"]>;
 export type MessageNote = { schedule?: string; skill?: { name: string; argument: string }; continuation?: true };
-const marksLimit = 2_000;
-const marksOf = (fields: JsonObject | undefined): MessageMark[] => [fields?.scheduled, fields?.marks].flatMap(list => Array.isArray(list) ? list : []).flatMap(value => {
-  const mark = value as { name?: unknown; skill?: unknown; argument?: unknown; continuation?: unknown; request?: unknown; entry?: unknown } | null;
-  if (!mark || typeof mark !== "object" || typeof mark.name !== "string" || (typeof mark.request !== "string" && typeof mark.entry !== "number")) return [];
-  return [{ name: mark.name, ...(mark.skill === true ? { skill: true as const, argument: typeof mark.argument === "string" ? mark.argument : "" } : {}), ...(mark.continuation === true ? { continuation: true as const } : {}),
-    ...(typeof mark.request === "string" ? { request: mark.request } : {}), ...(typeof mark.entry === "number" ? { entry: mark.entry } : {}) }];
-});
-const storeMarks = (fields: JsonObject, marks: MessageMark[]) => {
-  delete fields.scheduled;
-  fields.marks = marks.slice(-marksLimit) as unknown as JsonValue[];
-};
 const settledMark = (mark: MessageMark, entry: number): MessageMark => ({ name: mark.name, ...(mark.skill ? { skill: true as const, argument: mark.argument ?? "" } : {}), ...(mark.continuation ? { continuation: true as const } : {}), entry });
 const unreadableTurnLimit = 5;
 const turnReadNudge = 12;
@@ -2398,7 +2386,7 @@ export class LinuxProfile {
     while (at > 0 && !asks(entries[at]!)) at--;
     const next = entries.findIndex((entry, index) => index > at && asks(entry));
     const message = entries[at]!.model!.find(item => item.role === "user")!;
-    return { entry: entries[at]!.id as number, before: at > 0 ? entries[at - 1] : undefined, last: entries[(next < 0 ? entries.length : next) - 1]!,
+    return { entry: entries[at]!.id as number, record: entries[at]!, before: at > 0 ? entries[at - 1] : undefined, last: entries[(next < 0 ? entries.length : next) - 1]!,
       input: message.role === "user" ? userInput(message, entries[at]) : { text: "", files: [] }, reply: originalReply(entries[at]!) };
   }
 
@@ -2468,23 +2456,62 @@ export class LinuxProfile {
     });
   }
 
-  rerun(id: number, entryID: number, text?: string, admit?: (entry: number, last: number) => Promise<void>) {
+  rerun(id: number, entryID: number, text?: string, admit?: (entry: number, last: number) => Promise<void>, keepInputs = false) {
     return this.serialized(async () => {
       await this.mutable(id);
-      return this.holding(id, () => this.rerunHeld(id, entryID, text, admit));
+      return this.holding(id, () => this.rerunHeld(id, entryID, text, admit, keepInputs));
     });
   }
 
-  private async rerunHeld(id: number, entryID: number, text?: string, admit?: (entry: number, last: number) => Promise<void>) {
+  private async retainedInput(turn: Awaited<ReturnType<LinuxProfile["turnOf"]>>, owners: number[], origin: RetainedInput["origin"]): Promise<RetainedInput> {
+    const { input, record, reply } = turn;
+    const changed = () => new OxError("conflict", "Review the original request and its attachments again.");
+    if (Buffer.byteLength(JSON.stringify(record)) > messageActionLimits.sourceBytes || input.files.length > 10 ||
+        (record.kind === "ox.user.reply") !== !!reply || reply && (reply.ref.profileId !== this.id || reply.ref.epoch !== this.options.messageActionsEpoch?.())) throw changed();
+    const message = record.model?.find(item => item.role === "user");
+    if (message?.role !== "user") throw changed();
+    const parts = message.content;
+    const images = Array.isArray(parts) ? parts.filter(item => item.type === "image") : [];
+    const raw = typeof parts === "string" ? parts : parts[0]?.type === "text" ? parts[0].text : undefined;
+    if (images.length > Math.min(4, input.files.length) || images.length && !this.options.richAnswers ||
+        Array.isArray(parts) && parts.length !== 1 + Number(!!reply) + images.length ||
+        raw !== messageContent(input.text, input.files, [])) throw changed();
+    for (const path of input.files) {
+      const match = /^conversations\/(0|[1-9]\d*)\/([^/\\\x00-\x1f\x7f]+)$/.exec(path);
+      if (!match || path.length > 4_096 || !owners.includes(Number(match[1])) || match[2] === "." || match[2] === ".." || canonical(path) !== path) throw changed();
+      try {
+        const file = await this.statFile(path);
+        if (file.kind !== "file" || file.path !== path) throw changed();
+      } catch (error) {
+        if (error instanceof FileError) throw changed();
+        throw error;
+      }
+    }
+    if (origin && "skill" in origin) {
+      const instructions = await this.options.functions?.reviewSkill?.(origin.skill);
+      if (!instructions || this.disabledSkills().has(origin.skill) || reply ||
+          (origin.argument ? `${instructions}\n\n${origin.argument}` : instructions).trim() !== input.text) throw changed();
+    }
+    return { entry: turn.entry, images, origin };
+  }
+
+  private async rerunHeld(id: number, entryID: number, text?: string, admit?: (entry: number, last: number) => Promise<void>, keepInputs = false) {
     const turn = await this.turnOf(id, entryID);
     const source = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
     const note = text === undefined || admit ? (await this.messageMarks(id)).get(turn.entry) : undefined;
     const skill = text === undefined ? note?.skill : undefined;
+    const origin = turn.reply ? { reply: turn.reply } : skill ? { skill: skill.name, argument: skill.argument } : undefined;
     const prompt = text === undefined ? turn.input.text : text.trim();
     if (text !== undefined && !prompt) throw new Error("Write a message");
+    let retained: RetainedInput | undefined;
     if (admit) {
-      if (!prompt || turn.reply || note || turn.input.files.length || prompt.length > 100_000) {
-        throw new OxError("conflict", "Choose an ordinary text request.");
+      if (!prompt || prompt.length > 100_000 || note && !skill || turn.record.kind === "ox.user.reply" && !turn.reply ||
+          keepInputs && text !== undefined && splitUserInput(prompt).files.length) {
+        throw new OxError("conflict", "Choose the original message and edit only its words.");
+      }
+      if (origin || turn.input.files.length) {
+        if (!keepInputs) throw new OxError("conflict", "Choose an ordinary text request.");
+        retained = await this.retainedInput(turn, [id, ...lineageOf(source?.fields)], origin);
       }
       await admit(turn.entry, turn.last.id);
     }
@@ -2502,8 +2529,7 @@ export class LinuxProfile {
     }, context);
     await this.options.functions?.conversationReplaced?.(id, created).catch(error => this.options.onReport?.(error));
     await this.retire(id);
-    return { id: created, text: prompt || "Please review the attached files.", files: turn.input.files,
-      ...(turn.reply ? { origin: { reply: turn.reply } as MessageOrigin } : skill ? { origin: { skill: skill.name, argument: skill.argument } as MessageOrigin } : {}) };
+    return { id: created, text: prompt || "Please review the attached files.", files: turn.input.files, origin, retained };
   }
 
   /** Decision 0105 (step 4, 4b): a device's part of a chat that went on here too goes to a branch of it, made at `entryID` (where the last merge left it):
@@ -3163,8 +3189,8 @@ export class LinuxProfile {
       let result: Awaited<ReturnType<ProfileRuntime["run"]>>;
       if (submission) {
         const folder = `conversations/${id}/`;
-        const images = this.options.richAnswers && !local
-          ? await this.attachedImages(files.filter(path => path.startsWith(folder) && !path.includes("/", folder.length))) : [];
+        const images = submission.retained?.images ?? (this.options.richAnswers && !local
+          ? await this.attachedImages(files.filter(path => path.startsWith(folder) && !path.includes("/", folder.length))) : []);
         const admission = await this.messageActionsOwner().admit(conversation, id, text, files, images, requestId, submission, turnState as unknown as JsonObject, local, contextOwner);
         admitted = true;
         submission.admitted({ requestId: admission.requestId, status: admission.status, replayed: admission.replayed, inputApplied: admission.inputApplied });
