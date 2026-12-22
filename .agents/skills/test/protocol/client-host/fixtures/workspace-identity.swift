@@ -18,6 +18,22 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "cards" {
+            let all = try await client.library(.library, filter: .init(sort: .name))
+            let recent = all.recentSpaces(at: .now)
+            precondition(all.rows.map(\.title) == ["Archive", "Brook", "Lost", "Walk", "Walk", "Zebra"])
+            precondition(all.rows[2].missing && recent.map(\.body) == ["first", "second", "third"])
+            precondition(Set(recent.map(\.id)).count == 3 && recent.allSatisfy { row in
+                row.path == "spaces/" + row.id && all.rows.contains { $0.id == row.id && $0.body == row.body }
+            })
+            precondition(all.recentSpaces(at: .now.addingTimeInterval(36 * 3600)).map(\.body) == ["first", "second"])
+            let matches = try await client.library(.library, filter: .init(query: "Walk"))
+            precondition(matches.rows.count == 2 && matches.recentSpaces(at: .now).isEmpty)
+            let restored = try await client.library(.library, filter: .init(query: "  "))
+            precondition(restored.recentSpaces(at: .now).map(\.id) == recent.map(\.id))
+            print(input.action)
+            return
+        }
         if input.action == "library" {
             let peer = try await paired(input.peer)
             let first = try await client.library(.documents, filter: .init())

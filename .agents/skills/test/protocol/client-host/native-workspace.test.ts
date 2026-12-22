@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/node_modules/playwright-core";
@@ -1170,6 +1170,92 @@ for (const touch of [false, true]) test(`NXW-146/147: ${touch ? "phone tabs" : "
     expect(f.opened).toEqual([]);
   }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "space-mark-change" });
 }, 45_000);
+
+test("NXW-304/305: a linked Space uses its mark in both grids and only loads the program on open", async () => {
+  await fixture(async f => {
+    const path = "artifacts/linked.html", iconPath = "artifacts/cover.svg";
+    await f.host.profile.writeFile(iconPath, spaceMark);
+    const create = async (entryPath: string) => {
+      await f.host.profile.writeFile(entryPath, "<p>Ordinary</p>");
+      return (await f.json<{ space: { id: string; fileId: string; iconRevision: string } }>("/api/spaces", "POST",
+        { name: "Field notes", entryPath, iconPath }, { "idempotency-key": crypto.randomUUID() })).space;
+    };
+    const other = await create("artifacts/other.html"), linked = await create(path);
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const pin = `${hash(linked.id)}.${hash(linked.fileId)}`;
+    await writeFile(join(f.host.profile.content, path), `<button onclick="this.textContent='Opened'">Begin</button><!--${"x".repeat(32 * 1024 * 1024)}-->`);
+    const list = (query = "") => f.json<{ iconPreview?: string; spaces: { id: string }[] }>("/api/spaces" + query);
+    process.env.OPENOX_PORTABLE_SPACE = pin;
+    const before = await list();
+    expect(before.iconPreview).toBeUndefined();
+    process.env.OPENOX_LARGE_LINKED_PAGE = "1";
+    for (const touch of [false, true]) {
+      const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1280, { touch, dark: touch, language: touch ? "zh" : "en" });
+      try {
+        page.setDefaultTimeout(12_000);
+        const frames: (string | null)[] = [];
+        page.on("request", request => {
+          const url = new URL(request.url());
+          if (url.pathname === "/api/files/frame" && url.searchParams.get("path") === path) frames.push(url.searchParams.get("linked"));
+        });
+        await page.goto(`${f.origin}/#/library/spaces`);
+        const cards = page.getByTestId(`library-space-${linked.id}`);
+        await cards.nth(1).waitFor();
+        const ordinary = page.getByTestId(`library-space-${other.id}`).first().locator("iframe");
+        expect(await ordinary.getAttribute("sandbox")).toBe("");
+        await shot(page, touch ? "library-covers-phone" : "library-covers-desktop");
+        expect(await cards.locator("iframe").count()).toBe(0);
+        expect(await cards.locator(".library-space-thumb img").evaluateAll(items => items.map(item => item.getAttribute("src"))))
+          .toEqual(Array(2).fill(`/api/spaces/${linked.id}/icon?v=${linked.iconRevision}`));
+        expect(frames).toEqual([]);
+        const target = page.getByTestId(touch ? "library-item-list" : "library-recent").getByTestId(`library-space-${linked.id}`);
+        if (touch) await target.tap(); else await target.click();
+        const button = page.getByTestId("space-canvas").frameLocator("iframe").getByRole("button", { name: "Begin" });
+        await button.click();
+        await page.getByTestId("space-canvas").frameLocator("iframe").getByText("Opened", { exact: true }).waitFor();
+        expect(frames).toEqual([linked.id]);
+      } finally { await page.context().close(); }
+    }
+    expect(await list()).toEqual({ ...before, iconPreview: linked.id });
+    expect((await list("?q=other.html")).iconPreview).toBeUndefined();
+    expect((await list("?q=linked.html")).iconPreview).toBe(linked.id);
+    process.env.OPENOX_PORTABLE_SPACE = `${hash(other.id)}.${hash(linked.fileId)}`;
+    expect(await list()).toEqual(before);
+    process.env.OPENOX_PORTABLE_SPACE = pin;
+    await f.json("/api/spaces", "POST", { name: "Shared entry", entryPath: path }, { "idempotency-key": crypto.randomUUID() });
+    expect((await list("?q=Field")).iconPreview).toBeUndefined();
+    expect(f.opened).toEqual([]);
+  }, { ...agentOptions, OPENOX_SAFE_SPACE: "1", OPENOX_KEPT_PAGES: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "0" },
+  { name: "library-cover" });
+}, 120_000);
+
+test.if(process.platform === "darwin")("NXW-306: Swift Recent uses the original Space dates and does not replace All", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await fixture(async f => {
+      const now = Date.now() / 1000;
+      for (const [description, name, hours] of [["first", "Walk", 1], ["second", "Walk", 2], ["third", "Zebra", 140],
+        ["fourth", "Brook", 148], ["old", "Archive", 195], ["gone", "Lost", 0]] as const) {
+        const entryPath = `artifacts/${description}.html`;
+        await f.host.profile.writeFile(entryPath, `<p>${description}</p>`);
+        await f.json("/api/spaces", "POST", { name, entryPath, description, placement: "hidden" }, { "idempotency-key": crypto.randomUUID() });
+        if (description === "gone") await f.host.profile.removeFile(entryPath);
+        else await utimes(join(f.host.profile.content, entryPath), now, now - hours * 3600);
+      }
+      const before = await f.json("/api/spaces");
+      for (const cookie of [f.phone, f.mac]) {
+        const input = { origin: f.origin, cookie, peer: f.phone, connection: f.host.settings.profile.id, work, action: "cards" };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+        const result = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(result.trim()).toBe("cards");
+      }
+      expect(await f.json("/api/spaces")).toEqual(before);
+      expect(f.opened).toEqual([]);
+    }, agentOptions, { browser: false, name: "native-library-cards" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
 
 async function libraryWalks(f: Fixture) {
   await markedSpaces(f);
