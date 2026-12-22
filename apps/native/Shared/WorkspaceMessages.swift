@@ -1,4 +1,17 @@
+import CoreGraphics
 import Foundation
+
+nonisolated struct WorkspacePressedMessage: Identifiable, Sendable {
+    let id: String
+    let target: WorkspaceClient.MessageTarget
+    let revision: Int
+    let text: String
+    let export: String
+    var branch, rerun: WorkspaceClient.TurnChoice?
+    var frame = CGRect.zero
+
+    var mine: Bool { target.role == "user" }
+}
 
 extension WorkspaceClient {
     nonisolated struct Step: Decodable, Equatable, Identifiable, Sendable {
@@ -431,6 +444,18 @@ extension WorkspaceClient.Chat {
               target.ref.source == source, target.ref.conversationId == summary.id,
               target.role == (block.fromPerson ? "user" : "assistant") else { return nil }
         return target
+    }
+
+    nonisolated func pressedMessage(for block: WorkspaceClient.Block, replyText: String) -> WorkspacePressedMessage? {
+        guard let target = target(for: block), let revision = messageActions?.revision,
+              let text = block.message, !text.isEmpty else { return nil }
+        if !block.fromPerson {
+            guard block.kind.type == "agentContent", block.kind.failure != true, block.note == nil, block.learned == nil,
+                  block.kind.items?.first?.text == text, !replyText.isEmpty else { return nil }
+        }
+        return WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: text,
+                                       export: block.fromPerson ? block.kind.skill?.argument ?? text : replyText,
+                                       branch: branch(for: target), rerun: rerun(for: target))
     }
 
     nonisolated func branch(for target: WorkspaceClient.MessageTarget) -> WorkspaceClient.TurnChoice? {

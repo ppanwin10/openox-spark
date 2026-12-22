@@ -163,8 +163,10 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
       const article = await f.open(f.mac, 1280, { hash: `#/c/${multipart}` });
       try {
         article.setDefaultTimeout(5_000);
-        await article.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
-          value: { writeText: async (text: string) => { document.body.dataset.copied = text; } } }));
+        await article.evaluate(() => {
+          Object.defineProperty(navigator, "clipboard", { configurable: true,
+            value: { writeText: async (text: string) => { window.document.body.dataset.copied = text; } } });
+        });
         const part = article.locator(".message-part").filter({ hasText: "Visit the museum." });
         await part.hover();
         await part.getByTestId("message-more").click();

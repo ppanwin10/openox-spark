@@ -386,6 +386,8 @@ struct WorkspaceMessageMenu: View {
     let message: String
     let target: WorkspaceClient.MessageTarget?
     var replyText = ""
+    var item: WorkspacePressedMessage?
+    var select: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -412,10 +414,14 @@ struct WorkspaceMessageMenu: View {
                     } label: { Label(String(localized: "React"), systemImage: "face.smiling") }
                         .accessibilityIdentifier("workspace.reactions")
                 }
-                Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
-                    .accessibilityIdentifier("workspace.copy.\(block.id)")
-                if let target {
-                    WorkspaceReadAction(session: session, target: target, answer: replyText, id: block.id)
+                if let item {
+                    WorkspaceMessageCommands(session: session, item: item, select: select)
+                } else {
+                    Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
+                        .accessibilityIdentifier("workspace.copy.\(block.id)")
+                    if let target {
+                        WorkspaceReadAction(session: session, target: target, answer: replyText, id: block.id)
+                    }
                 }
             } label: {
                 Group {

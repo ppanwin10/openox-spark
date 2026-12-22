@@ -1,15 +1,6 @@
 import SwiftUI
 
-struct WorkspacePressedMessage: Identifiable {
-    let id: String
-    let target: WorkspaceClient.MessageTarget
-    let revision: Int
-    let text: String
-    let export: String
-    var branch, rerun: WorkspaceClient.TurnChoice?
-    var frame = CGRect.zero
-
-    var mine: Bool { target.role == "user" }
+@MainActor extension WorkspacePressedMessage {
     var rerunTitle: String { mine ? String(localized: "Edit message") : String(localized: "Regenerate reply") }
     var rerunIcon: String { mine ? "ChatEdit" : "ChatRegenerate" }
     var rerunAction: String { mine ? "edit" : "regenerate" }
@@ -242,34 +233,50 @@ struct WorkspaceMessageRow: View {
     }
 
     @ViewBuilder private var more: some View {
-        Button { session.copyMessage(item?.export ?? message) } label: { Label(String(localized: "Copy"), image: "ChatCopy") }
-            .accessibilityIdentifier("workspace.copy.\(block.id)")
         if let item {
-            WorkspaceReadAction(session: session, target: item.target, answer: item.export, id: block.id)
-            Button { selecting = item } label: { Label(String(localized: "Select"), image: "ChatSelect") }
+            WorkspaceMessageCommands(session: session, item: item, select: { selecting = item }, beforeReview: { revealed = false })
+        } else {
+            Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), image: "ChatCopy") }
+                .accessibilityIdentifier("workspace.copy.\(block.id)")
+        }
+    }
+}
+
+struct WorkspaceMessageCommands: View {
+    let session: WorkspaceSession
+    let item: WorkspacePressedMessage
+    let select: (() -> Void)?
+    var beforeReview: (() -> Void)?
+
+    var body: some View {
+        Button { session.copyMessage(item.export) } label: { Label(String(localized: "Copy"), image: "ChatCopy") }
+            .accessibilityIdentifier("workspace.copy.\(item.id)")
+        WorkspaceReadAction(session: session, target: item.target, answer: item.export, id: item.id)
+        if let select {
+            Button(action: select) { Label(String(localized: "Select"), image: "ChatSelect") }
                 .accessibilityIdentifier("workspace.select.\(item.id)")
-            ShareLink(item: item.export) { Label(String(localized: "Share"), image: "ChatShare") }
-                .accessibilityIdentifier("workspace.share.\(item.id)")
-            if let branch = item.branch {
-                Button {
-                    revealed = false
-                    session.branchReview = branch
-                } label: {
-                    Label(String(localized: "Branch from this reply"), image: "ChatBranch")
-                }
-                .disabled(!session.canBranch(branch))
-                .accessibilityIdentifier("workspace.branch.\(item.id)")
+        }
+        ShareLink(item: item.export) { Label(String(localized: "Share"), image: "ChatShare") }
+            .accessibilityIdentifier("workspace.share.\(item.id)")
+        if let branch = item.branch {
+            Button {
+                beforeReview?()
+                session.branchReview = branch
+            } label: {
+                Label(String(localized: "Branch from this reply"), image: "ChatBranch")
             }
-            if let choice = item.rerun {
-                Button {
-                    revealed = false
-                    session.reviewRequest(choice, editing: item.mine ? item.text : nil)
-                } label: {
-                    Label(item.rerunTitle, image: item.rerunIcon)
-                }
-                .disabled(session.messageEdit != nil || session.pendingRerun != nil || session.sending)
-                .accessibilityIdentifier("workspace.\(item.rerunAction).\(item.id)")
+            .disabled(!session.canBranch(branch))
+            .accessibilityIdentifier("workspace.branch.\(item.id)")
+        }
+        if let choice = item.rerun {
+            Button {
+                beforeReview?()
+                session.reviewRequest(choice, editing: item.mine ? item.text : nil)
+            } label: {
+                Label(item.rerunTitle, image: item.rerunIcon)
             }
+            .disabled(session.messageEdit != nil || session.pendingRerun != nil || session.sending)
+            .accessibilityIdentifier("workspace.\(item.rerunAction).\(item.id)")
         }
     }
 }

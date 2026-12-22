@@ -1281,25 +1281,22 @@ private struct WorkspaceChat: View {
     }
 
     @ViewBuilder private func bubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat, replyText: String) -> some View {
-        let target = chat.target(for: block)
+        let rich = session.index?.richPages == true
+        let item = rich ? chat.pressedMessage(for: block, replyText: replyText) : nil
         let answer = AppModel.nativeRichContent ? block.answer : nil
-        let ordinary = block.fromPerson ? block.kind.skill == nil || target != nil :
-            target != nil && answer == nil && !replyText.isEmpty && block.kind.items?.first?.text == message
-        if session.index?.richPages == true, ordinary, block.fromPerson || !WorkspaceText.containsLink(message) {
-            let item: WorkspacePressedMessage? = if let target, let revision = chat.messageActions?.revision {
-                WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: message,
-                                        export: block.fromPerson ? block.kind.skill?.argument ?? message : replyText,
-                                        branch: chat.branch(for: target), rerun: chat.rerun(for: target))
-            } else { nil }
+        let ordinary = block.fromPerson ? block.kind.skill == nil || item != nil :
+            item != nil && answer == nil && !WorkspaceText.containsLink(message)
+        if rich && ordinary {
             WorkspaceMessageRow(session: session, block: block, message: message, item: item,
                                 pressed: $pressed, selecting: $selecting)
         } else {
-            standardBubble(message, block: block, chat: chat, target: target, answer: answer, replyText: replyText)
+            standardBubble(message, block: block, chat: chat, item: item, answer: answer, replyText: replyText)
         }
     }
 
     private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
-                                target: WorkspaceClient.MessageTarget?, answer: WorkspaceAnswer?, replyText: String) -> some View {
+                                item: WorkspacePressedMessage?, answer: WorkspaceAnswer?, replyText: String) -> some View {
+        let target = item?.target ?? chat.target(for: block)
         let selected = session.sourceWindow?.matches(block) == true
         let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
@@ -1329,7 +1326,8 @@ private struct WorkspaceChat: View {
                 .accessibilityIdentifier("workspace.message.\(block.id)")
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
             if !block.fromPerson {
-                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target, replyText: replyText)
+                WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target,
+                                     replyText: replyText, item: item, select: answer == nil ? { selecting = item } : nil)
             }
         }
         .frame(maxWidth: 660, alignment: alignment)
