@@ -1044,6 +1044,8 @@ private struct WorkspaceChat: View {
             #endif
             let requests = session.sourceTranscript?.requests ?? chat.requests
             let single = requests.count == 1 && requests[0].body.count <= 1 && session.chatUpdates?.cards.isEmpty != false
+            let readingFolder = session.sourceWindow == nil && typeSize.isAccessibilitySize && chat.decision?.folderRequest == true
+            let folderPrompt = readingFolder ? chat.pendingPrompt?.id : nil
             ScrollView {
                 transcriptStack(singleTurn: single) {
                     ForEach(requests) { request in
@@ -1079,7 +1081,7 @@ private struct WorkspaceChat: View {
                 #endif
                 .frame(maxWidth: .infinity, minHeight: viewport, alignment: .bottom)
             }
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(readingFolder ? .top : .bottom)
             #if os(iOS)
             .frame(height: viewport)
             .frame(height: height, alignment: .bottom)
@@ -1099,6 +1101,15 @@ private struct WorkspaceChat: View {
             }
             .onChange(of: session.sourceWindow?.id) { old, next in
                 if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: folderPrompt, initial: true) { old, next in
+                if let next {
+                    following = false
+                    reader.scrollTo(next, anchor: .top)
+                } else if old != nil && session.sourceWindow == nil {
+                    following = true
+                    reader.scrollTo("end", anchor: .bottom)
+                }
             }
             .task(id: chat.summary.unread && !chat.busy && phase == .active && !chatCovered && session.sourceWindow == nil) {
                 if phase == .active && chat.summary.unread && !chat.busy && !chatCovered && session.sourceWindow == nil {

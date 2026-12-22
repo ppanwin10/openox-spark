@@ -1,9 +1,10 @@
-import { cp, lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { constants, cp, lstat, mkdir, open, readdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { FileError, type FileBackend, type FileInfo } from "@openox/agent/linux";
+import { FileError, folderRequestAction, OxError, type FileBackend, type FileInfo, type FunctionCall } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, reviewCardEnabled } from "../config";
+import { chatFolderAccessEnabled, folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, reviewCardEnabled } from "../config";
+import { Approvals } from "./approvals";
 import { codingModule } from "./coding";
 import { codeCaptureGuidance, codingAskGuidance } from "./coding-guidance";
 import type { VMContext, VMFactory } from "./context";
@@ -14,6 +15,7 @@ export type FolderGrant = { id: string; name: string; path: string; access: "rea
 const fileLimit = 32 * 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
+const denied = (error: unknown) => ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException)?.code ?? "");
 const hidden = (name: string) => name.startsWith(".") || name === "Icon\r";
 const slug = (name: string) => name.normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "folder";
 
@@ -108,43 +110,125 @@ export function folderBackend(grants: () => FolderGrant[]): FileBackend {
   };
 }
 
+function folderRequests(context: VMContext, allowed: (path: string) => Promise<string>, shared: () => FolderGrant[]) {
+  const approvals = Approvals.for(context.paths.state);
+  const access = new WeakMap<object, { grant: FolderGrant; check(call: FunctionCall): Promise<void> } | null>();
+  const refused = () => new OxError("permission_denied", "This folder request is unavailable or no longer current. Nothing was shared.",
+    "Stop this operation. Do not use another path or the computer controls to bypass it.");
+  const scope = (call: FunctionCall) => chatFolderAccessEnabled() && !context.contentBlocked?.() && call.profile === context.profile()
+    && !context.relayOrigin?.(call.conversationId) ? approvals.personalScope(call) : undefined;
+  const request = async (call: FunctionCall) => {
+    const task = scope(call), epoch = context.contentEpoch?.(), display = call.args.path;
+    if (!task || epoch === undefined || typeof display !== "string" || !display.startsWith("~/") ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(display) || display.slice(2).split("/").some(part => !part.trim() || part !== part.trim() || hidden(part))) throw refused();
+    const chat = await call.profile.summary(call.conversationId);
+    if (chat.temporary || chat.background || chat.archived) throw refused();
+    await approvals.current();
+    if (approvals.policy(folderRequestAction, "ask") === "block" || scope(call) !== task) throw refused();
+    const path = await allowed(display);
+    const saved = shared().find(grant => path === grant.path || path.startsWith(grant.path + sep));
+    if (saved) return { scope: "shared", mount: join("/mounts", saved.id, relative(saved.path, path)) };
+    if (access.has(task)) {
+      const prior = access.get(task);
+      if (!prior || prior.grant.path !== path) throw refused();
+      await prior.check(call);
+      return { scope: "request", mount: "/mounts/" + prior.grant.id };
+    }
+    access.set(task, null);
+    const original = await lstat(path, { bigint: true });
+    const sameFolder = (info: typeof original) => info.isDirectory() && original.dev === info.dev && original.ino === info.ino;
+    if (!original.isDirectory() || scope(call) !== task) throw refused();
+    await approvals.require(call, folderRequestAction, "ask", { once: true, grants: true,
+      body: `${display}\nOnly this request can read files here and in subfolders. File contents may be sent to the selected model. No editing, commands or ongoing access.` });
+    const owner = approvals.approvedBy(call);
+    const check = async (reader: FunctionCall) => {
+      await approvals.guard(call);
+      if (!owner || scope(reader) !== task || context.contentEpoch?.() !== epoch || !await context.ownerActive?.(owner)) throw refused();
+      const now = await lstat(await allowed(display), { bigint: true });
+      if (!sameFolder(now) || scope(reader) !== task) throw refused();
+    };
+    await check(call);
+    await call.untimed(async () => {
+      const directory = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(error => {
+        if (denied(error)) throw new OxError("permission_denied", "The computer still denies access to this folder. No read was granted.",
+          "Report the actual refusal. Do not operate a protected system prompt or claim the folder was opened.");
+        throw error;
+      });
+      try { if (!sameFolder(await directory.stat({ bigint: true }))) throw refused(); }
+      finally { await directory.close(); }
+    });
+    await check(call);
+    const grant: FolderGrant = { path, access: "readOnly", name: basename(path), id: `request-${crypto.randomUUID()}`, addedAt: new Date().toISOString() };
+    access.set(task, { grant, check });
+    return { scope: "request", mount: "/mounts/" + grant.id };
+  };
+  const files = (call: FunctionCall): FileBackend | undefined => {
+    const task = scope(call), active = task && access.get(task);
+    if (!active) return;
+    const source = folderBackend(() => [...shared(), active.grant]);
+    const read = async <T>(work: () => Promise<T>) => {
+      await active.check(call);
+      const result = await work();
+      await active.check(call);
+      return result;
+    };
+    return { id: active.grant.id, info: (path, ctx) => read(() => source.info(path, ctx)),
+      list: (path, ctx) => read(() => source.list(path, ctx)), read: (path, ctx) => read(() => source.read(path, ctx)) };
+  };
+  return { request, files };
+}
+
 export const foldersModule: VMFactory = async (context: VMContext) => {
   if (!folderAccessEnabled()) return {};
   const store = join(context.paths.state, "folders.json"), home = await realpath(process.env.HOME || homedir());
   let grants: FolderGrant[] = await readFile(store, "utf8").then(text => JSON.parse(text) as FolderGrant[], () => []);
   const save = async () => { const temporary = `${store}.${crypto.randomUUID()}`; await writeFile(temporary, JSON.stringify(grants, null, 2), { mode: 0o600 }); await rename(temporary, store); coding?.sharesChanged?.(); context.emit({ type: "settings" }); };
-  const hostRoot = await realpath(context.paths.root).catch(() => context.paths.root);
+  const privateRoots = await Promise.all([context.paths.data, context.paths.root].flatMap(path => path ? [realpath(path)] : []));
+  const shareable = (path: string) => path !== home && !privateRoots.some(root => root === path || root.startsWith(path + sep));
   // Decision 0096 (OPENOX_CODING_WORK): the agent may run commands in a folder shared with editing; `commands` in the list says which.
   const coding = codingWorkEnabled() ? codingModule(context, () => grants, home, context.commands) : undefined;
   // Only folders inside the owner's home folder, never the Host's own data, Library or hidden folders.
-  const allowed = async (requested: string) => {
+  const allowed = async (requested: string, browse = false) => {
     const expanded = requested === "~" ? home : requested.startsWith("~/") ? join(home, requested.slice(2)) : resolve(requested);
-    const real = await realpath(expanded).catch(() => { throw new HTTPError(404, "That folder doesn't exist on this computer"); });
+    const inside = relative(home, expanded);
+    if (inside.startsWith("..") || resolve(home, inside) !== expanded) throw new HTTPError(403, "Only folders inside your home folder can be shared");
+    if (privateRoots.some(root => expanded === root || expanded.startsWith(root + sep)) || !browse && !shareable(expanded))
+      throw new HTTPError(403, "Choose a subfolder that does not contain this Host's data.");
+    if (inside.split(sep).some(hidden) || inside.split(sep)[0]?.toLowerCase() === "library") throw new HTTPError(403, "Hidden and Library folders can't be shared");
+    const real = await realpath(expanded).catch(error => {
+      if (missing(error)) throw new HTTPError(404, "That folder doesn't exist on this computer");
+      if (denied(error)) throw new HTTPError(403, "The computer denied access to this folder.");
+      throw error;
+    });
+    if (real !== expanded) throw new HTTPError(403, "Choose the original folder, not a link.");
     if (!(await lstat(real)).isDirectory()) throw new HTTPError(400, "Choose a folder, not a file");
-    const inside = relative(home, real);
-    if (inside.startsWith("..") || resolve(home, inside) !== real) throw new HTTPError(403, "Only folders inside your home folder can be shared");
-    if (real === hostRoot || real.startsWith(hostRoot + sep) || hostRoot.startsWith(real + sep)) throw new HTTPError(403, "The Host's own data folder can't be shared");
-    if (inside.split(sep).some(part => hidden(part)) || inside.split(sep)[0] === "Library") throw new HTTPError(403, "Hidden and Library folders can't be shared");
     return real;
   };
+  const temporary = chatFolderAccessEnabled() ? folderRequests(context, allowed, () => grants) : undefined;
   const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
   return {
-    ...coding ? { handlers: coding.handlers, close: coding.close, content: coding.content, ...coding.changes ? { changes: coding.changes } : {}, ...coding.captures ? { captures: coding.captures } : {},
+    handlers: { ...coding?.handlers, ...temporary ? { [folderRequestAction]: temporary.request } : {} },
+    requestFolders: temporary?.files,
+    ...coding ? { close: coding.close, content: coding.content, ...coding.changes ? { changes: coding.changes } : {}, ...coding.captures ? { captures: coding.captures } : {},
       ...coding.chatApprovals ? { chatApprovals: coding.chatApprovals, conversationStopped: coding.conversationStopped, conversationRemoved: coding.conversationRemoved } : {} } : {},
     mounts: [{ path: "mounts", access: "readWrite", source: { kind: "backend", backend: folderBackend(() => grants) } }],
-    limitations: ["Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. Ask the user to share a folder in Settings, Folders when they mention files you can't find.",
+    limitations: ["Folders the user shared from this computer are under mounts/<name>/ (list mounts/ to see them); some are read-only. Files there can't be deleted or moved by the agent. "
+      + (temporary ? "Do the work on this computer with the available tools, not a checklist for the person. Check existing access and the actual task first. For a needed, known folder use ox.settings.requestFolder, not ox.settings.open. Ask only for a missing target. The Host asks in chat; after approval continue with the returned mount in this request, then verify the result. A message is not a grant. Never operate your own approval UI or invent a macOS picker. Stop on refusal. A mount is not a Space entry and cannot create automatic updates. For an existing Space, check its original publication and any reported failure before asking for folder access. Never promise synchronization from a share, registration or link."
+        : "Ask the user to share a folder in Settings, Folders when they mention files you can't find."),
       // Decision 0113 (§3 and §4): with OPENOX_CODING_ASK on, when to ask and what a person can rely on; (§5) with OPENOX_CODE_CAPTURE on, how to take a picture of a page.
       ...codingAskEnabled() ? codingAskGuidance : [], ...codeCaptureEnabled() ? codeCaptureGuidance(reviewCardEnabled()) : []],
     routes: {
       folders: async (request, url, parts) => {
         if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~", ...coding ? { commands: true } : {} });
         if (parts[0] === "browse" && request.method === "GET") {
-          const directory = await allowed(url.searchParams.get("path") || "~");
+          const directory = await allowed(url.searchParams.get("path") || "~", true);
           const entries = await readdir(directory, { withFileTypes: true });
-          const folders = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !hidden(entry.name) && !(directory === home && entry.name === "Library"))
+          const folders = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !hidden(entry.name) &&
+            !(directory === home && entry.name.toLowerCase() === "library") && !privateRoots.includes(join(directory, entry.name)))
             .map(entry => entry.name).sort((a, b) => a.localeCompare(b));
           const shown = (path: string) => path === home ? "~" : `~/${relative(home, path)}`;
-          return json({ path: shown(directory), parent: directory === home ? null : shown(dirname(directory)), folders: folders.map(name => ({ name, path: shown(join(directory, name)) })) });
+          return json({ path: shown(directory), parent: directory === home ? null : shown(dirname(directory)), shareable: shareable(directory),
+            folders: folders.map(name => ({ name, path: shown(join(directory, name)) })) });
         }
         if (!parts.length && request.method === "POST") {
           const body = await payload<{ path?: unknown; access?: unknown }>(request);

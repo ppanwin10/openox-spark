@@ -114,6 +114,7 @@ export const fileToolsEnabled = () => process.env.OPENOX_FILE_TOOLS === "1";
 export const renderOfflineEnabled = () => process.env.OPENOX_RENDER_OFFLINE === "1";
 /** Folders on this computer the owner shares with the agent, under mounts/<name>/. */
 export const folderAccessEnabled = () => process.env.OPENOX_FOLDER_ACCESS === "1";
+export const chatFolderAccessEnabled = () => folderAccessEnabled() && chatSettingsEnabled() && museParityEnabled() && process.env.OPENOX_CHAT_FOLDER_ACCESS === "1";
 /** Decision 0096: the agent runs commands in a folder the owner shared with editing allowed, in a sandbox (ox.code.run); needs the folder gate and Muse parity (its task scopes are how a schedule's run is told from a chat the person started). Default off. */
 export const codingWorkEnabled = () => folderAccessEnabled() && museParityEnabled() && process.env.OPENOX_CODING_WORK === "1";
 /** A view-only tab follows the pages the assistant searches and reads, so the Computer screen shows its research (like Muse). */

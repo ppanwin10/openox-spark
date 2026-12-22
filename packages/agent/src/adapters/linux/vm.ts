@@ -18,7 +18,7 @@ export type PromptRequest =
     action?: string }
   | { kind: "form"; title: string; body: string; fields: PromptField[]; submit?: string; secure?: true }
   | { kind: "page"; title: string; body: string; page: string; done: string; login?: boolean; saveLogin?: boolean };
-export type PromptAnswer = { kind: "answer"; text: string } | { kind: "values"; values: Record<string, string> } | { kind: "cancelled" };
+export type PromptAnswer = { kind: "answer"; text: string; approvedBy?: string } | { kind: "values"; values: Record<string, string> } | { kind: "cancelled" };
 export type PromptResponse = string | { values: Record<string, string> } | { cancel: true };
 export const approvalOptions = ["Approve", "Always approve", "Deny"] as const;
 
@@ -55,6 +55,7 @@ export interface HostFunctions {
   serviceKinds?: ServiceKind[];
   unavailableSkills?: readonly string[];
   mounts?: readonly FileMount[];
+  requestFolders?(call: FunctionCall): FileBackend | undefined;
   appFiles?(call: FunctionCall, request: AppFileRequest): FileBackend;
   skills?(): Promise<TurnState["skills"]>;
   disabledSkills?(): ReadonlySet<string>;

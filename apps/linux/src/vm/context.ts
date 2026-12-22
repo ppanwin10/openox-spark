@@ -23,6 +23,7 @@ export type SpaceConnectionProof = { domain: string; kind: "api" | "web" | "mcp"
 export type ChatSeen = { lastActivity: number | null; title: string; favorite: boolean; archived: boolean; recall: boolean };
 export interface VMPaths {
   root: string;
+  data?: string;
   state: string;
   browser: string;
   repositories: string;
@@ -125,6 +126,7 @@ export interface VMModule {
   limitations?: string[];
   serviceKinds?: ServiceKind[];
   mounts?: FileMount[];
+  requestFolders?(call: FunctionCall): FileBackend | undefined;
   appFiles?(call: FunctionCall, request: AppFileRequest): FileBackend;
   attachedServices?(conversationId: number): Promise<AttachedService[]>;
   conversationRemoved?(conversationId: number): Promise<void>;

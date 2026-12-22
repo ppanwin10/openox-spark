@@ -1,9 +1,9 @@
-import { api, ask, failed, menu, sheet, toast } from "./client";
+import { api, APIError, ask, failed, menu, sheet, toast } from "./client";
 import { h, icon } from "./dom";
 import { locale, spacedLatin, t } from "./i18n";
 
 type Folder = { id: string; name: string; display: string; access: "readOnly" | "readWrite"; mount: string; commands?: boolean };
-type Browse = { path: string; parent: string | null; folders: { name: string; path: string }[] };
+type Browse = { path: string; parent: string | null; shareable: boolean; folders: { name: string; path: string }[] };
 
 /** Rich pages, folder access gate: Settings → Folders, the folders on this computer the agent may read (and, if allowed, save into). With the coding gate (decision 0096) it also says where it may run commands,
  * and that every device paired with this computer may ask for that (the plan's "who may ask": one Profile, so no device is left out of the sentence). */
@@ -36,32 +36,61 @@ export async function foldersSettings(options: { live(): boolean; refresh(): voi
 }
 
 function pickFolder(refresh: () => void, commands = false) {
-  let access: Folder["access"] = "readOnly", current = "~";
-  const view = sheet({ testID: "folder-picker", className: "folder-picker", label: t("folderAdd") });
+  let access: Folder["access"] = "readOnly", current: string | undefined, saving = false, version = 0;
+  const lifetime = new AbortController();
+  const view = sheet({ testID: "folder-picker", className: "folder-picker", label: t("folderAdd"),
+    canClose: () => !saving, onClose: () => lifetime.abort() });
   const list = h("div", { className: "permission-card folder-list", "data-testid": "folder-list" });
-  const where = h("strong", { className: "folder-where", "data-testid": "folder-where" });
+  const where = h("strong", { className: "folder-where", "data-testid": "folder-where", "aria-live": "polite" });
+  const hint = h("p", { className: "muted small", hidden: true }, t("folderChooseChild"));
   const up = h("button", { type: "button", className: "icon-button", "aria-label": t("back"), title: t("back"), "data-testid": "folder-up" }, icon("back", 18)) as HTMLButtonElement;
   const choice = (value: Folder["access"], label: string) => h("label", { className: "folder-access" },
     h("input", { type: "radio", name: "folder-access", value, checked: value === access, "data-testid": `folder-access-${value}`, onchange: () => { access = value; } }), h("span", {}, label));
-  const share = h("button", { type: "button", className: "button primary", "data-testid": "folder-share", onclick: async () => {
+  const share = h("button", { type: "button", className: "button primary", disabled: true, "data-testid": "folder-share", onclick: async () => {
+    if (!current || saving || !view.open()) return;
+    const path = current;
+    saving = true;
     share.disabled = true;
-    try { await api("/api/folders", { method: "POST", json: { path: current, access } }); toast(t("folderShared", { name: current })); view.close(); refresh(); }
-    catch (error) { failed(error); } finally { share.disabled = false; }
+    body.inert = true;
+    try { await api("/api/folders", { method: "POST", json: { path, access } }); toast(t("folderShared", { name: path })); view.close(); refresh(); }
+    catch (error) { failed(error); }
+    finally { saving = false; body.inert = false; share.disabled = false; }
   } }, t("folderShareThis")) as HTMLButtonElement;
   const open = async (path: string) => {
+    if (saving || !view.open()) return;
+    current = undefined;
+    const read = ++version;
+    share.disabled = hint.hidden = true;
+    up.disabled = path === "~";
+    up.onclick = () => { if (path !== "~") void open(path.slice(0, path.lastIndexOf("/"))); };
+    where.textContent = t("personalLoading");
+    list.replaceChildren();
     try {
-      const result = await api<Browse>(`/api/folders/browse?path=${encodeURIComponent(path)}`);
-      current = result.path; where.textContent = result.path === "~" ? t("folderHome") : result.path; up.disabled = !result.parent; up.onclick = () => { if (result.parent) void open(result.parent); };
+      const result = await api<Browse>(`/api/folders/browse?path=${encodeURIComponent(path)}`, { signal: lifetime.signal, live: true });
+      if (!view.open() || read !== version) return;
+      if (result.path !== path || !Array.isArray(result.folders)) throw new Error(t("personalDataInvalid"));
+      where.textContent = path === "~" ? t("folderHome") : path;
+      up.disabled = !result.parent;
+      up.onclick = () => { if (result.parent) void open(result.parent); };
       list.replaceChildren(...result.folders.length ? result.folders.map(folder => h("button", { type: "button", className: "permission-row folder-entry", "data-testid": "folder-entry", "data-name": folder.name,
         onclick: () => void open(folder.path) }, icon("folder", 18), h("span", { className: "permission-row-title" }, folder.name), icon("chevron", 14)))
         : [h("div", { className: "permission-row" }, h("small", {}, t("folderNoSubfolders")))]);
-    } catch (error) { failed(error); }
+      if (result.shareable === true && path !== "~") { current = path; share.disabled = false; }
+      else hint.hidden = false;
+    } catch (error) {
+      if (!view.open() || read !== version) return;
+      where.textContent = path === "~" ? t("folderHome") : path;
+      const retry = h("button", { type: "button", className: "button secondary", "data-testid": "folder-retry", onclick: () => void open(path) }, t("museRetry"));
+      list.replaceChildren(h("div", { className: "folder-read-error" },
+        h("p", { role: "alert", className: "form-error" }, t(error instanceof APIError && error.status === 403 ? "filesFolderDenied" : "folderReadFailed")), retry));
+      retry.focus();
+    }
   };
+  const body = h("div", { className: "sheet-body folder-picker-body" }, h("div", { className: "folder-path" }, up, where), list, hint,
+    h("div", { className: "folder-access-group", role: "radiogroup", "aria-label": t("folderAccess") }, choice("readOnly", t("folderReadOnlyHint")), choice("readWrite", t(commands ? "folderReadWriteCommandsHint" : "folderReadWriteHint"))),
+    h("div", { className: "folder-actions" }, share));
   view.dialog.replaceChildren(
     h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("folderAdd")),
-      h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => view.close() }, icon("close", 20)))),
-    h("div", { className: "sheet-body folder-picker-body" }, h("div", { className: "folder-path" }, up, where), list,
-      h("div", { className: "folder-access-group", role: "radiogroup", "aria-label": t("folderAccess") }, choice("readOnly", t("folderReadOnlyHint")), choice("readWrite", t(commands ? "folderReadWriteCommandsHint" : "folderReadWriteHint"))),
-      h("div", { className: "folder-actions" }, share)));
-  void open(current);
+      h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => void view.attempt() }, icon("close", 20)))), body);
+  void open("~");
 }

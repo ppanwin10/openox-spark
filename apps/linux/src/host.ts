@@ -331,7 +331,7 @@ export class Host {
     }
     const context: VMContext = {
       hostID: options.hostID, version: options.version, logs, providers, browser: host.browser,
-      paths: { root, state: join(root, "state"), browser: join(root, "browser"), repositories: join(root, "repositories"), local: join(root, "repositories", "local"),
+      paths: { root, data: paths.data, state: join(root, "state"), browser: join(root, "browser"), repositories: join(root, "repositories"), local: join(root, "repositories", "local"),
         bundled: join(import.meta.dir, "..", "..", "shared", "Resources", "OxServices.bundle"), scratch: join(root, "scratch") },
       profile: () => host.profile, submit: (...args) => host.submitTask(false, ...args), settings: () => host.settings, updateSettings: (change, verify) => host.updateSettings(change, verify),
       defaultModel: () => host.defaultModel(), emit: event => host.emit(event), notify: notice => host.notify(notice), ...host.commands ? { commands: host.commands } : {},
@@ -1320,11 +1320,11 @@ export class Host {
   /** Decision 0076: the person's answer to the card a chat waits on, as its respond route gives it: decision 0058's secret (the Mac password) only over an
    * encrypted connection or on this computer, and a browser job's task renewed by an answer. Decision 0105 (step 3, 3c): an answer given on a device without
    * the Host is given the same way, once the Host has it. */
-  answerCard(request: Request, id: number, promptId: string, response: PromptResponse) {
+  answerCard(request: Request, id: number, promptId: string, response: PromptResponse, approvedBy?: string) {
     const cancel = typeof response === "object" && "cancel" in response, pending = this.profile.pendingPrompt(id);
     if (!cancel && pending?.secure && pending.id === promptId && !encryptedTransport(request)) throw new HTTPError(403, "Send the Mac password only from this Mac or over an encrypted connection.");
     if (browserJobsEnabled() && !cancel) this.renewTask(id);
-    this.profile.respond(id, promptId, response);
+    this.profile.respond(id, promptId, response, approvedBy);
   }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }
   submit(...args: Parameters<VMContext["submit"]>) { return this.submitTask(true, ...args); }

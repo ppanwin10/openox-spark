@@ -7760,6 +7760,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "核对后给当前任务补充指令。" } }
       }
     },
+    "Read a folder for this request": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许读取这个文件夹吗？" } }
+      }
+    },
+    "Only this request can read files here and in subfolders. File contents may be sent to the selected model. No editing, commands or ongoing access.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅限本次请求。助手可读取此文件夹及其子文件夹中的文件，内容可能发送给所选模型。不能修改文件或运行命令，任务结束后权限失效。" } }
+      }
+    },
     "Read aloud": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "朗读" } }

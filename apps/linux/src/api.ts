@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
-import { fileRemovalLimits, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
+import { fileRemovalLimits, folderRequestAction, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host, SideChange, SideReview, TurnChoice } from "./host";
 import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
@@ -512,6 +512,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   let relayedAnswer: { promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown } | undefined;
   if (relayed && method === "POST" && action === "respond") {
     relayedAnswer = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
+    if (host.profile.waitingCard(id, String(relayedAnswer?.promptId ?? ""))?.action === folderRequestAction)
+      throw new HTTPError(403, "Answer the folder request from a direct paired workspace.");
     const answer = answerText(relayedAnswer?.answer);
     if (answer === alwaysApproveAnswer || chatApprovalEnabled() && answer === chatApprovalAnswer) throw new HTTPError(403, `${answer} can't be given from this connection. Answer at home or at the computer.`);
   }
@@ -783,7 +785,13 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     const body = relayedAnswer !== undefined ? relayedAnswer : await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)
       ? Object.fromEntries(Object.entries(body.values as Record<string, unknown>).map(([key, value]) => [key, String(value ?? "")])) : undefined;
-    host.answerCard(request, id, String(body.promptId ?? ""), body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer));
+    const promptId = String(body.promptId ?? "");
+    const folder = host.profile.waitingCard(id, promptId)?.action === folderRequestAction;
+    if (folder && (relayed || !sameOrigin(request) || !encryptedTransport(request) || request.signal.aborted))
+      throw new HTTPError(403, "Answer the folder request from a direct, secure connection to the computer.");
+    if (folder && (typeof body.promptId !== "string" || typeof body.answer !== "string" || !["Approve", "Deny"].includes(body.answer) ||
+      body.values !== undefined || body.cancel !== undefined)) throw new HTTPError(400, "Choose Approve or Deny on the current folder request.");
+    host.answerCard(request, id, promptId, body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer), folder ? owner : undefined);
     return json({ answered: true });
   }
   if (method === "POST" && action === "skill-undo" && skillsFromHistoryEnabled()) {
