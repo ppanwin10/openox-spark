@@ -207,9 +207,15 @@ struct WorkspaceReplyPreview: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Image("ChatReply").resizable().frame(width: 14, height: 14).accessibilityHidden(true)
-                            Text(String(localized: "Replying to a message")).font(.system(size: headingSize))
+                            if request != nil {
+                                ProgressView().controlSize(.small).frame(width: 14, height: 14).accessibilityHidden(true)
+                                Text(String(localized: "Checking original message…"))
+                            } else {
+                                Image("ChatReply").resizable().frame(width: 14, height: 14).accessibilityHidden(true)
+                                Text(String(localized: "Replying to a message"))
+                            }
                         }
+                        .font(.system(size: headingSize))
                         .foregroundStyle(Theme.workspaceSecondary).frame(minHeight: 32)
                         Text(verbatim: quote.excerpt).font(.system(size: excerptSize)).foregroundStyle(Theme.text)
                             .multilineTextAlignment(.leading).lineLimit(3).frame(minHeight: 23)
@@ -218,8 +224,10 @@ struct WorkspaceReplyPreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(unavailable || request != nil)
-                .accessibilityLabel(String(localized: "Original message")).accessibilityValue(Text(verbatim: quote.excerpt))
-                .accessibilityIdentifier("workspace.reply-source").help(String(localized: "Original message"))
+                .accessibilityLabel(request == nil ? String(localized: "Original message") : String(localized: "Checking original message…"))
+                .accessibilityValue(Text(verbatim: quote.excerpt))
+                .accessibilityIdentifier(request == nil ? "workspace.reply-source" : "workspace.reply-checking")
+                .help(String(localized: "Original message"))
                 Button(action: cancel) {
                     TabGlyph(key: "close").stroke(style: .navigation(16)).frame(width: 16, height: 16)
                         .foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -232,10 +240,7 @@ struct WorkspaceReplyPreview: View {
                 Text(String(localized: "Only the first 4,000 characters will be quoted."))
                     .font(.caption).foregroundStyle(Theme.workspaceSecondary)
             }
-            if request != nil {
-                ProgressView(String(localized: "Checking original message…")).controlSize(.small)
-                    .accessibilityIdentifier("workspace.reply-checking")
-            } else if let issue {
+            if let issue {
                 Text(verbatim: issue).font(.footnote).foregroundStyle(Color(light: 0xA32822, dark: 0xFF918A))
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.reply-issue")
             }

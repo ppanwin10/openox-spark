@@ -813,7 +813,7 @@ private struct WorkspaceChat: View {
     @Binding var plus: WorkspacePlusAction?
     @State private var mediaPicker: NativeFilePicker?
     @State private var expandedDraft: WorkspaceSession.Selection?
-    @State private var shortTranscript: CGFloat?
+    @State private var shortTranscript: (chat: Int, height: CGFloat)?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.verticalSizeClass) private var heightClass
     @ScaledMetric(relativeTo: .body) private var wrapThreshold: CGFloat = 32
@@ -1029,16 +1029,23 @@ private struct WorkspaceChat: View {
         }
     }
 
+    @ViewBuilder private func transcriptStack<Rows: View>(singleTurn: Bool, @ViewBuilder rows: () -> Rows) -> some View {
+        if singleTurn { VStack(spacing: 16, content: rows) }
+        else { LazyVStack(spacing: 16, content: rows) }
+    }
+
     private func transcript(_ chat: WorkspaceClient.Chat, height: CGFloat) -> some View {
         ScrollViewReader { reader in
             #if os(iOS)
-            let viewport = min(shortTranscript ?? height, height)
+            let measured = shortTranscript.flatMap { $0.chat == chat.summary.id ? $0.height : nil }
+            let viewport = min(measured ?? height, height)
             #else
             let viewport = height
             #endif
+            let requests = session.sourceTranscript?.requests ?? chat.requests
+            let single = requests.count == 1 && requests[0].body.count <= 1 && session.chatUpdates?.cards.isEmpty != false
             ScrollView {
-                LazyVStack(spacing: 16) {
-                    let requests = session.sourceTranscript?.requests ?? chat.requests
+                transcriptStack(singleTurn: single) {
                     ForEach(requests) { request in
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
@@ -1065,7 +1072,10 @@ private struct WorkspaceChat: View {
                 .onGeometryChange(for: CGFloat?.self) { proxy in
                     let content = proxy.size.height.rounded(.up)
                     return content < height ? content : nil
-                } action: { shortTranscript = $0 }
+                } action: { size in
+                    guard session.chatID == chat.summary.id else { return }
+                    shortTranscript = size.map { (chat.summary.id, $0) }
+                }
                 #endif
                 .frame(maxWidth: .infinity, minHeight: viewport, alignment: .bottom)
             }
@@ -1081,11 +1091,11 @@ private struct WorkspaceChat: View {
                     WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
                 }
             }
-            .task(id: session.sourceTranscript?.id) {
+            .task(id: session.sourceWindow?.id) {
                 guard chat.summary.id == session.chatID, !Task.isCancelled,
-                      let id = session.sourceTranscript?.id else { return }
+                      let id = session.sourceTranscript?.id, let source = session.sourceWindow else { return }
                 following = false
-                reader.scrollTo(id, anchor: .center)
+                reader.scrollTo(id, anchor: source.isReply ? .top : .center)
             }
             .onChange(of: session.sourceWindow?.id) { old, next in
                 if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }

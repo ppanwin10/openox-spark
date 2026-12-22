@@ -484,7 +484,7 @@ struct WorkspaceSourceHistory: View {
                 .frame(maxWidth: 700).padding(16).frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
-            .task(id: original.id) { reader.scrollTo(original.block.id, anchor: .center) }
+            .task(id: original.id) { reader.scrollTo(original.block.id, anchor: original.isReply ? .top : .center) }
             .accessibilityIdentifier("workspace.search-history")
         }
     }

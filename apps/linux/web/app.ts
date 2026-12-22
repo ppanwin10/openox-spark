@@ -407,10 +407,10 @@ function selectMessageReply(ref: MessageRef) {
 }
 async function jumpReplySource(ref: MessageRef) {
   const preview = quotePreview, original = state.route, backHash = location.hash, anchor = searchAnchor;
-  if (!preview || preview.status !== "ready" || preview.opening || !sameMessageRef(preview.ref, ref)) return;
-  const current = () => preview === quotePreview && state.route === original && searchAnchor === anchor &&
-    ref.epoch === state.settings?.contentEpoch && preview.key === draftKey() && sameMessageRef(state.replyDrafts.get(preview.key), ref);
+  if (!preview || preview.status !== "ready" || preview.opening || state.sending || !sameMessageRef(preview.ref, ref)) return;
   const controller = new AbortController();
+  const current = () => !controller.signal.aborted && preview === quotePreview && state.route === original && searchAnchor === anchor &&
+    ref.epoch === state.settings?.contentEpoch && preview.key === draftKey() && sameMessageRef(state.replyDrafts.get(preview.key), ref);
   quoteController = controller;
   preview.opening = true;
   renderReplyDraft();
@@ -419,7 +419,8 @@ async function jumpReplySource(ref: MessageRef) {
     if (!current() || document.querySelector("dialog[open]")) return;
     if (!sameMessageRef(ref, source.ref) || source.view?.summary.id !== ref.conversationId || source.excerpt !== preview.excerpt) throw new Error(t("mrQuoteStale"));
     clearSearchAnchor();
-    const background = contextRoute(), hash = background ? contextHash(background, ref.conversationId, original.name === "chat" && original.discussion ? "discussion" : "space")
+    const here = shownId() === ref.conversationId, background = contextRoute();
+    const hash = here ? backHash : background ? contextHash(background, ref.conversationId, original.name === "chat" && original.discussion ? "discussion" : "space")
       : `#/c/${ref.conversationId}`;
     searchAnchor = { id: ref.conversationId, source: ref.source, query: "", reference: "", hash, release: () => {}, failed: false,
       load: async () => (await api<MessageSource & { view: View }>(messageSourceURL(ref, true))).view,
@@ -429,8 +430,9 @@ async function jumpReplySource(ref: MessageRef) {
         else void loadView().then(() => composerRefs?.textarea.focus({ preventScroll: true }));
       } };
     viewCache.set(ref.conversationId, source.view);
-    if (shownId() === ref.conversationId) { state.view = source.view; renderConversation(true); }
-    go(hash); applySearchAnchor();
+    if (here) { state.view = source.view; renderConversation(true); }
+    else go(hash);
+    applySearchAnchor();
   } catch (error) { if (current()) failed(error); }
   finally {
     if (quoteController === controller) quoteController = undefined;
@@ -464,7 +466,7 @@ function renderReplyDraft() {
       h("button", { type: "button", className: "icon-button", "aria-label": t("mrCancelReply"), title: t("mrCancelReply"), "data-testid": "reply-cancel",
         onclick: () => { state.replyDrafts.delete(key); retireQuotePreview(); searchAnchor?.back?.(); updateComposer(); composerRefs?.textarea.focus({ preventScroll: true }); } }, icon("close", 16))),
     preview.status === "ready" ? h("button", { type: "button", className: "muse-reply-quote", "data-testid": "reply-source", "aria-label": t("mrSource"),
-      disabled: !!preview.opening, "aria-busy": String(!!preview.opening),
+      disabled: !!preview.opening || state.sending, "aria-busy": String(!!preview.opening),
       onclick: () => void jumpReplySource(ref) }, preview.opening ? t("mrQuoteLoading") : preview.excerpt ?? "") : h("p", { className: preview.status === "stale" ? "form-error" : "muted",
       "data-testid": "reply-source-status", role: preview.status === "stale" ? "alert" : "status" }, t(preview.status === "stale" ? "mrQuoteStale" : "mrQuoteLoading")));
     if (preview.truncated) root.append(h("p", { className: "muted small" }, t("mrQuoteLimited")));
@@ -511,7 +513,13 @@ async function sendMessageReply(text: string, ref: MessageRef) {
   const previous = replySends.get(key);
   if (!previous && replySends.size >= 32) { toast(t("mrPendingLimit"), "error"); return; }
   if (previous && await ask({ title: t("sendAgainTitle"), message: t("mrDiscardPending"), confirm: t("sendAgainConfirm") }) !== "confirm") return;
-  if (state.route !== origin || state.sending || epoch !== ref.epoch) return;
+  if (state.route !== origin || state.sending || epoch !== ref.epoch || !sameMessageRef(state.replyDrafts.get(key), ref)) return;
+  if (quotePreview?.opening) quoteController?.abort();
+  if (searchAnchor?.id === ref.conversationId) {
+    clearSearchAnchor();
+    renderConversationHeader();
+    scheduleView();
+  }
   state.sending = true; updateComposer();
   let pending: ReplySend | undefined, target = shownId();
   try {
