@@ -439,6 +439,9 @@ textarea.field { resize: vertical; }
 .kept-tile-name { max-width: 100%; color: var(--text); font-size: 16px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
 /* Decision 0107 (2d-2): in the apps, Open shows the kept page in the app's own viewer. */
 .kept-tile .kept-open { margin-top: 4px; }
+.kept-tile .portable-error { color: var(--text); font-weight: 500; }
+.kept-tile .portable-opening { min-height: 36px; color: var(--text); }
+.kept-tile .kept-open + .portable-opening { min-height: 32px; margin-top: 4px; }
 .library-space-thumb .kept-tile { gap: 4px; padding: 8px 12px; font-size: 12px; line-height: 16px; }
 .library-space-thumb .kept-tile-mark { width: 36px; height: 36px; border-radius: 10px; }
 .library-space-thumb .kept-tile-name { font-size: 14px; line-height: 18px; }
@@ -4525,6 +4528,7 @@ button.away-banner-text { cursor: pointer; }
 :root[data-safe-space] .shell.app-shell .main > .run-card { top: calc(var(--app-top) + var(--app-status-height, 0px) + 6px); }
 :root[data-safe-space] .shell.app-shell .main:has(> .browser-panel[data-pill]:not([hidden])) > .run-card { top: calc(var(--app-top) + var(--app-status-height, 0px) + 76px); }
 @media (pointer: coarse), (hover: none) {
+  :root[data-safe-space] .kept-tile .portable-opening,
   :root[data-safe-space] :is(.kept-tile, .kept-line, .muse-space-page .library-status) .button,
   :root[data-safe-space] .request-card :is(.request-options, .button-row, .request-custom) .button,
   :root[data-safe-space] .request-card .request-custom input, :root[data-safe-space] .space-asks .button {

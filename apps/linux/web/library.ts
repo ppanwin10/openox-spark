@@ -751,7 +751,10 @@ function fitSpace(page: HTMLElement, canvas: HTMLElement, signal: AbortSignal) {
     const upper = [...shell.querySelectorAll(".app-menu-button, .app-avatar, .space-bar"), document.querySelector(".connection-pill")];
     for (const element of upper) {
       const rect = element?.getBoundingClientRect();
-      if (rect?.height && rect.right > bounds.left && rect.left < bounds.right) top = Math.max(top, rect.bottom - bounds.top + 8);
+      if (rect?.height && rect.right > bounds.left && rect.left < bounds.right) {
+        const origin = page.contains(element) ? page.getBoundingClientRect().top : bounds.top;
+        top = Math.max(top, rect.bottom - origin + 8);
+      }
     }
     const bar = shell.querySelector(".app-tabbar")?.getBoundingClientRect();
     if (bar?.height) bottom = Math.max(bottom, bounds.bottom - bar.top + 8);
@@ -797,17 +800,43 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
   lifetime.signal.addEventListener("abort", watchHostAway(away => {
     if (view.portable || !away && canvas.querySelector(".kept-open")) refreshLibrary();
   }), { once: true });
+  const tileAction = () => canvas.querySelector<HTMLButtonElement>(".kept-tile > button");
+  function updateOpening() {
+    const open = tileAction(), pending = !!view.portable?.opening;
+    if (!open || open.hidden === pending) return;
+    open.hidden = pending;
+    if (pending) {
+      canvas.querySelector(".portable-error")?.remove();
+      open.textContent = t("open");
+      open.after(h("span", { className: "dialog-progress portable-opening", role: "status" },
+        h("span", { className: "spinner", "aria-hidden": "true" }), t("spOpening")));
+    } else canvas.querySelector(".portable-opening")?.remove();
+  }
   async function present(space: Space, saved: boolean) {
     const binding = view.portable;
     if (!binding || binding.opening || !here() || binding.fileId !== space.fileId || path !== space.entryPath) return;
     binding.opening = new AbortController();
+    updateOpening();
     const signal = AbortSignal.any([lifetime.signal, binding.opening.signal]);
+    let fromCopy = saved;
     try {
-      const reason = await openPortable(space, saved, signal);
-      if (reason === "live" && here() && !signal.aborted && !hostAwayNow()) await openPortable(space, false, signal);
+      const reason = await openPortable(space, fromCopy, signal);
+      if (reason === "live" && here() && !signal.aborted && !hostAwayNow()) {
+        fromCopy = false;
+        await openPortable(space, fromCopy, signal);
+      }
     } catch (error) {
-      if (here() && !signal.aborted) showFailure(error);
-    } finally { binding.opening = undefined; }
+      if (!here() || signal.aborted) return;
+      const open = tileAction();
+      const refused = error === "refused" || error instanceof Error && !(error instanceof APIError) && error.message === "refused";
+      if (refused && open && open.classList.contains("kept-open") === fromCopy) {
+        open.before(h("span", { className: "portable-error", role: "alert", "data-testid": "space-error" }, t("spOpenFailed")));
+        open.textContent = t("museRetry");
+      } else showFailure(error);
+    } finally {
+      binding.opening = undefined;
+      if (here() && view.portable === binding) updateOpening();
+    }
   }
   const mutate: Mutation = async (work, saved) => {
     if (saving || issue) return;
@@ -892,10 +921,10 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
       status.replaceChildren();
       restoreFocus();
       if (portable && space.entryPath) {
-        const first = path === undefined;
+        const first = path === undefined, saved = hostAwayNow();
         path = space.entryPath;
         page.dataset.path = path;
-        if (hostAwayNow()) {
+        if (saved) {
           const tile = await keptPageTile(path);
           if (!here() || current !== request || !hostAwayNow()) return;
           canvas.replaceChildren(tile?.space === id && keptRunsInApp(tile)
@@ -908,8 +937,9 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
           tile.append(h("button", { type: "button", className: "button primary", "data-testid": "portable-open",
             onclick: () => void present(space, false) }, t("open")));
           canvas.replaceChildren(tile);
-          if (first && !document.hidden) void present(space, false);
         }
+        if (first && !saved && !document.hidden) void present(space, false);
+        else if (view.portable?.opening) updateOpening();
       } else if (previous || path !== space.entryPath || !hostAwayNow() &&
         (canvas.querySelector(".kept-open") || linked !== !!canvas.firstElementChild?.hasAttribute("data-linked"))) {
         path = space.entryPath; page.dataset.path = path ?? "";
