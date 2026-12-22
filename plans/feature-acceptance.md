@@ -500,6 +500,10 @@ The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). R
 | NAC-01–02 | Ask for configuration in a regular chat, select an exact model/account, and request connector setup, disable or removal. | Use the existing setting owner, respect confirmation and verify actual change. Distinguish a disabled connector from a removed one. |
 | NAC-03–04 | Request sign-in and device-only settings; compare denied, temporary, unsupported, background, gate-off and relay states. | A typed handoff opens the specific trusted surface. No arbitrary URL, credentials, permission escalation or false success. |
 | NAC-05–06 | Change allowed task preferences. Prepare account sign-in and exercise local connector setup/removal with a scripted provider. | The Host rechecks its target on approval, changes only the requested value, keeps private input in the trusted UI, and distinguishes removal, pause and chat detachment. |
+| NAC-07/08 | Ask for an unshared project folder, approve a read and continue; compare denial, Stop, another chat and a subsequent request. | One scoped card and real read in the original turn. No persistent share, write or command. |
+| NAC-09/10 | Check saved shares, replaced paths, disabled gates, temporary or background work, remote answers, stale policy and device revocation. | Reuse existing scope. Only the approved folder on the current direct personal request is readable. No silent retarget, replay or wider access. |
+| NAC-11/12 | Compare browser, Mac and paired phone in both languages. Contrast a folder with a linked Space. | Exact target, read-only duration and disclosure visible. A settings link, mount or registration is not synchronization. |
+| FA-06–08 | Host data under Home; navigate to a project with a held or failed read, retry and share explicitly. | Protected ancestors are browse-only. No stale Share action, private data, duplicate write or broken older management path. |
 
 ## Workspace recovery and task continuity (PUX)
 
