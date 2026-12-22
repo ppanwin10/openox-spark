@@ -256,9 +256,10 @@ const closeSession = (id: string, contentEpoch: number | undefined) => void fetc
   ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }) },
   body: JSON.stringify({ session: id }) }).catch(() => {});
 
-function pageFrame(path: string, version: string, title: string, events: PageEvents, lazy = false) {
+function pageFrame(path: string, version: string, title: string, events: PageEvents, lazy = false, linked?: string) {
+  const src = frameURL(path, version) + (linked ? `&linked=${encodeURIComponent(linked)}&epoch=${getContentEpoch()}` : "");
   const frame = h("iframe", { className: "canvas-frame", sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
-    loading: lazy ? "lazy" : null, title, src: frameURL(path, version), "data-testid": "canvas-frame" });
+    loading: lazy ? "lazy" : null, title, src, "data-testid": "canvas-frame" });
   let loads = 0, answered = 0;
   frame.addEventListener("load", () => {
     const ping = ++loads;
@@ -268,6 +269,7 @@ function pageFrame(path: string, version: string, title: string, events: PageEve
   const session: PageSession = { id: sessionID(), used: false, epoch: 0, contentEpoch: getContentEpoch(), waiting: 0, tail: Promise.resolve() };
   sessions.set(frame, session);
   const call: FrameEvents["call"] = request => {
+    if (linked) return;
     const { doc, id, function: name } = request;
     if (typeof id !== "number" || typeof name !== "string" || typeof doc !== "string") return;
     const reply = (result: CallResult) => frame.contentWindow?.postMessage({ type: "ox-result", doc, id, ...result }, "*");
@@ -352,12 +354,12 @@ async function keptPageFrame(path: string, title: string, events: PageEvents): P
     return { app: { name, at: tile.at, mark: tile.mark, open: async back => {
       const page = await keptSpacePage(path);
       if (!page) throw new Error("The page isn't kept here any more.");
-      return openInApp(path, page, await keptPageData(path, page.space), name, back);
+      return openInApp(path, page, page.linked ? { reads: [], sources: [] } : await keptPageData(path, page.space), name, back);
     } } };
   }
   const found = await keptSpacePage(path);
   if (!found) return null;
-  const { space, at } = found, token = await holdKeptPage(found.body, found.policy);
+  const { space, at, linked } = found, token = await holdKeptPage(found.body, found.policy);
   const spaceName = async () => (await keptSpaceRead(space).catch(() => undefined))?.name || title;
   if (!token) return { tile: await spaceName(), mark: (await keptPageTile(path))?.mark ?? null };
   const frame = h("iframe", { className: "canvas-frame", referrerpolicy: "no-referrer", title, src: `/kept/frame/${token}`, "data-testid": "canvas-frame", "data-kept": "" });
@@ -368,6 +370,7 @@ async function keptPageFrame(path: string, title: string, events: PageEvents): P
     setTimeout(() => { if (answered < ping && shown.has(frame)) (ping === 1 ? events.unavailable : events.left)(); }, answerWait);
   });
   const call: FrameEvents["call"] = request => {
+    if (linked) return;
     const { doc, id, function: name } = request;
     if (typeof id !== "number" || typeof name !== "string" || typeof doc !== "string") return;
     void keptCall(path, space, name, request.arguments).then(kept => { if (shown.has(frame)) frame.contentWindow?.postMessage({ type: "ox-result", doc, id, ...kept }, "*"); });
@@ -592,7 +595,7 @@ class CanvasCard extends Embed {
     this.version = version;
     if (hostAway()) { this.fromCopy(); return; }
     this.keptTried = false;
-    this.frame = pageFrame(this.path, version, this.dataset.title || this.name, this.events, true);
+    this.frame = pageFrame(this.path, version, this.dataset.title || this.name, this.events, true, this.hasAttribute("data-linked") ? this.dataset.space : undefined);
     surface.className = "canvas-surface loading";
     surface.style.height = "";
     surface.replaceChildren(this.frame, placeholder(t("loadingHTML"), true));
@@ -701,13 +704,14 @@ export function fileIcon(path: string): IconName {
 }
 
 /** `space`: a Space's own page, in its Space (its id). */
-export function fileEmbed(path: string, title: string, space: string | false = false) {
+export function fileEmbed(path: string, title: string, space: string | false = false, linked = false) {
   const page = pages.test(path);
   const card = document.createElement(page ? "ox-canvas" : "ox-file-card");
   card.className = page ? "canvas-card" : "file-embed-card";
   card.dataset.live = `${page ? "canvas" : "file"}:${path}`;
   card.dataset.path = path;
   if (space !== false) { card.dataset.spaceEntry = ""; card.dataset.space = space; }
+  if (linked) card.dataset.linked = "";
   if (title) card.dataset.title = title;
   return card;
 }

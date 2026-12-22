@@ -1,8 +1,8 @@
 import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceDataSnapshot, type SpaceNotes, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
 import { Type } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { appShellEnabled, keptPagesEnabled, keptWritesEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled, safeSpaceEnabled } from "../config";
-import { framePolicy, preparePage } from "../file-page";
+import { appShellEnabled, keptPagesEnabled, keptWritesEnabled, largeLinkedPageEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled } from "../config";
+import { framePolicy, linkedFrameLimit, portableSpace, prepareLinkedPage, preparePage } from "../file-page";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -93,13 +93,7 @@ export const libraryModule: VMFactory = context => {
   const policy = Approvals.for(context.paths.state);
   const sync = () => context.profile().syncLibrary();
   const changed = () => context.emit({ type: "library" });
-  const portable = async (space: Space) => {
-    const pin = process.env.OPENOX_PORTABLE_SPACE;
-    if (!pin || !keptPagesEnabled() || !nativeAppsEnabled() || !safeSpaceEnabled() || phoneHostEnabled() ||
-      space.missing || !space.entryPath || space.dataGrants?.length || space.connections?.length ||
-      pin !== `${sha256(space.id)}.${sha256(space.fileId)}`) return false;
-    return (await store().listSpaces()).filter(item => item.entryPath === space.entryPath).length === 1;
-  };
+  const portable = (space: Space) => portableSpace(context.profile(), space);
   const written = (binding: SpaceScheduleBinding) => spaceDataWritten(context, binding.id, binding.dataFileId);
   /** Decision 0107 (2d-1): the slots a Space's page reads now without a card: each with a current grant on a readable data file, while the page's reads are
    * allowed (the Space's bridge and Space data reads) and its page is no other Space's (the Host refuses an ambiguous page's data). */
@@ -268,14 +262,15 @@ export const libraryModule: VMFactory = context => {
           const epoch = context.contentEpoch?.() ?? 0;
           if (request.headers.get("x-openox-content-epoch") !== String(epoch)) throw new HTTPError(409, "Reopen this workspace.");
           const version = request.headers.get("x-openox-portable-version");
-          if (version !== null && version !== "2") throw new HTTPError(400, "Unsupported viewer version.");
-          const limit = (version === "2" ? 16 : 4) * 1024 * 1024;
+          if (version !== null && version !== "2" && !(version === "3" && largeLinkedPageEnabled())) throw new HTTPError(400, "Unsupported viewer version.");
+          const limit = version === "3" ? linkedFrameLimit : (version === "2" ? 16 : 4) * 1024 * 1024;
           const profile = context.profile();
-          const body = await preparePage(profile, space.entryPath, request.signal, undefined, async (path, digest) => {
-            const original = await profile.spaceOpening(path, digest);
-            if (original?.id !== id || original.fileId !== space.fileId) throw new HTTPError(409, "The Space changed. Reopen it.");
-            return undefined;
-          }, true);
+          const body = version === "3" ? await prepareLinkedPage(profile, space, space.entryPath, request.signal)
+            : await preparePage(profile, space.entryPath, request.signal, undefined, async (path, digest) => {
+              const original = await profile.spaceOpening(path, digest);
+              if (original?.id !== id || original.fileId !== space.fileId) throw new HTTPError(409, "The Space changed. Reopen it.");
+              return undefined;
+            }, true);
           if (!body || Buffer.byteLength(body) > limit) throw new HTTPError(413, "This page is too large for the separate viewer.");
           const current = await store().getSpace(id);
           if (!await portable(current) || current.fileId !== space.fileId || current.entryPath !== space.entryPath ||
@@ -336,7 +331,7 @@ export const libraryModule: VMFactory = context => {
           if (!keptPagesEnabled()) return json(space);
           const slots = await readable(space);
           return json({ ...space, readable: slots, ...keptWritesEnabled() ? { writable: writable(space, slots) } : {},
-            ...await portable(space) ? { portable: true } : {} });
+            ...await portable(space) ? { portable: true, ...largeLinkedPageEnabled() ? { portableVersion: 3 } : {} } : {} });
         }
         if (parts.length === 1 && request.method === "PATCH") {
           const patch = libraryInput(spacePatchSchema, await payload(request)); navigationInput(patch);

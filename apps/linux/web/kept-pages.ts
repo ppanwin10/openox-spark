@@ -3,7 +3,7 @@
  * Where it can't run (an app from before its own viewer, a worker gone), and in a preview, the Space shows a tile. Decision 0107 (2d-2): in the apps the tile
  * has Open, which shows the page in the app's own viewer. */
 import type { Space } from "@openox/agent/linux";
-import { api, getContentEpoch, nativeShell } from "./client";
+import { api, getContentEpoch, nativeShell, portableFormat } from "./client";
 import { clock } from "./connection-ui";
 import { h, icon } from "./dom";
 import { spacedLatin, t, type StringKey } from "./i18n";
@@ -93,25 +93,27 @@ function pageParts(body: string) {
 }
 /** The kept page the app's viewer shows now (it shows one at a time: the id the page gave it, its path, Space and when it was kept, and the line it was last
  * told), and its hand-over, from the first part until the viewer closes (an Open tapped again meanwhile waits for the same answer). */
-let inApp: { id: string; path: string; space: string; at: number; line: string; portable: boolean } | null = null, handing: Promise<string> | null = null;
+let inApp: { id: string; path: string; space: string; at: number; line: string; readOnly: boolean } | null = null, handing: Promise<string> | null = null;
 
 export const portableViewer = () => nativeShell()?.platform === "ios" && appViewer()?.portable === true;
 
-export async function openPortable(space: Space, saved: boolean, signal: AbortSignal) {
+export async function openPortable(space: Space & { portableVersion?: number }, saved: boolean, signal: AbortSignal) {
   const epoch = getContentEpoch(), path = space.entryPath;
   const refused = () => new Error(t("pageUnavailable"));
   if (!portableViewer() || !path || epoch === undefined || handing) throw refused();
-  const version = appViewer()?.portableVersion;
-  if (version !== undefined && version !== 2) throw refused();
-  const limit = (version === 2 ? 16 : 4) * 1024 * 1024;
+  const tile = saved ? await keptPageTile(path) : null;
+  if (saved && (!tile || tile.space !== space.id || !keptRunsInApp(tile) || tile.linked && tile.linked !== space.fileId)) throw refused();
+  const format = portableFormat(space.portableVersion === 3 && (!saved || tile?.linked === space.fileId));
+  if (!format) throw refused();
+  const { version, limit } = format;
   const page = saved ? await keptSpacePage(path, limit) : await api<Pick<KeptPage, "body" | "policy"> & { id: string; fileId: string }>(
     `/api/spaces/${encodeURIComponent(space.id)}/portable`, { signal, live: true, cache: "no-store",
-      ...version === 2 ? { headers: { "x-openox-portable-version": "2" } } : {} });
+      ...version ? { headers: { "x-openox-portable-version": String(version) } } : {} });
   if (!page || typeof page.body !== "string" || !page.body || typeof page.policy !== "string" || !sandboxes(page.policy)) throw refused();
   if (page.body.length > limit || page.body.length > limit / 3 && new Blob([page.body]).size > limit) throw refused();
   if ("bridge" in page) {
-    const tile = await keptPageTile(path);
-    if (!saved || page.space !== space.id || tile?.space !== space.id || !keptRunsInApp(tile) || tile.policy !== page.policy) throw refused();
+    if (!saved || page.space !== space.id || tile?.space !== space.id || tile.policy !== page.policy || tile.linked !== page.linked ||
+      tile.at !== page.at) throw refused();
   } else if (saved || page.id !== space.id || page.fileId !== space.fileId) throw refused();
   const at = "at" in page ? page.at : Date.now();
   const line = saved ? say("keptTileTime", { time: clock(at) }) : t("spReadOnly");
@@ -129,7 +131,7 @@ export function openInApp(path: string, page: KeptPage, data: KeptPageData, name
   return handing;
 }
 async function handOver(path: string, page: Omit<KeptPage, "bridge">, data: KeptPageData, name: string, back: boolean,
-  portable?: { line: string; current(): boolean; version?: 2 }) {
+  portable?: { line: string; current(): boolean; version?: 2 | 3 }) {
   const viewer = appViewer();
   if (!viewer) throw new Error("This app has no viewer for kept pages.");
   const id = crypto.randomUUID(), parts = pageParts(page.body), line = portable?.line ?? lineFor(page.at, page.space);
@@ -146,11 +148,11 @@ async function handOver(path: string, page: Omit<KeptPage, "bridge">, data: Kept
       throw new Error(t("pageUnavailable"));
     }
   }
-  inApp = { id, path, space: page.space, at: page.at, line, portable: !!portable };
+  inApp = { id, path, space: page.space, at: page.at, line, readOnly: !!portable || !!page.linked };
   try {
     return await viewer.open(id, { name, policy: page.policy, back, reads, sources: data.sources,
       ...portable ? { portable: true } : {},
-      ...portable?.version === 2 ? { portableVersion: 2 } : {},
+      ...portable?.version ? { portableVersion: portable.version } : {},
       ...document.documentElement.hasAttribute("data-safe-space") ? { safeSpace: true } : {},
       text: { done: t("done"), showLive: t("keptShowLive"), line, back: say("keptBack"), needsHost: keptNeedsHost(), startupError: t("spaceStartupError") } });
   } finally {
@@ -167,7 +169,7 @@ export const keptViewerOpen = (space?: string) => inApp !== null && (space === u
 async function keptAppCall(call: unknown): Promise<KeptResult | null> {
   const { viewer, function: name, arguments: args } = (call && typeof call === "object" ? call : {}) as { viewer?: unknown; function?: unknown; arguments?: unknown };
   const shown = inApp;
-  if (!writes?.on() || !shown || shown.portable || viewer !== shown.id || typeof name !== "string" || name !== "ox.space.data.read" && name !== "ox.space.data.write") return null;
+  if (!writes?.on() || !shown || shown.readOnly || viewer !== shown.id || typeof name !== "string" || name !== "ox.space.data.read" && name !== "ox.space.data.write") return null;
   return await keptCall(shown.path, shown.space, name, args).catch(() => null);
 }
 Object.defineProperty(window, "openoxKeptCall", { value: (call: unknown) => keptAppCall(call), writable: false, configurable: false });
@@ -190,7 +192,7 @@ const lines = new Set<{ element: HTMLElement; draw(): void; seen: boolean }>();
 export function keptWritesChanged() {
   for (const line of lines) { if (line.element.isConnected) { line.seen = true; line.draw(); } else if (line.seen) lines.delete(line); }
   const shown = inApp;
-  if (!shown || shown.portable) return;
+  if (!shown || shown.readOnly) return;
   const line = lineFor(shown.at, shown.space);
   if (line === shown.line) return;
   shown.line = line;

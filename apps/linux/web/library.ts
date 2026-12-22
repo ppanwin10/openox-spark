@@ -787,11 +787,12 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
     status.replaceChildren(h("p", { className: "dialog-progress", role: "status", "data-testid": "space-loading" },
       h("span", { className: "spinner", "aria-hidden": "true" }), t("personalLoading")));
     try {
-      const space = await api<Space & { portable?: boolean }>(`/api/spaces/${id}`);
+      const space = await api<Space & { portable?: boolean; portableVersion?: number }>(`/api/spaces/${id}`);
       if (!here() || current !== request) return;
       const previous = view.portable;
-      const portable = space.portable === true && space.id === id && !!space.entryPath && !space.missing && !space.dataGrants?.length &&
-        !space.connections?.length && portableViewer() && location.hash === spaceHash(id);
+      const eligible = space.portable === true && space.id === id && !!space.entryPath && !space.missing && !space.dataGrants?.length && !space.connections?.length;
+      const linked = eligible && space.portableVersion === 3;
+      const portable = eligible && portableViewer() && location.hash === spaceHash(id);
       if (previous && (!portable || previous.fileId !== space.fileId || path !== space.entryPath)) {
         previous.opening?.abort();
         view.portable = undefined;
@@ -803,7 +804,7 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
       const manage = () => manageSpace(space.id, () => void load());
       const reload = () => {
         if (portable) void present(space, hostAwayNow());
-        else if (space.entryPath) canvas.replaceChildren(fileEmbed(space.entryPath, space.name, space.id));
+        else if (space.entryPath) canvas.replaceChildren(fileEmbed(space.entryPath, space.name, space.id, linked));
       };
       if (richPages()) {
         // Muse's space bar: side chat, name, a menu and close; the page fills the rest.
@@ -856,9 +857,10 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
           canvas.replaceChildren(tile);
           if (first && !document.hidden) void present(space, false);
         }
-      } else if (previous || path !== space.entryPath || !hostAwayNow() && canvas.querySelector(".kept-open")) {
+      } else if (previous || path !== space.entryPath || !hostAwayNow() &&
+        (canvas.querySelector(".kept-open") || linked !== !!canvas.firstElementChild?.hasAttribute("data-linked"))) {
         path = space.entryPath; page.dataset.path = path ?? "";
-        canvas.replaceChildren(path ? fileEmbed(path, space.name, space.id) : h("div", { className: "space-missing", "data-testid": "space-missing" },
+        canvas.replaceChildren(path ? fileEmbed(path, space.name, space.id, linked) : h("div", { className: "space-missing", "data-testid": "space-missing" },
           icon("warning", 32), h("h2", {}, t("spaceMissing")), h("p", {}, t("spaceMissingBody")),
           h("button", { type: "button", className: "button secondary", "data-testid": "space-rebind", onclick: () => void editSpace(space).catch(failed) }, t("spaceEdit"))));
       } else if (path && canvas.firstElementChild instanceof HTMLElement && canvas.firstElementChild.dataset.title !== space.name) {

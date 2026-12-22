@@ -673,10 +673,14 @@ export class LinuxProfile {
       return true;
     });
   }
-  private async spaceEntry(id: string) {
+  async spaceEntryFile(id: string) {
     await this.syncLibrary();
     const space = await this.library.getSpace(id), file = await this.runtime.files.record(space.fileId);
     if (!file || space.missing || !space.entryPath || file.path !== space.entryPath) throw new OxError("permission_denied", "The original Space entry is unavailable.");
+    return { space, file };
+  }
+  private async spaceEntry(id: string) {
+    const { space, file } = await this.spaceEntryFile(id);
     const code = await this.runtime.files.readReference(file.id);
     if (typeof code !== "string") throw new OxError("permission_denied", "The original Space entry is not text.");
     return { space, file, sha256: spaceDataHash(code) };

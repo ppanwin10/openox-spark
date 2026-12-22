@@ -7,7 +7,7 @@ import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
-import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
+import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestAddresses, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
 import { customProviderID, differentModel, localMachines, modelIssue, vertexProviderID } from "./providers";
 import { isObject } from "./vm/services/support";
 import { connectionConflict, connectionSource, type ConnectionChange } from "./model-connections";
@@ -23,9 +23,9 @@ import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
 import { keepMessages, keepRefusal, reviewFileComments, reviewLimits, reviewMessage } from "./review-card";
 import { hashOf } from "./vm/capture-marks";
-import { deviceContinuityEnabled, fastOpenEnabled, keptPagesEnabled, keptWritesEnabled, offlineEditsEnabled } from "./config";
+import { deviceContinuityEnabled, fastOpenEnabled, keptPagesEnabled, keptWritesEnabled, largeLinkedPageEnabled, offlineEditsEnabled } from "./config";
 import { readRegistration, type NativePush } from "./native-push";
-import { framePolicy, keptPage, pagePolicy, preparePage, unavailablePage, type Unavailable } from "./file-page";
+import { framePolicy, keptPage, pagePolicy, portableSpace, prepareLinkedPage, preparePage, unavailablePage, type Unavailable } from "./file-page";
 import { pageCatalog, type PageFlow, type PageReply } from "./page-calls";
 import { conversationPackageLimits, conversationPackageType, discardConversationPackage, exportConversation, packageMessages, packageTitle, readConversationPackage,
   stageConversationPackage, takeConversationPackage } from "./conversation-package";
@@ -810,6 +810,20 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   throw new HTTPError(404, "Not found");
 }
 
+async function linkedFrame(host: Host, request: Request, url: URL, device: DeviceInfo, path: string, id: string) {
+  if (!largeLinkedPageEnabled()) throw new HTTPError(404, "Not found");
+  if (requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request)) throw new HTTPError(403, "Use a direct paired workspace.");
+  const profile = host.profile, epoch = host.contentEpoch;
+  if (url.searchParams.get("epoch") !== String(epoch)) throw new HTTPError(409, "Reopen this workspace.");
+  await profile.syncLibrary();
+  const space = await profile.library.getSpace(id);
+  const body = await prepareLinkedPage(profile, space, path, request.signal, url.searchParams.get("v"));
+  const caller = await host.devices.authenticate(requestToken(request, host.browserCookieName));
+  if (caller?.id !== device.id || host.profile !== profile || host.contentEpoch !== epoch || request.signal.aborted)
+    throw new HTTPError(409, "Reopen this workspace.");
+  return body;
+}
+
 async function files(host: Host, request: Request, url: URL, parts: string[], device: DeviceInfo) {
   const changed = async <T>(write: Promise<T>) => {
     const result = await write;
@@ -892,8 +906,10 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
     const kept = keptPagesEnabled(), copy = kept && url.searchParams.get("kept") === "1";
     let page: string | undefined, status = 200, reason: Unavailable = "unsupported";
     try {
-      page = await preparePage(host.profile, path, request.signal, pageCatalog().contracts, museParityEnabled() && !copy
-        ? async (path, sha256) => host.pageCalls.issue(device.id, path, await host.profile.spaceOpening(path, sha256)) : undefined, kept);
+      const linked = url.searchParams.get("linked");
+      page = linked !== null ? await linkedFrame(host, request, url, device, path, linked)
+        : await preparePage(host.profile, path, request.signal, pageCatalog().contracts, museParityEnabled() && !copy
+          ? async (path, sha256) => host.pageCalls.issue(device.id, path, await host.profile.spaceOpening(path, sha256)) : undefined, kept);
       if (page === undefined) status = 415;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1210,7 +1226,13 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
   const parts = apiParts(url.pathname);
   const [group, ...rest] = parts;
   try {
-    if (group === "health" && request.method === "GET") return json({ ok: true });
+    if (group === "health" && request.method === "GET") {
+      const probe = request.headers.get("x-openox-linked-page") === "3" && largeLinkedPageEnabled() && !rest.length &&
+        !requestChannels.has(request) && requestAddresses.get(request) === "127.0.0.1" && url.hostname === "127.0.0.1" &&
+        !request.headers.has("origin") && !request.headers.has("x-forwarded-host") && !request.headers.has("x-forwarded-for");
+      const matched = probe && await host.withContentRequest(request, false, () => portableSpace(host.profile));
+      return json({ ok: true }, matched ? { headers: { "x-openox-linked-page": "3" } } : {});
+    }
     // Decision 0082: what This iPhone's core doesn't have is refused with the reason, not a bare 404.
     if (phoneHostEnabled() && phoneRefused.has(group ?? "")) {
       if (request.method === "GET" && !rest.length && phoneNone[group!] !== undefined) return json(phoneNone[group!]);

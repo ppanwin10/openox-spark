@@ -281,6 +281,8 @@ export const offlineCopyEnabled = () => appShellEnabled() && process.env.OPENOX_
 export const fullCopyEnabled = () => offlineCopyEnabled() && process.env.OPENOX_FULL_COPY === "1";
 /** Decision 0107 (0105, step 2, 2d-1): a full copy keeps Space pages and the slots their pages read without asking, and a browser runs them from it without the Host. */
 export const keptPagesEnabled = () => fullCopyEnabled() && process.env.OPENOX_KEPT_PAGES === "1";
+export const largeLinkedPageEnabled = () => keptPagesEnabled() && nativeAppsEnabled() && safeSpaceEnabled() && !phoneHostEnabled()
+  && process.env.OPENOX_LARGE_LINKED_PAGE === "1" && /^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(process.env.OPENOX_PORTABLE_SPACE ?? "");
 /** Decision 0105 (step 3, 3a): changes made on a device without the Host go back as operations: to-dos and goals, each field's latest change winning. */
 export const offlineEditsEnabled = () => offlineCopyEnabled() && process.env.OPENOX_OFFLINE_EDITS === "1";
 export const deviceContinuityEnabled = () => modelRoutePinEnabled() && fullCopyEnabled() && offlineEditsEnabled() && process.env.OPENOX_DEVICE_CONTINUITY === "1";

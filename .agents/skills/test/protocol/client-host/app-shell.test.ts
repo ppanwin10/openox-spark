@@ -10,7 +10,7 @@ import { framePolicy, unavailablePage } from "../../../../../apps/linux/src/file
 import { startServer } from "../../../../../apps/linux/src/server";
 import { ScheduleStore } from "../../../../../apps/linux/src/vm/schedules-store";
 import type { Recurrence } from "../../../../../apps/linux/src/vm/schedules-recurrence";
-import type { Browser, Page, Route } from "../../../../../apps/linux/node_modules/playwright-core";
+import type { Browser, Page, Request as BrowserRequest, Route } from "../../../../../apps/linux/node_modules/playwright-core";
 
 // Decision 0056, the Muse app shell (AS-01…): an in-process Host with the owner's gates, the scripted model, a synthetic two-display bridge,
 // and seeded chats and Spaces in every placement.
@@ -12364,13 +12364,18 @@ test("LPS-30a: an older paired viewer keeps its last playable copy after the lin
     expect(previous.text).toContain(portableSample("Front"));
     await visit(phone, ["#/main"]);
     await f.host.profile.writeFile(s.entry, new TextEncoder().encode(`${portableSample("New")}<!--${"x".repeat(17 * 1024 * 1024)}-->`));
-    const keeping = phone.waitForResponse(response => {
-      const url = new URL(response.url());
-      return url.pathname === "/api/files/frame" && url.searchParams.get("linked") === s.id && url.searchParams.get("kept") === "1";
-    });
+    const settled = new Set<BrowserRequest>();
+    const record = (request: BrowserRequest) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/files/frame" && url.searchParams.get("linked") === s.id && url.searchParams.get("kept") === "1") settled.add(request);
+    };
+    phone.on("requestfinished", record);
+    phone.on("requestfailed", record);
     await visit(phone, [s.route]);
     await phone.getByTestId("space-error").waitFor();
-    await (await keeping).finished();
+    await until(async () => settled.size > 0, "saved response ended or cancelled");
+    const [request] = settled;
+    expect((await request!.response())?.status()).toBe(200);
     await background(phone);
     await visit(phone, ["#/main"]);
     f.stopHost();
