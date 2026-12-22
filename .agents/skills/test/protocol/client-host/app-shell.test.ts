@@ -12150,12 +12150,19 @@ test("LPS-34/36: the first protected opening shows progress, not a second Open b
         const status = tile.getByRole("status");
         await phone.getByTestId("library-recent").getByTestId(`library-space-${space.id}`).tap();
         await until(async () => reads === 1, "initial read");
+        await phone.getByTestId("space-page").evaluate(async node => { await Promise.all(node.getAnimations().map(a => a.finished)); });
         await shot(phone, zh ? "lps34-held-zh" : "lps34-held-en");
         expect(await open.isVisible()).toBeFalse();
         expect(await status.allTextContents()).toEqual([zh ? "正在打开空间…" : "Opening Space…"]);
         expect(await tile.innerText()).toContain(zh ? "只读" : "Read only");
         expect(await tile.locator(".kept-tile-name").innerText()).toBe("Garden");
         expect(await phone.locator(anyFrame).count()).toBe(0);
+        const clearance = await tile.evaluate(node => {
+          const controls = document.querySelectorAll(".app-avatar, .app-menu-button, .space-bar");
+          return node.getBoundingClientRect().top - Math.max(...Array.from(controls, item => item.getBoundingClientRect().bottom));
+        });
+        expect(clearance).toBeGreaterThanOrEqual(8);
+        expect(clearance).toBeLessThan(9);
         const name = await tile.locator(".kept-tile-name").boundingBox();
         release();
         await until(async () => (await keptCalls(phone)).opens.length === 1, "single presentation");
@@ -12170,6 +12177,16 @@ test("LPS-34/36: the first protected opening shows progress, not a second Open b
         expect(await status.count()).toBe(0);
         expect(await phone.getByTestId("space-retry").isVisible()).toBeTrue();
         expect([reads, (await keptCalls(phone)).opens.length]).toEqual([2, 2]);
+        await shot(phone, zh ? "lps34-refused-zh" : "lps34-refused-en");
+        await phone.getByTestId("space-retry").tap();
+        await phone.getByTestId("space-error").waitFor({ state: "detached" });
+        await open.waitFor();
+        expect(reads).toBe(2);
+        await open.tap();
+        await until(async () => (await keptCalls(phone)).opens.length === 3, "deliberate reopen");
+        await finishViewer(phone, "done");
+        await open.waitFor();
+        expect(reads).toBe(3);
       } finally { release(); await phone.context().close(); }
     }
   }));
