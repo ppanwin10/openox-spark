@@ -1237,6 +1237,75 @@ test("NXW-296/297/302: the desktop Library keeps each section’s own filter and
   }, { ...agentOptions, OPENOX_UI_POLISH: "1" }, { name: "library-filters" });
 }, 90_000);
 
+test("NXW-299a/c: the Library filter stays reachable without the column, not the previous continuation", async () => {
+  await fixture(async f => {
+    await libraryWalks(f);
+    const page = await f.open(f.mac, 1280, { hash: "#/library/documents" });
+    const field = page.getByTestId("library-search"), more = page.getByTestId("library-more");
+    const visible = page.getByRole("searchbox", { name: "Search Library names and paths" });
+    await more.waitFor();
+    await field.fill("Coast + 海");
+    expect(await more.isVisible()).toBe(false);
+    await page.locator(".library-file-open").filter({ hasText: "Coast + 海" }).waitFor();
+    for (const width of [1280, 860, 1024]) {
+      if (width === 1280) await page.getByTestId("app-menu-button").click();
+      else await page.setViewportSize({ width, height: 680 });
+      await page.getByTestId(width === 860 ? "library-phone-title" : "library-title").waitFor();
+      expect(await visible.count()).toBe(1);
+      expect(await visible.inputValue()).toBe("Coast + 海");
+    }
+    await page.getByTestId("app-menu-button").click();
+    await field.waitFor();
+    expect(await visible.count()).toBe(1);
+    expect(await field.inputValue()).toBe("Coast + 海");
+    await page.context().close();
+  }, { ...agentOptions, OPENOX_UI_POLISH: "1" }, { name: "library-column" });
+}, 60_000);
+
+for (const polish of [false, true]) test(`NXW-299b/c: compact Library search and cancelled late results, polish ${polish}`, async () => {
+  await fixture(async f => {
+    await f.host.profile.writeFile("artifacts/Coast/Track.md", "Original");
+    await f.host.profile.writeFile("artifacts/Inland/Track.md", "Other");
+    const page = await f.open(f.phone, 390, { hash: "#/library/documents", touch: true });
+    const options = page.getByTestId("library-phone-options"), find = page.getByTestId("library-find");
+    const rows = page.locator(".library-file-open");
+    await rows.nth(1).waitFor();
+    await options.tap();
+    await page.getByTestId("library-sort-name").waitFor();
+    expect(await find.count()).toBe(polish ? 1 : 0);
+    if (polish) {
+      await find.tap();
+      const field = page.getByRole("searchbox", { name: "Search Library names and paths" });
+      expect(await field.evaluate(node => node === document.activeElement)).toBe(true);
+      await field.fill("Coast");
+      await rows.filter({ hasText: "Coast" }).waitFor();
+      expect(await rows.count()).toBe(1);
+      const gate = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === "/api/library" && url.searchParams.get("q") === "Inland", async route => {
+        const response = await route.fetch();
+        ready.resolve();
+        await gate.promise;
+        await route.fulfill({ response });
+      });
+      const late = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "Inland");
+      try {
+        await field.fill("Inland");
+        await ready.promise;
+        await page.getByTestId("library-filter-cancel").tap();
+        await rows.nth(1).waitFor();
+      } finally { gate.resolve(); }
+      await (await late).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      expect(await rows.count()).toBe(2);
+      expect(await field.count()).toBe(0);
+      expect(await page.getByTestId("library-read-error").count()).toBe(0);
+      expect(await page.getByTestId("library-phone-title").isVisible()).toBe(true);
+      expect(f.opened).toEqual([]);
+    }
+    await page.context().close();
+  }, { ...agentOptions, OPENOX_UI_POLISH: polish ? "1" : "0" }, { name: "compact-library" });
+}, 60_000);
+
 test.if(process.platform === "darwin")("NXW-143: the Swift Library and navigation use the same Space, not another with the same title", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
