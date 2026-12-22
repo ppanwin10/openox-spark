@@ -490,6 +490,10 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-294a/295a | Open a long quote, hold a read, then explicitly submit while viewing an original. | Keep the first words, limit and cancel accessible. On Send leave the source, show the new live answer and verify one checked submission with the quoted part as data. |
 | NXW-294b | Switch from a short Main to a one-turn Side with a very long reply, then inspect its quotation. | Initially show the live end, not empty space or a midpoint. Open the checked source at its beginning, preserving the independent Main draft and normal history scroll. |
 | NXW-295b | Inspect the settled quote before returning or sending from Main and Side. | Same route and usable original excerpt, not an indefinitely loading button under a correct header. |
+| NXW-296/302 | Switch Library sections, collapse the wide column, then narrow below 1024. Repeat on the phone. | The six original destinations use a 239 pt column or one title menu. Preserve filter state, drafts and Library selection. |
+| NXW-297/298 | Search paths including `+` and non-ASCII beyond 60 rows; order by name and use a cursor after a peer change. | Filter before paging, bound results to the original section, query and order. Reject changed cursors. No file or model write. |
+| NXW-299/300 | Hold a metadata read, change section, clear, fail and retry. Open duplicate names and original artwork. | Only current results update. Distinguish empty, no match and failure. Preserve original file and Space destinations. |
+| NXW-301/303 | Compare light and dark, ordinary and large text, keyboard, tabs, existing document and media controls. | Accessible title, filter and sort, no duplicate action or hidden mutation. Keep unported controls and signed acceptance explicit. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

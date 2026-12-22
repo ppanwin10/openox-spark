@@ -1171,6 +1171,72 @@ for (const touch of [false, true]) test(`NXW-146/147: ${touch ? "phone tabs" : "
   }, { ...settings, OPENOX_DESKTOP_SHELL: "1", OPENOX_UI_POLISH: "1" }, { name: "space-mark-change" });
 }, 45_000);
 
+async function libraryWalks(f: Fixture) {
+  await markedSpaces(f);
+  await f.host.profile.writeFile("artifacts/Coast + 海/Track.md", "The original sea walk");
+  await f.host.profile.writeFile("artifacts/Inland/Track.md", "The inland walk");
+  for (let n = 0; n <= 60; n++) await f.host.profile.writeFile(`artifacts/Stops/Stop-${String(n).padStart(2, "0")}.md`, `Station ${n}`);
+}
+
+test.if(process.platform === "darwin")("NXW-297/298: Swift finds the original beyond page one and rejects a changed Library continuation", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await fixture(async f => {
+      await libraryWalks(f);
+      const files = () => f.json<{ items: { id: string; path: string; sha256: string }[] }>("/api/library?category=documents&limit=100&sort=name");
+      const before = await files(), spaces = await f.json("/api/spaces");
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "library" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe("library");
+      const after = await files();
+      expect(after.items.filter((row, i) => before.items[i]?.sha256 !== row.sha256).map(row => row.path)).toEqual(["artifacts/Stops/Stop-60.md"]);
+      expect(after.items.map(row => row.id)).toEqual(before.items.map(row => row.id));
+      expect(await f.json("/api/spaces")).toEqual(spaces);
+      expect(f.opened).toEqual([]);
+    }, agentOptions, { browser: false, name: "native-library" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+test("NXW-296/297/302: the desktop Library keeps each section’s own filter and order across the title menu", async () => {
+  await fixture(async f => {
+    await libraryWalks(f);
+    const page = await f.open(f.mac, 1024, { hash: "#/library/documents" });
+    const field = page.getByTestId("library-search"), rows = page.locator(".library-file-open");
+    await page.getByTestId("library-more").waitFor();
+    expect(await rows.count()).toBe(60);
+    expect(await rows.filter({ hasText: "Coast + 海" }).count()).toBe(0);
+    await field.fill("Coast + 海");
+    await rows.filter({ hasText: "Coast + 海" }).waitFor();
+    expect(await rows.count()).toBe(1);
+    await field.fill("/Stops/");
+    await page.getByTestId("library-more").waitFor();
+    await page.getByTestId("library-menu").click();
+    await page.getByTestId("library-sort-name").click();
+    await rows.first().filter({ hasText: "Stop-00.md" }).waitFor();
+    await page.getByTestId("library-more").click();
+    await rows.nth(60).filter({ hasText: "Stop-60.md" }).waitFor();
+    expect(await page.getByTestId("library-more").count()).toBe(0);
+    await page.getByTestId("library-category-spaces").click();
+    await page.getByTestId("library-category-spaces").and(page.locator('[aria-current="page"]')).waitFor();
+    expect(await field.inputValue()).toBe("");
+    await field.fill("field-notes.html");
+    await page.getByTestId("library-item-list").getByText("Reading list", { exact: true }).waitFor();
+    await page.setViewportSize({ width: 860, height: 680 });
+    await page.getByTestId("library-phone-title").click();
+    await page.getByTestId("library-section-documents").click();
+    await rows.first().filter({ hasText: "Stop-00.md" }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await field.waitFor();
+    expect(await field.inputValue()).toBe("/Stops/");
+    expect(await rows.count()).toBe(60);
+    expect(f.opened).toEqual([]);
+    await page.context().close();
+  }, { ...agentOptions, OPENOX_UI_POLISH: "1" }, { name: "library-filters" });
+}, 90_000);
+
 test.if(process.platform === "darwin")("NXW-143: the Swift Library and navigation use the same Space, not another with the same title", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {

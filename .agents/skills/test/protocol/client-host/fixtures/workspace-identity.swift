@@ -18,6 +18,44 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "library" {
+            let peer = try await paired(input.peer)
+            let first = try await client.library(.documents, filter: .init())
+            let path = "artifacts/Coast + 海/Track.md"
+            precondition(first.rows.count == 60 && !first.rows.contains { $0.document == path })
+            let coast = try await client.library(.documents, filter: .init(query: "Coast + 海"))
+            guard coast.total == 1, coast.cursor == nil, let row = coast.rows.first,
+                  row.document == path, row.libraryFile?.path == path else { throw WorkspaceClient.Issue.replaced }
+            let text = try await client.document(path)
+            precondition(text.text == "The original sea walk")
+            let duplicates = try await client.library(.documents, filter: .init(query: "Track.md"))
+            precondition(duplicates.total == 2 && Set(duplicates.rows.map(\.id)).count == 2)
+            let spaces = try await client.library(.library, filter: .init(query: "field-notes.html", sort: .name))
+            precondition(spaces.rows.map(\.title) == ["Reading list", "Trail maps", "Trail maps"])
+            let empty = try await client.library(.documents, filter: .init(query: "The original sea walk"))
+            precondition(empty.rows.isEmpty && empty.total == 0 && empty.cursor == nil)
+            let stops = WorkspaceClient.LibraryFilter(query: "/Stops/", sort: .name)
+            let start = try await client.library(.documents, filter: stops)
+            precondition(start.total == 61 && start.rows.count == 60 && start.cursor != nil)
+            let all = try await client.library(.documents, filter: stops, after: start)
+            precondition(all.cursor == nil && all.rows.map(\.title) == (0...60).map { String(format: "Stop-%02d.md", $0) })
+            for filter in [WorkspaceClient.LibraryFilter(query: "/Stops/"), .init(query: "Track", sort: .name)] {
+                do {
+                    _ = try await client.library(.documents, filter: filter, after: start)
+                    throw WorkspaceClient.Issue.incompatible
+                } catch WorkspaceClient.Issue.replaced {}
+            }
+            let last = try await peer.document("artifacts/Stops/Stop-60.md")
+            try await peer.saveDocument(last, text: "Changed by the other reader")
+            do {
+                _ = try await client.library(.documents, filter: stops, after: start)
+                throw WorkspaceClient.Issue.incompatible
+            } catch let error as ComputerAPI.Failure where error.status == 409 {}
+            let refreshed = try await client.library(.documents, filter: .init(query: "/Stops/"))
+            precondition(refreshed.rows.first?.title == "Stop-60.md" && refreshed.total == 61)
+            print(input.action)
+            return
+        }
         if input.action == "spaces" {
             let rows = try await client.collection(.library).rows
             precondition(rows.count == 3)
