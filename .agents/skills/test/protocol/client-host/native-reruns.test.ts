@@ -51,6 +51,11 @@ function choice(chat: Chat, at: number) {
 const replace = (f: Fixture, id: number, choice: Choice, key: string, text?: string) =>
   f.api(path(id) + "/reruns", "POST", { choice, text }, { "idempotency-key": key });
 
+async function refused(response: Response, code: string) {
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code });
+}
+
 function retained(chat: Chat, at: number, expected: string) {
   const offer = chat.nativeReruns, kind = chat.blocks[at]?.kind, entry = chat.blocks[0]?.kind.entry;
   const source = kind?.source ?? kind?.items?.[0]?.source;
@@ -75,7 +80,7 @@ test("NXW-314/317: edit then regenerate the actual quote and file, never caller-
   for (const extra of [{ attachments: [file] }, { reply }, { skill: "tidy" }, { images: [] }]) {
     expect((await f.api(path(id) + "/reruns", "POST", { choice: edit, text, ...extra }, { "idempotency-key": key })).status).toBe(400);
   }
-  expect((await replace(f, id, edit, key, `${text}\n[Attachment: conversations/${other}/Map.txt]`)).status).toBe(409);
+  await refused(await replace(f, id, edit, key, `${text}\n[Attachment: conversations/${other}/Map.txt]`), "rerun_text_only");
   expect(model.requests).toHaveLength(3);
   const response = await replace(f, id, edit, key, text);
   expect(response.status).toBe(202);
@@ -157,7 +162,7 @@ for (const web of [false, true]) test(`${web ? "NXW-324" : "NXW-315"}: the image
   } finally { model.stop(true); }
 }, 50_000);
 
-test("NXW-316: only an enabled, unchanged skill can regenerate; the invocation is never editable", () => fixture(async f => {
+test("NXW-316/333: only an enabled, unchanged skill can regenerate; the invocation is never editable", () => fixture(async f => {
   const model = await useModel(f);
   const write = (body: string) => f.host.profile.writeFile("skills/tidy/SKILL.md", `---\nname: tidy\ndescription: Tidy notes.\n---\n${body}`);
   await write("Tidy the notes.");
@@ -169,10 +174,10 @@ test("NXW-316: only an enabled, unchanged skill can regenerate; the invocation i
     expect(chat.nativeReruns!.inputs![source]).toBeUndefined();
     expect((await replace(f, id, { ...selected, source }, crypto.randomUUID(), "Edit")).status).toBe(409);
     await f.json("/api/skills/tidy/enabled", "PUT", { enabled: false });
-    expect((await replace(f, id, selected, crypto.randomUUID())).status).toBe(409);
+    await refused(await replace(f, id, selected, crypto.randomUUID()), "rerun_skill_unavailable");
     await f.json("/api/skills/tidy/enabled", "PUT", { enabled: true });
     await write("Different instructions.");
-    expect((await replace(f, id, selected, crypto.randomUUID())).status).toBe(409);
+    await refused(await replace(f, id, selected, crypto.randomUUID()), "rerun_skill_unavailable");
     expect(model.requests).toHaveLength(before + 1);
     await write("Tidy the notes.");
     const rerun = await replace(f, id, retained(await read(f, id), 1, "skill"), crypto.randomUUID());
@@ -184,7 +189,7 @@ test("NXW-316: only an enabled, unchanged skill can regenerate; the invocation i
   }
 }, withInputs, { name: "rerun-skill", browser: false }), 60_000);
 
-test("NXW-317: missing and unrelated attachments cannot replace the source or start another request", () => fixture(async f => {
+test("NXW-317/334: missing and unrelated attachments cannot replace the source or start another request", () => fixture(async f => {
   const model = await useModel(f), other = await newChat(f);
   for (const foreign of [false, true]) {
     const id = await newChat(f), file = `conversations/${foreign ? other : id}/Notes.txt`;
@@ -193,7 +198,7 @@ test("NXW-317: missing and unrelated attachments cannot replace the source or st
     const chat = await settled(f, id);
     if (!foreign) await f.host.profile.removeFile(file);
     const choice = retained(chat, 0, "files");
-    expect((await replace(f, id, choice, crypto.randomUUID(), "Do it again")).status).toBe(409);
+    await refused(await replace(f, id, choice, crypto.randomUUID(), "Do it again"), "rerun_inputs_changed");
     expect(words(await read(f, id))[0]).toBe("Read this");
   }
   expect(model.requests).toHaveLength(2);
@@ -251,32 +256,36 @@ test("NXW-319/320/325: review the submitted file in both web layouts without sen
   expect(model.requests).toHaveLength(2);
 }, withInputs, { name: "rerun-web-files" }), 65_000);
 
-test("NXW-326/327: a disabled skill cannot be repeated from an open dialog or fall back to an ordinary action", () => fixture(async f => {
+for (const phone of [true, false]) test(`NXW-326/327/336: explain a disabled skill without repeating it on ${phone ? "phone" : "desktop"}`, () => fixture(async f => {
   const model = await useModel(f), id = await main(f);
   await f.host.profile.writeFile("skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidy notes.\n---\nTidy the notes.");
   await f.json(path(id) + "/messages", "POST", { skill: "tidy", text: "the garden" });
   await settled(f, id);
-  const page = await f.open(f.phone, 390, { touch: true });
+  const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1280, { touch: phone, dark: !phone, language: phone ? "en" : "zh" });
   page.setDefaultTimeout(7_000);
   try {
     const input = page.getByTestId("composer-input");
     await page.getByTestId("skill-bubble").waitFor();
     await input.fill("Parked");
     const reply = page.getByTestId("agent-message").first();
-    await reply.getByText("Answer 1", { exact: true }).tap();
-    await reply.getByTestId("message-more").tap();
+    const text = reply.getByText("Answer 1", { exact: true });
+    if (phone) await text.tap();
+    else await text.hover();
+    await reply.getByTestId("message-more").click();
     await page.getByTestId("regenerate-reply").click();
     await page.getByTestId("dialog-confirm").waitFor();
     await f.json("/api/skills/tidy/enabled", "PUT", { enabled: false });
     const response = page.waitForResponse(r => r.request().method() === "POST" && r.url().includes(path(id) + "/rerun"));
     await page.getByTestId("dialog-confirm").click();
-    expect((await response).status()).toBe(409);
+    const result = await response;
+    expect(result.status()).toBe(409);
     await page.getByTestId("toast-error").waitFor();
-    expect(await page.getByTestId("toast-error").innerText()).toContain("This skill changed or is unavailable");
+    expect(await page.getByTestId("toast-error").innerText()).toContain(phone ? "This skill changed or is unavailable" : "技能已更改或不可用");
     expect(await input.inputValue()).toBe("Parked");
     expect(await main(f)).toBe(id);
     expect(model.requests).toHaveLength(1);
-    await shot(page, "web-skill-off");
+    await shot(page, phone ? "web-skill-off" : "web-skill-off-zh");
+    expect(await result.json()).toMatchObject({ code: "rerun_skill_unavailable" });
   } finally { await page.context().close(); }
 }, withInputs, { name: "rerun-web-skill" }), 45_000);
 
@@ -401,7 +410,7 @@ test("NXW-232/234: regeneration transfers Main; editing a Side preserves only it
   }
 }, enabled, { name: "rerun-main-side", browser: false }), 60_000);
 
-test("NXW-233: reject an old, blocked or misdirected selection before any replacement", () => fixture(async f => {
+test("NXW-233/335: reject an old, blocked or misdirected selection before any replacement", () => fixture(async f => {
   const model = await useModel(f), id = await main(f);
   const original = await say(f, id, "First route");
   const first = choice(original, 0), reply = choice(original, 1);
@@ -420,7 +429,9 @@ test("NXW-233: reject an old, blocked or misdirected selection before any replac
   await f.json(path(other) + "/messages", "POST", { text: "Use this file", attachments: [file] });
   expect((await settled(f, other)).nativeReruns).toBeUndefined();
   const current = await say(f, id, "Another device");
-  expect((await replace(f, id, reply, crypto.randomUUID())).status).toBe(409);
+  const stale = await replace(f, id, reply, crypto.randomUUID());
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).not.toHaveProperty("code");
   const fresh = choice(current, 1);
   model.hold();
   try {
