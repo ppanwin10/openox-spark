@@ -7930,6 +7930,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法朗读这条回复，请稍后重试。" } }
       }
     },
+    "Import memory": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "导入记忆" } }
+      }
+    },
+    "Skill unavailable": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "技能已不可用" } }
+      }
+    },
     "Edit message": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑消息" } }

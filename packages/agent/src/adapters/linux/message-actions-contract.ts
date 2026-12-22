@@ -5,6 +5,10 @@ export type MessageTarget = { ref: MessageRef; role: "user" | "assistant"; emoji
 export type MessageActionsView = { revision: number; targets: Record<string, MessageTarget>; limited: boolean };
 export type MessageSource = MessageTarget & { text: string; excerpt: string; truncated: boolean; actionRevision: number };
 export type SubmissionProof = { requestId: string; status: string; replayed: boolean; inputApplied: boolean };
+export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
+export type TurnChoice = { review: SideReview; entry: number; source: string };
+export type RetainedTurn = { entry: number; kind: NonNullable<ReturnType<typeof retainedInputKind>> };
+export type RerunReceipt = { requestId: string; choice: TurnChoice; id: number; main: boolean; edited: boolean; submitted: boolean };
 export function retainedInputKind(files: boolean, quote: boolean, skill: boolean) {
   if (skill) return files ? "skillFiles" : "skill";
   if (quote) return files ? "quoteFiles" : "quote";

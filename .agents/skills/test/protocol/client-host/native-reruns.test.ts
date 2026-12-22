@@ -272,6 +272,7 @@ test("NXW-326/327: a disabled skill cannot be repeated from an open dialog or fa
     await page.getByTestId("dialog-confirm").click();
     expect((await response).status()).toBe(409);
     await page.getByTestId("toast-error").waitFor();
+    expect(await page.getByTestId("toast-error").innerText()).toContain("This skill changed or is unavailable");
     expect(await input.inputValue()).toBe("Parked");
     expect(await main(f)).toBe(id);
     expect(model.requests).toHaveLength(1);

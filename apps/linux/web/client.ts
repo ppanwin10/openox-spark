@@ -175,7 +175,7 @@ async function reach<T>(path: string, init: APIInit): Promise<T> {
   const keep = method === "GET" && appShellOn() && pageReads.test(path) && !/^\/api\/spaces\/[^/]+\/portable$/.test(path);
   const copied = method === "GET" && (pageReads.test(path) || copyReads.test(path) || copy?.full() === true && fullReads.test(path)) && copy?.kept(path) === true;
   const headers: Record<string, string> = { ...(contentEpoch === undefined ? {} : { "x-openox-content-epoch": String(contentEpoch) }),
-    ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|rerun)$/.test(path)
+    ...(document.documentElement.hasAttribute("data-proactive") && init.method === "POST" && /^\/api\/conversations\/\d+\/(?:messages|reruns?)$/.test(path)
       ? { "x-openox-time-zone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
     ...(lighterViews && method === "GET" && chatViewPath.test(path) ? { "x-openox-view": "page" } : {}),
     ...(json === undefined ? {} : { "content-type": "application/json" }), ...rest.headers as Record<string, string> | undefined };

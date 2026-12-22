@@ -49,7 +49,7 @@ import { Approvals } from "./vm/approvals";
 import { requestedPublicLookup } from "./vm/public-lookup";
 import { automaticHelpChoice, discoveryLinks, requestsChatOnly } from "./vm/discovery";
 import { canonicalJSON, isObject, sha256 } from "./vm/services/support";
-import { retainedInputKind } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
+import { retainedInputKind, type RetainedTurn, type RerunReceipt, type SideReview, type TurnChoice } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 /** Decision 0064: what the Host's computer says about itself, for devices' connection status: going to sleep or awake again (from the Mac app), or OpenOx closing. */
 export type HostPower = { sleeping: boolean; since: string; reason?: "lid" | "idle" | "user" | "battery"; onPower?: boolean;
@@ -70,11 +70,8 @@ const describe = (error: unknown) => error instanceof Error ? error.stack ?? err
 /** Decision 0062 (and 0105, step 3, 3d): a chat's title, pin, archive and recall, as the chat menus change them. */
 export type ChatChange = { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean };
 export type SideChange = { title: string } | { favorite: boolean } | { archived: true } | { deleted: true };
-export type SideReview = { scope: { device: string; connection: string; epoch: number }; id: number; revision: string };
-export type TurnChoice = { review: SideReview; entry: number; source: string };
-type RetainedTurn = { entry: number; kind: NonNullable<ReturnType<typeof retainedInputKind>> };
+export type { SideReview, TurnChoice };
 type BranchReceipt = { requestId: string; branch: TurnChoice; id: number };
-type RerunReceipt = { requestId: string; choice: TurnChoice; id: number; main: boolean; edited: boolean; submitted: boolean };
 const sideConflict = () => new HTTPError(409, "This chat changed or has work in progress. Review it again.");
 /** Decision 0062: what of a chat's pin, archive and recall this Host doesn't offer, as the chat menu's route says it (undefined: it offers them). */
 export const chatChangeUnavailable = (change: { favorite?: unknown; archived?: unknown; recall?: unknown }) =>

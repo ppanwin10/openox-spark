@@ -2488,9 +2488,13 @@ export class LinuxProfile {
       }
     }
     if (origin && "skill" in origin) {
-      const instructions = await this.options.functions?.reviewSkill?.(origin.skill);
+      const unavailable = () => new OxError("conflict", "This skill changed or is unavailable. Check it before trying again.");
+      const instructions = await this.options.functions?.reviewSkill?.(origin.skill).catch((error: unknown) => {
+        if (error instanceof OxError && error.code === "not_found") throw unavailable();
+        throw error;
+      });
       if (!instructions || this.disabledSkills().has(origin.skill) || reply ||
-          (origin.argument ? `${instructions}\n\n${origin.argument}` : instructions).trim() !== input.text) throw changed();
+          (origin.argument ? `${instructions}\n\n${origin.argument}` : instructions).trim() !== input.text) throw unavailable();
     }
     return { entry: turn.entry, images, origin };
   }

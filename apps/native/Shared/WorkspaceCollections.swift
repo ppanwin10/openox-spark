@@ -811,6 +811,9 @@ extension WorkspaceClient {
     }
 
     nonisolated func skill(_ name: String) async throws -> Skill {
+        guard name.utf8.count <= 100, name.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*\z"#, options: .regularExpression) != nil else {
+            throw Issue.incompatible
+        }
         let detail: Skill = try await get("skills/" + ComputerAPI.segment(name))
         guard detail.name == name else { throw Issue.replaced }
         return detail

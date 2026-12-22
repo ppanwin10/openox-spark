@@ -846,6 +846,7 @@ private struct WorkspaceChat: View {
     #endif
     @State private var upload: Task<Void, Never>?
     @State private var file: WorkspaceFile?
+    @State private var invokedSkill: WorkspaceClient.Collection.Row?
     @State private var choosingChatFile = false
     @State private var update: WorkspaceClient.AgentUpdate?
     @FocusState private var editing: Bool
@@ -862,7 +863,7 @@ private struct WorkspaceChat: View {
         #else
         if choosingFiles { return true }
         #endif
-        return covered || reviewingText || pressed != nil || session.branchReview != nil || session.rerunReview != nil || update != nil || file != nil || choosingChatFile ||
+        return covered || reviewingText || pressed != nil || session.branchReview != nil || session.rerunReview != nil || update != nil || file != nil || invokedSkill != nil || choosingChatFile ||
             voice != nil || choosingVoice || voiceSettings || reviewWaiting
     }
 
@@ -961,6 +962,16 @@ private struct WorkspaceChat: View {
         .sheet(item: $file) { file in
             WorkspaceDocumentView(file: file, session: session)
         }
+        .sheet(item: $invokedSkill) { item in
+            if let client = session.client {
+                WorkspaceItemView(item: item, client: client, session: session, spaceDetails: false, fromChat: true) {
+                    session.reload += 1
+                }
+                #if os(iOS)
+                .presentationBackground(Color.workspaceBackground)
+                #endif
+            }
+        }
         #if os(iOS)
         .fullScreenCover(item: $update, content: updateDetail)
         .onChange(of: plus) { _, choice in
@@ -1012,6 +1023,7 @@ private struct WorkspaceChat: View {
         .onChange(of: session.quote) { _, quote in if quote != nil && !chatCovered { editing = true } }
         .onChange(of: session.sourceWindow?.isReply) { _, active in if active == true { editing = false } }
         .onChange(of: session.chat?.summary.id) { _, id in
+            invokedSkill = nil
             guard let id, focusAfterReturn == id else { return }
             focusAfterReturn = nil
             if !chatCovered, phase == .active, session.chatID == id, session.sourceWindow == nil { editing = true }
@@ -1021,6 +1033,7 @@ private struct WorkspaceChat: View {
         }
         .onChange(of: session.selection) { _, _ in
             following = true
+            invokedSkill = nil
             choosingChatFile = false
             resumeEditing = nil
             focusAfterReturn = nil
@@ -1169,13 +1182,27 @@ private struct WorkspaceChat: View {
             WorkspaceGenerationLabel(kind: generation)
                 .searchOutline(session.sourceWindow?.matches(block) == true).id(block.id)
         }
-        let compactFiles = session.index?.richPages == true && block.fromPerson && block.kind.files?.isEmpty == false
-        if compactFiles, let files = block.kind.files {
+        let richSender = session.index?.richPages == true && block.fromPerson
+        let grouped = richSender && (block.kind.skill != nil || block.kind.files?.isEmpty == false)
+        if grouped {
             VStack(alignment: .trailing, spacing: 6) {
-                WorkspaceSentFiles(paths: files, blockID: block.id) { path in
-                    openFile(path, in: chat.summary.id)
+                if let skill = block.kind.skill {
+                    WorkspaceInvokedSkill(name: skill.name, blockID: block.id) {
+                        guard let client = session.client, session.uses(client), !chatCovered, session.page == nil,
+                              session.chatID == chat.summary.id, session.chat?.blocks.contains(block) == true else {
+                            session.notice = WorkspaceClient.Issue.replaced.localizedDescription
+                            return
+                        }
+                        invokedSkill = .init(id: skill.name, title: "/\(skill.name)", body: "", path: nil)
+                    }
+                    .disabled(chatCovered || session.sourceWindow != nil)
                 }
-                if let message = block.message, !message.isEmpty {
+                if let files = block.kind.files, !files.isEmpty {
+                    WorkspaceSentFiles(paths: files, blockID: block.id) { path in
+                        openFile(path, in: chat.summary.id)
+                    }
+                }
+                if let message = block.kind.skill?.argument ?? block.message, !message.isEmpty {
                     bubble(message, block: block, chat: chat, replyText: replyText)
                 }
             }
@@ -1198,7 +1225,7 @@ private struct WorkspaceChat: View {
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
         } else if let issue = block.modelFailure {
             failure(issue, detail: block.kind.items?.first?.text, id: block.id, chat: chat, latest: latest).id(block.id)
-        } else if !compactFiles, let message = block.message, !message.isEmpty {
+        } else if !grouped, let message = block.message, !message.isEmpty {
             bubble(message, block: block, chat: chat, replyText: replyText).id(block.id)
         }
         if let learned = block.learned {
@@ -1284,8 +1311,7 @@ private struct WorkspaceChat: View {
         let rich = session.index?.richPages == true
         let item = rich ? chat.pressedMessage(for: block, replyText: replyText) : nil
         let answer = AppModel.nativeRichContent ? block.answer : nil
-        let ordinary = block.fromPerson ? block.kind.skill == nil || item != nil :
-            item != nil && answer == nil && !WorkspaceText.containsLink(message)
+        let ordinary = block.fromPerson || item != nil && answer == nil && !WorkspaceText.containsLink(message)
         if rich && ordinary {
             WorkspaceMessageRow(session: session, block: block, message: message, item: item,
                                 pressed: $pressed, selecting: $selecting)

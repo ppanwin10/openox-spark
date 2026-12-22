@@ -465,13 +465,13 @@ extension WorkspaceClient.Chat {
 
     nonisolated func pressedMessage(for block: WorkspaceClient.Block, replyText: String) -> WorkspacePressedMessage? {
         guard let target = target(for: block), let revision = messageActions?.revision,
-              let text = block.message, !text.isEmpty else { return nil }
+              let text = block.kind.skill?.argument ?? block.message, !text.isEmpty else { return nil }
         if !block.fromPerson {
             guard block.kind.type == "agentContent", block.kind.failure != true, block.note == nil, block.learned == nil,
                   block.kind.items?.first?.text == text, !replyText.isEmpty else { return nil }
         }
         return WorkspacePressedMessage(id: block.id, target: target, revision: revision, text: text,
-                                       export: block.fromPerson ? block.kind.skill?.argument ?? text : replyText,
+                                       export: block.fromPerson ? text : replyText,
                                        branch: branch(for: target), rerun: rerun(for: target))
     }
 

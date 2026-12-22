@@ -105,9 +105,9 @@ import { noticeConversationID } from "../../../packages/agent/src/adapters/linux
 import { clearSearchHighlight, closeMuseSearch, highlightSearch } from "./search";
 import type { SearchTarget } from "../src/search-contract";
 import { clearMessageActions, closeMessageMenus, messageControls, messageMoreButton, updateMessageControls, type MessageActionHost } from "./message-actions";
-import { retainedInputKind, type MessageActionsView, type MessageRef, type MessageSource, type MessageTarget, type SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
+import { retainedInputKind, type MessageActionsView, type MessageRef, type MessageSource, type MessageTarget, type RetainedTurn, type RerunReceipt, type SubmissionProof, type TurnChoice } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
-type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean;
+type Summary = { id: number; title: string; model: ModelChoice | null; createdAt: number; lastActivity: number | null; unread: boolean; favorite: boolean; busy: boolean; temporary?: boolean; background?: boolean; recallOff?: boolean; mainChat?: boolean;
   /** Decision 0113: a review card of this chat still asks. */
   review?: true;
   /** Decision 0062. */
@@ -4467,9 +4467,78 @@ function cancelEdit() {
   updateComposer();
 }
 
-async function rerunFrom(id: number, entry: number, text?: string) {
+type InputReview = { choice: TurnChoice; main: boolean; model: ModelChoice };
+type ReviewedView = View & { nativeReruns?: { review: TurnChoice["review"]; inputs?: Record<string, RetainedTurn> } };
+
+function sameRerunModel(model: ModelChoice, current: ModelChoice | null) {
+  return current && sameConnection(model, current) && current.modelId === model.modelId && current.thinkingLevel === model.thinkingLevel;
+}
+
+function reviewableDraft(id: number) {
+  const key = String(id), backup = state.editBackup;
+  return !state.uploading && !nativePicking && !state.attachments.length && !state.replyDrafts.has(key) &&
+    !replySends.has(key) && !state.unconfirmedSends.has(key) && !backup?.reply && !backup?.attachments.length;
+}
+
+async function reviewRerun(id: number, entry: number, editing: boolean, selected?: string) {
+  const route = state.route, view = state.view;
+  let title = t(editing ? "editAgainTitle" : "regenerateTitle"), checked: InputReview | undefined;
+  if (state.settings?.features?.nativeRerunInputs) {
+    const original = view?.blocks.find(block => block.kind.type === "userText" && block.kind.entry === entry)?.kind;
+    if (view?.summary.id !== id || !original) throw new Error(t("museMessageChanged"));
+    const kind = retainedInputKind(Array.isArray(original.files) && original.files.length > 0, !!original.reply, !!original.skill);
+    if (kind) {
+      if (!reviewableDraft(id) || editing !== !!editingHere()) throw new Error(t("finishDraftFirst"));
+      const live = await api<ReviewedView>(`/api/conversations/${id}?side=1`, { live: true, signal: AbortSignal.timeout(12_000) });
+      const offer = live.nativeReruns, role = editing ? "user" : "assistant";
+      const source = editing ? original.source : selected ?? Object.keys(offer?.inputs ?? {}).find(key =>
+        offer?.inputs?.[key]?.entry === entry && view.messageActions?.targets[key]?.role === role);
+      const model = view.summary.model;
+      if (!offer || typeof source !== "string" || offer.inputs?.[source]?.entry !== entry || offer.inputs[source].kind !== kind ||
+          live.summary.id !== id || offer.review.id !== id || offer.review.scope.epoch !== state.settings?.contentEpoch || state.route !== route ||
+          view.messageActions?.targets[source]?.role !== role || !sameMessageRef(view.messageActions.targets[source]?.ref, live.messageActions?.targets[source]?.ref) ||
+          view.messageActions.revision !== live.messageActions?.revision || view.summary.lastActivity !== live.summary.lastActivity ||
+          !!view.summary.mainChat !== !!live.summary.mainChat || !model?.connectionId || !sameRerunModel(model, live.summary.model) ||
+          state.sending || editing !== !!editingHere()) throw new Error(t("museMessageChanged"));
+      checked = { choice: { review: offer.review, entry, source }, main: !!view.summary.mainChat, model };
+      title = t(({ files: "repeatFiles", quote: "repeatQuote", quoteFiles: "repeatQuoteFiles",
+        skill: "repeatSkill", skillFiles: "repeatSkillFiles" } as const)[kind]);
+    }
+  }
+  if (await ask({ title, message: t("regenerateBody"), confirm: t(editing ? "send" : "regenerateConfirm"), destructive: true }) !== "confirm") return;
+  if (checked && (state.route !== route || !reviewableDraft(id) || state.sending || isBusy() || editing !== !!editingHere() ||
+      checked.choice.review.scope.epoch !== state.settings?.contentEpoch)) throw new Error(t("museMessageChanged"));
+  return { checked };
+}
+
+async function replaceReviewed({ choice, main, model }: InputReview, text?: string) {
+  const { review } = choice, path = `/api/conversations/${review.id}/reruns`, key = crypto.randomUUID();
+  const matches = (result: RerunReceipt) => result?.requestId === key && result.main === main && result.edited === (text !== undefined) &&
+    result.submitted === true && Number.isSafeInteger(result.id) && result.id > 0 && result.id !== review.id &&
+    result.choice?.entry === choice.entry && result.choice.source === choice.source && result.choice.review?.id === review.id &&
+    result.choice.review.revision === review.revision && result.choice.review.scope?.device === review.scope.device &&
+    result.choice.review.scope.connection === review.scope.connection && result.choice.review.scope.epoch === review.scope.epoch;
+  let result: RerunReceipt;
+  try {
+    result = await api<RerunReceipt>(path, { method: "POST", headers: { "idempotency-key": key }, json: { choice, text } });
+    if (!matches(result)) throw new UnconfirmedReceipt();
+  } catch (error) {
+    if (!unavailableReceipt(error)) throw error;
+    result = await api<RerunReceipt>(`${path}/${key}`, { live: true, signal: AbortSignal.timeout(12_000) });
+    if (!matches(result)) throw new Error(t("rerunResultUnknown"));
+  }
+  const next = await api<View>(`/api/conversations/${result.id}`, { live: true, signal: AbortSignal.timeout(12_000) });
+  if (review.scope.epoch !== state.settings?.contentEpoch || next.summary?.id !== result.id || !!next.summary.mainChat !== main ||
+      !sameRerunModel(model, next.summary.model)) {
+    throw new Error(t("rerunResultUnknown"));
+  }
+  return result;
+}
+
+async function rerunFrom(id: number, entry: number, text?: string, checked?: InputReview) {
   const origin = state.route, editingBackup = state.editBackup?.conversation === id ? state.editBackup : null;
-  const { id: created } = await api<{ id: number }>(`/api/conversations/${id}/rerun`, { method: "POST", json: { entry, ...(text === undefined ? {} : { text }) } });
+  const { id: created } = checked ? await replaceReviewed(checked, text) :
+    await api<{ id: number }>(`/api/conversations/${id}/rerun`, { method: "POST", json: { entry, ...(text === undefined ? {} : { text }) } });
   viewCache.delete(id);
   if (id === state.mainChatID) state.mainChatID = created;
   const backup = editingBackup ?? (museMode() ? { text: state.drafts.get(String(id)) ?? "",
@@ -4492,19 +4561,16 @@ async function rerunFrom(id: number, entry: number, text?: string) {
   if (!museMode() || state.route === origin || shownId() === id) go(`#/c/${created}`, museMode() ? !destinationUsed && !keepSource : true);
 }
 
-function rerunTitle(id: number, entry: number, editing: boolean) {
-  if (state.settings?.features?.nativeRerunInputs && state.view?.summary.id === id) {
-    const original = state.view.blocks.find(block => block.kind.type === "userText" && block.kind.entry === entry)?.kind;
-    const input = original && retainedInputKind(Array.isArray(original.files) && original.files.length > 0, !!original.reply, !!original.skill);
-    if (input) return t(({ files: "repeatFiles", quote: "repeatQuote", quoteFiles: "repeatQuoteFiles",
-      skill: "repeatSkill", skillFiles: "repeatSkillFiles" } as const)[input]);
-  }
-  return t(editing ? "editAgainTitle" : "regenerateTitle");
-}
-
-async function regenerate(id: number, entry: number) {
-  if (await ask({ title: rerunTitle(id, entry, false), message: t("regenerateBody"), confirm: t("regenerateConfirm"), destructive: true }) !== "confirm") return;
-  await rerunFrom(id, entry).catch(error => failed(error, t("rerunResultUnknown")));
+async function regenerate(id: number, entry: number, source?: string) {
+  try {
+    const review = await reviewRerun(id, entry, false, source);
+    if (!review) return;
+    if (!review.checked) return await rerunFrom(id, entry);
+    state.sending = true;
+    updateComposer();
+    try { await rerunFrom(id, entry, undefined, review.checked); }
+    finally { state.sending = false; updateComposer(); }
+  } catch (error) { failed(error, t("rerunResultUnknown")); }
 }
 
 async function branchFrom(id: number, entry: number) {
@@ -4941,8 +5007,13 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   }
   if (editing) {
     if (!text) return;
+    let checked: InputReview | undefined;
     if (state.settings?.features?.nativeReruns) {
-      if (await ask({ title: rerunTitle(editing.conversation, editing.entry, true), message: t("regenerateBody"), confirm: t("send"), destructive: true }) !== "confirm") return;
+      try {
+        const review = await reviewRerun(editing.conversation, editing.entry, true);
+        if (!review) return;
+        checked = review.checked;
+      } catch (error) { failed(error); return; }
       if (state.sending || state.route !== origin || editingHere() !== editing || isBusy() || composerRefs?.textarea.value.trim() !== text) {
         toast(t("sendAgainChanged"), "error"); return;
       }
@@ -4954,7 +5025,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
     resizeComposer();
     renderServiceChips();
     updateComposer();
-    try { await rerunFrom(editing.conversation, editing.entry, text); }
+    try { await rerunFrom(editing.conversation, editing.entry, text, checked); }
     catch (error) {
       failed(error, t("rerunResultUnknown"));
       if (composerRefs && editingHere() === null && state.route.name === "chat" && state.route.id === editing.conversation) {
@@ -5420,9 +5491,9 @@ function legacyMessageItems(target: MessageTarget): MenuItem[] {
   }
   const text = view.blocks.slice(first, last).flatMap(block => block.kind.type === "agentContent" && !block.kind.failure
     ? ((block.kind.items as Item[] | undefined) ?? []).flatMap(item => item.text ? [item.text] : []) : []).join("\n\n");
-  return replyMenuItems(view, entry, text, String(at));
+  return replyMenuItems(view, entry, text, String(at), target.ref.source);
 }
-function replyMenuItems(view: View, entry: number | undefined, text: string, fallback = "") {
+function replyMenuItems(view: View, entry: number | undefined, text: string, fallback = "", source?: string) {
   const id = view.summary.id;
   const items: MenuItem[] = [{ label: t("copyReply"), icon: "copy", testID: "copy-reply", run: () => void copyMuseMessage(text) }];
   if (canSpeak()) {
@@ -5438,7 +5509,7 @@ function replyMenuItems(view: View, entry: number | undefined, text: string, fal
   if (typeof navigator.share === "function") items.push({ label: t("shareReply"), icon: "share", testID: "share-reply", run: () => void shareMuseMessage(text) });
   if (!view.busy && !view.summary.temporary && entry !== undefined) items.push(
     { label: t("branchReply"), icon: "branch", testID: "branch-reply", run: () => void branchFrom(id, entry) },
-    { label: t("regenerateReply"), icon: "reload", testID: "regenerate-reply", run: () => void regenerate(id, entry) });
+    { label: t("regenerateReply"), icon: "reload", testID: "regenerate-reply", run: () => void regenerate(id, entry, source) });
   return items;
 }
 const messageActionHost: MessageActionHost = {

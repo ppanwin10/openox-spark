@@ -323,45 +323,69 @@ struct WorkspaceCollectionView: View {
     }
 }
 
-private struct WorkspaceItemView: View {
+struct WorkspaceItemView: View {
     let item: WorkspaceClient.Collection.Row
     let client: WorkspaceClient
     let session: WorkspaceSession
     let spaceDetails: Bool
+    var fromChat = false
     let changed: () -> Void
     @State private var saving = false
     @State private var problem: String?
     @State private var skill: WorkspaceClient.Skill?
-    @State private var editing = false
+    @State private var editing: WorkspaceClient.Skill?
     @State private var removing = false
+    @State private var retry = 0
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var needsSkill: Bool { fromChat || item.enabled != nil }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if spaceDetails {
+                Text(verbatim: item.title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            }
+            if fromChat {
+                if let skill {
+                    Text(verbatim: skill.description).foregroundStyle(Theme.workspaceSecondary)
+                        .accessibilityIdentifier("workspace.skill-description")
+                }
+            } else { Text(verbatim: skill?.description ?? item.body) }
+            if let skill {
+                if !fromChat { Divider() }
+                WorkspaceText(text: skill.instructions, markdown: true)
+                    .accessibilityIdentifier("workspace.skill-instructions")
+            } else if needsSkill && problem == nil { ProgressView() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: fromChat ? 12 : 16) {
             HStack {
                 Text(verbatim: spaceDetails ? String(localized: "Space") : item.title).font(.title2.weight(.semibold)).lineLimit(2)
+                    .accessibilityIdentifier("workspace.item-title")
                 Spacer()
-                if let skill, skill.personal && skill.removalRevision != nil {
+                if fromChat, let skill, skill.personal {
+                    WorkspaceAction(title: String(localized: "Edit skill"), icon: "pencil", id: "edit-skill", size: 44) { editing = skill }
+                } else if !fromChat, let skill, skill.personal && skill.removalRevision != nil {
                     WorkspaceAction(title: String(localized: "Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
                         .disabled(saving)
                 }
-                WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "close-item") { dismiss() }
+                WorkspaceAction(title: fromChat ? String(localized: "Close") : String(localized: "Done"), icon: "xmark", id: "close-item", size: fromChat ? 44 : 36) { dismiss() }
                     .disabled(saving)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if spaceDetails {
-                        Text(verbatim: item.title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(verbatim: skill?.description ?? item.body)
-                    if let skill { Divider(); WorkspaceText(text: skill.instructions, markdown: true) }
-                    else if item.enabled != nil && problem == nil { ProgressView() }
-                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }
+            if fromChat {
+                ViewThatFits(in: .vertical) {
+                    details.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { details }
+                }
+            } else { ScrollView { details } }
             if let problem { Text(verbatim: problem).font(.callout) }
-            if let skill {
+            if !fromChat, let skill {
                 if skill.personal {
-                    Button(String(localized: "Edit skill")) { editing = true }
+                    Button(String(localized: "Edit skill")) { editing = skill }
                         .buttonStyle(PillButtonStyle(kind: .secondary))
                         .disabled(saving)
                         .accessibilityIdentifier("workspace.edit-skill")
@@ -379,10 +403,12 @@ private struct WorkspaceItemView: View {
                         } catch { problem = error.localizedDescription }
                     }
                 }.buttonStyle(PillButtonStyle(kind: .secondary)).disabled(saving).accessibilityIdentifier("workspace.toggle-skill")
-            } else if item.enabled != nil {
+            } else if needsSkill {
                 if problem != nil {
-                    Button(String(localized: "Try Again")) { Task { await loadSkill() } }
-                        .accessibilityIdentifier("workspace.retry-skill")
+                    Button { retry += 1 } label: {
+                        Text(String(localized: "Try Again")).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("workspace.retry-skill")
                 }
             } else if let path = item.path, !item.missing {
                 Button(String(localized: "Open full workspace")) {
@@ -396,7 +422,7 @@ private struct WorkspaceItemView: View {
             }
         }
         .padding(20).interactiveDismissDisabled(saving)
-        .task(id: item.id) { await loadSkill() }
+        .task(id: "\(item.id):\(retry):\(fromChat ? session.reload : 0)") { await loadSkill() }
         .alert(String(localized: "Delete \(item.title)?"), isPresented: $removing, presenting: skill) { original in
             Button(String(localized: "Delete skill"), role: .destructive) {
                 guard session.uses(client), !saving else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
@@ -412,25 +438,35 @@ private struct WorkspaceItemView: View {
             }.accessibilityIdentifier("workspace.confirm-delete-skill")
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: { _ in Text(String(localized: "This removes the personal skill and its files from this workspace.")) }
-        .sheet(isPresented: $editing) {
-            if let skill {
-                WorkspaceRecordEditor(.skill(skill), client: client, session: session) {
-                    changed()
-                    Task { await loadSkill() }
-                }
+        .sheet(item: $editing) { original in
+            WorkspaceRecordEditor(.skill(original), client: client, session: session) {
+                changed()
+                if !fromChat { retry += 1 }
             }
         }
         #if os(macOS)
-        .frame(width: 480, height: 396)
+        .frame(width: fromChat ? 520 : 480, height: fromChat ? nil : 396)
+        .frame(maxHeight: fromChat ? 480 : nil, alignment: .top)
         #else
-        .presentationDetents([.medium, .large])
+        .frame(maxHeight: fromChat ? .infinity : nil, alignment: .top)
+        .presentationDetents(fromChat ? (typeSize >= .xxLarge ? [.large] : [.height(220), .large]) : [.medium, .large])
         #endif
     }
 
     private func loadSkill() async {
-        guard item.enabled != nil else { return }
+        guard needsSkill else { return }
+        if fromChat { skill = nil }
         problem = nil
-        do { skill = try await client.skill(item.id) }
-        catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        do {
+            guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
+            let detail = try await client.skill(item.id)
+            try Task.checkCancellation()
+            guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
+            skill = detail
+        } catch {
+            if !Task.isCancelled {
+                problem = (error as? ComputerAPI.Failure)?.status == 404 ? String(localized: "Skill unavailable") : error.localizedDescription
+            }
+        }
     }
 }

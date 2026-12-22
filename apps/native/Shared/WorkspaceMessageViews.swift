@@ -379,6 +379,32 @@ struct WorkspaceReadAction: View {
     }
 }
 
+struct WorkspaceInvokedSkill: View {
+    let name: String
+    let blockID: String
+    let open: () -> Void
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 15
+    @State private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        Button(action: open) {
+            Text(verbatim: name == "import-memory" ? String(localized: "Import memory") : "/\(name)")
+                .font(.system(size: size)).foregroundStyle(Theme.text)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14).padding(.vertical, 10).frame(minWidth: 44, minHeight: 44)
+                .background(hovered ? Theme.surface : .clear, in: shape)
+                .overlay { shape.strokeBorder(Theme.outline) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .onHover { hovered = $0 }
+        .accessibilityIdentifier("workspace.open-skill.\(blockID)")
+        .frame(maxWidth: 520, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
 struct WorkspaceMessageMenu: View {
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat
