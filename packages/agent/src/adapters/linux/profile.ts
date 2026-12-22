@@ -137,6 +137,7 @@ export interface LinuxProfileOptions {
   retainMovedReferences?: boolean;
   identityEnabled?: boolean;
   directTools?: boolean;
+  directSpaceList?: boolean;
   evidenceOnly?: boolean;
   /** A provider whose models can't call tools: their turns are plain chat, never routed (decision 0082). */
   plainModel?: (provider: string) => boolean;
@@ -427,7 +428,8 @@ export class LinuxProfile {
       ...options.personalLearning ? learningDirectFunctions : [],
       // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
       ...(options.phone ? [...phoneFunctions, ...options.planning ? [] : phoneTodoFunctions] : [])]
-      .filter(name => this.supported.has(name) && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
+      .filter(name => this.supported.has(name) && (name !== "ox.space.list" || options.directSpaceList)
+        && (!["ox.web.search", "ox.shop.search"].includes(name) || this.supported.has("ox.web.fetch"))
         && (name !== "ox.memory.propose" || this.supported.has("ox.memory.remember"))) : [];
     this.limitations = options.functions ? options.functions.limitations ?? "" : defaultLimitations;
     this.unavailableSkills = new Set(options.functions?.unavailableSkills ?? defaultUnavailableSkills);

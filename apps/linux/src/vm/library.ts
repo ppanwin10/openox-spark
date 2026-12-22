@@ -4,7 +4,7 @@ import { basename, dirname, join, sep } from "node:path";
 import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, podcastPatchSchema, publicationStatus, spaceDataWriteSchema, spaceDraftSchema, spacePatchSchema, type FunctionCall, type Space, type SpaceDataSnapshot, type SpaceNotes, type SpaceScheduleBinding, type SpaceVisibility } from "@openox/agent/linux";
 import { Type } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { appShellEnabled, chatSettingsEnabled, keptPagesEnabled, keptWritesEnabled, largeLinkedPageEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled } from "../config";
+import { appShellEnabled, chatLinkReportPath, keptPagesEnabled, keptWritesEnabled, largeLinkedPageEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled } from "../config";
 import { framePolicy, linkedFrameLimit, portableSpace, prepareLinkedPage, preparePage } from "../file-page";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
@@ -21,7 +21,6 @@ const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavai
 const strict = { additionalProperties: false }, hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const reportSchema = Type.Object({ version: Type.Literal(1), checked: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   original: hash, status: publicationStatus }, strict);
-const reportPath = () => chatSettingsEnabled() && process.env.OPENOX_PORTABLE_SPACE ? process.env.OPENOX_CHAT_LINK_REPORT : undefined;
 
 async function publicationReport(path: string, target: string, digest: string, modified: number) {
   const root = join(process.env.HOME || homedir(), "Library", "Application Support") + sep;
@@ -118,7 +117,7 @@ export const libraryModule: VMFactory = context => {
   const changed = () => context.emit({ type: "library" });
   const portable = (space: Space) => portableSpace(context.profile(), space);
   const publicationFor = async (call: FunctionCall, spaces: Space[]) => {
-    const path = reportPath(), task = policy.personalScope(call), epoch = context.contentEpoch?.();
+    const path = chatLinkReportPath(), task = policy.personalScope(call), epoch = context.contentEpoch?.();
     if (!path || !task || epoch === undefined || context.relayOrigin?.(call.conversationId) || call.profile !== context.profile()) return;
     const chat = await call.profile.summary(call.conversationId);
     if (chat.temporary || chat.background || chat.archived) return;
@@ -132,7 +131,7 @@ export const libraryModule: VMFactory = context => {
       });
       const current = await context.profile().spaceEntryFile(space.id);
       await approvals.guard(call);
-      if (reportPath() !== path || context.contentBlocked?.() || context.contentEpoch?.() !== epoch || call.profile !== context.profile() ||
+      if (chatLinkReportPath() !== path || context.contentBlocked?.() || context.contentEpoch?.() !== epoch || call.profile !== context.profile() ||
         context.relayOrigin?.(call.conversationId) || policy.personalScope(call) !== task || current.file.stamp !== file.stamp ||
         current.file.sha256 !== file.sha256 || !await portable(space)) throw new OxError("conflict", "The publication changed. Check the Space again.");
       if (!result) context.logs.warning("library", "No verified recent publication report for the linked Space.");
@@ -177,7 +176,7 @@ export const libraryModule: VMFactory = context => {
   };
   const authorize = async (call: FunctionCall, title: string) => {
     if (JSON.stringify(call.args).length > 32_768) throw new OxError("invalid_argument", "Library approval details are too long.");
-    const publication = call.name === "ox.space.list" && !!reportPath() && !!policy.personalScope(call) && !context.relayOrigin?.(call.conversationId);
+    const publication = call.name === "ox.space.list" && !!chatLinkReportPath() && !!policy.personalScope(call) && !context.relayOrigin?.(call.conversationId);
     const disclosure = publication
       ? "The selected model can see Space details and the last update check, if available. This does not share the project folder or file contents."
       : call.name === "ox.space.create"
@@ -245,7 +244,7 @@ export const libraryModule: VMFactory = context => {
       + "Discover and read relevant public websites anonymously first. Do not require a case-specific API, credentials or an account for public facts. Verify returned data, source and observation time. A dated snapshot is not a refreshing feed. If no readable source covers the request, explain the gap rather than invent rows or substitute manual input. "
       + "Give a new Space its own mark based on what the user will do there and any requested style. Write a small original SVG separately from the HTML and attach its iconPath at registration, unless the user wants an existing image or no artwork. Only change the Agent portrait on an explicit identity request. "
       + "Connecting an account or scheduling recurring updates still requires its normal consent. For capabilities not advertised as direct tools, use the documented ox.* functions inside execute.",
-      ...reportPath() ? ["For an existing Space's automatic updates, first call ox.space.list in this request. Check publication for the matching Space ID. "
+      ...chatLinkReportPath() ? ["For an existing Space's automatic updates, first call ox.space.list in this request. Use the direct ox_space_list tool when offered, with the Space name in q if known. Check publication for the matching Space ID. "
         + "matched means only that the published file matched at checkedAt. needs_viewer means a compatible viewer was not confirmed, too_large means the export exceeded its size limit, and check_failed means the candidate was not verified. "
         + "A missing or unverified report proves nothing. Never infer the phone refreshed or the job will keep running. Do not request project access, rebind the file, duplicate the Space or send the person to Settings to fix a publication hold."] : []] : [],
     routes: {
