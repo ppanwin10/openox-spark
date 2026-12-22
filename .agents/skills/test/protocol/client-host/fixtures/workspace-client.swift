@@ -172,6 +172,20 @@ struct WorkspaceJourney {
             precondition(value.requests[0].replyText == "Visit the museum.\n\nStop at the pier.")
             let quote = try await client.source(parts[1].ref)
             precondition(quote.excerpt == "Stop at the pier.")
+            let source = try await client.quotedSource(quote, in: id)
+            precondition(source.matches(body.first(where: { $0.message == quote.excerpt })!))
+            precondition(source.block.message == "Stop at the pier." && source.match == nil)
+            precondition(source.location(in: value) == .current(source.block.id))
+            precondition(!source.matches(body.first(where: { $0.message == "Visit the museum." })!))
+            do {
+                _ = try await client.quotedSource(quote, in: input.side)
+                preconditionFailure("Opened a quotation in a different chat")
+            } catch WorkspaceClient.Issue.replaced {}
+            let swapped = WorkspaceClient.Quote(ref: quote.ref, excerpt: "Visit the museum.", truncated: quote.truncated)
+            do {
+                _ = try await client.quotedSource(swapped, in: id)
+                preconditionFailure("Displayed a different part for the same quotation")
+            } catch WorkspaceClient.Issue.incompatible {}
             try await client.react("❤️", to: parts[1], in: value)
             let readback = try await peer.chat(id)
             let targets = readback.requests.flatMap(\.body).compactMap { readback.target(for: $0) }
@@ -372,6 +386,15 @@ struct WorkspaceJourney {
         precondition(view.requests.last?.replyText == "Answer 5")
         let quote = try await client.source(target.ref)
         precondition(quote.excerpt == "Answer 5")
+        let window = try await client.quotedSource(quote, in: chat)
+        precondition(window.matches(answer) && window.liveRequests(in: view).last?.replyText == quote.excerpt)
+        let original = target.ref
+        let replaced = WorkspaceClient.MessageRef(profileId: original.profileId, source: original.source,
+                                                  revision: String(repeating: "0", count: 64), conversationId: chat, epoch: original.epoch)
+        do {
+            _ = try await client.quotedSource(.init(ref: replaced, excerpt: quote.excerpt, truncated: false), in: chat)
+            preconditionFailure("Accepted a replaced message")
+        } catch let error as ComputerAPI.Failure where error.status == 409 {}
         try await client.react("👍", to: target, in: view)
         let reacted = try await peer.chat(chat)
         precondition(reacted.target(for: answer)?.emoji == "👍")

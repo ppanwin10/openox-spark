@@ -2588,6 +2588,65 @@ test("NXW-74a: an explicitly rejected quoted reply is a draft, not a pending sen
   }, settings, { name: "switch-refusal" });
 }, 45_000);
 
+for (const touch of [false, true]) test(`NXW-290/292: a ${touch ? "phone" : "desktop"} quote opens its original only while still selected`, () => fixture(async f => {
+  const model = await useModel(f), side = await newChat(f), path = `/api/conversations/${side}`;
+  for (const text of ["Where is the gate?", "Which street?"]) {
+    await f.json(`${path}/messages`, "POST", { text });
+    expect((await f.until(() => view(f, side), item => !item.busy)).busy).toBeFalse();
+  }
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1280, { touch, dark: touch, language: touch ? "zh" : "en", hash: `#/c/${side}` });
+  page.setDefaultTimeout(8_000);
+  const release = Promise.withResolvers<void>();
+  try {
+    const box = page.getByTestId("composer-input"), link = page.getByTestId("reply-source");
+    const latest = page.getByTestId("search-anchor-latest"), answer = page.getByText("Answer 2", { exact: true });
+    await answer.waitFor();
+    await box.fill("Check the path");
+    const part = page.locator(".message-part").filter({ hasText: "Answer 1" });
+    if (touch) await part.tap(); else await part.hover();
+    await part.getByTestId("message-reply").click();
+    await link.filter({ hasText: "Answer 1" }).waitFor();
+    const name = touch ? "zh" : "en";
+    await shot(page, `reply-draft-${name}`);
+    await link.click();
+    await latest.waitFor();
+    expect(await latest.innerText()).toBe(touch ? "返回输入框" : "Back to composer");
+    expect(await page.locator('[data-search-hit="true"]').innerText()).toContain("Answer 1");
+    expect(await answer.count()).toBe(0);
+    await shot(page, `reply-original-${name}`);
+    await latest.click();
+    await answer.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector('[data-testid="composer-input"]'));
+    expect(await box.inputValue()).toBe("Check the path");
+    await link.filter({ hasText: "Answer 1" }).waitFor();
+    const window = (url: URL) => url.pathname === `${path}/message-source` && url.searchParams.get("window") === "1";
+    let held = false;
+    await page.route(window, async route => {
+      const response = await route.fetch();
+      held = true;
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    const settled = Promise.withResolvers<void>();
+    for (const event of ["requestfinished", "requestfailed"] as const) {
+      page.on(event, request => { if (window(new URL(request.url()))) settled.resolve(); });
+    }
+    await link.click();
+    expect(await f.until(async () => held, Boolean)).toBeTrue();
+    await page.getByTestId("reply-cancel").click();
+    await box.fill("New draft after cancellation");
+    release.resolve();
+    await settled.promise;
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await latest.count()).toBe(0);
+    expect(await link.count()).toBe(0);
+    expect(await answer.isVisible()).toBeTrue();
+    expect(await box.inputValue()).toBe("New draft after cancellation");
+    expect(model.requests).toHaveLength(2);
+    expect((await f.json("/api/conversations")).items).toHaveLength(1);
+  } finally { release.resolve(); await page.context().close(); }
+}, agentOptions), 40_000);
+
 for (const touch of [false, true]) test(`NXW-79a: contradictory reply results keep the ${touch ? "phone" : "desktop"} draft until a confirmed check`, async () => {
   await fixture(async f => {
     const model = await useModel(f), side = await newChat(f);
