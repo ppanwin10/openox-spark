@@ -35,7 +35,7 @@ async function project(work: (f: Fixture, path: string, marker: string) => Promi
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
-function request(model: Model, target = folder) {
+function request(model: Model, target = folder, checkWrite = false) {
   const results: string[] = [];
   let offered = false, called = false;
   model.plan = (input: { messages: Model["requests"][number]["messages"]; tools?: { function: { name: string } }[] }) => {
@@ -54,9 +54,9 @@ function request(model: Model, target = folder) {
       const path = ${JSON.stringify("/" + mount)};
       const items = await ox.fs.list({ purpose: "Find the route", path });
       const note = await ox.fs.read({ purpose: "Read the route", path: path + "/route.txt" });
-      const saved = await ox.fs.write({ purpose: "Check read-only", path: path + "/route.txt", content: "Changed" }).then(() => true, () => false);
+      const saved = ${checkWrite ? `await ox.fs.write({ purpose: "Check read-only", path: path + "/route.txt", content: "Changed" }).then(() => true, () => false)` : "null"};
       return { route: note.text, names: items.items.map(item => item.name), saved };` });
-    return completions(results.length === 2 ? "Checked the original." : "No read.");
+    return completions(result.includes("route.txt") ? "Checked the original." : "No read.");
   };
   return { results, offered: () => offered };
 }
@@ -69,7 +69,7 @@ async function begin(f: Fixture, id: number) {
 }
 
 async function finish(f: Fixture, id: number) {
-  const state = await f.until(() => view(f, id), item => !item.busy || !!item.pendingPrompt);
+  const state = await f.until(() => view(f, id), item => !item.busy);
   expect(state.pendingPrompt).toBeUndefined();
   expect(state.busy).toBeFalse();
   return state;
@@ -98,11 +98,16 @@ test("NAC-07/11/12 approve one folder in the original chat, continue reading, ne
         expect(await card.innerText()).toContain(folder);
         expect(await card.innerText()).toContain(words);
         expect(await card.locator("button").count()).toBe(2);
+        if (page === phone) expect(await card.locator("button").evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44))).toBeTrue();
         expect(await page.getByTestId("chat-open-settings").count()).toBe(0);
         expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
         await shot(page, `nac-folder-${label}`);
       }
-      await phone.getByTestId("approval-approve").tap();
+      const [response] = await Promise.all([
+        phone.waitForResponse(res => res.url().endsWith(`/api/conversations/${id}/respond`), { timeout: 5_000 }),
+        phone.getByTestId("approval-approve").tap(),
+      ]);
+      expect(response.status()).toBe(200);
       const state = await finish(f, id);
       expect(state.blocks.filter((block: { kind: { type: string } }) => block.kind.type === "userText")).toHaveLength(1);
       expect(trace.results).toHaveLength(2);
@@ -110,8 +115,8 @@ test("NAC-07/11/12 approve one folder in the original chat, continue reading, ne
       expect(trace.results[1]).toContain("route.txt");
       expect(trace.results[1]).not.toContain("other.txt");
       expect(trace.results[1]).not.toContain(".hidden");
-      expect(trace.results[1]).toContain("false");
       await mac.getByText("Checked the original.", { exact: true }).waitFor({ timeout: 5_000 });
+      await phone.getByText("Checked the original.", { exact: true }).waitFor({ timeout: 5_000 });
       await shot(phone, "nac-folder-continued");
       expect(await f.json("/api/folders")).toMatchObject({ folders: [] });
       expect(await readFile(join(path, "route.txt"), "utf8")).toBe(marker);
@@ -127,6 +132,53 @@ test("NAC-07/11/12 approve one folder in the original chat, continue reading, ne
   }, true);
 }, 65_000);
 
+test("NAC-08/10 a temporary mount never belongs to the workspace, another request or a revoked device", async () => {
+  await project(async (f, path, marker) => {
+    const model = await useModel(f), id = await newChat(f);
+    const trace = request(model, folder, true);
+    const grant = await begin(f, id);
+    await f.json(`/api/conversations/${id}/respond`, "POST", { promptId: grant.id, answer: "Approve" });
+    await finish(f, id);
+    expect(trace.results[1]).toContain(marker);
+    expect(trace.results[1]).toContain("false");
+    expect(await readFile(join(path, "route.txt"), "utf8")).toBe(marker);
+    const mount = trace.results[0]?.match(/mounts\/request-[a-f0-9-]+/)?.[0];
+    expect(mount).toBeString();
+    const file = `${mount}/route.txt`;
+    for (const conversation of [id, await newChat(f)]) {
+      let called = false;
+      model.plan = () => {
+        if (called) return completions("Finished.");
+        called = true;
+        return callTool("execute", { purpose: "Check scope", source: `return await ox.fs.read({ purpose:"Read", path:"/${file}" });` });
+      };
+      const before = model.requests.length;
+      expect(await begin(f, conversation)).toBeUndefined();
+      expect(model.requests.length).toBeGreaterThan(before + 1);
+      const result = textOf(model.requests.at(-1)?.messages.at(-1)?.content);
+      expect(result).not.toContain(marker);
+      expect(result).toContain("not_found");
+    }
+    const { device, token } = await f.host.devices.add("Approving computer", "cli");
+    const another = await newChat(f), revoked = request(model), card = await begin(f, another);
+    model.hold();
+    try {
+      await f.json(`/api/conversations/${another}/respond`, "POST", { promptId: card.id, answer: "Approve" }, { authorization: `Bearer ${token}` });
+      expect(await f.until(async () => model.active, n => n === 1)).toBe(1);
+      const pending = textOf(model.requests.at(-1)?.messages.at(-1)?.content);
+      const temporary = pending.match(/mounts\/request-[a-f0-9-]+/)?.[0];
+      expect(temporary).toBeString();
+      expect((await f.api(`/api/files/content?path=${encodeURIComponent(temporary + "/route.txt")}`)).ok).toBeFalse();
+      expect((await f.api(`/api/devices/${device.id}`, "DELETE")).ok).toBeTrue();
+    } finally { model.release(); }
+    await finish(f, another);
+    expect(revoked.results).toHaveLength(2);
+    expect(revoked.results[1]).not.toContain(marker);
+    expect(revoked.results[1]).not.toContain("route.txt");
+    expect((await f.json("/api/folders")).folders).toEqual([]);
+  });
+}, 60_000);
+
 test("NAC-08/09/10 refuse stale consent, relay, changed directory, Stop and a denied read", async () => {
   await project(async (f, path, marker) => {
     const model = await useModel(f), policy = Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"));
@@ -136,6 +188,8 @@ test("NAC-08/09/10 refuse stale consent, relay, changed directory, Stop and a de
       expect(card?.options).toEqual(["Approve", "Deny"]);
       const respond = `/api/conversations/${id}/respond`, payload = { promptId: card.id, answer: "Approve" };
       if (reason === "relay") {
+        expect((await f.api(respond, "POST", { ...payload, answer: ["Approve"] })).status).toBe(400);
+        expect(() => f.host.profile.respond(id, card.id, "Approve")).toThrow("direct paired workspace");
         const { token } = await f.host.devices.add("Other client", "cli");
         const req = new Request(f.origin + respond, { method: "POST", body: JSON.stringify(payload),
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
@@ -216,6 +270,7 @@ test("FA-06–08 browse a home containing Host data, retry safely and share only
       delay.resolve();
       await phone.getByTestId("folder-retry").waitFor({ timeout: 4_000 });
       expect(await share.isDisabled()).toBeTrue();
+      expect(await phone.getByTestId("folder-up").isEnabled()).toBeTrue();
       await shot(phone, "fa-folder-retry");
       await phone.getByTestId("folder-retry").tap();
       await phone.getByTestId("folder-where").filter({ hasText: folder }).waitFor();
