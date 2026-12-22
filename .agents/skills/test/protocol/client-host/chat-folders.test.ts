@@ -397,6 +397,144 @@ test("NAC-20–22: inspecting an unfiltered or continued Space search never answ
   }, true, true, true);
 }, 60_000);
 
+const folderHandoff = { purpose: "Check the project", section: "folders" };
+const settingsLinks = (blocks: { kind: { items?: { followThrough?: { kind: string; section?: string } }[] } }[]) =>
+  blocks.flatMap(block => block.kind.items ?? []).filter(item => item.followThrough?.kind === "settings").map(item => item.followThrough?.section);
+
+test("NAC-23/24: recover a misplaced Folders handoff and continue the original read", async () => {
+  await project(async (f, path, marker) => {
+    const model = await useModel(f);
+    for (const shared of [false, true]) {
+      if (shared) await f.json("/api/folders", "POST", { path: folder, access: "readOnly" });
+      const before = await f.json("/api/folders"), id = await newChat(f);
+      const trace = request(model), resume = model.plan!;
+      let stage = 0, correction = "", system = "", contract = "";
+      model.plan = (input: ToolRequest) => {
+        if (!stage++) {
+          system = textOf(input.messages.find(row => row.role === "system")?.content);
+          contract = JSON.stringify(input.tools?.find(tool => tool.function.name === "ox_settings_open"));
+          return callTool("ox_settings_open", folderHandoff);
+        }
+        if (stage === 2) {
+          correction = textOf(input.messages.at(-1)?.content);
+          if (!correction.includes(action)) return completions("Waiting for manual setup.");
+        }
+        return resume(input);
+      };
+      const prompt = await begin(f, id);
+      const desktop = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+      const phone = await f.open(f.phone, 390, { hash: `#/c/${id}`, language: "zh", touch: true, dark: true });
+      try {
+        await (prompt ? phone.getByTestId("pending-approval") : phone.getByText(shared ? "Checked the original." : "Waiting for manual setup.", { exact: true }))
+          .waitFor({ timeout: 6_000 });
+        await shot(phone, `nac-misdirected-${shared ? "shared" : "first"}`);
+        for (const page of [desktop, phone]) expect(await page.getByTestId("chat-open-settings").count()).toBe(0);
+        expect(correction).toContain("invalid_argument");
+        expect(correction).toContain(action);
+        expect(correction).not.toContain("awaiting_user");
+        expect(contract).toContain("manageSavedFolders");
+        expect(contract).toContain(action);
+        expect(system).toContain("ox_settings_requestFolder");
+        for (const text of ["No folders are granted", "Profile's Files page", "Every ox.* function", path, marker]) expect(system).not.toContain(text);
+        if (shared) {
+          expect(prompt).toBeUndefined();
+          expect(trace.results[0]).toContain("shared");
+        } else {
+          expect(prompt.options).toEqual(["Approve", "Deny"]);
+          expect(prompt.prompt).toContain(folder);
+          expect(trace.results).toHaveLength(0);
+          expect(JSON.stringify(model.requests)).not.toContain(marker);
+          await desktop.getByTestId("pending-approval").waitFor();
+          await phone.getByTestId("approval-approve").tap();
+        }
+        const final = await finish(f, id);
+        expect(settingsLinks(final.blocks)).toEqual([]);
+        expect(final.blocks.filter((b: { kind: { type: string } }) => b.kind.type === "userText")).toHaveLength(1);
+        expect(trace.results[1]).toContain(marker);
+        for (const page of [desktop, phone]) {
+          await page.getByText("Checked the original.", { exact: true }).waitFor({ timeout: 6_000 });
+          expect(await page.getByTestId("chat-open-settings").count()).toBe(0);
+        }
+        await shot(phone, `nac-misdirected-${shared ? "reused" : "continued"}`);
+        expect(await f.json("/api/folders")).toEqual(before);
+      } finally { await desktop.context().close(); await phone.context().close(); }
+    }
+    expect((await f.host.profile.approvalHistory.list()).filter(row => row.action === action)).toMatchObject([{ decision: "approved", scope: "once" }]);
+  }, true);
+}, 70_000);
+
+test("NAC-25: a saved-share handoff is explicit and cannot follow a denied read", async () => {
+  for (const enabled of [false, true]) await project(async (f, _, marker) => {
+    const model = await useModel(f), id = await newChat(f), endpoint = `/api/conversations/${id}`;
+    if (enabled) {
+      let turn = 0, refusal = "";
+      model.plan = input => {
+        if (!turn++) return callTool("ox_settings_requestFolder", { purpose: "Read directions", path: folder });
+        if (turn === 2) return callTool("ox_settings_open", { ...folderHandoff, manageSavedFolders: true });
+        refusal = textOf(input.messages.at(-1)?.content);
+        return completions("No file was read.");
+      };
+      const prompt = await begin(f, id);
+      await f.json(endpoint + "/respond", "POST", { promptId: prompt.id, answer: "Deny" });
+      expect(settingsLinks((await finish(f, id)).blocks)).toEqual([]);
+      expect(refusal).toContain("permission_denied");
+      expect(JSON.stringify(model.requests)).not.toContain(marker);
+      expect((await f.json("/api/folders")).folders).toEqual([]);
+    }
+    let help = "", step = 0;
+    model.plan = input => {
+      if (!step++) return callTool("execute", { purpose: "Check the available settings action", source: "return ox.settings.open.help()" });
+      if (step === 2) {
+        help = textOf(input.messages.at(-1)?.content);
+        return callTool("ox_settings_open", { ...folderHandoff, ...enabled ? { manageSavedFolders: true } : {} });
+      }
+      return completions("Folder settings are available.");
+    };
+    await f.json(endpoint + "/messages", "POST", { text: "Show me where to manage my saved folder shares." });
+    expect(settingsLinks((await finish(f, id)).blocks)).toEqual(["folders"]);
+    expect(help.includes("manageSavedFolders")).toBe(enabled);
+    const page = await f.open(f.phone, 390, { hash: `#/c/${id}`, touch: true });
+    try {
+      await page.getByTestId("chat-open-settings").tap({ timeout: 5_000 });
+      await page.getByTestId("folder-add").waitFor({ timeout: 5_000 });
+      expect((await f.json("/api/folders")).folders).toEqual([]);
+    } finally { await page.context().close(); }
+    const other = await newChat(f);
+    model.plan = input => input.messages.at(-1)?.role === "user"
+      ? callTool("ox_settings_open", { purpose: "Check settings", section: "general", manageSavedFolders: true }) : completions("No link.");
+    await f.json(`/api/conversations/${other}/messages`, "POST", { text: "Check settings." });
+    expect(settingsLinks((await finish(f, other)).blocks)).toEqual([]);
+  }, true, enabled);
+}, 65_000);
+
+test("NAC-26: an existing update check can recover from the wrong folder route without folder access", async () => {
+  await project(async f => {
+    const model = await useModel(f), link = await published(f);
+    await f.restart();
+    await link.save("needs_viewer");
+    const id = await newChat(f), endpoint = `/api/conversations/${id}`;
+    let step = 0, result = "";
+    model.plan = input => {
+      if (!step++) return callTool("execute", { purpose: "Check Trail", source: `return ox.settings.open(${JSON.stringify(folderHandoff)})` });
+      const response = textOf(input.messages.at(-1)?.content);
+      if (step === 2 && response.includes("ox.space.list")) return callTool("ox_space_list", { purpose: "Check Trail", q: "Trail" });
+      result = response;
+      return completions("Check finished.");
+    };
+    await f.json(endpoint + "/messages", "POST", { text: "请检查已有空间 Trail 为什么没有自动更新。" });
+    const pending = await f.until(() => view(f, id), chat => !!chat.pendingPrompt || !chat.busy);
+    expect(settingsLinks(pending.blocks)).toEqual([]);
+    expect(pending.pendingPrompt?.prompt).toContain("Check Spaces and updates");
+    await f.json(endpoint + "/respond", "POST", { promptId: pending.pendingPrompt.id, answer: "Approve" });
+    const final = await finish(f, id);
+    expect(settingsLinks(final.blocks)).toEqual([]);
+    expect(JSON.parse(result).publication).toMatchObject({ id: link.space.id, status: "needs_viewer" });
+    expect((await f.host.profile.approvalHistory.list()).map(row => row.action)).toEqual(["ox.space.list"]);
+    expect((await f.json("/api/folders")).folders).toEqual([]);
+    expect((await f.json("/api/spaces")).total).toBe(1);
+  }, false, true, true);
+}, 45_000);
+
 test("NAC-07/11/12 approve one folder in the original chat, continue reading, never create a saved share", async () => {
   await project(async (f, path, marker) => {
     const model = await useModel(f), id = await newChat(f), trace = request(model);
