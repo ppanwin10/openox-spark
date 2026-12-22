@@ -13,6 +13,7 @@ import { completions } from "./fixtures/provider-fakes";
 const folder = "~/Documents/Trail notes";
 const action = "ox.settings.requestFolder";
 const task = "Read the route in ~/Documents/Trail notes on this computer.";
+type ToolRequest = Model["requests"][number] & { tools?: { function: { name: string } }[] };
 
 async function project(work: (f: Fixture, path: string, marker: string) => Promise<void>, browser = false, enabled = true, report = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "chat-folders-")));
@@ -42,7 +43,7 @@ async function project(work: (f: Fixture, path: string, marker: string) => Promi
 function request(model: Model, target = folder, checkWrite = false) {
   const results: string[] = [];
   let offered = false, called = false;
-  model.plan = (input: { messages: Model["requests"][number]["messages"]; tools?: { function: { name: string } }[] }) => {
+  model.plan = (input: ToolRequest) => {
     const names = input.tools?.map(entry => entry.function.name) ?? [];
     if (names.length === 1 && names.includes("ox_evidence_route")) return callTool("ox_evidence_route", { kind: "direct", language: "en" });
     if (!called) {
@@ -231,6 +232,68 @@ test("NAC-15/16: stale, replaced and unrelated publications never authorize a cl
     expect((await f.json("/api/folders")).folders).toEqual([]);
   }, false, true, true);
 }, 75_000);
+
+test("NAC-17–19: one direct Space check per decision, with the original metadata permission", async () => {
+  await project(async f => {
+    const model = await useModel(f);
+    let offered = false, result = "";
+    model.plan = (input: ToolRequest) => {
+      offered = !!input.tools?.some(tool => tool.function.name === "ox_space_list");
+      if (input.messages.at(-1)?.role === "user") return offered
+        ? callTool("ox_space_list", { purpose: "Check this update", q: "Trail" })
+        : completions("No direct check.");
+      result = textOf(input.messages.at(-1)?.content);
+      return completions(result.includes("needs_viewer") ? "Previous page retained." : "Not checked.");
+    };
+    const id = await newChat(f), path = `/api/conversations/${id}`;
+    const ask = () => f.json(path + "/messages", "POST", { text: "Check Trail for updates." });
+    await ask();
+    await finish(f, id);
+    expect(offered).toBeFalse();
+    const link = await published(f);
+    await f.restart();
+    const checked = Date.now();
+    await link.save("needs_viewer", checked);
+    const permissions = await f.json("/api/permissions");
+    for (const answer of ["Approve", "Deny"]) {
+      result = "";
+      await ask();
+      const waiting = await f.until(() => view(f, id), state => !!state.pendingPrompt || !state.busy);
+      expect(offered).toBeTrue();
+      expect(waiting.pendingPrompt.prompt).toContain("Check Spaces and updates");
+      expect(waiting.pendingPrompt.options).toEqual(["Approve", "Approve for this task", "Always approve", "Deny"]);
+      await f.json(path + "/respond", "POST", { promptId: waiting.pendingPrompt.id, answer });
+      await finish(f, id);
+      if (answer === "Approve") {
+        expect(JSON.parse(result).publication).toEqual({ id: link.space.id, status: "needs_viewer", checkedAt: new Date(checked).toISOString() });
+      } else {
+        expect(result).not.toBe("");
+        expect(result).not.toContain(link.space.id);
+        expect(result).not.toContain("needs_viewer");
+      }
+    }
+    expect(await f.json("/api/permissions")).toEqual(permissions);
+    expect((await f.host.profile.approvalHistory.list()).map(row => row.action)).toEqual(["ox.space.list", "ox.space.list"]);
+    const page = await f.open(f.phone, 390, { hash: `#/c/${id}`, touch: true });
+    try {
+      await page.getByText("Not checked.", { exact: true }).waitFor();
+      expect(await page.getByTestId("activity-toggle").allInnerTexts()).toEqual(["Activity · 1 step", "Activity · 1 step"]);
+      expect(await page.getByTestId("resolved-approval").count()).toBe(2);
+      await page.getByTestId("activity-toggle").last().tap();
+      expect(await page.getByTestId("activity-step").locator(".step-name").allInnerTexts()).toEqual(["ox_space_list"]);
+      await shot(page, "nac-direct-activity");
+    } finally { await page.context().close(); }
+    process.env.OPENOX_CHAT_LINK_REPORT = "";
+    await f.restart();
+    await ask();
+    await finish(f, id);
+    expect(offered).toBeFalse();
+    const sent = JSON.stringify(model.requests);
+    for (const item of [link.report, link.original, link.page]) expect(sent).not.toContain(item);
+    expect((await f.json("/api/folders")).folders).toEqual([]);
+    expect(f.opened).toEqual([]);
+  }, true, true, true);
+}, 60_000);
 
 test("NAC-07/11/12 approve one folder in the original chat, continue reading, never create a saved share", async () => {
   await project(async (f, path, marker) => {
