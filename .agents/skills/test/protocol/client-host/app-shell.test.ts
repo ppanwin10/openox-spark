@@ -12081,6 +12081,7 @@ const keptCalls = (page: Page) => page.evaluate(async () => {
 /** Closes the app's viewer as Done ("done") or Show live ("live") would. */
 const finishViewer = (page: Page, reason: "done" | "live") => page.evaluate(reason => (window as unknown as { __kept: { finish(reason: string): void } }).__kept.finish(reason), reason);
 const appTile = (page: Page) => page.getByTestId("kept-tile").first();
+const refuseViewer = (page: Page) => page.evaluate(() => { (window as unknown as { __kept: { refuse: boolean } }).__kept.refuse = true; });
 const holdViewerPart = (page: Page) => page.evaluateHandle(() => {
   const viewer = (window as unknown as { __kept: { partReady: Promise<boolean> } }).__kept;
   let release!: () => void;
@@ -12171,7 +12172,7 @@ test("LPS-34/36: the first protected opening shows progress, not a second Open b
         expect(await status.count()).toBe(0);
         expect(await tile.locator(".kept-tile-name").boundingBox()).toEqual(name);
         await shot(phone, zh ? "lps34-done-zh" : "lps34-done-en");
-        await phone.evaluate(() => { (window as unknown as { __kept: { refuse: boolean } }).__kept.refuse = true; });
+        await refuseViewer(phone);
         await open.tap();
         await phone.getByTestId("space-error").waitFor();
         expect(await status.count()).toBe(0);
@@ -12225,7 +12226,7 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     await savedOpen.waitFor();
     const savedLine = await appTile(phone).locator(".kept-tile-line").innerText();
     const deliver = await holdViewerPart(phone);
-    await phone.evaluate(() => { (window as unknown as { __kept: { refuse: boolean } }).__kept.refuse = true; });
+    await refuseViewer(phone);
     await savedOpen.click();
     try {
       await until(async () => (await keptCalls(phone)).parts.length === 2, "saved transfer");
@@ -12245,10 +12246,19 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     await f.startHost();
     await until(async () => (await keptCalls(phone)).backs.includes(true), "same viewer offered live", 30_000);
     expect([(await keptCalls(phone)).opens.length, loads]).toEqual([3, [`${space.url}/portable`]]);
+    await phone.getByTestId("portable-open").waitFor({ state: "attached" });
+    await refuseViewer(phone);
     await finishViewer(phone, "live");
-    const current = await opened(4);
-    expect(current.page.sha256).not.toBe(first.page.sha256);
+    const requested = await opened(4);
+    expect(requested.page.sha256).not.toBe(first.page.sha256);
     expect(loads).toEqual([`${space.url}/portable`, `${space.url}/portable`]);
+    await phone.getByTestId("space-error").waitFor();
+    expect(await phone.getByTestId("portable-open").innerText()).toBe("Try again");
+    await phone.getByTestId("portable-open").click();
+    const current = await opened(5);
+    expect(current.page.sha256).toBe(requested.page.sha256);
+    expect(current.text.line).toContain("Read only");
+    expect(loads).toEqual(Array(3).fill(`${space.url}/portable`));
     await finishViewer(phone, "done");
     await shot(phone, "lps12-return");
     let release!: () => void;
@@ -12260,7 +12270,7 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     await visit(phone, ["#/main"]);
     release();
     await phone.getByTestId("composer-input").waitFor();
-    expect((await keptCalls(phone)).opens.length).toBe(4);
+    expect((await keptCalls(phone)).opens.length).toBe(5);
     await phone.context().close();
   }));
 }, 120_000);
