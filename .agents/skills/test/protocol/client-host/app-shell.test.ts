@@ -12081,6 +12081,12 @@ const keptCalls = (page: Page) => page.evaluate(async () => {
 /** Closes the app's viewer as Done ("done") or Show live ("live") would. */
 const finishViewer = (page: Page, reason: "done" | "live") => page.evaluate(reason => (window as unknown as { __kept: { finish(reason: string): void } }).__kept.finish(reason), reason);
 const appTile = (page: Page) => page.getByTestId("kept-tile").first();
+const holdViewerPart = (page: Page) => page.evaluateHandle(() => {
+  const viewer = (window as unknown as { __kept: { partReady: Promise<boolean> } }).__kept;
+  let release!: () => void;
+  viewer.partReady = new Promise(resolve => { release = () => resolve(true); });
+  return release;
+});
 
 const portableSample = (value: string) => `<button onclick="this.textContent='Chosen'">${value}</button>`;
 async function projectFixture(f: Fixture) {
@@ -12125,6 +12131,50 @@ test("LPS-11: portable pages remain tied to one checked, ungranted Space and its
   }));
 }, 90_000);
 
+test("LPS-34/36: the first protected opening shows progress, not a second Open button", async () => {
+  await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "1" }, () => keptPagesFixture(async f => {
+    const space = await projectFixture(f);
+    process.env.OPENOX_PORTABLE_SPACE = space.pin;
+    for (const zh of [false, true]) {
+      let reads = 0, release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const phone = await f.open(zh ? 375 : 390, { phone: true, touch: true, native: true, keptViewer: true, portableViewer: 3,
+        language: zh ? "zh" : "en", dark: zh, reducedMotion: zh, hash: "#/library/spaces", beforeOpen: async page => {
+          await page.route(f.origin + space.url + "/portable", async route => {
+            if (++reads === 1) await held;
+            await route.continue();
+          });
+        } });
+      try {
+        const open = phone.getByTestId("portable-open"), tile = appTile(phone);
+        const status = tile.getByRole("status");
+        await phone.getByTestId("library-recent").getByTestId(`library-space-${space.id}`).tap();
+        await until(async () => reads === 1, "initial read");
+        await shot(phone, zh ? "lps34-held-zh" : "lps34-held-en");
+        expect(await open.isVisible()).toBeFalse();
+        expect(await status.allTextContents()).toEqual([zh ? "正在打开空间…" : "Opening Space…"]);
+        expect(await tile.innerText()).toContain(zh ? "只读" : "Read only");
+        expect(await tile.locator(".kept-tile-name").innerText()).toBe("Garden");
+        expect(await phone.locator(anyFrame).count()).toBe(0);
+        const name = await tile.locator(".kept-tile-name").boundingBox();
+        release();
+        await until(async () => (await keptCalls(phone)).opens.length === 1, "single presentation");
+        await finishViewer(phone, "done");
+        await open.waitFor();
+        expect(await status.count()).toBe(0);
+        expect(await tile.locator(".kept-tile-name").boundingBox()).toEqual(name);
+        await shot(phone, zh ? "lps34-done-zh" : "lps34-done-en");
+        await phone.evaluate(() => { (window as unknown as { __kept: { refuse: boolean } }).__kept.refuse = true; });
+        await open.tap();
+        await phone.getByTestId("space-error").waitFor();
+        expect(await status.count()).toBe(0);
+        expect(await phone.getByTestId("space-retry").isVisible()).toBeTrue();
+        expect([reads, (await keptCalls(phone)).opens.length]).toEqual([2, 2]);
+      } finally { release(); await phone.context().close(); }
+    }
+  }));
+}, 90_000);
+
 test("LPS-12/13: a paired portable viewer keeps its selection until Show live without running the page underneath", async () => {
   await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "" }, () => keptPagesFixture(async f => {
     const space = await projectFixture(f);
@@ -12155,7 +12205,18 @@ test("LPS-12/13: a paired portable viewer keeps its selection until Show live wi
     f.stopHost();
     await until(() => hostAwayNow(phone), "away", 20_000);
     await visit(phone, ["#/main", space.route]);
-    await phone.getByTestId("kept-open").click();
+    const savedOpen = phone.getByTestId("kept-open");
+    await savedOpen.waitFor();
+    const savedLine = await appTile(phone).locator(".kept-tile-line").innerText();
+    const deliver = await holdViewerPart(phone);
+    await savedOpen.click();
+    try {
+      await until(async () => (await keptCalls(phone)).parts.length === 2, "saved transfer");
+      await shot(phone, "lps35-saved");
+      expect(await savedOpen.isVisible()).toBeFalse();
+      expect(await appTile(phone).getByRole("status").allTextContents()).toEqual(["Opening Space…"]);
+      expect(await appTile(phone).locator(".kept-tile-line").innerText()).toBe(savedLine);
+    } finally { await deliver.evaluate(release => release()); }
     const kept = await opened(2);
     expect(kept.text.line).toContain("Kept on this iPhone");
     await f.host.profile.writeFile(space.entry, portableSample("A new view"));
@@ -12190,12 +12251,7 @@ for (const change of ["rebind", "clear"] as const) test(`LPS-${change === "rebin
     await until(async () => (await keptCalls(phone)).opens.length === 1, "first live page");
     await finishViewer(phone, "done");
     await until(async () => { await background(phone); return !!(await storedPage(phone, space.entry)); }, "copy ready", 30_000);
-    const deliver = await phone.evaluateHandle(() => {
-      const viewer = (window as unknown as { __kept: { partReady: Promise<boolean> } }).__kept;
-      let release!: () => void;
-      viewer.partReady = new Promise(resolve => { release = () => resolve(true); });
-      return release;
-    });
+    const deliver = await holdViewerPart(phone);
     await phone.getByTestId("portable-open").click();
     await until(async () => (await keptCalls(phone)).parts.length === 2, "second page in transit");
     if (change === "rebind") {
@@ -12256,7 +12312,11 @@ test("LPS-20: catching up in the foreground does not restart a live read or reop
     };
     await phone.getByTestId("portable-open").click();
     await until(async () => reads === 1, "explicit live read");
-    try { await refresh(); } finally { release(); }
+    try {
+      await refresh();
+      expect(await phone.getByTestId("portable-open").isVisible()).toBeFalse();
+      expect(await appTile(phone).getByRole("status").allTextContents()).toEqual(["Opening Space…"]);
+    } finally { release(); }
     await until(async () => (await keptCalls(phone)).opens.length === 2, "one live return");
     expect(reads).toBe(1);
     await finishViewer(phone, "done");
@@ -12465,12 +12525,7 @@ test("LPS-24: pass a large page without splitting a character, abandon a held pa
     await finishViewer(phone, "done");
     await until(async () => { await background(phone); return !!await storedPage(phone, space.entry); }, "large copy saved", 30_000);
     const saved = (await storedPage(phone, space.entry))!;
-    const release = await phone.evaluateHandle(() => {
-      const viewer = (window as unknown as { __kept: { partReady: Promise<boolean> } }).__kept;
-      let resume!: () => void;
-      viewer.partReady = new Promise(resolve => { resume = () => resolve(true); });
-      return resume;
-    });
+    const release = await holdViewerPart(phone);
     await phone.getByTestId("portable-open").click();
     await until(async () => (await keptCalls(phone)).parts.length === 3, "held first part");
     await visit(phone, ["#/main"]);
