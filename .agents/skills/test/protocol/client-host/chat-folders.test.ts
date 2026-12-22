@@ -128,7 +128,7 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
   let step = 0, result = "";
   model.plan = input => {
     if (!step++) return callTool("execute", { purpose: "Check the existing update",
-      source: `const list = await ox.space.list({purpose:"核对现有空间",q:"${option === "unlisted" ? "Other" : "Trail"}"});
+      source: `const list = await ox.space.list({purpose:"核对现有空间",q:"${option === "unlisted" ? "Other" : "Trail"}",limit:5,sort:"name"});
         return {publication:list.publication ?? null};` });
     result = textOf(input.messages.at(-1)?.content);
     return completions(result.includes("needs_viewer") ? "新版需要兼容的查看器，已保留上次可用的版本。" : "Checked.");
@@ -148,6 +148,28 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
       expect(await desktop.getByTestId("pending-approval").innerText()).toContain("last update check");
       expect(await card.locator(".request-options button").evaluateAll(buttons =>
         buttons.length === 4 && buttons.every(button => button.getBoundingClientRect().height >= 44))).toBeTrue();
+      for (const page of [phone, desktop]) {
+        const zh = page === phone, pending = page.getByTestId("pending-approval");
+        expect(await pending.getByTestId("space-read-filter").innerText({ timeout: 2_000 })).toContain("Trail");
+        expect(await pending.getByTestId("approval-approve").innerText()).toBe(zh ? "批准这一次" : "Approve once");
+        expect(await pending.getByTestId("approval-always-approve").innerText()).toBe(zh ? "始终允许查看空间列表" : "Always allow listing Spaces");
+        const info = pending.getByRole("button", { name: zh ? "查看请求详情" : "View request details" });
+        const box = await info.boundingBox();
+        expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
+        if (zh) await info.tap();
+        else { await info.focus(); await info.press("Enter"); }
+        const details = page.getByRole("dialog", { name: zh ? "请求详情" : "Request details" });
+        await details.waitFor({ timeout: 3_000 });
+        expect(await details.locator("dt").allTextContents()).toEqual(zh ? ["搜索条件", "排序方式", "每页上限"] : ["Search filter", "Sort by", "Results per page"]);
+        expect(await details.locator("dd").allTextContents()).toEqual(["Trail", zh ? "按名称排序" : "Name A-Z", "5"]);
+        await shot(page, `nac-space-details-${zh ? "zh" : "en"}`);
+        if (zh) await details.getByTestId("dialog-confirm").tap();
+        else await page.keyboard.press("Escape");
+        await details.waitFor({ state: "detached" });
+        if (!zh) expect(await info.evaluate(node => node === document.activeElement)).toBeTrue();
+        expect((await view(f, id)).pendingPrompt?.id).toBe(waiting.pendingPrompt.id);
+        expect(step).toBe(1);
+      }
       await rotateQuestion(phone, "publication");
       await shot(phone, "nac-publication-permission");
       expect(await phone.getByTestId("chat-open-settings").count()).toBe(0);
@@ -292,6 +314,65 @@ test("NAC-17–19: one direct Space check per decision, with the original metada
     for (const item of [link.report, link.original, link.page]) expect(sent).not.toContain(item);
     expect((await f.json("/api/folders")).folders).toEqual([]);
     expect(f.opened).toEqual([]);
+  }, true, true, true);
+}, 60_000);
+
+test("NAC-20–22: inspecting an unfiltered or continued Space search never answers it", async () => {
+  await project(async f => {
+    const model = await useModel(f);
+    await published(f);
+    await f.host.profile.writeFile("artifacts/other.html", "<title>River</title>");
+    await f.json("/api/spaces", "POST", { name: "River", entryPath: "artifacts/other.html" }, { "idempotency-key": crypto.randomUUID() });
+    await f.restart();
+    const chat = await newChat(f), path = `/api/conversations/${chat}`;
+    let args: { limit?: number; cursor?: string; q?: string } = { limit: 1 }, result = "";
+    model.plan = input => {
+      if (input.messages.at(-1)?.role === "user") return callTool("ox_space_list", { purpose: "Look for a Space", ...args });
+      result = textOf(input.messages.at(-1)?.content);
+      return completions("Done.");
+    };
+    const ask = async () => {
+      await f.json(path + "/messages", "POST", { text: "Check my Spaces." });
+      const state = await f.until(() => view(f, chat), item => !!item.pendingPrompt || !item.busy);
+      expect(state.pendingPrompt?.id).toBeString();
+      return state.pendingPrompt.id;
+    };
+    const original = await ask();
+    const page = await f.open(f.phone, 375, { touch: true, hash: `#/c/${chat}` });
+    page.setDefaultTimeout(5_000);
+    const card = page.getByTestId("pending-approval"), filter = card.getByTestId("space-read-filter");
+    try {
+      expect(await filter.innerText()).toContain("All spaces");
+      const approve = async (promptId: string) => {
+        await f.json(path + "/respond", "POST", { promptId, answer: "Approve" });
+        await finish(f, chat);
+        await card.waitFor({ state: "detached" });
+      };
+      await approve(original);
+      const cursor = JSON.parse(result).nextCursor;
+      expect(cursor).toBeString();
+      args = { limit: 1, cursor };
+      const next = await ask();
+      await card.getByTestId("approval-details").tap();
+      const sheet = page.getByTestId("arguments-dialog");
+      expect(await sheet.locator("dd").last().textContent()).toBe(cursor);
+      expect(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
+      await sheet.getByTestId("dialog-confirm").tap();
+      expect((await view(f, chat)).pendingPrompt.id).toBe(next);
+      await approve(next);
+      const q = `A <b>海</b> ${"x".repeat(150)}`;
+      args = { q };
+      const last = await ask();
+      expect(await filter.textContent()).toContain(q);
+      expect(await filter.locator("b").count()).toBe(0);
+      expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
+      await shot(page, "nac-space-long-filter");
+      expect((await view(f, chat)).pendingPrompt.id).toBe(last);
+      await card.getByTestId("approval-deny").tap();
+      await finish(f, chat);
+      expect(result).not.toContain("publication");
+      expect((await f.host.profile.approvalHistory.list()).map(row => row.decision).sort()).toEqual(["approved", "approved", "denied"]);
+    } finally { await page.context().close(); }
   }, true, true, true);
 }, 60_000);
 
