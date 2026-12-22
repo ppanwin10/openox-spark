@@ -1262,6 +1262,37 @@ test("NXW-299a/c: the Library filter stays reachable without the column, not the
   }, { ...agentOptions, OPENOX_UI_POLISH: "1" }, { name: "library-column" });
 }, 60_000);
 
+test("NXW-301a: a filtered Library keeps its section name and actions in landscape", async () => {
+  await fixture(async f => {
+    await f.host.profile.writeFile("artifacts/Coast/Track.md", "Original");
+    for (const language of ["en", "zh"] as const) {
+      const page = await f.open(f.phone, 375, { hash: "#/library/documents", touch: true, language, dark: language === "zh" });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.getByTestId("library-phone-options").tap();
+      await page.getByTestId("library-find").tap();
+      const field = page.getByTestId("library-inline-search");
+      await field.fill("Coast");
+      await page.locator(".library-file-open").filter({ hasText: "Coast" }).waitFor();
+      for (const width of [812, 600, 899]) {
+        await page.setViewportSize({ width, height: 375 });
+        const name = page.getByTestId("library-phone-title").locator("span");
+        await name.waitFor();
+        expect(await name.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        expect(await field.inputValue()).toBe("Coast");
+        for (const action of ["library-select", "library-menu", "library-create-space", "library-filter-cancel"]) {
+          expect(await page.getByTestId(action).evaluate(el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+          })).toBe(true);
+        }
+      }
+      await page.getByTestId("library-filter-cancel").tap();
+      expect(await field.isVisible()).toBe(false);
+      await page.context().close();
+    }
+  }, { ...agentOptions, OPENOX_UI_POLISH: "1" }, { name: "library-landscape" });
+}, 60_000);
+
 for (const polish of [false, true]) test(`NXW-299b/c: compact Library search and cancelled late results, polish ${polish}`, async () => {
   await fixture(async f => {
     await f.host.profile.writeFile("artifacts/Coast/Track.md", "Original");
