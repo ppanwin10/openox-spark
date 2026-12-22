@@ -1050,8 +1050,8 @@ private struct WorkspaceChat: View {
         }
     }
 
-    @ViewBuilder private func transcriptStack<Rows: View>(singleTurn: Bool, @ViewBuilder rows: () -> Rows) -> some View {
-        if singleTurn { VStack(spacing: 16, content: rows) }
+    @ViewBuilder private func transcriptStack<Rows: View>(compact: Bool, @ViewBuilder rows: () -> Rows) -> some View {
+        if compact { VStack(spacing: 16, content: rows) }
         else { LazyVStack(spacing: 16, content: rows) }
     }
 
@@ -1064,11 +1064,11 @@ private struct WorkspaceChat: View {
             let viewport = height
             #endif
             let requests = session.sourceTranscript?.requests ?? chat.requests
-            let single = requests.count == 1 && requests[0].body.count <= 1 && session.chatUpdates?.cards.isEmpty != false
-            let readingFolder = session.sourceWindow == nil && typeSize.isAccessibilitySize && chat.decision?.folderRequest == true
-            let folderPrompt = readingFolder ? chat.pendingPrompt?.id : nil
+            let compact = requests.count <= 4 && requests.allSatisfy { $0.body.count <= 1 } && session.chatUpdates?.cards.isEmpty != false
+            let readingScope = session.sourceWindow == nil && typeSize.isAccessibilitySize && chat.decision?.scopedRead == true
+            let readPrompt = readingScope ? chat.pendingPrompt?.id : nil
             ScrollView {
-                transcriptStack(singleTurn: single) {
+                transcriptStack(compact: compact) {
                     ForEach(requests) { request in
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
@@ -1102,7 +1102,7 @@ private struct WorkspaceChat: View {
                 #endif
                 .frame(maxWidth: .infinity, minHeight: viewport, alignment: .bottom)
             }
-            .defaultScrollAnchor(readingFolder ? .top : .bottom)
+            .defaultScrollAnchor(readingScope ? .top : .bottom)
             #if os(iOS)
             .frame(height: viewport)
             .frame(height: height, alignment: .bottom)
@@ -1123,7 +1123,7 @@ private struct WorkspaceChat: View {
             .onChange(of: session.sourceWindow?.id) { old, next in
                 if old != nil && next == nil { following = true; reader.scrollTo("end", anchor: .bottom) }
             }
-            .onChange(of: folderPrompt, initial: true) { old, next in
+            .onChange(of: readPrompt, initial: true) { old, next in
                 if let next {
                     following = false
                     reader.scrollTo(next, anchor: .top)

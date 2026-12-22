@@ -96,6 +96,9 @@ export const podcastPatchSchema = Type.Object({ expectedRevision: Type.Integer({
 const paging = { limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 30 })), cursor: Type.Optional(Type.String({ maxLength: 512 })),
   q: Type.Optional(Type.String({ maxLength: 200 })), sort: Type.Optional(Type.Union([Type.Literal("name"), Type.Literal("modified")])) };
 const nextCursor = Type.Union([Type.String(), Type.Null()]);
+export const publicationStatus = Type.Union([Type.Literal("matched"), Type.Literal("needs_viewer"), Type.Literal("too_large"), Type.Literal("check_failed")]);
+const publication = Type.Union([Type.Object({ id: identity, status: publicationStatus, checkedAt: instant }, strict),
+  Type.Object({ id: identity, status: Type.Literal("unverified") }, strict)]);
 export const libraryContracts = {
   "ox.space.source.read": {
     description: "Read one public website declared in the current registered Space's original HTML. Supply the slot, never a runtime URL. Returns anonymous text, source URL and Host read time; this does not establish the event time or a live score.",
@@ -128,7 +131,8 @@ export const libraryContracts = {
   "ox.space.list": {
     description: "List persistent named Spaces after approval with current entry paths, revisions, pin and missing state. Metadata references the original file owner, not copied HTML. Missing entries never adopt a new file at the same path.",
     inputSchema: Type.Object({ purpose, ...paging }, strict),
-    outputSchema: Type.Object({ spaces: Type.Array(spaceViewSchema, { maxItems: 30 }), nextCursor, total: Type.Integer({ minimum: 0 }) }, strict),
+    outputSchema: Type.Object({ spaces: Type.Array(spaceViewSchema, { maxItems: 30 }), nextCursor, total: Type.Integer({ minimum: 0 }),
+      publication: Type.Optional(publication) }, strict),
   },
   "ox.space.create": {
     description: "Register an existing regular HTML artifact as a persistent Space after approval. Author an original small local icon for this particular brief (purpose, motif, requested style), not a generic topic badge. Write its self-contained SVG with the existing file tool, or use an explicitly chosen local image. Pass its Profile path in iconPath alongside entryPath; do not use a URL, change the Agent portrait, or invoke a paid image service implicitly. Omit the icon if the user does not want artwork. Registration/pinning starts no model or job and does not prove display or functionality.",

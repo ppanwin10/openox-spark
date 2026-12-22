@@ -29,7 +29,7 @@ const short = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, limit.
  * The bytes of a regular file, read from the file that was checked: it has one name, it is not larger than `most`, it is opened without following a link, it is the same file the first look showed
  * (a name swapped for a link in between is not read), and afterwards its path still leads to it with no link on the way. Anything else is nothing.
  */
-async function readSafely(path: string, most: number): Promise<Buffer | undefined> {
+export async function readSafely(path: string, most: number, ownerOnly = false): Promise<Buffer | undefined> {
   const before = await lstat(path).catch(() => undefined);
   if (!before?.isFile() || before.nlink > 1 || before.size > most) return undefined;
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
@@ -37,6 +37,7 @@ async function readSafely(path: string, most: number): Promise<Buffer | undefine
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.nlink > 1 || info.size > most || info.ino !== before.ino || info.dev !== before.dev) return undefined;
+    if (ownerOnly && (info.mode & 0o077 || info.uid !== process.getuid?.())) return undefined;
     const bytes = Buffer.alloc(info.size);
     let filled = 0;
     while (filled < info.size) {
@@ -47,6 +48,7 @@ async function readSafely(path: string, most: number): Promise<Buffer | undefine
     if (filled !== info.size) return undefined;
     const after = await lstat(path).catch(() => undefined);
     if (!after || after.ino !== info.ino || after.dev !== info.dev || await realpath(path).catch(() => "") !== path) return undefined;
+    if (ownerOnly && (after.size !== info.size || after.ctimeMs !== info.ctimeMs || after.mtimeMs !== info.mtimeMs)) return undefined;
     return bytes;
   } catch { return undefined; } finally { await handle.close().catch(() => {}); }
 }

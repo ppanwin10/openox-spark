@@ -39,7 +39,7 @@ export type { GoalTaskBinding, GoalRunReport } from "./goal-contracts";
 export { publicURL as publicSourceURL } from "./evidence";
 export type { Goal } from "./goal-contracts";
 export { goalInput } from "./goals";
-export { libraryCategorySchema, libraryRevisionSchema, podcastPatchSchema, spaceDraftSchema, spacePatchSchema, spaceDataWriteSchema, spaceScheduleSchema } from "./library-contracts";
+export { libraryCategorySchema, libraryRevisionSchema, podcastPatchSchema, publicationStatus, spaceDraftSchema, spacePatchSchema, spaceDataWriteSchema, spaceScheduleSchema } from "./library-contracts";
 export type { LibraryCategory, LibraryItem, Space, SpaceDataGrant, SpaceConnectionGrant, SpaceDataSnapshot, SpaceNotes, SpaceVisibility, SpaceScheduleBinding } from "./library-contracts";
 export { libraryInput } from "./library";
 export { fileRemovalLimits, fileRemovalInput, largeFileRemovalLimits, sameRemovalScope } from "../../profile/file-removal";

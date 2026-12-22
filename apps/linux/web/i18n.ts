@@ -7245,6 +7245,9 @@ const hostZh: Record<string, string> = {
   "Search past chats": "搜索过往对话", "Run a command in a shared folder": "在共享文件夹中运行命令", "Use the internet for a command": "让命令使用网络",
   "Run a command in a shared folder · this chat": "在共享文件夹中运行命令 · 本次对话",
   "Read a folder for this request": "允许读取这个文件夹吗？",
+  "Check Spaces and updates": "查看空间及更新状态",
+  "The selected model can see Space details and the last update check, if available. This does not share the project folder or file contents.":
+    "所选模型可以查看空间信息。如果有更新检查记录，也会看到最近一次的结果。不会共享项目文件夹或文件内容。",
   "Only this request can read files here and in subfolders. File contents may be sent to the selected model. No editing, commands or ongoing access.": "仅限本次请求。助手可读取此文件夹及其子文件夹中的文件，内容可能发送给所选模型。不能修改文件或运行命令，任务结束后权限失效。",
   "This runs in {0}, in a sandbox that can only change that folder.": "在 {0} 里运行，沙盒内只能改动这个文件夹。",
   "Start a project": "新建项目", "Start a project in a shared folder": "在共享文件夹中新建项目", "Review finished work": "审阅完成的工作",

@@ -7830,6 +7830,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许读取这个文件夹吗？" } }
       }
     },
+    "Check Spaces and updates": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看空间及更新状态" } }
+      }
+    },
+    "The selected model can see Space details and the last update check, if available. This does not share the project folder or file contents.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选模型可以查看空间信息。如果有更新检查记录，也会看到最近一次的结果。不会共享项目文件夹或文件内容。" } }
+      }
+    },
     "Only this request can read files here and in subfolders. File contents may be sent to the selected model. No editing, commands or ongoing access.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅限本次请求。助手可读取此文件夹及其子文件夹中的文件，内容可能发送给所选模型。不能修改文件或运行命令，任务结束后权限失效。" } }

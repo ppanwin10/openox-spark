@@ -437,10 +437,12 @@ struct WorkspaceMessageMenu: View {
 }
 
 extension WorkspaceClient.Block {
-    var folderRequest: Bool { kind.promptKind == "approval" && kind.title == "Read a folder for this request" }
+    var scopedRead: Bool {
+        kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates")
+    }
 
     func permissionText(_ text: String) -> String {
-        guard folderRequest else { return text }
+        guard scopedRead else { return text }
         return text.components(separatedBy: "\n").map { line in
             if line.isEmpty || line.hasPrefix("~/") { return line }
             return Bundle.main.localizedString(forKey: line, value: line, table: nil)
@@ -554,7 +556,7 @@ struct WorkspaceDecisionCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
-                    .accessibilityHint(block.folderRequest ? block.permissionText(block.kind.prompt ?? "") : "")
+                    .accessibilityHint(block.scopedRead ? block.permissionText(block.kind.prompt ?? "") : "")
                     .accessibilityIdentifier(simple ? "workspace.\(option.lowercased())" : "workspace.option.\(index)")
                 }
             }
