@@ -24,6 +24,8 @@ enum Theme {
     #endif
     static let workspaceSecondary = Color(light: 0x626365, dark: 0xB0B1B5)
     static let workspaceAccent = Color(light: 0x2559B8, dark: 0x4591F7)
+    static let searchMark = Color(red: 234 / 255, green: 187 / 255, blue: 82 / 255)
+    static let searchInk = Color(red: 36 / 255, green: 34 / 255, blue: 27 / 255)
 }
 
 extension Color {

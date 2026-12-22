@@ -50,11 +50,11 @@ final class WorkspaceSession {
     private var selectedSearch: (match: WorkspaceClient.SearchMatch, request: UUID, owner: WorkspaceClient)? {
         didSet {
             if let oldValue { oldValue.owner.closeSearch(oldValue.request) }
-            searchLocation = nil
+            searchTranscript = nil
         }
     }
     var searchMatch: WorkspaceClient.SearchMatch? { selectedSearch?.match }
-    private(set) var searchLocation: WorkspaceClient.SearchMatch.Location?
+    private(set) var searchTranscript: (id: String, requests: [WorkspaceClient.Request])?
     private(set) var searchRevision = 0
     private(set) var page: WorkspaceClient.Page? {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
@@ -707,6 +707,8 @@ final class WorkspaceSession {
     func returnToLatest() {
         guard searchMatch != nil else { return }
         selectedSearch = nil
+        chat = nil
+        chatUpdates = nil
         chatProblem = nil
         chatRequest += 1
     }
@@ -1473,14 +1475,23 @@ final class WorkspaceSession {
                 let result = try await client.chat(id, nativeReplies: AppModel.nativeRichContent)
                 guard uses(client), request == chatRequest, !Task.isCancelled else { return }
                 if let match = searchMatch {
-                    guard let location = match.location(in: result) else { throw WorkspaceClient.Issue.searchSource }
-                    if location == .historical && !checkedHistory {
-                        let target = try await client.searchTarget(match.hit)
-                        guard uses(client), request == chatRequest, !Task.isCancelled else { return }
-                        guard match.matches(try target.messageMatch(for: match.hit).block) else { throw WorkspaceClient.Issue.searchSource }
-                        checkedHistory = true
+                    switch match.location(in: result) {
+                    case .current(let id):
+                        let rows = match.liveRequests(in: result)
+                        guard rows.contains(where: { $0.header?.id == id || $0.body.contains(where: { $0.id == id }) }) else {
+                            throw WorkspaceClient.Issue.searchSource
+                        }
+                        searchTranscript = (id, rows)
+                    case .historical:
+                        if !checkedHistory {
+                            let target = try await client.searchTarget(match.hit)
+                            guard uses(client), request == chatRequest, !Task.isCancelled else { return }
+                            guard match.matches(try target.messageMatch(for: match.hit).block) else { throw WorkspaceClient.Issue.searchSource }
+                            checkedHistory = true
+                        }
+                        searchTranscript = nil
+                    case nil: throw WorkspaceClient.Issue.searchSource
                     }
-                    searchLocation = location
                 }
                 chat = result
                 if let snapshot {

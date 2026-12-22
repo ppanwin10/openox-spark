@@ -5,6 +5,10 @@ struct WorkspaceFile: Identifiable {
     var source: WorkspaceClient.MediaSource = .attachment
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
+    var searchReference: String? {
+        if case .search(let id) = source { return id }
+        return nil
+    }
 
     static func isPicture(_ path: String) -> Bool { AppModel.nativeRichContent && WorkspaceClient.supportsPicture(path) }
     static func isMedia(_ path: String) -> Bool { AppModel.nativeFilePlayback && WorkspaceMedia.supports(path) }
@@ -40,8 +44,8 @@ struct WorkspaceText: View {
         if let highlight, !highlight.isEmpty {
             var value = parsed ?? AttributedString(text)
             if let range = value.range(of: highlight) {
-                value[range].backgroundColor = Color(red: 234 / 255, green: 187 / 255, blue: 82 / 255)
-                value[range].foregroundColor = Color(red: 36 / 255, green: 34 / 255, blue: 27 / 255)
+                value[range].backgroundColor = Theme.searchMark
+                value[range].foregroundColor = Theme.searchInk
             }
             return Text(value)
         }
@@ -164,7 +168,7 @@ struct WorkspaceDocumentView: View {
                     .disabled(!dirty || text.utf8.count > 200 * 1024 || saving)
                     .accessibilityIdentifier("workspace.document-save")
                 } else {
-                    if case .search(let id) = file.source, let client = session.client {
+                    if let id = file.searchReference, let client = session.client {
                         WorkspaceSearchDownload(client: client, session: session, id: id, name: file.name)
                     }
                     if original?.editable == true {
@@ -239,7 +243,7 @@ struct WorkspaceDocumentView: View {
                     }
                 }
             }
-            if !editing {
+            if !editing, file.searchReference == nil {
                 Button {
                     playback?.stop()
                     dismiss()
@@ -279,11 +283,11 @@ struct WorkspaceDocumentView: View {
                     guard !Task.isCancelled, session.uses(client) else { return }
                     playback = WorkspacePlayback(content, client: client)
                 } else if WorkspaceFile.isPicture(file.path) {
-                    let target: String? = if case .search(let id) = file.source { id } else { nil }
-                    let image = try await client.picture(file.path, searchTarget: target)
+                    let image = try await client.picture(file.path, searchTarget: file.searchReference)
                     guard !Task.isCancelled, session.uses(client) else { return }
                     picture = image
                 } else {
+                    guard file.searchReference == nil else { throw WorkspaceClient.Issue.preview }
                     let document = try await client.document(file.path)
                     guard !Task.isCancelled, session.uses(client) else { return }
                     original = document

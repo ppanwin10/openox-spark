@@ -128,6 +128,25 @@ extension WorkspaceClient {
                   selected < first else { return nil }
             return .historical
         }
+
+        func liveRequests(in chat: Chat) -> [Request] {
+            guard case .current = location(in: chat) else { return [] }
+            var originals: [String: Block.Kind] = [:]
+            for row in window.blocks.lazy.flatMap(\.visibleParts) {
+                guard let key = row.searchSource else { continue }
+                guard originals.updateValue(row.kind, forKey: key) == nil else { return [] }
+            }
+            func belongs(_ row: Block) -> Bool {
+                guard let key = row.searchSource else { return false }
+                return originals[key] == row.kind
+            }
+            return chat.requests.compactMap { live in
+                var visible = Request(id: live.id)
+                if let header = live.header, belongs(header) { visible.header = header }
+                visible.body = live.body.filter(belongs)
+                return visible.header == nil && visible.body.isEmpty ? nil : visible
+            }
+        }
     }
 
     nonisolated func search(_ query: String, request: UUID, cursor: String? = nil) async throws -> Search {

@@ -882,7 +882,7 @@ private struct WorkspaceChat: View {
                     WorkspaceSearchBar(latest: session.returnToLatest)
                 }
                 GeometryReader { viewport in
-                    if let match = session.searchMatch, session.searchLocation == .historical {
+                    if let match = session.searchMatch, session.searchTranscript == nil {
                         WorkspaceSearchHistory(original: match)
                     } else {
                         transcript(chat, height: viewport.size.height)
@@ -1025,7 +1025,7 @@ private struct WorkspaceChat: View {
             #endif
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    let requests = chat.requests
+                    let requests = session.searchTranscript?.requests ?? chat.requests
                     ForEach(requests) { request in
                         let replyText = session.index?.richPages == true ? request.replyText : ""
                         if let header = request.header { row(header, in: chat) }
@@ -1036,9 +1036,11 @@ private struct WorkspaceChat: View {
                             row(block, in: chat, replyText: replyText, latest: request.id == requests.last?.id)
                         }
                     }
-                    footer(chat)
-                    ForEach(session.chatUpdates?.cards ?? []) { item in
-                        WorkspaceChatUpdate(item: item) { update = item }
+                    if session.searchMatch == nil {
+                        footer(chat)
+                        ForEach(session.chatUpdates?.cards ?? []) { item in
+                            WorkspaceChatUpdate(item: item) { update = item }
+                        }
                     }
                     Color.clear.frame(height: 1).id("end")
                         .onAppear { following = true }.onDisappear { following = false }
@@ -1066,9 +1068,9 @@ private struct WorkspaceChat: View {
                     WorkspaceChatReadObserver(session: session, frames: frames, covered: chatCovered)
                 }
             }
-            .task(id: session.searchLocation) {
+            .task(id: session.searchTranscript?.id) {
                 guard chat.summary.id == session.chatID, !Task.isCancelled,
-                      case .current(let id) = session.searchLocation else { return }
+                      let id = session.searchTranscript?.id else { return }
                 following = false
                 reader.scrollTo(id, anchor: .center)
             }

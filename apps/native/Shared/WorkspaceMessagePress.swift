@@ -59,7 +59,7 @@ struct WorkspaceMessageText: View {
     #endif
 
     var fill: Color { mine ? sender : Color(light: 0xE9EAEB, dark: 0x1F1F20) }
-    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: mine ? 24 : 22) }
+    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: search != nil ? 5 : mine ? 24 : 22) }
 
     var body: some View {
         WorkspaceText(text: text, markdown: !mine, highlight: search?.match)
@@ -94,7 +94,7 @@ struct WorkspaceMessageRow: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @FocusState private var focused: Bool
 
-    private var actions: Bool { revealed || focused || voiceOver }
+    private var actions: Bool { revealed || focused || voiceOver || session.searchMatch?.matches(block) == true }
 
     var body: some View {
         let alignment: Alignment = block.fromPerson ? .trailing : .leading

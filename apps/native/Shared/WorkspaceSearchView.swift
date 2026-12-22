@@ -360,8 +360,9 @@ private struct SearchRow: View {
             return Text(request == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"))
         }
         guard hit.kind == "message" || hit.kind == "file" && hit.snippet != hit.title, !hit.snippet.isEmpty else { return nil }
-        var words = AttributedString(hit.snippet)
-        if let match = hit.match?.range(in: hit.snippet), let range = Range(match, in: words) {
+        let line = hit.snippet.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
+        var words = AttributedString(line)
+        if let match = hit.match?.range(in: line), let range = Range(match, in: words) {
             words[range].backgroundColor = Theme.workspaceAccent.opacity(0.25)
             words[range].foregroundColor = Theme.text
         }
@@ -433,6 +434,8 @@ struct WorkspaceSearchBar: View {
         .frame(maxWidth: .infinity)
         #if os(iOS)
         .padding(.vertical, 5)
+        #else
+        .padding(.vertical, 1)
         #endif
     }
 
@@ -592,13 +595,16 @@ private struct WorkspaceSearchDocument: View {
                     .background(Color(light: 0xF8F8F8, dark: 0x1C1C1E))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.outline, lineWidth: 1).allowsHitTesting(false) }
+                    .searchOutline(original.range != nil)
                     .padding(.horizontal, 20)
             } else {
                 Text(String(localized: "Text preview is unavailable for this format or size. The original file is retained."))
                     .padding(.horizontal, 20).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(.top, 8).padding(.bottom, 20).background(Color.workspaceBackground)
+        .padding(.top, 8).padding(.bottom, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.workspaceBackground)
         #if os(macOS)
         .frame(width: 608, height: 484)
         #endif
@@ -609,6 +615,14 @@ private struct OriginalText {
     let text: String
     let match: WorkspaceClient.Search.Match?
     private var range: NSRange? { match?.range(in: text).map { NSRange($0, in: text) } }
+
+    private func fittedSize(_ proposal: ProposedViewSize, content: NSAttributedString) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height, width > 32, height > 0,
+              width.isFinite, height.isFinite, content.length <= 8192 else { return nil }
+        let bounds = content.boundingRect(with: CGSize(width: width - 32, height: height),
+                                          options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        return CGSize(width: width, height: min(height, max(54, ceil(bounds.height) + 36)))
+    }
 }
 
 #if os(iOS)
@@ -626,12 +640,16 @@ extension OriginalText: UIViewRepresentable {
         view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
         view.text = text
         if let range {
-            view.textStorage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.45), range: range)
+            view.textStorage.addAttributes([.backgroundColor: UIColor(Theme.searchMark), .foregroundColor: UIColor(Theme.searchInk)], range: range)
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }
         }
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        fittedSize(proposal, content: uiView.textStorage)
+    }
 }
 #else
 extension OriginalText: NSViewRepresentable {
@@ -647,11 +665,16 @@ extension OriginalText: NSViewRepresentable {
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         view.string = text
         if let range {
-            view.textStorage?.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.45), range: range)
+            view.textStorage?.addAttributes([.backgroundColor: NSColor(Theme.searchMark), .foregroundColor: NSColor(Theme.searchInk)], range: range)
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }
         }
         return scroll
     }
     func updateNSView(_ view: NSScrollView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let storage = (nsView.documentView as? NSTextView)?.textStorage else { return nil }
+        return fittedSize(proposal, content: storage)
+    }
 }
 #endif
