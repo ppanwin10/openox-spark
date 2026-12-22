@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Page } from "../../../../../apps/linux/node_modules/playwright-core";
 import { handleAPI } from "../../../../../apps/linux/src/api";
 import { requestChannels } from "../../../../../apps/linux/src/auth";
 import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
@@ -80,6 +81,33 @@ async function finish(f: Fixture, id: number) {
 
 const hash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 
+async function rotateQuestion(phone: Page, name: string) {
+  const portrait = phone.viewportSize()!;
+  await phone.emulateMedia({ reducedMotion: "reduce" });
+  const clear = () => {
+    const card = document.querySelector('[data-testid="pending-approval"]');
+    if (!card) return false;
+    const box = card.getBoundingClientRect(), presence = document.querySelector(".app-presence")!.getBoundingClientRect();
+    const composer = document.querySelector(".composer")!.getBoundingClientRect();
+    return box.top >= presence.bottom && box.bottom <= composer.top && card.scrollWidth <= card.clientWidth &&
+      [...card.querySelectorAll(".request-options button")].every(button => {
+        const r = button.getBoundingClientRect();
+        return r.width >= 44 && r.height >= 44 && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      });
+  };
+  await phone.waitForFunction(clear, null, { timeout: 5_000 });
+  await phone.evaluate(() => document.documentElement.style.setProperty("--safe-bottom", "21px"));
+  await phone.setViewportSize({ width: 812, height: 375 });
+  await phone.waitForFunction(() => innerWidth === 812 && innerHeight === 375);
+  await phone.waitForFunction(clear, null, { timeout: 5_000 });
+  await shot(phone, `nac-${name}-landscape`);
+  expect(await phone.getByTestId("send").isVisible()).toBeTrue();
+  expect(await phone.getByTestId("app-tabbar").isVisible()).toBeTrue();
+  await phone.setViewportSize(portrait);
+  await phone.evaluate(() => document.documentElement.style.removeProperty("--safe-bottom"));
+  await phone.waitForFunction(clear, null, { timeout: 5_000 });
+}
+
 async function published(f: Fixture) {
   const page = `<title>Trail</title>${crypto.randomUUID()}`, entryPath = "artifacts/trail.html";
   await f.host.profile.writeFile(entryPath, page);
@@ -119,6 +147,7 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
       expect(await desktop.getByTestId("pending-approval").innerText()).toContain("last update check");
       expect(await card.locator(".request-options button").evaluateAll(buttons =>
         buttons.length === 4 && buttons.every(button => button.getBoundingClientRect().height >= 44))).toBeTrue();
+      await rotateQuestion(phone, "publication");
       await shot(phone, "nac-publication-permission");
       expect(await phone.getByTestId("chat-open-settings").count()).toBe(0);
       const [reply] = await Promise.all([phone.waitForResponse(r => r.url().endsWith(`/api/conversations/${id}/respond`)),
@@ -140,7 +169,7 @@ async function checkLink(f: Fixture, model: Model, option: "approve" | "deny" | 
   return result;
 }
 
-test("NAC-14: approval checks the publisher in the original conversation without asking for project access", async () => {
+test("NAC-14: approval checks the publisher in the original conversation without asking for project access, including rotation (NAC-14c)", async () => {
   await project(async f => {
     const model = await useModel(f), link = await published(f);
     const checked = Date.now();
@@ -226,7 +255,7 @@ test("NAC-07/11/12 approve one folder in the original chat, continue reading, ne
         expect(await card.innerText()).toContain(folder);
         expect(await card.innerText()).toContain(words);
         expect(await card.locator("button").count()).toBe(2);
-        if (page === phone) expect(await card.locator("button").evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44))).toBeTrue();
+        if (page === phone) await rotateQuestion(phone, "folder");
         expect(await page.getByTestId("chat-open-settings").count()).toBe(0);
         expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
         await shot(page, `nac-folder-${label}`);
