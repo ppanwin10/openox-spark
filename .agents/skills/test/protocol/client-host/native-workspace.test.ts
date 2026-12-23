@@ -927,6 +927,35 @@ test("NXW-427b both dark document actions and the replacement question remain re
   } finally { await page.context().close(); }
 }, cardOptions), 30_000);
 
+test("NXW-427c return to the first document without waiting for its abandoned read", () => fixture(async f => {
+  await useModel(f);
+  const page = await identityCards(f, true);
+  const release = Promise.withResolvers<void>();
+  try {
+    const memory = page.getByTestId("muse-memory"), soul = page.getByTestId("muse-soul");
+    for (const [path, button] of [["/api/review", memory], ["/api/identity", soul]] as const) {
+      const original = await f.json(path);
+      await page.route(url => url.pathname === path, async route => {
+        await release.promise;
+        await route.fulfill({ json: original });
+      }, { times: 1 });
+      const pending = page.waitForRequest(req => req.url() === f.origin + path);
+      await button.press("Enter");
+      await pending;
+    }
+    await f.host.profile.setMemory("North gate");
+    await memory.press("Enter");
+    const field = page.getByTestId("review-memory-input");
+    await field.waitFor();
+    expect(await field.inputValue()).toBe("North gate");
+    const earlier = ["/api/identity", "/api/review"].map(path => page.waitForResponse(r => r.url() === f.origin + path));
+    release.resolve();
+    for (const result of await Promise.all(earlier)) await result.finished();
+    expect(await field.inputValue()).toBe("North gate");
+    expect(await page.getByTestId("muse-soul-editor").count()).toBe(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, cardOptions), 30_000);
+
 for (const wrongVersion of [false, true]) test(`NXW-430a/430b wrong Memory ${wrongVersion ? "revision" : "text"} does not dismiss the draft`, () => fixture(async f => {
   await useModel(f);
   const page = await identityCards(f, false);
