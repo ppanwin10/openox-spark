@@ -828,6 +828,34 @@ for (const leave of [false, true]) test(`NXW-416–419 a failed Skills preview c
   } finally { release.resolve(); await page.context().close(); }
 }, cardOptions), 45_000);
 
+for (const move of [false, true]) test(`NXW-419a after closing Skills the refresh keeps focus on ${move ? "Memory" : "Skills"}`, () => fixture(async f => {
+  await useModel(f);
+  const page = await f.open(move ? f.mac : f.phone, move ? 1280 : 402, { touch: !move });
+  const release = Promise.withResolvers<void>();
+  page.setDefaultTimeout(6_000);
+  try {
+    if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").press("Enter");
+    await page.getByTestId("muse-agent-identity").press("Enter");
+    const tile = page.getByTestId("muse-skills"), sheet = page.getByTestId("skills-sheet");
+    await tile.filter({ hasText: "checkout" }).press("Enter");
+    await sheet.getByTestId("skills-settings").waitFor();
+    await page.route(url => url.pathname === "/api/skills", async route => {
+      await release.promise;
+      await route.fulfill({ json: { skills: [] } });
+    }, { times: 1 });
+    const refresh = page.waitForRequest(req => new URL(req.url()).pathname === "/api/skills");
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+    await refresh;
+    expect(await tile.evaluate(n => n === document.activeElement)).toBeTrue();
+    const target = move ? page.getByTestId("muse-memory") : tile;
+    if (move) await target.focus();
+    release.resolve();
+    await tile.filter({ hasText: "0 skills" }).waitFor();
+    expect(await target.evaluate(n => n === document.activeElement)).toBeTrue();
+  } finally { release.resolve(); await page.context().close(); }
+}, cardOptions), 30_000);
+
 test("NXW-420–422 small white Skills examples contrast against the rendered highlight", () => fixture(async f => {
   await useModel(f);
   for (const width of [1280, 320]) {
