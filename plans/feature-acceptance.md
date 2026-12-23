@@ -525,6 +525,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-353/354 | Cancel a file selection and review; import the same bounded bytes, compare invalid and duplicate input. Inspect, create and delete a reviewed personal skill. | Confirm before upload or deletion. Keep built-in and repository procedures, original files and chat inspection separate. |
 | NXW-355/356 | Fail a read, recover, search and return to the original Identity card and draft. Compare touch, keyboard, EN/ZH, maximum type and both themes. | Accessible independent names, switches, details and actions. No repeated changes, stale state, invented counts, lost words or unrelated requests. |
 | NXW-356a/b | Close detail, hold the old list across a confirmed switch, then restore the original preference. Check phone switch edges and large text. | A late read cannot undo a newer choice or turn the next press into a duplicate. Use the actual targets, not just visible labels. |
+| NXW-356c | Change workspace epoch while an import is being reviewed. Interrupt the receipt after a separate approved import. | No stale write. One current upload, no false acknowledgement or automatic replay. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

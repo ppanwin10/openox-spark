@@ -314,6 +314,46 @@ test("NXW-356a an older Skills read cannot undo the first switch after closing d
   }, skillSheetOptions);
 }, 40_000);
 
+test("NXW-356c approving an import after the workspace changed cannot create a skill in the new workspace", async () => {
+  await fixture(async f => {
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/skills" });
+    page.setDefaultTimeout(5_000);
+    try {
+      await page.getByTestId("skill-upload-input").setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(trailSkill) });
+      const action = page.getByTestId("dialog-confirm");
+      await action.waitFor();
+      const next = f.host.contentEpoch + 1;
+      Object.defineProperty(f.host, "contentEpoch", { get: () => next, configurable: true });
+      const [response] = await Promise.all([page.waitForResponse("**/api/skills/import"), action.click()]);
+      expect(response.status()).toBe(409);
+      expect((await f.api("/api/skills/walk-notes")).status).toBe(404);
+    } finally { await page.context().close(); }
+  }, skillSheetOptions);
+}, 40_000);
+
+test("NXW-356c an unreadable import receipt checks the resulting list without reporting success or sending twice", async () => {
+  await fixture(async f => {
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/skills" });
+    let uploads = 0;
+    page.setDefaultTimeout(5_000);
+    try {
+      await page.route("**/api/skills/import", async route => {
+        uploads++;
+        const saved = await route.fetch();
+        expect(saved.status()).toBe(201);
+        await route.fulfill({ status: 201, json: {} });
+      });
+      await page.getByTestId("skill-upload-input").setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(trailSkill) });
+      await page.getByTestId("dialog-confirm").click();
+      await page.getByTestId("toast-error").or(page.getByTestId("toast-info")).first().waitFor();
+      expect(await page.getByTestId("toast-info").count()).toBe(0);
+      await page.locator('[data-testid="skill-row"][data-skill="walk-notes"]').waitFor();
+      expect(uploads).toBe(1);
+      expect((await f.json("/api/skills/walk-notes")).instructions).toBe("List the meeting point.");
+    } finally { await page.context().close(); }
+  }, skillSheetOptions);
+}, 40_000);
+
 test("NXW-353–356 Skills from Identity separates a switch, a refused change, file approval and removal", async () => {
   await fixture(async f => {
     await skillExamples(f);
