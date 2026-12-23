@@ -1,14 +1,32 @@
 import SwiftUI
 
 struct WorkspaceBrowserViewer: View {
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let item: WorkspaceClient.BrowserTask
+    let control: Bool
+    @State private var selected: WorkspaceClient.BrowserTask?
+
+    var body: some View {
+        let page = selected ?? item
+        WorkspaceBrowserPage(client: client, session: session, item: page, control: selected == nil && control) {
+            selected = $0
+        }
+        .id(page.id)
+    }
+}
+
+private struct WorkspaceBrowserPage: View {
     private typealias Input = WorkspaceClient.BrowserInput
     private let client: WorkspaceClient
     private let session: WorkspaceSession
     private let item: WorkspaceClient.BrowserTask
+    private let select: (WorkspaceClient.BrowserTask) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var control: Bool
     @State private var site: String
+    @State private var tabs: [WorkspaceClient.BrowserTask] = []
     @State private var frame: WorkspaceScreenClient.Frame?
     @State private var zoom: CGFloat = 1
     @State private var keyboard = false
@@ -24,10 +42,12 @@ struct WorkspaceBrowserViewer: View {
     @ScaledMetric private var addressSize: CGFloat = 16
     @FocusState private var typing: Bool
 
-    init(client: WorkspaceClient, session: WorkspaceSession, item: WorkspaceClient.BrowserTask, control: Bool) {
+    init(client: WorkspaceClient, session: WorkspaceSession, item: WorkspaceClient.BrowserTask, control: Bool,
+         select: @escaping (WorkspaceClient.BrowserTask) -> Void) {
         self.client = client
         self.session = session
         self.item = item
+        self.select = select
         _control = State(initialValue: control && !item.readOnly)
         _site = State(initialValue: item.site)
     }
@@ -47,7 +67,8 @@ struct WorkspaceBrowserViewer: View {
             header
             if problem == nil {
                 if control { navigation }
-                else { banner }
+                if tabs.count > 1 { tabStrip }
+                if !control { banner }
             }
             if let notice {
                 Text(verbatim: notice).font(.callout).lineLimit(3).padding(8)
@@ -56,7 +77,7 @@ struct WorkspaceBrowserViewer: View {
             GeometryReader { proxy in
                 let width = Int(proxy.size.width.rounded()), height = Int(proxy.size.height.rounded())
                 stage
-                    .task(id: "\(current)-\(width)-\(height)-\(retry)-\(problem == nil)") {
+                    .task(id: "\(current)-\(width)-\(height)-\(retry)-\(problem == nil)-\(tabs.isEmpty)") {
                         await watch(width: width, height: height)
                     }
             }
@@ -74,6 +95,40 @@ struct WorkspaceBrowserViewer: View {
         .onChange(of: current) { _, available in if !available { release() } }
         .onDisappear { release() }
         .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private var tabStrip: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(tabs) { tab in
+                        let active = tab.id == item.id
+                        let title = tab.title.isEmpty && !tab.site.isEmpty ? tab.site : tab.name
+                        Button {
+                            guard current, !active, !stopping, tabs.contains(tab) else { return }
+                            release()
+                            select(tab)
+                        } label: {
+                            Text(verbatim: title).font(.subheadline.weight(.medium)).lineLimit(1)
+                                .padding(.horizontal, 12).frame(minWidth: 44, maxWidth: 220, minHeight: 44)
+                                .foregroundStyle(active ? Color.white : Color(white: 0.78))
+                                .background(active ? surface : .clear, in: Capsule())
+                                .overlay { Capsule().strokeBorder(active ? .white : Color(white: 0.5), lineWidth: 1) }
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(WorkspacePress())
+                        .help(title).accessibilityValue(tab.readOnly ? String(localized: "Read only") : "")
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                        .accessibilityIdentifier("workspace.browser-tab.\(tab.key)")
+                        .id(tab.id)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            .scrollIndicators(.hidden)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .onAppear { reader.scrollTo(item.id, anchor: .center) }
+        }
     }
 
     private var header: some View {
@@ -196,7 +251,7 @@ struct WorkspaceBrowserViewer: View {
     private func watch(width: Int, height: Int) async {
         frame = nil
         pending.removeAll()
-        guard current, width > 0, height > 0, problem == nil else { return }
+        guard current, !tabs.isEmpty, width > 0, height > 0, problem == nil else { return }
         #if os(iOS)
         let mobile = true
         #else
@@ -219,10 +274,11 @@ struct WorkspaceBrowserViewer: View {
     private func refresh() async {
         guard current, problem == nil else { return }
         do {
-            let page = try await client.browserPage(item)
+            let (page, related) = try await client.browserPage(item, includingTabs: true)
             let start = busy ? try await client.chat(item.conversationId).runStartedAt : nil
             guard current, !Task.isCancelled else { return }
             site = page.site
+            tabs = related
             started = start
         } catch {
             guard current, !Task.isCancelled else { return }
@@ -318,6 +374,10 @@ struct WorkspaceBrowserViewer: View {
     private func release() {
         control = false
         keyboard = false
+        typing = false
+        address = ""
+        text = ""
+        tabs = []
         pending.removeAll()
         frame = nil
         started = nil

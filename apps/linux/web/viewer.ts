@@ -51,6 +51,7 @@ class Viewer {
   private retry?: ReturnType<typeof setTimeout>;
   private gone = false;
   private closed = false;
+  private visit = 0;
   private finishing = false;
   private pushed = false;
   private previousFocus: Element | null;
@@ -163,10 +164,10 @@ class Viewer {
 
   async refresh() {
     if (this.closed) return;
-    const id = this.id;
+    const id = this.id, visit = this.visit;
     try {
       const { page, related } = await api<{ page: PageState; related: PageState[] }>(`/api/pages/${encodeURIComponent(id)}`);
-      if (this.closed || this.id !== id) return;
+      if (this.closed || this.id !== id || this.visit !== visit) return;
       if (this.muse?.checked) {
         if (page.id !== id) { this.markGone(); return; }
         this.readOnly = page.owner.endsWith("#reading");
@@ -175,17 +176,27 @@ class Viewer {
       this.conversationId = page.conversationId ?? null; this.site = host(page.url);
       if (this.muse) this.museState();
       else this.heading.replaceChildren(h("div", { className: "viewer-title" }, page.title || page.label), h("div", { className: "viewer-host" }, host(page.url)));
+      const checked = this.muse?.checked, focused = checked && this.tabs.contains(document.activeElement) ? document.activeElement?.getAttribute("data-page") : null;
       this.tabs.hidden = related.length < 2;
-      this.tabs.replaceChildren(...related.map(item => h("button", { type: "button", className: `viewer-tab${item.id === this.id ? " active" : ""}`,
-        onclick: () => { if (item.id !== this.id) this.switchTo(item.id); } }, item.title || host(item.url) || item.label)));
+      const buttons = related.map(item => {
+        const active = item.id === id, label = item.title || host(item.url) || item.label;
+        return h("button", { type: "button", className: `viewer-tab${active ? " active" : ""}`,
+          ...(checked ? { "aria-pressed": String(active), "data-page": item.id, title: label,
+            "aria-description": item.owner.endsWith("#reading") ? t("spReadOnly") : null } : {}),
+          onclick: () => { if (!active) this.switchTo(item.id); } }, label);
+      });
+      this.tabs.replaceChildren(...buttons);
+      if (focused && !this.tabs.hidden) buttons.find(button => button.dataset.page === focused)?.focus({ preventScroll: true });
     } catch (error) {
-      if (this.id === id && error instanceof APIError && error.status === 404) this.markGone();
+      if (!this.closed && this.visit === visit && this.id === id && error instanceof APIError && error.status === 404) this.markGone();
     }
   }
 
   private switchTo(id: string) {
+    if (this.gone || this.closed) return;
     this.id = id;
     if (this.muse?.checked) {
+      this.visit++;
       clearTimeout(this.typing);
       this.typed = "";
       this.keys.hidden = true;
@@ -227,12 +238,14 @@ class Viewer {
     const events = new EventSource(`/api/pages/${encodeURIComponent(this.id)}/stream?width=${width}&height=${height}${coarse.matches ? "&mobile=1" : ""}`);
     this.events = events;
     events.addEventListener("frame", event => {
-      if (this.events !== events || this.closed) return;
+      if (this.events !== events || this.closed || this.gone) return;
       const frame = JSON.parse((event as MessageEvent).data) as { data: string; width: number; height: number; scrollX: number; scrollY: number; zoom: number };
+      const first = !this.frame.width;
       this.frame = { width: frame.width, height: frame.height };
       Object.assign(this.stage.dataset, { scrollX: String(frame.scrollX), scrollY: String(frame.scrollY), zoom: String(frame.zoom) });
       this.image.src = `data:image/jpeg;base64,${frame.data}`;
       this.status.hidden = true;
+      if (first && this.muse?.checked) this.museState();
     });
     events.onerror = () => {
       events.close();
@@ -278,7 +291,7 @@ class Viewer {
   }
 
   private setControl(control: boolean) {
-    if (control && this.muse?.checked && this.readOnly !== false) return;
+    if (control && this.muse?.checked && (this.readOnly !== false || !this.frame.width || this.gone)) return;
     this.watching = !control;
     this.root.dataset.mode = control ? "control" : "watch";
     this.museState();
@@ -294,7 +307,10 @@ class Viewer {
     const banner = this.root.querySelector<HTMLElement>("[data-testid=viewer-banner-text]");
     if (banner) banner.textContent = this.readOnly ? t("spReadOnly") : t(busy ? "viewerAgentWorking" : "viewerAgentFinished", { name });
     const takeOver = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-take-over]");
-    if (takeOver && muse.checked) takeOver.hidden = this.readOnly !== false;
+    if (takeOver && muse.checked) {
+      takeOver.hidden = this.readOnly !== false;
+      takeOver.disabled = !this.frame.width || this.gone;
+    }
     const stop = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-stop]");
     if (stop) stop.hidden = !busy;
   }
@@ -317,8 +333,9 @@ class Viewer {
     this.pumping = true;
     try {
       while (this.outbox.length && !this.gone && !this.closed) {
-        const input = this.outbox.shift()!, id = this.id;
+        const input = this.outbox.shift()!, id = this.id, visit = this.visit;
         await api(`/api/pages/${encodeURIComponent(id)}/input`, { method: "POST", json: input.type === "touch" ? { ...input, sentAt: performance.now() } : input }).catch(error => {
+          if (this.muse?.checked && (this.closed || this.visit !== visit)) return;
           if (error instanceof APIError && error.status === 404) this.markGone(); else failed(error);
         });
       }

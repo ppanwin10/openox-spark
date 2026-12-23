@@ -188,6 +188,14 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
     return json({ closed: true });
   }
   if (!action && request.method === "GET") {
+    if (native && url.searchParams.get("tabs") === "1") {
+      const group = host.browser.related(live.id).filter(page => browserTask(page) && page.conversationId === live.conversationId);
+      const related = await Promise.all(group.map(page => taskState(host, page)));
+      const page = related.find(item => item.id === live.id);
+      if (!page || host.browser.find(live.id) !== live) throw new HTTPError(404, "This page is no longer open");
+      checkTaskRequest(host, request, url, parts);
+      return json({ page, related: related.filter((item, i) => host.browser.find(item.id) === group[i]) });
+    }
     if (native) return json({ page: await taskState(host, live) });
     return json({ page: await host.browser.state(live), related: await Promise.all(host.browser.related(live.id).map(page => host.browser.state(page))) });
   }

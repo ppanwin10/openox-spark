@@ -844,7 +844,10 @@ nonisolated struct WorkspaceClient: Sendable {
         var sentAt: Double?
     }
 
-    private struct BrowserResult: Decodable { let page: BrowserTask }
+    private struct BrowserResult: Decodable {
+        let page: BrowserTask
+        let related: [BrowserTask]?
+    }
 
     func browserTasks() async throws -> [BrowserTask] {
         struct Listing: Decodable { let pages: [BrowserTask] }
@@ -853,15 +856,18 @@ nonisolated struct WorkspaceClient: Sendable {
         return result.pages
     }
 
-    func browserPage(_ item: BrowserTask) async throws -> BrowserTask {
-        let result: BrowserResult = try await get(item.path())
+    func browserPage(_ item: BrowserTask, includingTabs: Bool = false) async throws -> (page: BrowserTask, tabs: [BrowserTask]) {
+        let result: BrowserResult = try await get(item.path() + (includingTabs ? "&tabs=1" : ""))
         guard result.page.valid, result.page.id == item.id, result.page.conversationId == item.conversationId,
               result.page.readOnly == item.readOnly else { throw Issue.browserChanged }
-        return result.page
+        let tabs = result.related ?? [result.page]
+        guard tabs.contains(result.page), Set(tabs.map(\.id)).count == tabs.count,
+              tabs.allSatisfy({ $0.valid && $0.conversationId == item.conversationId }) else { throw Issue.browserChanged }
+        return (result.page, tabs)
     }
 
     func reviewBrowser(_ item: BrowserTask) async throws -> BrowserTask {
-        guard try await browserPage(item) == item else { throw Issue.browserChanged }
+        guard try await browserPage(item).page == item else { throw Issue.browserChanged }
         return item
     }
 
