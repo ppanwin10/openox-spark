@@ -763,6 +763,105 @@ test.if(process.platform === "darwin")("NXW-350–355 the paired Skills sheet ke
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+const cardOptions = { ...agentOptions, OPENOX_UI_POLISH: "1" };
+
+for (const leave of [false, true]) test(`NXW-416–419 a failed Skills preview can ${leave ? "be left during retry" : "recover before opening the list"}`, () => fixture(async f => {
+  const model = await useModel(f), skills = await f.json("/api/skills"), identity = await f.json("/api/identity");
+  const page = await f.open(leave ? f.mac : f.phone, leave ? 1280 : 375, { touch: !leave, dark: leave, language: leave ? "zh" : "en" });
+  const release = Promise.withResolvers<void>();
+  page.setDefaultTimeout(6_000);
+  try {
+    const draft = page.getByTestId("composer-input");
+    await draft.fill("Keep the garden");
+    if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-task-count").waitFor();
+    const tile = page.getByTestId("muse-skills"), sheet = page.getByTestId("skills-sheet");
+    const identityTab = page.getByTestId("muse-agent-identity");
+    let reads = 0;
+    await page.route(url => url.pathname === "/api/skills", async route => {
+      const n = ++reads;
+      if (n === 1) return route.fulfill(leave ? { json: { skills: null } } : { status: 500, json: { error: "Interrupted" } });
+      if (n === 2) await release.promise;
+      if (leave && n === 3) return route.fulfill({ json: { skills: [] } });
+      await route.continue();
+    });
+    await identityTab.press("Enter");
+    await page.getByTestId("muse-memory").waitFor();
+    await shot(page, `identity-skill-error-${leave ? "desktop" : "compact"}`);
+    expect(await tile.count()).toBe(1);
+    expect(await tile.innerText()).toMatch(leave ? /重试/ : /try again/i);
+    expect(await tile.innerText()).not.toMatch(/checkout|0 skills|0 个技能/);
+    expect(await page.getByTestId("muse-soul").isEnabled()).toBeTrue();
+    const pending = page.waitForRequest(req => new URL(req.url()).pathname === "/api/skills");
+    await tile.press("Enter");
+    await pending;
+    await page.keyboard.press("Enter");
+    expect(await tile.getAttribute("aria-busy")).toBe("true");
+    expect(await sheet.count()).toBe(0);
+    expect(reads).toBe(2);
+    if (leave) await page.getByTestId("muse-agent-approvals").press("Enter");
+    const reply = page.waitForResponse(response => new URL(response.url()).pathname === "/api/skills");
+    release.resolve();
+    await (await reply).finished();
+    if (leave) {
+      await page.getByTestId("muse-history-empty").waitFor();
+      expect(await tile.count()).toBe(0);
+      await identityTab.press("Enter");
+      await tile.filter({ hasText: "0 个技能" }).waitFor();
+      expect(await tile.innerText()).not.toMatch(/重试|checkout/);
+    } else {
+      await tile.filter({ hasText: "checkout" }).waitFor();
+      expect(await tile.evaluate(n => n === document.activeElement)).toBeTrue();
+      expect(await sheet.count()).toBe(0);
+      expect(reads).toBe(2);
+      await tile.press("Enter");
+      await sheet.getByTestId("skills-settings").waitFor();
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      await tile.filter({ hasText: "checkout" }).waitFor();
+    }
+    expect(await identityTab.getAttribute("aria-selected")).toBe("true");
+    expect(await draft.inputValue()).toBe("Keep the garden");
+    expect(await f.json("/api/skills")).toEqual(skills);
+    expect(await f.json("/api/identity")).toEqual(identity);
+    expect(model.requests).toHaveLength(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, cardOptions), 45_000);
+
+test("NXW-420–422 small white Skills examples contrast against the rendered highlight", () => fixture(async f => {
+  await useModel(f);
+  for (const width of [1280, 320]) {
+    const page = await f.open(width === 320 ? f.phone : f.mac, width, { touch: width === 320, dark: width === 320 });
+    try {
+      if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").click();
+      await page.getByTestId("muse-agent-identity").press("Enter");
+      const preview = page.getByTestId("muse-skills").locator("small");
+      await preview.filter({ hasText: "checkout" }).waitFor();
+      expect(await preview.evaluate(n => getComputedStyle(n).color)).toBe("rgb(255, 255, 255)");
+      const image = await preview.screenshot({ animations: "disabled", style: ".muse-file-card.skills small { color: transparent !important; }" });
+      const contrast = await page.evaluate(async png => {
+        const sample = new Image();
+        sample.src = `data:image/png;base64,${png}`;
+        await sample.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = sample.width; canvas.height = sample.height;
+        const context = canvas.getContext("2d")!;
+        context.drawImage(sample, 0, 0);
+        const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+        const linear = (value: number) => value <= 10 ? value / 3294.6 : ((value / 255 + 0.055) / 1.055) ** 2.4;
+        let lightest = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const light = 0.2126 * linear(pixels[i]!) + 0.7152 * linear(pixels[i + 1]!) + 0.0722 * linear(pixels[i + 2]!);
+          lightest = Math.max(lightest, light);
+        }
+        return 1.05 / (0.05 + lightest);
+      }, image.toString("base64"));
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
+      expect(await page.getByTestId("muse-agent-body").evaluate(n => n.scrollWidth <= n.clientWidth)).toBeTrue();
+    } finally { await page.context().close(); }
+  }
+}, cardOptions), 45_000);
+
 test("NXW-351/352 a reviewed switch cannot target a replaced skill or fall back when the trial is off", async () => {
   await fixture(async f => {
     await skillExamples(f);
