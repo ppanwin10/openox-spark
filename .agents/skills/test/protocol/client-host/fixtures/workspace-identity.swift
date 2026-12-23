@@ -18,6 +18,24 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "settings" || input.action == "previous-settings" {
+            if input.action == "settings" {
+                let peer = try await paired(input.peer)
+                let first = try await client.voiceSettings()
+                try await peer.setVoiceEngine("browser")
+                do {
+                    try await client.setVoiceEngine("browser", replacing: first.engine)
+                    preconditionFailure("Used a stale voice selection")
+                } catch WorkspaceClient.Issue.replaced {}
+                let latest = try await client.voiceSettings()
+                precondition(latest.engine == "browser")
+                try await client.setVoiceEngine("auto", replacing: latest.engine)
+                let restored = try await peer.voiceSettings()
+                precondition(restored.engine == first.engine)
+            }
+            print(String(decoding: try JSONEncoder().encode(initial.settingsSections.map(\.rawValue)), as: UTF8.self))
+            return
+        }
         if input.action == "documents" {
             let peer = try await paired(input.peer)
             let cards = try await client.identityEntries()

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/node_modules/playwright-core";
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
-import { fixture, latestRelease, shot, shots, type Fixture } from "./fixtures/model-browser";
+import { fixture, latestRelease, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
 import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { HTTPError } from "../../../../../apps/linux/src/http";
@@ -989,6 +989,88 @@ for (const wrongVersion of [false, true]) test(`NXW-430a/430b wrong Memory ${wro
     expect(puts).toBe(1);
   } finally { await page.context().close(); }
 }, cardOptions), 30_000);
+
+test.if(process.platform === "darwin")("NXW-432/437 paired Settings follows the browser sections and refuses a stale engine choice", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    for (const polish of [false, true]) await fixture(async f => {
+      const model = await useModel(f), permissions = await f.json("/api/permissions");
+      const page = await f.open(f.mac, 1280, { hash: "#/settings" });
+      try {
+        await page.getByTestId("settings-tab-general").waitFor();
+        const tabs = await page.locator(".settings-tabs [data-testid^=settings-tab-]").evaluateAll(rows =>
+          rows.map(row => row.getAttribute("data-testid")!.slice("settings-tab-".length)));
+        expect(tabs).toHaveLength(10);
+        const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work,
+          action: polish ? "settings" : "previous-settings" };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+        const result = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(JSON.parse(result)).toEqual(polish ? tabs : []);
+        expect((await f.json("/api/voice-input")).engine).toBe("auto");
+        expect(await f.json("/api/permissions")).toEqual(permissions);
+        expect(model.requests).toHaveLength(0);
+      } finally { await page.context().close(); }
+    }, { ...settings, OPENOX_UI_POLISH: polish ? "1" : "0" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+for (const compact of [false, true]) test(`NXW-438/439 an unconfirmed voice choice is checked without resending (${compact ? "phone" : "desktop"})`, () => fixture(async f => {
+  const model = await useModel(f);
+  const page = await f.open(compact ? f.phone : f.mac, compact ? 375 : 1280, { touch: compact, language: compact ? "zh" : "en", dark: compact });
+  const release = Promise.withResolvers<void>();
+  let writes = 0, malformed = false;
+  try {
+    await simulatedSpeech(page);
+    const draft = page.getByTestId("composer-input");
+    await draft.fill("Keep my message");
+    await page.route("**/api/voice-input", async route => {
+      if (route.request().method() === "PUT") {
+        writes++;
+        await release.promise;
+        if (compact) return route.fulfill({ status: 500, json: { error: "Unavailable" } });
+        return route.fulfill({ json: await f.json("/api/voice-input") });
+      }
+      if (!malformed) return route.continue();
+      const data = await f.json("/api/voice-input");
+      return route.fulfill({ json: { ...data, engines: [...data.engines, data.engines[0]] } });
+    });
+    await page.getByTestId("dictate").click();
+    await page.getByTestId("voice-settings").click();
+    const automatic = page.getByTestId("voice-input-auto").locator("input");
+    const browser = page.getByTestId("voice-input-browser").locator("input");
+    await automatic.waitFor();
+    expect(await automatic.isChecked()).toBeTrue();
+    await shot(page, `settings-voice-${compact ? "compact" : "wide"}`);
+    await browser.click();
+    expect(await f.until(async () => writes, n => n > 0)).toBe(1);
+    const pending = [await automatic.isChecked(), await automatic.isDisabled(), await browser.isDisabled()];
+    release.resolve();
+    expect(pending).toEqual([true, true, true]);
+    const check = page.getByTestId("voice-input-check");
+    await check.waitFor({ timeout: 4000 });
+    expect(await page.getByTestId("toast-info").filter({ hasText: /Saved|已保存/ }).count()).toBe(0);
+    await shot(page, `settings-unconfirmed-${compact ? "compact" : "wide"}`);
+    malformed = true;
+    await check.click();
+    await page.getByTestId("muse-settings-retry").waitFor({ timeout: 4000 });
+    expect(await browser.count()).toBe(0);
+    malformed = false;
+    await page.getByTestId("muse-settings-retry").click();
+    await automatic.waitFor();
+    expect(await automatic.isChecked()).toBeTrue();
+    expect(await browser.isChecked()).toBeFalse();
+    expect(writes).toBe(1);
+    await page.getByTestId("settings-back").click();
+    await page.getByTestId("voice-input-row").waitFor();
+    if (!compact) expect(await page.getByTestId("settings-tab-voice").getAttribute("aria-current")).toBe("page");
+    await page.getByTestId("settings-close").click();
+    expect(await draft.inputValue()).toBe("Keep my message");
+    expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+    expect(model.requests).toHaveLength(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" }), 45_000);
 
 test.if(process.platform === "darwin")("NXW-425/426/429/430 paired document reads and receipts use the selected original", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
