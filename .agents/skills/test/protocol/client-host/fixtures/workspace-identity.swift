@@ -18,6 +18,30 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "browsers" {
+            let peer = try await paired(input.peer)
+            let pages = try await client.browserTasks()
+            guard initial.agentTabs == [.activity, .approvals, .browsers, .identity], pages.count == 1,
+                  let item = pages.first, item.name == "Riverside" else { throw WorkspaceClient.Issue.incompatible }
+            let image = try await client.browserThumbnail(item)
+            precondition(image.width > 0 && image.height > 0)
+            try await client.watchBrowser(item, width: 390, height: 640, mobile: true) { frame in
+                precondition(frame.width > 0 && frame.height > 0)
+                return false
+            }
+            try await client.browserInput(.init(type: .tap, x: 0.5, y: 0.5), in: item)
+            let created = try await client.newBrowser()
+            precondition(created.id != item.id && created.conversationId != item.conversationId && created.name.hasSuffix(" Browser"))
+            let checked = try await peer.browserTasks()
+            precondition(Set(checked.map(\.id)) == [item.id, created.id])
+            try await client.closeBrowser(created)
+            do {
+                _ = try await peer.reviewBrowser(created)
+                preconditionFailure("A closed page cannot supply a draft")
+            } catch let error as ComputerAPI.Failure where error.status == 404 {}
+            print(input.action)
+            return
+        }
         if input.action == "skills" {
             let peer = try await paired(input.peer)
             let catalog = try await client.skillCatalog()

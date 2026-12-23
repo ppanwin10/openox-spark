@@ -219,6 +219,116 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
+const browserOptions = { ...agentOptions, OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1", OPENOX_NATIVE_BROWSER_TASKS: "1" };
+
+test("NXW-357/358/362 only current browser tasks can open from Agent or be closed in the reviewed workspace", async () => {
+  await fixture(async f => {
+    await useModel(f);
+    const id = await newChat(f), browser = f.host.browser;
+    const pages = await Promise.all([`browser:${id}`, `browser:${id}:notes`, `browser:${id}#reading`, `browser:${id + 1}`, "service:notes"]
+      .map(async owner => {
+        const live = await browser.open(owner, "Notes", id);
+        await live.page.setContent("<title>Garden guide</title><p>Local page</p>");
+        return live;
+      }));
+    const headers = { "x-openox-content-epoch": String(f.host.contentEpoch) };
+    const list = "/api/pages?native=1";
+    const path = (at: number, action = "", conversation = id) => `/api/pages/${pages[at]!.id}${action}?native=1&conversation=${conversation}`;
+    const listed = await f.json<{ pages: { id: string; title: string; site: string }[] }>(list, "GET", undefined, headers);
+    expect(listed.pages.map(page => page.id).sort()).toEqual(pages.slice(0, 3).map(page => page.id).sort());
+    expect(listed.pages.every(p => p.title === "Garden guide" && p.site === "" && !("url" in p))).toBeTrue();
+    expect(pages.every(page => !page.view?.listeners.size)).toBeTrue();
+    expect((await f.api(list, "GET", undefined, { "x-openox-content-epoch": String(f.host.contentEpoch + 1) })).status).toBe(409);
+    expect((await f.api(path(0, "", id + 1), "GET", undefined, headers)).status).toBe(409);
+    for (const action of ["", "/snapshot", "/stream"]) {
+      expect((await f.api(path(4, action), "GET", undefined, headers)).status).toBe(403);
+    }
+    expect((await f.api(path(4, "/input"), "POST", { type: "reload" }, headers)).status).toBe(403);
+    const review = { title: "Garden guide", site: "" };
+    expect((await f.api(path(3), "DELETE", review, headers)).status).toBe(403);
+    await pages[0]!.page.evaluate(() => { document.title = "Changed"; });
+    expect((await f.api(path(0), "DELETE", review, headers)).status).toBe(409);
+    const close = browser.close;
+    try {
+      browser.close = async () => {};
+      expect((await f.api(path(1), "DELETE", review, headers)).status).toBe(409);
+    } finally { browser.close = close; }
+    expect(browser.list()).toHaveLength(5);
+    expect((await f.json(path(1), "DELETE", review, headers)).closed).toBeTrue();
+    expect((await f.api(path(1), "DELETE", review, headers)).status).toBe(404);
+    expect(browser.list()).toHaveLength(4);
+    expect(f.opened).toEqual([]);
+  }, browserOptions, { browser: false });
+  for (const flag of ["OPENOX_NATIVE_BROWSER_TASKS", "OPENOX_BROWSER_JOBS", "OPENOX_MULTI_BROWSER", "OPENOX_RICH_ANSWERS"]) {
+    await fixture(async f => {
+      expect((await f.json("/api/settings?workspace=1")).features.nativeBrowserTasks).toBeUndefined();
+      expect((await f.api("/api/pages?native=1")).status).toBe(404);
+      expect((await f.api("/api/pages")).status).toBe(200);
+    }, { ...browserOptions, [flag]: "0" }, { browser: false });
+  }
+}, 90_000);
+
+test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the original browser stream, creates one browser and closes only that page", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await fixture(async f => {
+      const model = await useModel(f), chat = await newChat(f);
+      const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
+      await original.page.setContent(`<title>Riverside</title><button style="position:fixed;inset:0" onclick="this.textContent='Opened'">Guide</button>`);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "browsers" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe("browsers");
+      expect(await original.page.locator("button").innerText()).toBe("Opened");
+      expect(await f.until(async () => original.view?.listeners.size ?? 0, count => !count)).toBe(0);
+      expect(f.host.browser.list().map(item => item.id)).toEqual([original.id]);
+      expect((await f.json("/api/conversations")).items).toHaveLength(2);
+      expect(model.requests).toHaveLength(0);
+      expect(f.opened).toEqual([]);
+    }, browserOptions, { browser: false, name: "native-browsers" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+test("NXW-361/362 the Agent checks the browser before drafting or closing and keeps unsent words", () => fixture(async f => {
+  const model = await useModel(f), chat = await newChat(f);
+  const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
+  await original.page.setContent("<title>Garden guide</title><p>Spring</p>");
+  const page = await f.open(f.phone, 390, { hash: `#/c/${chat}`, touch: true });
+  const composer = page.getByTestId("composer-input");
+  const panel = async () => {
+    if (!await page.getByTestId("muse-agent").isVisible()) await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+    await page.getByTestId("muse-agent-browsers").click();
+    await page.getByTestId("browser-row").waitFor();
+  };
+  await composer.fill("Keep this");
+  await panel();
+  const close = page.getByTestId("browser-close"), ask = page.getByTestId("browser-take-over");
+  await close.click();
+  await page.getByTestId("dialog-cancel").click({ timeout: 4000 });
+  expect(f.host.browser.find(original.id)).toBeDefined();
+  await ask.click();
+  await page.getByTestId("muse-agent").waitFor({ state: "hidden" });
+  expect(await composer.inputValue()).toBe("Keep this");
+  await composer.fill("");
+  await panel();
+  await original.page.evaluate(() => { document.title = "Different page"; });
+  await ask.click();
+  await page.getByTestId("browser-row").filter({ hasText: "Different page" }).waitFor();
+  expect(await composer.inputValue()).toBe("");
+  await ask.click();
+  await page.getByTestId("muse-agent").waitFor({ state: "hidden" });
+  expect(await composer.inputValue()).toBe("Take over the browser I opened on Browser and continue from where I left it.");
+  await panel();
+  await close.click();
+  await page.getByTestId("dialog-confirm").click();
+  await page.getByTestId("browsers-empty").waitFor();
+  expect(f.host.browser.list()).toHaveLength(0);
+  expect(model.requests).toHaveLength(0);
+  await page.close();
+}, browserOptions), 60_000);
+
 const skillSheetOptions = { ...agentOptions, OPENOX_NATIVE_SKILL_SHEET: "1", OPENOX_EVIDENCE_ONLY: "1" };
 const trailSkill = "---\nname: Walk Notes\ndescription: Prepare walk notes.\n---\nList the meeting point.";
 
