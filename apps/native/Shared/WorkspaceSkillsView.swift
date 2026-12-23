@@ -249,7 +249,7 @@ struct WorkspaceSkillsView: View {
                 Toggle(String(localized: "Use \(skill.name)"), isOn: Binding(get: { skill.enabled }, set: { value in
                     run { try await client.setSkill(skill, enabled: value); retry += 1 }
                 }))
-                .toggleStyle(SkillSwitch())
+                .toggleStyle(WorkspaceSwitch(showsLabel: false))
                 .accessibilityIdentifier("workspace.skill-use.\(skill.name)")
                 if skill.removable {
                     Menu {
@@ -279,27 +279,6 @@ struct WorkspaceSkillsView: View {
             catalog = nil
             problem = error.localizedDescription
             session.accessFailed(error, from: client)
-        }
-    }
-
-    private struct SkillSwitch: ToggleStyle {
-        @Environment(\.accessibilityReduceMotion) private var reduced
-
-        func makeBody(configuration: Configuration) -> some View {
-            Button { configuration.isOn.toggle() } label: {
-                Capsule()
-                    .fill(configuration.isOn ? Theme.workspaceAccent : Theme.workspaceSecondary)
-                    .frame(width: 40, height: 24)
-                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(.white).frame(width: 20, height: 20).padding(2)
-                    }
-                    .animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspacePress())
-            .accessibilityRepresentation {
-                Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
-            }
         }
     }
 

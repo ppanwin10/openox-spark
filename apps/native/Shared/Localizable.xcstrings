@@ -11385,6 +11385,86 @@
         }
       }
     },
+    "Settings voice section": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "语音与形象" } }
+      }
+    },
+    "Voice input": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "语音输入" } }
+      }
+    },
+    "Advanced local setup": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "高级设置" } }
+      }
+    },
+    "Host and connections": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主机与连接" } }
+      }
+    },
+    "Repositories": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仓库" } }
+      }
+    },
+    "About": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关于" } }
+      }
+    },
+    "Automatic suggestions are paused. Reminders and scheduled tasks still run.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自动建议已暂停。提醒和定时任务照常运行。" } }
+      }
+    },
+    "Speech to text adds to your draft. With Talk, review and send one instruction at a time.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "「语音转文字」把内容加入草稿。用「语音对话」时，每次说一条指令，核对后再发送。" } }
+      }
+    },
+    "How your speech becomes text when you use the mic.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置用麦克风说话时，语音怎么转成文字。" } }
+      }
+    },
+    "Checking this device…": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在检查这台设备…" } }
+      }
+    },
+    "In the full workspace, your device may send audio to its speech service.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在完整工作区使用时，设备可能会把录音发送给语音识别服务。" } }
+      }
+    },
+    "Speech to text only. Runs on your computer.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅用于语音转文字，在你的电脑上运行。" } }
+      }
+    },
+    "Speech to text only. The service isn’t running on your computer.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅用于语音转文字。你的电脑上未运行此服务。" } }
+      }
+    },
+    "Speech to text only. Uses your %@ connection.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅用于语音转文字，使用你已接入的 %@。" } }
+      }
+    },
+    "Speech to text only. Connect %@ in Models to use this.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅用于语音转文字。请先在「模型」中接入 %@。" } }
+      }
+    },
+    "Couldn’t confirm the change. Check which option is selected before trying again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认更改是否生效。请先查看当前选项，再决定是否重试。" } }
+      }
+    },
     "Voice message sent.": {
       "localizations": {
         "zh-Hans": {

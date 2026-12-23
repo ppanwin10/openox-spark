@@ -78,7 +78,7 @@ private struct WorkspaceScreen: View {
                         (desktop ? .compactDesktop : .compact)
                     let canOverlay = desktop && (!column || geometry.size.width < 1024) && (!libraryColumn || reviewingSide)
                     let overlaid = canOverlay && (drawerOpen || reviewingSide)
-                    let commandsCovered = searching || sheet != nil || selecting != nil || railHelp != nil || reviewingSide || AppModel.shared.sheet != nil
+                    let commandsCovered = searching || session.settingsPresented || sheet != nil || selecting != nil || railHelp != nil || reviewingSide || AppModel.shared.sheet != nil
                     let showPanel = panel && geometry.size.width >= 1080
                     #else
                     let showList = false
@@ -129,7 +129,7 @@ private struct WorkspaceScreen: View {
                                     .id(page)
                             } else {
                                 #if os(iOS)
-                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: searching || sheet != nil || selecting != nil || drawerOpen,
+                                WorkspaceChat(session: session, narrow: geometry.size.width < 374, covered: searching || session.settingsPresented || sheet != nil || selecting != nil || drawerOpen,
                                               chooseModel: chooseModel, pressed: $pressed, selecting: $selecting, plus: $plus)
                                 #else
                                 WorkspaceChat(session: session, narrow: geometry.size.width < 374, desktop: desktop,
@@ -223,6 +223,26 @@ private struct WorkspaceScreen: View {
                             #endif
                         }
                     }
+                    .disabled(session.settingsPresented)
+                    .allowsHitTesting(!session.settingsPresented)
+                    .accessibilityHidden(session.settingsPresented)
+                    #if os(macOS)
+                    .overlay {
+                        if session.settingsPresented {
+                            WorkspaceSettingsView(client: client, session: session, index: index)
+                                .transition(reduced ? .identity : .opacity.animation(.easeOut(duration: 0.16)))
+                        }
+                    }
+                    #else
+                    .sheet(isPresented: $session.settingsPresented) {
+                        WorkspaceSettingsView(client: client, session: session, index: index)
+                            .presentationDragIndicator(.visible)
+                            .presentationCornerRadius(24)
+                    }
+                    #endif
+                    .onChange(of: index.settingsSections.isEmpty) { _, unavailable in
+                        if unavailable { session.settingsPresented = false }
+                    }
                 }
             } else if let problem = session.problem {
                 ContentUnavailableView {
@@ -310,9 +330,9 @@ private struct WorkspaceScreen: View {
             WorkspaceGoalSheet(review: review, session: session) { goalHandoff = $0; session.goalReview = nil }
         }
         .task(id: session.reload) { await session.connect() }
-        .onDisappear { session.returnToLatest() }
+        .onDisappear { session.settingsPresented = false; session.returnToLatest() }
         .onChange(of: session.offline || session.index == nil) { _, unavailable in
-            if unavailable { drawerOpen = false; searching = false }
+            if unavailable { drawerOpen = false; searching = false; session.settingsPresented = false }
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in

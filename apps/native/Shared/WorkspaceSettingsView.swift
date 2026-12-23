@@ -1,0 +1,375 @@
+import SwiftUI
+
+extension Theme {
+    #if os(macOS)
+    static let settingsBackground = Color(light: 0xFCFCFC, dark: 0x28292B)
+    #else
+    static let settingsBackground = Color(light: 0xF7F7F7, dark: 0x272829)
+    #endif
+    static let settingsCard = Color(light: 0xEAEAEA, dark: 0x424345)
+    static let settingsRule = Color(light: 0xD5D5D5, dark: 0x555758)
+    static var settingsDivider: some View {
+        settingsRule.frame(height: 1).padding(.horizontal, 18).accessibilityHidden(true)
+    }
+}
+
+struct WorkspaceSettingsCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct WorkspaceSettingLink: View {
+    let title: String
+    let id: String
+    var value: String?
+    var external = false
+    let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                let stacked = typeSize >= .xxLarge
+                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Text(verbatim: title).layoutPriority(1)
+                    if !stacked { Spacer(minLength: 0) }
+                    if let value, !value.isEmpty { Text(verbatim: value).foregroundStyle(Theme.workspaceSecondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: external ? "arrow.up.forward" : "chevron.right")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 12).padding(.horizontal, 18).frame(minHeight: 56).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .accessibilityHint(external ? String(localized: "Open full workspace") : "")
+        .accessibilityIdentifier("workspace.\(id)")
+    }
+}
+
+struct WorkspaceSettingsHeader: View {
+    let title: String
+    var wide = false
+    var list = false
+    var back: (() -> Void)?
+    var closeID = "settings-close"
+    let close: () -> Void
+    @ScaledMetric(relativeTo: .headline) private var heading: CGFloat = 18
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let back {
+                button(String(localized: "Back"), icon: "chevron.left", id: "settings-back", action: back)
+            } else if !wide && !list { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
+            Text(verbatim: title).font(.system(size: min(heading, 26), weight: .semibold))
+                .multilineTextAlignment(wide || list ? .leading : .center)
+                .frame(maxWidth: .infinity, alignment: wide || list ? .leading : .center)
+                .accessibilityAddTraits(.isHeader)
+            button(String(localized: "Close"), icon: "xmark", id: closeID, action: close)
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.leading, list ? 12 : wide && back == nil ? 24 : 8).padding(.trailing, list ? 12 : 8)
+        .frame(minHeight: 60).padding(.top, wide ? 0 : 12)
+    }
+
+    private func button(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                .frame(width: wide ? 28 : 44, height: wide ? 28 : 44)
+                .background(list ? Color.clear : Theme.settingsCard, in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityLabel(title).help(title).accessibilityIdentifier("workspace.\(id)")
+    }
+}
+
+private extension WorkspaceClient.SettingsSection {
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .browser: "globe"
+        case .services: "square.grid.2x2"
+        case .secrets: "lock.shield"
+        case .permissions: "hand.raised"
+        case .security: "laptopcomputer.and.iphone"
+        case .data: "lock"
+        case .voice: "phone"
+        case .help: "questionmark.circle"
+        case .legal: "checkmark.shield"
+        }
+    }
+}
+
+struct WorkspaceSettingsView: View {
+    private typealias Section = WorkspaceClient.SettingsSection
+    private enum Pane { case general, voice, input }
+
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let index: WorkspaceClient.Index
+    @State private var pane: Pane?
+    @State private var choosingModel = false
+    @State private var access: WorkspaceAccessView.Page?
+    @State private var readingHelp = true
+    @State private var saving = false
+    @State private var voiceName: String?
+    @State private var hover: Section?
+    @FocusState private var focused: Section?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var rowSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var compactSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .footnote) private var caption: CGFloat = 12
+
+    private var busy: Bool { saving || session.saving || session.sending }
+    private var current: Bool { session.uses(client) && session.settingsPresented && session.index?.settingsSections.isEmpty == false }
+
+    var body: some View {
+        Group {
+            #if os(macOS)
+            GeometryReader { bounds in
+                ZStack {
+                    Button(action: close) {
+                        Color.black.opacity(scheme == .dark ? 0.4 : 0.1).ignoresSafeArea().contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityHidden(true).disabled(busy)
+                    layout(wide: bounds.size.width >= 900 && !typeSize.isAccessibilitySize)
+                        .frame(width: min(800, max(1, bounds.size.width - 32)), height: min(600, max(1, bounds.size.height - 40)))
+                        .background(Theme.settingsBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 32, style: .circular))
+                }
+            }
+            #else
+            layout(wide: false).presentationBackground(Theme.settingsBackground)
+            #endif
+        }
+        .font(.system(size: rowSize)).foregroundStyle(Theme.text)
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("workspace.settings-panel").accessibilityAction(.escape, close)
+        .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
+        .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
+    }
+
+    private func close() {
+        if !busy { session.settingsPresented = false }
+    }
+
+    private func full(_ path: String) {
+        guard current, !busy else { return }
+        close()
+        session.openFull(path)
+    }
+
+    private func layout(wide: Bool) -> some View {
+        let page = pane ?? (wide ? .general : nil)
+        return HStack(spacing: 0) {
+            if wide || page == nil {
+                navigation(wide: wide, page: page)
+                    .frame(width: wide ? 224 : nil)
+                    .disabled(busy)
+            }
+            if let page {
+                VStack(spacing: 0) {
+                    WorkspaceSettingsHeader(title: page == .input ? String(localized: "Voice input") :
+                            page == .voice ? Section.voice.title : Section.general.title, wide: wide,
+                        back: page == .input || !wide ? { pane = page == .input ? .voice : nil } : nil, close: close)
+                        .disabled(busy)
+                    if page == .input {
+                        WorkspaceVoiceOptions(client: client, session: session, saving: $saving, polished: true) {
+                            full("settings/voiceinput")
+                        }
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 24) {
+                                if page == .voice { voice } else { general }
+                            }
+                            .padding(.horizontal, wide ? 24 : 20).padding(.bottom, 24)
+                        }
+                        .id(page)
+                        .disabled(busy)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func accessPage(_ section: Section) -> WorkspaceAccessView.Page? {
+        AppModel.nativeAccessSettings && client.device != nil ? WorkspaceAccessView.Page(rawValue: section.path) : nil
+    }
+
+    private func choose(_ section: Section) {
+        guard current, !busy else { return }
+        switch section {
+        case .general: pane = .general
+        case .voice where index.voiceInput: pane = .voice
+        default:
+            if let page = accessPage(section) { access = page }
+            else { full(section.path) }
+        }
+    }
+
+    private func navigation(wide: Bool, page: Pane?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if wide {
+                Text(String(localized: "Settings")).font(.system(size: 18, weight: .semibold))
+                    .padding(.leading, 24).frame(height: 60).accessibilityAddTraits(.isHeader)
+            } else {
+                WorkspaceSettingsHeader(title: String(localized: "Settings"), list: true, close: close)
+                    .padding(.bottom, 6)
+            }
+            ScrollView {
+                VStack(spacing: wide ? 4 : 0) {
+                    ForEach(index.settingsSections) { section in
+                        let selected = page == .general && section == .general || (page == .voice || page == .input) && section == .voice
+                        let external = section != .general && !(section == .voice && index.voiceInput) && accessPage(section) == nil
+                        Button { choose(section) } label: {
+                            HStack(spacing: wide ? 11 : 12) {
+                                Image(systemName: section.symbol).font(.system(size: 15))
+                                    .frame(width: 16).accessibilityHidden(true)
+                                Text(verbatim: section.title).multilineTextAlignment(.leading)
+                                    .font(.system(size: wide ? rowSize : compactSize))
+                                Spacer(minLength: 0)
+                                if external {
+                                    Image(systemName: "arrow.up.forward").font(.system(size: 12))
+                                        .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.horizontal, wide ? 10 : 12).padding(.vertical, wide ? 4 : 10)
+                            .frame(minHeight: wide ? 32 : 48).contentShape(Rectangle())
+                            .overlay(alignment: .top) {
+                                if !wide, section != .general {
+                                    Theme.outline.frame(height: 1).padding(.leading, 48).allowsHitTesting(false)
+                                }
+                            }
+                            .background(selected ? Theme.settingsCard : hover == section ? Theme.settingsRule.opacity(0.45) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 12))
+                            .overlay {
+                                if focused == section {
+                                    RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.workspaceAccent, lineWidth: 2)
+                                }
+                            }
+                        }
+                        .buttonStyle(WorkspacePress()).focused($focused, equals: section)
+                        .onHover { hover = $0 ? section : nil }
+                        .animation(reduced ? nil : .easeOut(duration: 0.1), value: hover == section)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityHint(external ? String(localized: "Open full workspace") : "")
+                        .accessibilityIdentifier("workspace.destination.\(section.path)")
+                    }
+                }
+                .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 24))
+                .padding(.horizontal, 16)
+                if typeSize.isAccessibilitySize { fullWorkspace(wide: false).padding(.top, 20) }
+            }
+            if !typeSize.isAccessibilitySize { fullWorkspace(wide: wide).padding(.top, 8) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .trailing) {
+            if wide { Color(light: 0xE4E4E4, dark: 0x424345).frame(width: 1).accessibilityHidden(true) }
+        }
+    }
+
+    private func fullWorkspace(wide: Bool) -> some View {
+        Button { full("settings") } label: {
+            Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+                .font(.system(size: wide ? 13 : rowSize)).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, wide ? 10 : 12)
+                .frame(maxWidth: .infinity, minHeight: wide ? 36 : 48, alignment: .leading)
+                .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).padding(.horizontal, 16).padding(.bottom, 14)
+        .accessibilityIdentifier("workspace.settings-full")
+    }
+
+    @ViewBuilder private var general: some View {
+        if let notice = session.notice { Text(verbatim: notice).font(.callout) }
+        WorkspaceSettingsCard {
+            WorkspaceSettingLink(title: String(localized: "Appearance and language"), id: "settings-appearance", external: true) {
+                full("settings/general")
+            }
+        }
+        if let enabled = session.index?.automaticHelp {
+            WorkspaceSettingsCard {
+                Toggle(isOn: Binding(get: { session.index?.automaticHelp ?? enabled }, set: session.changeAutomaticHelp)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(String(localized: "Automatic help"))
+                        Text(enabled ? String(localized: "Get relevant updates when something changes. Your reminders and schedules are separate.") :
+                                String(localized: "Automatic suggestions are paused. Reminders and scheduled tasks still run."))
+                            .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(WorkspaceSwitch())
+                .padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 56)
+                .disabled(readingHelp || session.loading).accessibilityIdentifier("workspace.automatic-help")
+            }
+            .task {
+                readingHelp = true
+                await session.refreshAutomaticHelp()
+                readingHelp = false
+            }
+        }
+        if index.finishedLine || index.runLimits {
+            WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $saving, polished: true)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Advanced local setup")).font(.system(size: rowSize))
+                .foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
+            WorkspaceSettingsCard {
+                WorkspaceSettingLink(title: String(localized: "Models"), id: "destination.settings/models",
+                                     value: index.defaultModel?.modelId, external: !index.modelChoice) {
+                    if index.modelChoice { choosingModel = true } else { full("settings/models") }
+                }
+                setupLink(String(localized: "Host and connections"), "connections", session.host.name)
+                setupLink(String(localized: "Workspace"), "profile")
+                setupLink(String(localized: "Repositories"), "repositories")
+                setupLink(String(localized: "About"), "about")
+            }
+        }
+    }
+
+    @ViewBuilder private func setupLink(_ title: String, _ key: String, _ value: String? = nil) -> some View {
+        Theme.settingsDivider
+        WorkspaceSettingLink(title: title, id: "destination.settings/\(key)", value: value, external: true) {
+            full("settings/" + key)
+        }
+    }
+
+    @ViewBuilder private var voice: some View {
+        WorkspaceSettingsCard {
+            WorkspaceSettingLink(title: String(localized: "Voice input"), id: "destination.settings/voiceinput", value: voiceName) {
+                if current, index.voiceInput { pane = .input }
+            }
+        }
+        .task {
+            voiceName = nil
+            do {
+                let choice = try await client.voiceSettings().checked()
+                guard !Task.isCancelled, current else { return }
+                voiceName = WorkspaceVoiceOptions.name(choice.engine)
+            } catch {
+                guard !Task.isCancelled, current else { return }
+                voiceName = String(localized: "Unavailable")
+                session.accessFailed(error, from: client)
+            }
+        }
+        WorkspaceSettingsCard {
+            WorkspaceSettingLink(title: String(localized: "Read aloud"), id: "settings-voices", external: true) {
+                full("settings/voice")
+            }
+        }
+    }
+}

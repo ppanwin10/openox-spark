@@ -293,37 +293,75 @@ struct WorkspaceTaskPreferences: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
+    @Binding var saving: Bool
+    var polished = false
     @State private var options: WorkspaceClient.Preferences?
-    @State private var saving = false
     @State private var problem: String?
     @State private var retry = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Section(String(localized: "Tasks")) {
-            if let value = options?.finishedLine {
-                Toggle(String(localized: "Summarize finished tasks in Main chat"), isOn: Binding(
-                    get: { value }, set: { next in apply { try await client.setFinishedLine(next) } }
-                ))
-                .toggleStyle(.switch).disabled(saving)
-                .accessibilityIdentifier("workspace.finished-line")
-            }
-            if let current = options?.minutes {
-                Picker(String(localized: "Pause long tasks after"), selection: Binding(
-                    get: { current }, set: { next in apply { try await client.setRunLimit(next) } }
-                )) {
-                    ForEach(WorkspaceClient.Preferences.limits, id: \.self) { minutes in
-                        Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))).tag(minutes)
+        Group {
+            if polished {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(String(localized: "Tasks")).foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
+                    WorkspaceSettingsCard {
+                        if let value = options?.finishedLine {
+                            finished(value).toggleStyle(WorkspaceSwitch()).padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 56)
+                        }
+                        if let current = options?.minutes {
+                            if options?.finishedLine != nil { Theme.settingsDivider }
+                            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                            layout {
+                                Text(String(localized: "Pause long tasks after"))
+                                if typeSize < .xxLarge { Spacer() }
+                                limit(current).labelsHidden().pickerStyle(.menu).fixedSize().frame(minHeight: 44)
+                            }
+                            .padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 56)
+                        }
+                        status.padding(.horizontal, 18).padding(.vertical, 8)
                     }
+                    .tint(Theme.workspaceAccent)
                 }
-                .disabled(saving)
-                .accessibilityIdentifier("workspace.run-limit")
+            } else {
+                Section(String(localized: "Tasks")) {
+                    if let value = options?.finishedLine { finished(value).toggleStyle(.switch) }
+                    if let current = options?.minutes { limit(current) }
+                    status
+                }
             }
-            if let problem {
-                Text(verbatim: problem).font(.callout)
-                Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-preferences")
-            } else if saving || options == nil { ProgressView().controlSize(.small) }
         }
         .task(id: "\(session.reload):\(retry)") { if !saving { await load() } }
+    }
+
+    private func finished(_ value: Bool) -> some View {
+        Toggle(String(localized: "Summarize finished tasks in Main chat"), isOn: Binding(
+            get: { value }, set: { next in apply { try await client.setFinishedLine(next) } }
+        ))
+        .disabled(saving)
+        .accessibilityIdentifier("workspace.finished-line")
+    }
+
+    private func limit(_ current: Int) -> some View {
+        Picker(String(localized: "Pause long tasks after"), selection: Binding(
+            get: { current }, set: { next in apply { try await client.setRunLimit(next) } }
+        )) {
+            ForEach(WorkspaceClient.Preferences.limits, id: \.self) { minutes in
+                Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))).tag(minutes)
+            }
+        }
+        .disabled(saving)
+        .accessibilityIdentifier("workspace.run-limit")
+    }
+
+    @ViewBuilder private var status: some View {
+        if let problem {
+            Text(verbatim: problem).font(.callout)
+            Button { retry += 1 } label: {
+                Text(String(localized: "Try Again")).frame(minHeight: polished ? 44 : nil)
+            }
+            .accessibilityIdentifier("workspace.retry-preferences")
+        } else if saving || options == nil { ProgressView().controlSize(.small) }
     }
 
     private func load() async {
@@ -354,21 +392,85 @@ struct WorkspaceVoiceSettings: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
+    @State private var saving = false
+
+    var body: some View {
+        let polished = session.index?.settingsSections.isEmpty == false && client.matchesAccessHost(session.host)
+        VStack(spacing: polished ? 0 : 8) {
+            if polished {
+                WorkspaceSettingsHeader(title: String(localized: "Voice input"), closeID: "voice-close") { dismiss() }
+                    .disabled(saving)
+            } else {
+                HStack {
+                    Text(String(localized: "Voice settings")).font(.headline)
+                    Spacer()
+                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "voice-close", size: 44) { dismiss() }
+                        .disabled(saving)
+                }.padding(.horizontal, 20).padding(.top, 12)
+            }
+            WorkspaceVoiceOptions(client: client, session: session, saving: $saving, polished: polished) {
+                dismiss()
+                session.openFull("settings/voiceinput")
+            }
+        }
+        .background(polished ? Theme.settingsBackground : Color.clear)
+        .interactiveDismissDisabled(saving)
+        #if os(macOS)
+        .frame(width: polished ? 576 : 464, height: polished ? 600 : 490)
+        #endif
+    }
+}
+
+struct WorkspaceVoiceOptions: View {
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    @Binding var saving: Bool
+    let polished: Bool
+    let openFull: () -> Void
+    @ScaledMetric(relativeTo: .body) private var labelSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .footnote) private var detailSize: CGFloat = 12
     @State private var options: WorkspaceClient.VoiceSettings?
     @State private var problem: String?
-    @State private var saving = false
     @State private var retry = 0
     @State private var proposed: WorkspaceClient.VoiceSettings.Engine?
     @State private var localStatus: String?
+    @State private var uncertain = false
 
     var body: some View {
+        Group {
+            if polished { choices } else { form }
+        }
+        .task(id: retry) {
+            do {
+                let latest = try await client.voiceSettings()
+                guard !Task.isCancelled, session.uses(client) else { return }
+                options = polished ? try latest.checked() : latest
+                problem = nil
+                uncertain = false
+                if session.index?.localSpeech == true {
+                    let plan = await WorkspaceRecognition.check()
+                    guard !Task.isCancelled, session.uses(client) else { return }
+                    localStatus = plan.problem ?? (plan.mixed ? WorkspaceRecognition.mixedMessage :
+                        String(localized: "Automatic recognizes \(WorkspaceRecognition.name) on this device. Audio stays here."))
+                } else { localStatus = String(localized: "Use the full workspace for recognition on this Host.") }
+            } catch {
+                guard !Task.isCancelled, session.uses(client) else { return }
+                problem = error.localizedDescription
+                session.accessFailed(error, from: client)
+            }
+        }
+        .alert(String(localized: "Change recognition for this workspace?"),
+               isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } }),
+               presenting: proposed) { value in
+            Button(Self.name(value.id)) { select(value.id) }.accessibilityIdentifier("workspace.voice-confirm")
+            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.voice-cancel-change")
+        } message: { _ in
+            Text(String(localized: "Using this option in the full workspace may send audio to a speech service."))
+        }
+    }
+
+    private var form: some View {
         VStack(spacing: 8) {
-            HStack {
-                Text(String(localized: "Voice settings")).font(.headline)
-                Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "voice-close", size: 44) { dismiss() }
-                    .disabled(saving)
-            }.padding(.horizontal, 20).padding(.top, 12)
             if let problem {
                 Text(verbatim: problem).font(.callout).padding(.horizontal, 20)
                 Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.voice-retry")
@@ -387,42 +489,53 @@ struct WorkspaceVoiceSettings: View {
                     } footer: {
                         Text(String(localized: "These options use voice input in the full workspace. Recording never starts here."))
                     }
-                    Button(String(localized: "Open full workspace")) {
-                        dismiss()
-                        session.openFull("settings/voiceinput")
-                    }.accessibilityIdentifier("workspace.voice-settings-full")
+                    Button(String(localized: "Open full workspace"), action: openFull).accessibilityIdentifier("workspace.voice-settings-full")
                 }
                 .disabled(saving).formStyle(.grouped)
             } else if problem == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             if saving { ProgressView().controlSize(.small).padding(.bottom, 12) }
         }
-        .interactiveDismissDisabled(saving)
-        .task(id: retry) {
-            do {
-                options = try await client.voiceSettings()
-                problem = nil
-                if session.index?.localSpeech == true {
-                    let plan = await WorkspaceRecognition.check()
-                    localStatus = plan.problem ?? (plan.mixed ? WorkspaceRecognition.mixedMessage :
-                        String(localized: "Automatic recognizes \(WorkspaceRecognition.name) on this device. Audio stays here."))
-                } else { localStatus = String(localized: "Use the full workspace for recognition on this Host.") }
-            }
-            catch { if !Task.isCancelled { problem = error.localizedDescription } }
-        }
-        .alert(String(localized: "Change recognition for this workspace?"),
-                            isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } }),
-                            presenting: proposed) { value in
-            Button(name(value.id)) { select(value.id) }.accessibilityIdentifier("workspace.voice-confirm")
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(String(localized: "Using this option in the full workspace may send audio to a speech service."))
-        }
-        #if os(macOS)
-        .frame(width: 464, height: 490)
-        #endif
     }
 
-    private func name(_ engine: String) -> String {
+    private var choices: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let problem {
+                    Text(verbatim: problem).font(.system(size: labelSize))
+                    Button {
+                        self.problem = nil
+                        retry += 1
+                    } label: {
+                        Text(uncertain ? String(localized: "Check result") : String(localized: "Try Again"))
+                            .font(.system(size: labelSize, weight: .medium))
+                            .padding(.horizontal, 18).frame(minHeight: 44)
+                            .background(Theme.settingsCard, in: Capsule()).contentShape(Capsule())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.voice-retry")
+                } else if let options {
+                    Text(session.index?.talk == true ?
+                         String(localized: "Speech to text adds to your draft. With Talk, review and send one instruction at a time.") :
+                         String(localized: "How your speech becomes text when you use the mic."))
+                        .font(.system(size: detailSize + 1)).foregroundStyle(Theme.workspaceSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    WorkspaceSettingsCard {
+                        engine(.init(id: "auto", ready: true), current: options.engine)
+                        ForEach(options.engines) { option in
+                            Theme.settingsDivider
+                            engine(option, current: options.engine)
+                        }
+                    }
+                    WorkspaceSettingLink(title: String(localized: "Open full workspace"), id: "voice-settings-full",
+                                         external: true, action: openFull)
+                }
+                if saving || options == nil && problem == nil { ProgressView().frame(maxWidth: .infinity) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.buttonHeight > 40 ? 20 : 24)
+            .padding(.bottom, 24).disabled(saving)
+        }
+    }
+
+    static func name(_ engine: String) -> String {
         switch engine {
         case "auto": String(localized: "Automatic")
         case "browser": String(localized: "Device speech recognition")
@@ -433,21 +546,47 @@ struct WorkspaceVoiceSettings: View {
         }
     }
 
+    private func detail(_ option: WorkspaceClient.VoiceSettings.Engine) -> String {
+        switch option.id {
+        case "auto": return localStatus ?? String(localized: "Checking this device…")
+        case "browser": return String(localized: "In the full workspace, your device may send audio to its speech service.")
+        case "media": return option.ready ? String(localized: "Speech to text only. Runs on your computer.") :
+            String(localized: "Speech to text only. The service isn’t running on your computer.")
+        default:
+            let provider = Self.name(option.id)
+            return option.ready ? String(localized: "Speech to text only. Uses your \(provider) connection.") :
+                String(localized: "Speech to text only. Connect \(provider) in Models to use this.")
+        }
+    }
+
     private func engine(_ option: WorkspaceClient.VoiceSettings.Engine, current: String) -> some View {
         let selected = option.id == current
         return Button {
             guard !selected else { return }
             if option.id == "auto" { select(option.id) } else { proposed = option }
         } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading) {
-                    Text(verbatim: name(option.id))
-                    if !option.ready { Text(String(localized: "This item is unavailable.")).font(.caption).foregroundStyle(Theme.secondaryText) }
+            HStack(spacing: 12) {
+                if polished {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                        .font(.system(size: 14)).foregroundStyle(selected ? Theme.workspaceAccent : Theme.workspaceSecondary)
+                        .accessibilityHidden(true)
                 }
-                Spacer()
-                if selected { Image(systemName: "checkmark") }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: Self.name(option.id))
+                        .font(polished ? .system(size: labelSize) : .body)
+                        .foregroundStyle(polished && !option.ready ? Theme.workspaceSecondary : Theme.text)
+                    if polished {
+                        Text(verbatim: detail(option)).font(.system(size: detailSize)).foregroundStyle(Theme.workspaceSecondary)
+                    } else if !option.ready {
+                        Text(String(localized: "This item is unavailable.")).font(.caption).foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if selected && !polished { Image(systemName: "checkmark") }
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .padding(.horizontal, polished ? 18 : 0).padding(.vertical, polished ? 10 : 0)
+            .frame(minHeight: polished ? 60 : 44).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).disabled(!option.ready)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -455,15 +594,26 @@ struct WorkspaceVoiceSettings: View {
     }
 
     private func select(_ engine: String) {
-        guard !saving, session.uses(client) else { return }
+        guard !saving, session.uses(client), let previous = options?.engine else { return }
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await client.setVoiceEngine(engine)
-                options = try await client.voiceSettings()
+                try await client.setVoiceEngine(engine, replacing: polished ? previous : nil)
+                let latest = try await client.voiceSettings()
+                guard session.uses(client) else { return }
+                if polished, try latest.checked().engine != engine { throw WorkspaceClient.Issue.unconfirmed }
+                options = latest
                 problem = nil
-            } catch { problem = error.localizedDescription }
+            } catch {
+                guard session.uses(client) else { return }
+                if polished {
+                    options = nil
+                    uncertain = true
+                    problem = String(localized: "Couldn’t confirm the change. Check which option is selected before trying again.")
+                } else { problem = error.localizedDescription }
+                if (error as? ComputerAPI.Failure)?.status == 401 { session.accessFailed(error, from: client) }
+            }
         }
     }
 }

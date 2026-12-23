@@ -232,6 +232,26 @@ extension WorkspaceClient {
         guard result.cancelled else { throw Issue.incompatible }
     }
 
+    nonisolated enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
+        case general, browser, services, secrets, permissions, security, data, voice, help, legal
+        var id: String { rawValue }
+        var path: String { "settings/" + rawValue }
+        var title: String {
+            switch self {
+            case .general: String(localized: "General")
+            case .browser: String(localized: "Browser")
+            case .services: String(localized: "Connectors")
+            case .secrets: String(localized: "Secure store")
+            case .permissions: String(localized: "Permissions")
+            case .security: String(localized: "Devices")
+            case .data: String(localized: "Data controls")
+            case .voice: String(localized: "Settings voice section", defaultValue: "Voice and avatar")
+            case .help: String(localized: "Help & support")
+            case .legal: String(localized: "Legal info")
+            }
+        }
+    }
+
     nonisolated enum Page: String, CaseIterable, Decodable, Identifiable, Sendable {
         case feed, ideas, goals, library, documents, images, videos, podcasts, system, connectors, skills, settings, computer
         var id: String { rawValue }

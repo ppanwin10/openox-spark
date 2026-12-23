@@ -60,6 +60,7 @@ final class WorkspaceSession {
     private(set) var page: WorkspaceClient.Page? {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
     }
+    var settingsPresented = false
     var libraryFilters: [WorkspaceClient.Page: WorkspaceClient.LibraryFilter] = [:]
     var librarySection: WorkspaceClient.Page? {
         guard let page, WorkspaceClient.Page.libraryPages.contains(page), index?.richLibrary == true,
@@ -225,7 +226,7 @@ final class WorkspaceSession {
     var hasMainRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty || messageEdit != nil || recoveryText != nil }
     var holdsHostSwitch: Bool {
-        sending || saving || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
+        sending || saving || settingsPresented || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
             sideEditor != nil || branchReview != nil || rerunReview != nil || messageEdit != nil || pendingRerun != nil ||
             drafts.values.contains { $0.delivery != nil }
     }
@@ -793,6 +794,12 @@ final class WorkspaceSession {
 
     func navigate(_ path: String) {
         guard !sending, pendingRerun == nil else { return }
+        if path == "settings", index?.settingsSections.isEmpty == false, let client, client.matchesAccessHost(host) {
+            guard uses(client), !saving, uploading == nil else { return }
+            reader.stop()
+            settingsPresented = true
+            return
+        }
         reader.stop()
         selectedSource = nil
         messageEdit = nil

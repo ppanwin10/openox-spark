@@ -390,14 +390,25 @@ extension WorkspaceClient {
         }
         let engine: String
         let engines: [Engine]
+
+        func checked() throws -> Self {
+            let ids = Set(engines.map(\.id))
+            guard ids.count == engines.count, ids.isSubset(of: ["browser", "media", "gemini", "openai"]),
+                  engine == "auto" || ids.contains(engine) else { throw Issue.incompatible }
+            return self
+        }
     }
 
     nonisolated func voiceSettings() async throws -> VoiceSettings { try await get("voice-input") }
 
-    nonisolated func setVoiceEngine(_ engine: String) async throws {
+    nonisolated func setVoiceEngine(_ engine: String, replacing previous: String? = nil) async throws {
         let options = try await voiceSettings()
+        if let previous {
+            guard try options.checked().engine == previous else { throw Issue.replaced }
+        }
         guard engine == "auto" || options.engines.contains(where: { $0.id == engine && $0.ready }) else { throw Issue.incompatible }
         let result: VoiceSettings = try await write("PUT", "voice-input", ["engine": engine])
+        if previous != nil { _ = try result.checked() }
         guard result.engine == engine else { throw Issue.replaced }
     }
 }

@@ -312,7 +312,7 @@ final class AppModel {
     }
 
     private var canLeaveMain: Bool {
-        canSwitchWorkspace && mainWorkspace?.sending != true && mainWorkspace?.saving != true &&
+        canSwitchWorkspace && mainWorkspace?.sending != true && mainWorkspace?.saving != true && mainWorkspace?.settingsPresented != true &&
             !NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.attachedSheet != nil }
     }
 

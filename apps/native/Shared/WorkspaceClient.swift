@@ -272,6 +272,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var richPages = false
         var desktopShell = false
         var polishedIdentity = false
+        var settingsSections: [SettingsSection] = []
         var clearStatus = false
         var runSignals = false
         var proactiveAgent = false
@@ -499,6 +500,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let (settings, spaces, order) = try await navigation()
         let (id, items, details) = try await (main.id, list, identity)
         let agent = try agentIdentity(from: details)
+        let polished = settings.features?.richPages == true && settings.features?.uiPolish == true
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
@@ -516,7 +518,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      richLibrary: settings.features?.richPages == true && settings.features?.library == true && settings.features?.spaces == true,
                      approvalHistory: settings.features?.approvalHistory == true,
                      richPages: settings.features?.richPages == true, desktopShell: settings.features?.desktopShell == true,
-                     polishedIdentity: settings.features?.richPages == true && settings.features?.uiPolish == true,
+                     polishedIdentity: polished,
+                     settingsSections: polished && settings.features?.permissions == true && chatScope != nil ? SettingsSection.allCases : [],
                      clearStatus: settings.features?.clearStatus == true,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,

@@ -16,6 +16,7 @@ struct WorkspaceCollectionView: View {
     @State private var loading = false
     @State private var retry = 0
     @State private var readingSettings = false
+    @State private var savingTasks = false
     @State private var connectorCategory: WorkspaceClient.Connector.Category?
     @State private var connectorPage: (row: Row, setup: Bool)?
     @State private var connectedOnly = false
@@ -314,7 +315,7 @@ struct WorkspaceCollectionView: View {
                 destination(String(localized: "Host"), "desktopcomputer", "settings/connections", session.host.name)
             }
             if index.finishedLine || index.runLimits {
-                WorkspaceTaskPreferences(client: client, session: session, index: index)
+                WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $savingTasks)
             }
             Section(String(localized: "Workspace")) {
                 if index.order.all.contains("connectors") { destination(String(localized: "Connectors"), "square.grid.2x2", "connectors") }

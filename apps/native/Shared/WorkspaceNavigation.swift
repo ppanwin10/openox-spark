@@ -56,6 +56,35 @@ struct WorkspacePress: ButtonStyle {
     }
 }
 
+struct WorkspaceSwitch: ToggleStyle {
+    var showsLabel = true
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 12) {
+                if showsLabel {
+                    configuration.label.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Capsule()
+                    .fill(configuration.isOn ? Theme.workspaceAccent : Theme.workspaceSecondary)
+                    .frame(width: 40, height: 24)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle().fill(.white).frame(width: 20, height: 20).padding(2)
+                    }
+                    .animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
+                    .frame(width: 44, height: 44)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress())
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
+    }
+}
+
 #if os(macOS)
 private struct WorkspaceHint: PreferenceKey {
     struct Target {

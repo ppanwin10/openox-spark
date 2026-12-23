@@ -358,6 +358,7 @@ export function refreshSettings(tab?: SettingsTab) {
   }
   if (!dialog?.open || !current || (tab && tab !== current) || dialog.querySelector(".menu")) return;
   if (museSettings() && current === "services" && body?.getAttribute("aria-busy") === "true") return;
+  if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
   if (current === "secrets" && passwordPage && passwordPage.target === body) { passwordPage.refresh(); return; }
   if (current === "data" && dataPage && dataPage.target === body) { dataPage.refresh(); return; }
   if (current === "services" && connectorPage && connectorPage.target === body) { connectorPage.refresh(); return; }
@@ -672,25 +673,70 @@ const languageName = (code: string) => { try { return new Intl.DisplayNames([loc
 
 /** Rich pages: Muse's Voice and avatar, using the Host's real speech voices; Preview and the choice are separate actions. */
 const voiceEngineName = (id: string) => t(id === "auto" ? "searchAuto" : id === "gemini" ? "voiceInputGemini" : id === "openai" ? "voiceInputOpenAI" : id === "media" ? "voiceInputMedia" : "voiceInputBrowser");
+type VoiceInput = { engine: string; engines: { id: string; ready: boolean }[] };
+let voiceSave: Promise<void> | undefined;
+
+function checkedVoiceInput(view: VoiceInput) {
+  const choices = new Set(["auto"]);
+  if (!Array.isArray(view?.engines)) return false;
+  for (const option of view.engines) {
+    if (!["browser", "media", "gemini", "openai"].includes(option?.id) || typeof option.ready !== "boolean" || choices.has(option.id)) return false;
+    choices.add(option.id);
+  }
+  return choices.has(view.engine);
+}
 // Voice input gate: a row on Voice and avatar opening its own sub-page.
 function voiceInputRow() {
   if (!host.settings()?.features?.voiceInput) return null;
   const row = drill(t("voiceInput"), "", () => host.show("voiceinput"), "voice-input-row");
-  void api<{ engine: string }>("/api/voice-input").then(view => { const value = row.querySelector(".setting-value"); if (value) value.textContent = voiceEngineName(view.engine);
-    else row.insertBefore(h("span", { className: "setting-value", "data-testid": "voice-input-engine" }, voiceEngineName(view.engine)), row.lastChild); }, () => {});
+  const show = (label: string) => row.insertBefore(h("span", { className: "setting-value", "data-testid": "voice-input-engine" }, label), row.lastChild);
+  void api<VoiceInput>("/api/voice-input").then(view => show(polished() && !checkedVoiceInput(view) ? t("voiceUnavailable") : voiceEngineName(view.engine)),
+    () => { if (polished()) show(t("voiceUnavailable")); });
   return group(null, row);
 }
 
 async function museVoiceInput(target: HTMLElement, settings: Settings, live: () => boolean) {
   heading(t("voiceInput"), true);
   const local = settings.features?.localSpeech === true;
+  const checked = polished();
+  const progress = () => h("p", { className: "settings-footnote", role: "status" }, t("mrSaving"));
+  if (checked && voiceSave) {
+    swap(target, progress());
+    await voiceSave;
+    if (!live()) return;
+  }
   const [view, automatic] = await Promise.all([
-    api<{ engine: string; engines: { id: string; ready: boolean }[] }>("/api/voice-input"),
+    api<VoiceInput>("/api/voice-input", { live: checked }),
     local ? automaticSpeech().then(plan => plan.kind === "service" ? `${plan.message} ${t("speechAskFirst")}` : plan.message,
       () => t("speechCheckFailed")) : undefined,
   ]);
   if (!live()) return;
-  const save = (engine: string) => void api("/api/voice-input", { method: "PUT", json: { engine } }).then(() => { toast(t("saved")); renderBody(); }, failed);
+  if (checked && !checkedVoiceInput(view)) throw new Error(t("speechCheckFailed"));
+  const save = (engine: string) => {
+    if (!live() || voiceSave) return;
+    if (!checked) {
+      void api("/api/voice-input", { method: "PUT", json: { engine } }).then(() => { toast(t("saved")); renderBody(); }, failed);
+      return;
+    }
+    group.setAttribute("aria-busy", "true");
+    group.after(progress());
+    for (const input of group.querySelectorAll("input")) {
+      input.checked = input.value === view.engine;
+      input.disabled = true;
+    }
+    voiceSave = api<VoiceInput>("/api/voice-input", { method: "PUT", json: { engine }, signal: AbortSignal.timeout(12_000) }).then(result => {
+      if (!live()) return;
+      if (!checkedVoiceInput(result) || result.engine !== engine) throw new Error(t("voiceChoiceUnknown"));
+      toast(t("saved"));
+      void renderBody();
+    }).catch(() => {
+      if (!live()) return;
+      const check = button(t("feedCheckRun"), "voice-input-check", renderBody);
+      const restore = document.activeElement === document.body || target.contains(document.activeElement);
+      swap(target, h("div", { className: "voice-input-issue" }, h("p", { role: "alert" }, t("voiceChoiceUnknown")), check));
+      if (restore) check.focus({ preventScroll: true });
+    }).finally(() => { voiceSave = undefined; });
+  };
   const detail = (id: string, ready: boolean) => {
     if (id === "auto") return automatic ?? t(richSettings() ? "voiceInputAutoPlain" : "voiceInputAutoBody");
     if (id === "browser") return t("voiceInputBrowserBody");
@@ -700,9 +746,11 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
   const choice = (id: string, ready: boolean) => h("label", { className: `permission-row search-choice${ready ? "" : " disabled"}`, "data-testid": `voice-input-${id}` },
     h("input", { type: "radio", name: "voice-input-engine", value: id, checked: view.engine === id, disabled: !ready && view.engine !== id, onchange: () => save(id) }),
     h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, voiceEngineName(id)), h("small", {}, detail(id, ready))));
-  swap(target, h("div", { className: "web-search-settings voice-input-settings", "data-testid": "voice-input-settings" }, h("p", { className: "settings-intro" }, t(local && settings.features?.voiceSteer ? "voiceModes" : "voiceInputBody")),
-    h("section", { className: "permission-page permission-section skills-section" }, h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("voiceInput") },
-      choice("auto", true), ...view.engines.map(engine => choice(engine.id, engine.ready))))));
+  const group = h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("voiceInput") },
+    choice("auto", true), ...view.engines.map(engine => choice(engine.id, engine.ready)));
+  const hint = local && settings.features?.voiceSteer ? (checked ? "voiceTurnHint" : "voiceModes") : "voiceInputBody";
+  swap(target, h("div", { className: "web-search-settings voice-input-settings", "data-testid": "voice-input-settings" },
+    h("p", { className: "settings-intro" }, t(hint)), h("section", { className: "permission-page permission-section skills-section" }, group)));
 }
 
 async function museVoice(target: HTMLElement, _settings: Settings, live: () => boolean) {
