@@ -278,6 +278,42 @@ test("NXW-351/352 a reviewed switch cannot target a replaced skill or fall back 
   }, { ...skillSheetOptions, OPENOX_NATIVE_SKILL_SHEET: "0" }, { browser: false });
 }, 40_000);
 
+test("NXW-356a an older Skills read cannot undo the first switch after closing details", async () => {
+  await fixture(async f => {
+    await skillExamples(f);
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/skills" });
+    const row = page.locator('[data-testid="skill-row"][data-skill="garden-guide"]');
+    const toggle = row.getByTestId("skill-toggle");
+    const release = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>();
+    const changes: boolean[] = [];
+    page.setDefaultTimeout(5_000);
+    try {
+      await row.getByTestId("skill-open").press("Enter");
+      await page.getByTestId("skill-learned").waitFor();
+      await page.route("**/api/skills", async route => {
+        const earlier = await route.fetch();
+        waiting.resolve();
+        await release.promise;
+        await route.fulfill({ response: earlier });
+      }, { times: 1 });
+      page.on("request", r => { if (r.url().endsWith("/api/skills/garden-guide/use")) changes.push(r.postDataJSON().enabled); });
+      await page.getByTestId("skill-close").click();
+      await waiting.promise;
+      const previous = page.waitForResponse("**/api/skills");
+      const flip = () => Promise.all([page.waitForResponse("**/api/skills/garden-guide/use"), toggle.press("Space")]);
+      expect((await flip())[0].ok()).toBeTrue();
+      await row.locator(".switch:not([aria-busy]):not(:checked)").waitFor();
+      release.resolve();
+      await (await previous).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await toggle.isChecked()).toBeFalse();
+      expect((await flip())[0].ok()).toBeTrue();
+      expect(changes).toEqual([false, true]);
+      expect((await f.json("/api/skills/garden-guide")).enabled).toBeTrue();
+    } finally { release.resolve(); await page.context().close(); }
+  }, skillSheetOptions);
+}, 40_000);
+
 test("NXW-353–356 Skills from Identity separates a switch, a refused change, file approval and removal", async () => {
   await fixture(async f => {
     await skillExamples(f);
