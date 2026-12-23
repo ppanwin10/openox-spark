@@ -327,13 +327,13 @@ export function placeToasts() {
   return region;
 }
 
-export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; action?: { label: string; run(): void };
+export function toast(message: string, kind: "info" | "error" = "info", detail?: string, extra?: { body?: string; region?: HTMLElement; action?: { label: string; run(): void };
   /** How long an info toast stays, when it has an action to reach (decision 0064). */
   linger?: number;
   /** Decision 0083 (part 2b): an info toast that isn't a success (a lock for a read-only copy). Decision 0064 (C8, C9): one saying what waits for the Host has
    * the connection pill's sign (its warning while the Host is away, its Updating sign while the page updates). */
   icon?: "lock" | "warning" | "reload" }) {
-  const region = placeToasts();
+  const region = extra?.region ?? placeToasts();
   const muse = document.documentElement.hasAttribute("data-muse");
   if (!muse && !region.matches(":popover-open")) region.showPopover();
   const visible = [...region.querySelectorAll<HTMLElement>(`.toast.${kind}:not(.leaving)`)];
@@ -367,18 +367,19 @@ function linger(element: HTMLElement, ms = 1_800) {
   clearTimeout(lingering.get(element));
   lingering.set(element, setTimeout(() => dismissToast(element), ms));
 }
-export const failed = (error: unknown, unverified?: string, reload?: () => void) => {
+type ScopedReload = { region: HTMLElement; run(): void };
+export const failed = (error: unknown, unverified?: string, reload?: ScopedReload) => {
   if (quietError(error, unverified)) return;
   report(error, unverified, reload);
 };
-function report(error: unknown, unverified?: string, reload?: () => void) {
+function report(error: unknown, unverified?: string, reload?: ScopedReload) {
   const message = error instanceof Error ? error.message : String(error);
   if (unverified && document.documentElement.hasAttribute("data-muse") && (!(error instanceof APIError) || error.status === 408 || error.status >= 500)) toast(unverified, "error", hostText(message));
   else if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Rich pages: a plain title and line, the original under Technical details, and the fix when there is one.
     const explained = explain(error), fix = explained.fix && explained.fix !== "retry" ? explained.fix : undefined;
-    const action = fix ? { label: fixLabel(fix), run: fix === "reload" && reload ? reload : () => runFix(fix) } : undefined;
-    toast(explained.title, "error", explained.detail || undefined, { body: explained.body, action });
+    const action = fix ? { label: fixLabel(fix), run: fix === "reload" && reload ? reload.run : () => runFix(fix) } : undefined;
+    toast(explained.title, "error", explained.detail || undefined, { body: explained.body, action, region: reload?.region });
   }
   else if (document.documentElement.hasAttribute("data-muse") && /^EACCES: permission denied(?:,|$)/.test(message)) toast(t("hostFileAccessDenied"), "error", message);
   else if (document.documentElement.hasAttribute("data-muse") && message === "Failed to fetch") toast(t("requestResultUnavailable"), "error");

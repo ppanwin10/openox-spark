@@ -128,6 +128,14 @@ struct WorkspaceRerunWarning: View {
     @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 15
     @ScaledMetric(relativeTo: .footnote) private var detailSize: CGFloat = 13
 
+    private var reason: some View {
+        Text(verbatim: message)
+            .font(.system(size: detailSize, weight: .medium)).lineSpacing(2)
+            .foregroundStyle(Theme.workspaceSecondary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("workspace.rerun-reason")
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .circular)
         HStack(alignment: .top, spacing: 8) {
@@ -135,29 +143,33 @@ struct WorkspaceRerunWarning: View {
                 .font(.system(size: 14)).foregroundStyle(Theme.danger)
                 .frame(width: 16, height: 18).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "This changed somewhere else"))
-                    .font(.system(size: titleSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text(verbatim: message)
-                    .font(.system(size: detailSize, weight: .medium)).lineSpacing(2)
-                    .foregroundStyle(Theme.workspaceSecondary).textSelection(.enabled)
-                    .accessibilityIdentifier("workspace.rerun-reason")
+                ViewThatFits(in: .vertical) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(localized: "This changed somewhere else"))
+                            .font(.system(size: titleSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                        reason
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    ScrollView { reason.padding(.bottom, 6) }
+                        .scrollBounceBehavior(.basedOnSize).scrollIndicatorsFlash(onAppear: true)
+                }
+                .frame(maxHeight: 128, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
                 Button { dismiss(true) } label: {
                     Text(String(localized: "Reload"))
                         .font(.system(size: detailSize, weight: .medium))
                         .padding(.horizontal, 12).frame(minHeight: 32)
                         .background(Theme.text.opacity(0.07), in: Capsule())
-                        .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.rerun-reload")
             }
-            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "rerun-dismiss", size: 28, glyph: 12) {
                 dismiss(false)
             }
             .padding(.trailing, -6).padding(.top, -4)
         }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
+        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 8)
         .frame(maxWidth: 560)
         .background(.regularMaterial, in: shape)
         .overlay { shape.strokeBorder(Theme.outline).allowsHitTesting(false) }

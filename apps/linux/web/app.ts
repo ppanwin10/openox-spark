@@ -255,7 +255,7 @@ let events: EventSource | undefined;
 let main: HTMLElement | undefined;
 let sidebar: HTMLElement | undefined;
 let transcriptRoot: HTMLElement | undefined;
-let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement; after: HTMLButtonElement; afterRow: HTMLElement; modelWarning: HTMLElement | null;
+let composerRefs: { textarea: HTMLTextAreaElement; send: HTMLButtonElement; attach: HTMLButtonElement; chips: HTMLElement; follow: HTMLElement; services: HTMLElement; picker: HTMLElement; reply: HTMLElement; after: HTMLButtonElement; afterRow: HTMLElement; modelWarning: HTMLElement | null; inputWarning: HTMLElement | null;
   addMic(): void } | undefined;
 let workbench: { element: HTMLElement; route: WorkbenchRoute } | undefined;
 let searchAnchor: { id: number; source: string; query: string; reference: string; hash: string; release: () => void; failed: boolean;
@@ -4182,7 +4182,8 @@ function renderComposer(id: number | null) {
   const afterButton: HTMLButtonElement = h("button", { type: "button", "data-testid": "send-after", onclick: () => void send(undefined, true) }, t("steerAfter"));
   const afterRow = h("div", { className: "composer-after", hidden: true }, afterButton);
   const modelWarning = state.settings?.modelConnections ? h("div", { className: "setting-description", hidden: true, role: "status", "data-testid": "model-recovery" }) : null;
-  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply, after: afterButton, afterRow, modelWarning,
+  const inputWarning = state.settings?.features?.nativeRerunInputs ? h("div", { className: "rerun-warning", role: "alert" }) : null;
+  composerRefs = { textarea, send: sendButton, attach: attachButton, chips, follow, services, picker: servicePicker, reply, after: afterButton, afterRow, modelWarning, inputWarning,
     // Decision 0105: the media read after the box was drawn (opening from the copy) adds the microphone where it would have been, keeping what's typed.
     addMic: () => { if (!row.isConnected || row.querySelector('[data-testid="dictate"]')) return; const added = makeMic(); if (added) sendButton.before(added); } };
   if (!cachedSkills() && !skillsRequested) { skillsRequested = true; void loadSkills().then(() => updateComposer(), () => { skillsRequested = false; }); }
@@ -4196,7 +4197,7 @@ function renderComposer(id: number | null) {
   awaySlot = h("div", { className: "away-slot", "data-testid": "away-slot", hidden: true });
   awaySlotKey = "";
   drawAwaySlot();
-  return h("div", { className: "composer-wrap" }, servicePicker, services, awaySlot, box, picker, camera, photos, images, videos);
+  return h("div", { className: "composer-wrap" }, servicePicker, inputWarning, services, awaySlot, box, picker, camera, photos, images, videos);
 }
 
 const genericImage = (file: File) => file.type.startsWith("image/") && (!file.name || /^image\.(png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?)$/i.test(file.name));
@@ -4436,6 +4437,7 @@ function editingHere() {
 
 function startEdit(entry: number, text: string) {
   if (!composerRefs || state.route.name !== "chat" || state.route.id === null) return;
+  composerRefs.inputWarning?.replaceChildren();
   if (museMode() && !state.editBackup) {
     state.editBackup = { conversation: state.route.id, text: composerRefs.textarea.value, attachments: state.attachments, reply: state.replyDrafts.get(draftKey()) };
     if (state.editBackup.reply) toast(t("mrEditReplyCancelled"));
@@ -4456,6 +4458,7 @@ function cancelEdit() {
   state.editing = null;
   const backup = state.editBackup; state.editBackup = null;
   if (composerRefs) {
+    composerRefs.inputWarning?.replaceChildren();
     composerRefs.textarea.value = backup?.text ?? "";
     if (backup) {
       state.drafts.set(draftKey(), backup.text); state.attachments = backup.attachments;
@@ -4562,17 +4565,16 @@ async function rerunFrom(id: number, entry: number, text?: string, checked?: Inp
 }
 
 function rerunFailed(error: unknown, checked?: InputReview) {
-  const review = checked?.choice.review;
-  const reload = review && error instanceof APIError && error.status === 409 ? () => {
-    const { id, scope } = review;
-    if (!state.paired || shownId() !== id || state.deviceID !== scope.device || state.settings?.profile.id !== scope.connection ||
-        state.settings.contentEpoch !== scope.epoch || state.sending) {
-      toast(t("museMessageChanged"), "error");
-      return;
-    }
+  if (!checked || !(error instanceof APIError) || error.status !== 409) return failed(error, t("rerunResultUnknown"));
+  const { id, scope } = checked.choice.review, region = composerRefs?.inputWarning;
+  const current = () => region?.isConnected && state.paired && shownId() === id && state.deviceID === scope.device &&
+    state.settings?.profile.id === scope.connection && state.settings.contentEpoch === scope.epoch;
+  if (!region || !current()) return toast(t("museMessageChanged"), "error");
+  region.replaceChildren();
+  failed(error, t("rerunResultUnknown"), { region, run: () => {
+    if (!current() || state.sending) return toast(t("museMessageChanged"), "error");
     void loadView();
-  } : undefined;
-  failed(error, t("rerunResultUnknown"), reload);
+  } });
 }
 
 async function regenerate(id: number, entry: number, source?: string) {
@@ -4582,6 +4584,7 @@ async function regenerate(id: number, entry: number, source?: string) {
     if (!review) return;
     checked = review.checked;
     if (!checked) return await rerunFrom(id, entry);
+    composerRefs?.inputWarning?.replaceChildren();
     state.sending = true;
     updateComposer();
     try { await rerunFrom(id, entry, undefined, checked); }
@@ -4976,6 +4979,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   const attachments = direct ? [] : state.attachments;
   const files = attachments.map(file => file.path);
   if (!text && !files.length && !direct) return;
+  composerRefs.inputWarning?.replaceChildren();
   if (museMode() && files.length > 10) { toast(t("attachmentCountLimit"), "error"); return; }
   // Decision 0081: files kept while the Host was away, and it's back: they're uploaded first, then this goes on as any message (a reply too).
   if (!direct && !editingHere() && !hostAway() && !offlineStart() && origin.name === "chat" && origin.id !== null && attachments.some(file => keptPath.test(file.path))) {
