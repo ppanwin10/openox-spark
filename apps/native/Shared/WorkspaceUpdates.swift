@@ -165,12 +165,17 @@ extension WorkspaceClient {
     nonisolated func checkChatUpdates(_ receipt: ChatRead) async throws -> Bool {
         try checkScope(receipt.nativeEdit)
         let expected = Set(receipt.ids)
-        let matches = try await inboxEntries().compactMap(\.update).filter { expected.contains($0.id) }
+        let matches = try await inboxEntries().entries.compactMap(\.update).filter { expected.contains($0.id) }
         guard matches.count == expected.count, matches.allSatisfy({ $0.chat == receipt.conversationId }) else { throw Issue.unconfirmed }
         return matches.allSatisfy { !$0.unread }
     }
 
-    nonisolated func inboxEntries() async throws -> [PanelItem] {
+    nonisolated struct ActivityInbox: Sendable {
+        let entries: [PanelItem]
+        let unreadCount: Int?
+    }
+
+    nonisolated func inboxEntries(includingCount: Bool = false) async throws -> ActivityInbox {
         struct Inbox: Decodable {
             struct Chat: Decodable { let title: String; let mainChat, temporary: Bool? }
             let notifications: [Notice]
@@ -181,15 +186,20 @@ extension WorkspaceClient {
             let chats: [String: Chat]?
         }
         let page: Inbox = try await get("notifications?native=1")
-        guard page.warning == nil else { throw Issue.incompatible }
+        guard page.warning == nil, !includingCount || page.available != false else { throw Issue.incompatible }
+        if let scope = page.nativeUpdates { try checkScope(scope) }
+        if page.nativeUpdates != nil || includingCount && page.unreadCount != nil {
+            guard page.available == true, let limit = page.limit, (1...1000).contains(limit), page.notifications.count <= limit,
+                  Set(page.notifications.map(\.id)).count == page.notifications.count,
+                  page.notifications.lazy.filter({ $0.readAt == nil && $0.cancelledAt == nil }).count == page.unreadCount
+            else { throw Issue.incompatible }
+        }
         guard let scope = page.nativeUpdates else {
-            return try page.notifications.filter { $0.cancelledAt == nil }.map {
+            let entries = try page.notifications.filter { $0.cancelledAt == nil }.map {
                 try PanelItem(id: $0.id, title: $0.text($0.title), detail: $0.text($0.body))
             }
+            return ActivityInbox(entries: entries, unreadCount: includingCount ? page.unreadCount : nil)
         }
-        try checkScope(scope)
-        guard page.available == true, let limit = page.limit, (1...1000).contains(limit), page.notifications.count <= limit,
-              Set(page.notifications.map(\.id)).count == page.notifications.count else { throw Issue.incompatible }
         let entries = try page.notifications.map { notice in
             let update = try notice.update(scope)
             let context: String?
@@ -205,8 +215,7 @@ extension WorkspaceClient {
             return PanelItem(id: update.id, title: update.title, detail: update.body, update: update,
                              sourceTitle: context, linkedChat: linkedChat)
         }
-        guard entries.filter({ $0.update?.unread == true }).count == page.unreadCount else { throw Issue.incompatible }
-        return entries
+        return ActivityInbox(entries: entries, unreadCount: page.unreadCount)
     }
 
     private nonisolated func verifiedUpdate(_ notice: Notice, original: AgentUpdate) throws -> AgentUpdate {

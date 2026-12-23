@@ -48,10 +48,13 @@ struct WorkspaceAgentPanel: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var sectionSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .footnote) private var noteSize: CGFloat = 13
 
     private enum Page {
         case loading
-        case content([WorkspaceClient.PanelItem])
+        case activity(WorkspaceClient.ActivityInbox)
+        case identity([WorkspaceClient.PanelItem])
         case error(String)
     }
 
@@ -73,6 +76,7 @@ struct WorkspaceAgentPanel: View {
             .padding(.horizontal, 12)
             #endif
             tabs.padding(.horizontal, 16)
+                .animation(reduced ? nil : .smooth(duration: 0.27), value: selected)
             ScrollView {
                 VStack(spacing: 12) {
                     if session.index?.portraitMissing == true {
@@ -142,8 +146,8 @@ struct WorkspaceAgentPanel: View {
         }
         .sheet(item: $update, onDismiss: finishUpdate) { item in
             WorkspaceUpdateView(original: item, client: client, session: session, latest: {
-                guard case .content(let entries) = page else { return nil }
-                return entries.first { $0.id == item.id }?.update
+                guard case .activity(let inbox) = page else { return nil }
+                return inbox.entries.first { $0.id == item.id }?.update
             }) { source = $0 }
         }
         .task(id: openingChat) {
@@ -159,16 +163,16 @@ struct WorkspaceAgentPanel: View {
             let current = selected
             if current != .activity { page = .loading }
             do {
-                let records: [WorkspaceClient.PanelItem]
+                let result: Page
                 switch current {
-                case .activity: records = try await client.inboxEntries()
-                case .identity: records = try await client.identityEntries()
+                case .activity: result = .activity(try await client.inboxEntries(includingCount: index.polishedIdentity))
+                case .identity: result = .identity(try await client.identityEntries())
                 case .approvals, .browsers: return
                 }
-                guard !Task.isCancelled, selected == current else { return }
-                page = .content(records)
+                guard !Task.isCancelled, selected == current, session.uses(client) else { return }
+                page = result
             } catch {
-                guard !Task.isCancelled, selected == current else { return }
+                guard !Task.isCancelled, selected == current, session.uses(client) else { return }
                 page = .error(error.localizedDescription)
                 session.accessFailed(error, from: client)
             }
@@ -234,8 +238,8 @@ struct WorkspaceAgentPanel: View {
         do {
             let target = try await client.updateSource(item)
             guard !Task.isCancelled, openingChat == item, selected == .activity, update == nil else { return }
-            guard case .chat(let id) = target, case .content(let entries) = page,
-                  let current = entries.first(where: { $0.id == item.id }),
+            guard case .chat(let id) = target, case .activity(let inbox) = page,
+                  let current = inbox.entries.first(where: { $0.id == item.id }),
                   current.linkedChat == id, current.update?.matches(item) == true else {
                 unavailableChat = item.id
                 return
@@ -258,7 +262,8 @@ struct WorkspaceAgentPanel: View {
         unavailableChat = nil
         page = .loading
         visibleUpdates = 30
-        withAnimation(reduced ? nil : .smooth(duration: 0.27)) { selected = tab }
+        if index.polishedIdentity || reduced { selected = tab }
+        else { withAnimation(.smooth(duration: 0.27)) { selected = tab } }
     }
 
     private func move(_ key: KeyEquivalent, from tab: WorkspaceClient.Tab, modifiers: EventModifiers) -> KeyPress.Result {
@@ -341,23 +346,30 @@ struct WorkspaceAgentPanel: View {
                     .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-panel")
-        case .content(let entries) where selected == .identity:
+        case .identity(let entries):
             identity(entries)
-        case .content(let entries):
+        case .activity(let inbox):
+            let entries = inbox.entries
+            let polished = index.polishedIdentity
             VStack(alignment: .leading, spacing: 12) {
                 let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
                 layout {
-                    Text(String(localized: "Updates")).font(.body.weight(.medium))
+                    Text(String(localized: "Updates")).font(polished ? .system(size: sectionSize) : .body.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.section.updates")
-                    if entries.first?.update != nil {
-                        let count = entries.filter { $0.update?.unread == true }.count
-                        Text(String(localized: "Unread updates: \(count.formatted())")).font(.footnote)
-                            .foregroundStyle(Theme.secondaryText).accessibilityIdentifier("workspace.updates-count")
+                    if let count = inbox.unreadCount, polished || !entries.isEmpty {
+                        Text(polished ? String(localized: "Unread notifications: \(count.formatted())") : String(localized: "Unread updates: \(count.formatted())"))
+                            .font(polished ? .system(size: noteSize) : .footnote)
+                            .foregroundStyle(polished ? Theme.workspaceSecondary : Theme.secondaryText)
+                            .accessibilityIdentifier("workspace.updates-count")
                     }
                 }
+                .frame(minHeight: polished ? 36 : nil)
                 if entries.isEmpty {
-                    Text(String(localized: "No activity updates yet.")).font(.callout).foregroundStyle(Theme.secondaryText)
+                    Text(String(localized: "No activity updates yet."))
+                        .font(polished ? .system(size: noteSize) : .callout)
+                        .foregroundStyle(polished ? Theme.workspaceSecondary : Theme.secondaryText)
+                        .accessibilityIdentifier("workspace.updates-empty")
                 }
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(entries.prefix(visibleUpdates)) { entry in

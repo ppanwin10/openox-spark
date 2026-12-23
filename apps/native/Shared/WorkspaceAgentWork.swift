@@ -3,14 +3,17 @@ import SwiftUI
 private struct TaskDisclosure: View {
     let title, id: String
     @Binding var expanded: Bool
+    var polished = false
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @ScaledMetric(relativeTo: .subheadline) private var sectionSize: CGFloat = 14
 
     var body: some View {
         Button {
             withAnimation(reduced ? nil : .smooth(duration: 0.38)) { expanded.toggle() }
         } label: {
             HStack {
-                Text(verbatim: title).font(.body.weight(.medium)).multilineTextAlignment(.leading)
+                Text(verbatim: title).font(polished ? .system(size: sectionSize, weight: .medium) : .body.weight(.medium))
+                    .multilineTextAlignment(.leading)
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption.bold())
                     .rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
@@ -38,6 +41,7 @@ struct WorkspaceAgentWork: View {
     @State private var showingAll = false
     @State private var pending: WorkspaceClient.ScheduledTask?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var noteSize: CGFloat = 13
 
     private var refresh: String { "\(session.reload)-\(session.taskRevision)" }
     private var heading: String {
@@ -47,14 +51,22 @@ struct WorkspaceAgentWork: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            TaskDisclosure(title: heading, id: "section.activity", expanded: $expanded)
+            TaskDisclosure(title: heading, id: "section.activity", expanded: $expanded, polished: index.polishedIdentity)
                 .disabled(tasks == nil)
             if taskFailure {
                 retry(id: "tasks") { retryTasks += 1 }
             } else if expanded {
                 if let tasks {
                     if tasks.isEmpty {
-                        Text(String(localized: "No scheduled tasks")).font(.callout).foregroundStyle(Theme.secondaryText)
+                        if index.polishedIdentity {
+                            Text(String(localized: "No scheduled tasks. Ask your agent in chat to arrange one."))
+                                .font(.system(size: noteSize)).foregroundStyle(Theme.workspaceSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 4).padding(.bottom, 12)
+                                .accessibilityIdentifier("workspace.schedule-empty")
+                        } else {
+                            Text(String(localized: "No scheduled tasks")).font(.callout).foregroundStyle(Theme.secondaryText)
+                        }
                     } else {
                         AgentTaskRows(tasks: index.richPages ? Array(tasks.prefix(3)) : tasks, grouped: false, permissions: permissions)
                         if index.richPages && tasks.count > 3 {
