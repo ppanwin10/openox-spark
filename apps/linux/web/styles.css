@@ -2875,6 +2875,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .skills-section .skill-row.off .permission-row-title, .skills-section .skill-row.off .skill-open small { opacity: 0.75; }
 .skills-section .icon-button { width: 32px; height: 32px; flex: none; }
 .skills-section .icon-spacer { width: 32px; }
+.checked-skills .skill-row.off .skill-open :is(.permission-row-title, small) { opacity: 1; }
+.checked-skills .skills-section :is(.icon-button, .icon-spacer) { width: 44px; height: 44px; }
+.checked-skills .skills-section .skill-open { min-height: 44px; justify-content: center; }
+:root[data-ui-polish][data-auto-accent] .checked-skills .skills-head .button.primary { color: light-dark(#FFF, #181818); }
+@media (pointer: coarse) { .checked-skills .skills-head .button { min-height: 44px; } }
 .skill-learned, .dialog p.skill-learned { margin: 0; padding: 10px 12px; border-radius: 12px; background: light-dark(#EAEAEA, #414344); color: var(--text); font-size: 13px; line-height: 18px; }
 @media (max-width: 599px) { .skills-head { flex-direction: column; gap: 12px; } }
 .muse-file-card.skills { grid-column: 1 / -1; height: 104px; background: radial-gradient(ellipse at 75% 100%, #1F9D74, #0B6B4D 70%); }

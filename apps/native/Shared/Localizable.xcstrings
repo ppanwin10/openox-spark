@@ -10335,6 +10335,216 @@
         }
       }
     },
+    "Built-in skills": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置技能"
+          }
+        }
+      }
+    },
+    "Choose a nonempty .md or .skill file up to 1 MiB.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择不超过 1 MiB 的 .md 或 .skill 文件，文件内容不能为空。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the change. Check the latest list before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认更改是否生效。请先查看最新列表，再决定是否重试。"
+          }
+        }
+      }
+    },
+    "Included with the app. You can turn these off, but not delete them.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用自带的技能可以关闭，但不能删除。"
+          }
+        }
+      }
+    },
+    "Learned %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@学会"
+          }
+        }
+      }
+    },
+    "Learned from your chats": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天中学会的"
+          }
+        }
+      }
+    },
+    "Local": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地"
+          }
+        }
+      }
+    },
+    "No skills yet. Ask your agent to create one for a task you repeat.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有技能。经常重复做的事，可以让助理帮你做成技能。"
+          }
+        }
+      }
+    },
+    "Not used yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没用过"
+          }
+        }
+      }
+    },
+    "Reads %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于 %@"
+          }
+        }
+      }
+    },
+    "Saved from your requests and the sites read for you. Turn a skill off or delete it at any time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助理从你的请求和查过的网站中记下的做法。随时可以关闭或删除。"
+          }
+        }
+      }
+    },
+    "This adds a skill to this workspace. It won’t send a chat message or grant any permissions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传后会在当前工作区添加一项技能。不会发送聊天消息，也不会授予任何权限。"
+          }
+        }
+      }
+    },
+    "This skill changed. Check the latest version before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这项技能已更改。请先查看最新版本，再决定是否重试。"
+          }
+        }
+      }
+    },
+    "Upload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传"
+          }
+        }
+      }
+    },
+    "Upload %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传“%@”？"
+          }
+        }
+      }
+    },
+    "Use %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 %@"
+          }
+        }
+      }
+    },
+    "Used %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次使用：%@"
+          }
+        }
+      }
+    },
+    "Used %lld times": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用过 %lld 次"
+          }
+        }
+      }
+    },
+    "Used once": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用过 1 次"
+          }
+        }
+      }
+    },
+    "Your agent uses a skill when a request matches its description. Turn it off to stop using it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求和技能说明相符时，助理会自动使用这项技能。关闭后就不再使用。"
+          }
+        }
+      }
+    },
+    "Your skills": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的技能"
+          }
+        }
+      }
+    },
     "Skills": {
       "localizations": {
         "zh-Hans": {

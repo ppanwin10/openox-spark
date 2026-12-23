@@ -301,7 +301,7 @@ struct WorkspaceCollectionView: View {
             }
             Section(String(localized: "Workspace")) {
                 if index.order.all.contains("connectors") { destination(String(localized: "Connectors"), "square.grid.2x2", "connectors") }
-                destination(String(localized: "Skills"), "wrench.and.screwdriver", "settings/skills")
+                if !index.nativeSkillSheet { destination(String(localized: "Skills"), "wrench.and.screwdriver", "settings/skills") }
                 destination(String(localized: "Browser"), "globe", "settings/browser")
                 destination(String(localized: "Secure store"), "lock", "settings/secrets")
                 destination(String(localized: "Permissions"), "hand.raised", "settings/permissions")
@@ -342,6 +342,7 @@ struct WorkspaceItemView: View {
     let session: WorkspaceSession
     let spaceDetails: Bool
     var fromChat = false
+    var listing: WorkspaceClient.SkillListing?
     let changed: () -> Void
     @State private var saving = false
     @State private var problem: String?
@@ -359,10 +360,11 @@ struct WorkspaceItemView: View {
             if spaceDetails {
                 Text(verbatim: item.title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
-            if fromChat {
+            if fromChat || listing != nil {
                 if let skill {
                     Text(verbatim: skill.description).foregroundStyle(Theme.workspaceSecondary)
                         .accessibilityIdentifier("workspace.skill-description")
+                    if let listing, listing.learned != nil { Text(listing.usage).font(.footnote).foregroundStyle(Theme.workspaceSecondary) }
                 }
             } else { Text(verbatim: skill?.description ?? item.body) }
             if let skill {
@@ -380,13 +382,13 @@ struct WorkspaceItemView: View {
                 Text(verbatim: spaceDetails ? String(localized: "Space") : item.title).font(.title2.weight(.semibold)).lineLimit(2)
                     .accessibilityIdentifier("workspace.item-title")
                 Spacer()
-                if fromChat, let skill, skill.personal {
+                if fromChat || listing != nil, let skill, skill.personal {
                     WorkspaceAction(title: String(localized: "Edit skill"), icon: "pencil", id: "edit-skill", size: 44) { editing = skill }
-                } else if !fromChat, let skill, skill.personal && skill.removalRevision != nil {
+                } else if !fromChat, listing == nil, let skill, skill.personal && skill.removalRevision != nil {
                     WorkspaceAction(title: String(localized: "Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
                         .disabled(saving)
                 }
-                WorkspaceAction(title: fromChat ? String(localized: "Close") : String(localized: "Done"), icon: "xmark", id: "close-item", size: fromChat ? 44 : 36) { dismiss() }
+                WorkspaceAction(title: fromChat || listing != nil ? String(localized: "Close") : String(localized: "Done"), icon: "xmark", id: "close-item", size: fromChat || listing != nil ? 44 : 36) { dismiss() }
                     .disabled(saving)
             }
             if fromChat {
@@ -396,7 +398,7 @@ struct WorkspaceItemView: View {
                 }
             } else { ScrollView { details } }
             if let problem { Text(verbatim: problem).font(.callout) }
-            if !fromChat, let skill {
+            if !fromChat, listing == nil, let skill {
                 if skill.personal {
                     Button(String(localized: "Edit skill")) { editing = skill }
                         .buttonStyle(PillButtonStyle(kind: .secondary))
@@ -454,7 +456,8 @@ struct WorkspaceItemView: View {
         .sheet(item: $editing) { original in
             WorkspaceRecordEditor(.skill(original), client: client, session: session) {
                 changed()
-                if !fromChat { retry += 1 }
+                if listing != nil { dismiss() }
+                else if !fromChat { retry += 1 }
             }
         }
         #if os(macOS)
@@ -468,13 +471,14 @@ struct WorkspaceItemView: View {
 
     private func loadSkill() async {
         guard needsSkill else { return }
-        if fromChat { skill = nil }
+        if fromChat || listing != nil { skill = nil }
         problem = nil
         do {
             guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
             let detail = try await client.skill(item.id)
             try Task.checkCancellation()
             guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
+            if let listing, detail.source != listing.source || detail.useRevision != listing.useRevision { throw WorkspaceClient.Issue.skillChanged }
             skill = detail
         } catch {
             if !Task.isCancelled {

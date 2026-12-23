@@ -19,7 +19,7 @@ extension ComputerAPI.Failure {
 nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
         case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, checkUnavailable, unanswered, attachment, reaction, preview
-        case branchUnconfirmed, rerunUnconfirmed, searchSource
+        case branchUnconfirmed, rerunUnconfirmed, searchSource, skillChanged, skillFile, skillUnconfirmed
 
         var errorDescription: String? {
             switch self {
@@ -38,6 +38,9 @@ nonisolated struct WorkspaceClient: Sendable {
             case .rerunUnconfirmed: String(localized: "Couldn’t confirm the replacement. Checking won’t send another message.")
             case .preview: String(localized: "Open the full workspace to view this file.")
             case .searchSource: String(localized: "This search source could not be loaded. Return to the latest messages or search again. Your draft is kept.")
+            case .skillChanged: String(localized: "This skill changed. Check the latest version before trying again.")
+            case .skillFile: String(localized: "Choose a nonempty .md or .skill file up to 1 MiB.")
+            case .skillUnconfirmed: String(localized: "Couldn’t confirm the change. Check the latest list before trying again.")
             }
         }
     }
@@ -270,6 +273,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var proactiveAgent = false
         var nativeChatServices = false
         var nativeConnectorReview = false
+        var nativeSkillSheet = false
         var nativeReadAloud = false
     }
 
@@ -282,6 +286,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let proactiveAgent: Bool?
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
+            let nativeSkillSheet: Bool?
             let nativeReadAloud: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
@@ -499,6 +504,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
                      nativeConnectorReview: settings.features?.nativeConnectorReview == true && settings.features?.chatSettings == true &&
                          settings.features?.connectors == true && chatScope != nil,
+                     nativeSkillSheet: settings.features?.nativeSkillSheet == true && settings.features?.richPages == true && chatScope != nil,
                      nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)
     }
 
@@ -608,6 +614,18 @@ nonisolated struct WorkspaceClient: Sendable {
         let route = "/api/files/content?path=" + ComputerAPI.segment(local.path)
         _ = try await api.request("PUT", route, body: local.data, contentType: "application/octet-stream", contentEpoch: epoch)
         return try await checkPortraitUpload(local)
+    }
+
+    func importSkill(_ file: SkillFile) async throws -> String {
+        guard chatScope != nil, try await currentSettings().features?.nativeSkillSheet == true else { throw Issue.replaced }
+        try Task.checkCancellation()
+        let result = try await api.request("POST", "/api/skills/import", body: file.data, contentType: "application/octet-stream", contentEpoch: epoch)
+        let receipt = try JSONDecoder().decode(SkillListing.self, from: result)
+        guard receipt.source == "profile", receipt.deletable, !receipt.name.isEmpty, let revision = receipt.useRevision,
+              !revision.isEmpty else { throw Issue.skillUnconfirmed }
+        let saved = try await skill(receipt.name)
+        guard saved.personal, saved.useRevision == revision else { throw Issue.skillUnconfirmed }
+        return saved.name
     }
 
     func document(_ path: String) async throws -> Document {

@@ -2,7 +2,7 @@ import { lstat, rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { OxError, skillProblems, type FunctionCall, type LinuxProfile } from "@openox/agent/linux";
 import { requestChannels, sameOrigin } from "../auth";
-import { personalLearningEnabled } from "../config";
+import { nativeSkillSheetEnabled, personalLearningEnabled } from "../config";
 import { bodyBytes, HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -30,10 +30,16 @@ const learnedOf = (skill: ResolvedSkill, profile: string) => {
 };
 const removalRevision = (skill: ResolvedSkill, profile: string) => new Bun.CryptoHasher("sha256")
   .update(JSON.stringify([profile, skill.name, serializeSkill(skill), Object.entries(skill.resources).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)])).digest("hex");
-const row = (skill: ResolvedSkill, preferences: SkillPreferences, profile: string) => ({ ...learnedOf(skill, profile), name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
-  ...personalLearningEnabled() && skill.owner.kind === "profile" ? { removalRevision: removalRevision(skill, profile) } : {},
-  path: skill.owner.kind === "repository" ? `repositories/${skill.owner.id}/skills/${skill.name}/SKILL.md` : `skills/${skill.name}/SKILL.md`, services: skill.services,
-  enabled: preferences.enabled(skill.name), lastUsedAt: preferences.lastUsed(skill.name), deletable: skill.owner.kind === "profile", builtIn: skill.owner.kind === "system" });
+const useRevision = (skill: ResolvedSkill, revision: string) => new Bun.CryptoHasher("sha256")
+  .update(JSON.stringify([skill.owner.kind, skill.owner.kind === "repository" ? skill.owner.id : null, revision])).digest("hex");
+function row(skill: ResolvedSkill, preferences: SkillPreferences, profile: string) {
+  const checked = nativeSkillSheetEnabled(), personal = skill.owner.kind === "profile", removable = personalLearningEnabled() && personal;
+  const revision = checked || removable ? removalRevision(skill, profile) : "";
+  return { ...learnedOf(skill, profile), name: skill.name, description: skill.description, source: skill.owner.kind === "repository" ? skill.owner.id : skill.owner.kind,
+    ...removable ? { removalRevision: revision } : {}, ...checked ? { useRevision: useRevision(skill, revision) } : {},
+    path: skill.owner.kind === "repository" ? `repositories/${skill.owner.id}/skills/${skill.name}/SKILL.md` : `skills/${skill.name}/SKILL.md`, services: skill.services,
+    enabled: preferences.enabled(skill.name), lastUsedAt: preferences.lastUsed(skill.name), deletable: personal, builtIn: skill.owner.kind === "system" };
+}
 const revisionOf = (skill: SkillContent) => new Bun.CryptoHasher("sha256").update(serializeSkill(skill)).digest("hex").slice(0, 16);
 
 async function replaceLocalSkillFile(local: string, name: string, text: string) {
@@ -88,7 +94,7 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
     try {
       skill = build();
       const save = () => writeProfileSkill(context.profile(), skill);
-      await (learning ? context.profile().skillsLock(save) : save());
+      await (learning || nativeSkillSheetEnabled() ? context.profile().skillsLock(save) : save());
     } catch (error) {
       if (error instanceof OxError) throw new HTTPError(error.code === "conflict" ? 409 : 400, error.message);
       throw error;
@@ -237,7 +243,8 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
       description: `${skill.description} Files: repositories/${skill.owner.kind === "repository" ? skill.owner.id : "local"}/skills/${skill.name}/` })),
     routes: {
       skills: async (request, _url, parts, owner) => {
-        if (!parts.length && request.method === "GET") return json({ skills: (await skillCatalog(context)).map(skill => row(skill, preferences, context.settings().profile.id)) });
+        if (!parts.length && request.method === "GET") return json({ skills: (await skillCatalog(context)).map(skill => row(skill, preferences, context.settings().profile.id)),
+          ...nativeSkillSheetEnabled() ? { checkedUse: true } : {} });
         if (!parts.length && request.method === "POST") {
           const body = await payload<{ name?: unknown; description?: unknown; instructions?: unknown }>(request);
           if (typeof body.name !== "string" || typeof body.description !== "string" || typeof body.instructions !== "string") throw new HTTPError(400, "Name, description and instructions are required");
@@ -248,6 +255,28 @@ export const skillsModule: VMFactory = async (context: VMContext) => {
           const bytes = await bodyBytes(request, packageLimits.archive, "The skill file is too large");
           if (!bytes.length) throw new HTTPError(400, "The file is empty");
           return saved(() => importedSkill(bytes));
+        }
+        if (parts.length === 2 && parts[1] === "use" && request.method === "PUT" && nativeSkillSheetEnabled()) {
+          if (!owner || requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Use a direct paired workspace.");
+          const name = parts[0]!, profile = context.profile(), epoch = context.contentEpoch?.(), id = context.settings().profile.id;
+          const supplied = request.headers.get("x-openox-content-epoch");
+          if ((supplied !== null || epoch) && supplied !== String(epoch)) throw new HTTPError(409, "The workspace changed. Review the skill again.");
+          const body = await payload<{ expectedRevision?: unknown; enabled?: unknown }>(request, 1024);
+          if (typeof body?.enabled !== "boolean" || typeof body.expectedRevision !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedRevision)
+            || Object.keys(body).length !== 2) throw new HTTPError(400, "Choose the skill you reviewed.");
+          const { enabled, expectedRevision } = body;
+          await profile.skillsLock(async () => {
+            const skill = (await skillCatalog(context)).find(item => item.name === name);
+            if (!skill || useRevision(skill, removalRevision(skill, id)) !== expectedRevision || !await context.ownerActive?.(owner)
+              || request.signal.aborted || context.contentBlocked?.() || context.contentEpoch?.() !== epoch || context.profile() !== profile
+              || context.settings().profile.id !== id || !nativeSkillSheetEnabled()) {
+              throw new HTTPError(409, "This skill changed after you opened it. Open it again to see the latest version.");
+            }
+            await preferences.setEnabled(name, enabled);
+          });
+          context.logs.info("skills", `enabled name=${name} value=${enabled} checked=true`);
+          context.emit({ type: "skills" });
+          return json({ name, enabled, useRevision: expectedRevision });
         }
         if (parts.length === 2 && parts[1] === "enabled" && request.method === "PUT") {
           const name = parts[0]!;

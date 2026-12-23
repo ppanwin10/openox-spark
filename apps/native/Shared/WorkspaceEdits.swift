@@ -122,10 +122,38 @@ extension WorkspaceClient {
 
     nonisolated struct Skill: Decodable, Identifiable, Sendable {
         let name, description, instructions, revision, source: String
-        let removalRevision: String?
+        let removalRevision, useRevision: String?
         let enabled, editable: Bool
         var id: String { name }
         var personal: Bool { editable && source == "profile" }
+    }
+
+    nonisolated struct SkillFile: Sendable {
+        let name: String
+        let data: Data
+
+        @concurrent static func read(_ url: URL) async throws -> Self {
+            let limit = 1_048_576
+            guard url.isFileURL, ["md", "skill"].contains(url.pathExtension.lowercased()) else { throw Issue.skillFile }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true,
+                  let size = info.fileSize, (1...limit).contains(size) else { throw Issue.skillFile }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { handle.closeFile() }
+            guard let data = try handle.read(upToCount: limit + 1), data.count == size else { throw Issue.skillFile }
+            return Self(name: url.lastPathComponent, data: data)
+        }
+    }
+
+    nonisolated func setSkill(_ original: SkillListing, enabled: Bool) async throws {
+        struct Change: Encodable { let enabled: Bool; let expectedRevision: String }
+        struct Receipt: Decodable { let name: String; let enabled: Bool; let useRevision: String }
+        guard chatScope != nil, let revision = original.useRevision, !revision.isEmpty, original.enabled != enabled else { throw Issue.skillChanged }
+        let result: Receipt = try await write("PUT", "skills/\(ComputerAPI.segment(original.name))/use",
+                                              Change(enabled: enabled, expectedRevision: revision))
+        guard result.name == original.name, result.enabled == enabled, result.useRevision == revision else { throw Issue.skillUnconfirmed }
     }
 
     nonisolated func createSkill(name: String, description: String, instructions: String) async throws {
@@ -145,10 +173,19 @@ extension WorkspaceClient {
     }
 
     nonisolated func deleteSkill(_ original: Skill) async throws {
+        guard original.personal, let revision = original.removalRevision, !revision.isEmpty else { throw Issue.incompatible }
+        try await deleteSkill(original.name, revision: revision)
+    }
+
+    nonisolated func deleteSkill(_ original: SkillListing) async throws {
+        guard original.removable, let revision = original.removalRevision else { throw Issue.incompatible }
+        try await deleteSkill(original.name, revision: revision)
+    }
+
+    private nonisolated func deleteSkill(_ name: String, revision: String) async throws {
         struct Removal: Encodable { let expectedRevision: String; let confirm: Bool }
         struct Receipt: Decodable { let deleted: Bool }
-        guard original.personal, let revision = original.removalRevision, !revision.isEmpty else { throw Issue.incompatible }
-        let receipt: Receipt = try await write("DELETE", "skills/" + ComputerAPI.segment(original.name) + "/personal",
+        let receipt: Receipt = try await write("DELETE", "skills/" + ComputerAPI.segment(name) + "/personal",
                                                Removal(expectedRevision: revision, confirm: true))
         guard receipt.deleted else { throw Issue.unconfirmed }
     }

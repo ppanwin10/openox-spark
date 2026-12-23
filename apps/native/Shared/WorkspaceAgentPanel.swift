@@ -106,17 +106,26 @@ struct WorkspaceAgentPanel: View {
             WorkspaceAgentEditor(agent: agent, client: client, session: session)
         }
         .sheet(isPresented: $showingSkills, onDismiss: { retry += 1 }) {
-            VStack(spacing: 12) {
-                HStack {
-                    Text(String(localized: "Skills")).font(.headline)
-                    Spacer()
-                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-skills", size: 44) { showingSkills = false }
-                }.padding(.horizontal, 16).padding(.top, 8)
-                WorkspaceCollectionView(page: .skills, client: client, session: session, index: index, identitySheet: true)
+            Group {
+                if index.nativeSkillSheet && client.matchesAccessHost(session.host) {
+                    WorkspaceSkillsView(client: client, session: session) { showingSkills = false }
+                        #if os(macOS)
+                        .frame(minWidth: 420, idealWidth: 520, maxWidth: 520, minHeight: 380, idealHeight: 720, maxHeight: 720)
+                        #endif
+                } else {
+                    VStack(spacing: 12) {
+                        HStack {
+                            Text(String(localized: "Skills")).font(.headline)
+                            Spacer()
+                            WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-skills", size: 44) { showingSkills = false }
+                        }.padding(.horizontal, 16).padding(.top, 8)
+                        WorkspaceCollectionView(page: .skills, client: client, session: session, index: index, identitySheet: true)
+                    }
+                    #if os(macOS)
+                    .frame(width: 500, height: 540)
+                    #endif
+                }
             }
-            #if os(macOS)
-            .frame(width: 500, height: 540)
-            #endif
         }
         .sheet(item: $approval, onDismiss: finishUpdate) { record in
             WorkspaceApprovalDetail(record: record, client: client, session: session) { source = .chat($0) }

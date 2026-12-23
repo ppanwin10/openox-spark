@@ -804,16 +804,68 @@ extension WorkspaceClient {
         guard result.path == original.path else { throw Issue.replaced }
     }
 
+    nonisolated struct SkillListing: Decodable, Sendable, Identifiable {
+        struct Learned: Decodable, Sendable {
+            let from, site, title: String?
+            let at: String
+            let uses: Int?
+        }
+        let name, description, source: String
+        let enabled, deletable, builtIn: Bool
+        let useRevision, removalRevision: String?
+        let learned: Learned?
+        let lastUsedAt: Double?
+        var id: String { name }
+        var title: String {
+            guard learned?.from == "chats", let title = learned?.title, !title.isEmpty else { return name }
+            return title
+        }
+        var removable: Bool { source == "profile" && deletable && !builtIn && removalRevision?.isEmpty == false }
+    }
+
+    nonisolated struct SkillCatalog: Decodable, Sendable {
+        struct Group: Identifiable, Sendable {
+            let id: String
+            let items: [SkillListing]
+        }
+        let checkedUse: Bool
+        let skills: [SkillListing]
+
+        func groups(matching query: String) -> [Group] {
+            let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rows = skills.filter { skill in
+                needle.isEmpty || [skill.title, skill.name, skill.description, skill.learned?.site ?? ""]
+                    .contains { $0.localizedCaseInsensitiveContains(needle) }
+            }
+            let sections = Dictionary(grouping: rows) { item in item.learned == nil ? item.source : "learned" }
+            let sources = sections.keys.filter { !["learned", "profile", "system"].contains($0) }.sorted()
+            return (["learned", "profile"] + sources + ["system"]).compactMap { key in
+                guard sections[key] != nil || key == "profile" && needle.isEmpty else { return nil }
+                return Group(id: key, items: (sections[key] ?? []).sorted { $0.name.localizedCompare($1.name) == .orderedAscending })
+            }
+        }
+    }
+
+    nonisolated func skillCatalog() async throws -> SkillCatalog {
+        let listing: SkillCatalog = try await get("skills")
+        guard listing.checkedUse, Set(listing.skills.map(\.name)).count == listing.skills.count, listing.skills.allSatisfy({ skill in
+            !skill.source.isEmpty && Self.validSkillName(skill.name) && skill.useRevision?.isEmpty == false
+        }) else { throw Issue.incompatible }
+        return listing
+    }
+
     nonisolated func setSkill(_ name: String, enabled: Bool) async throws {
         struct Receipt: Decodable { let name: String; let enabled: Bool }
         let result: Receipt = try await write("PUT", "skills/\(ComputerAPI.segment(name))/enabled", ["enabled": enabled])
         guard result.name == name && result.enabled == enabled else { throw Issue.replaced }
     }
 
+    private nonisolated static func validSkillName(_ name: String) -> Bool {
+        name.utf8.count <= 100 && name.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*\z"#, options: .regularExpression) != nil
+    }
+
     nonisolated func skill(_ name: String) async throws -> Skill {
-        guard name.utf8.count <= 100, name.range(of: #"^[a-z0-9]+(-[a-z0-9]+)*\z"#, options: .regularExpression) != nil else {
-            throw Issue.incompatible
-        }
+        guard Self.validSkillName(name) else { throw Issue.incompatible }
         let detail: Skill = try await get("skills/" + ComputerAPI.segment(name))
         guard detail.name == name else { throw Issue.replaced }
         return detail

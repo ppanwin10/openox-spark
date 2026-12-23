@@ -146,7 +146,7 @@ export function keepFocus(root: ParentNode) {
 }
 
 export type SkillRow = { name: string; description: string; source: string; path: string; services: string[]; enabled: boolean; lastUsedAt: number | null; deletable: boolean; builtIn?: boolean;
-  removalRevision?: string;
+  removalRevision?: string; useRevision?: string;
   learned?: { site: string; at: string } | { from: "chats"; at: string; uses: number; title?: string } };
 /** How a learned skill came to be: reading a site, or (decision 0072) the person's requests, with how often it's been used. */
 const learnedMeta = (learned: NonNullable<SkillRow["learned"]>) => "from" in learned
@@ -181,34 +181,55 @@ function skillRow(skill: SkillRow, refresh: () => void, protectDraft = false) {
 // "Just now" reads mid-sentence after "Learned", so lower-case it in languages with case.
 const learnedWhen = (at: string) => { const value = relativeTime(Date.parse(at)); return value === t("justNow") ? value.toLocaleLowerCase(locale) : value; };
 
-function bindSkillToggle(toggle: HTMLInputElement, row: HTMLElement, skill: SkillRow) {
+function bindSkillToggle(toggle: HTMLInputElement, row: HTMLElement, skill: SkillRow, checked?: { invalidate(): void; refresh(): void }) {
   let saving = false;
   toggle.addEventListener("change", async () => {
     if (saving) { toggle.checked = skill.enabled; return; }
     const enabled = toggle.checked;
     saving = true;
+    checked?.invalidate();
     toggle.setAttribute("aria-busy", "true");
-    await api(`/api/skills/${encodeURIComponent(skill.name)}/enabled`, { method: "PUT", json: { enabled } })
-      .then(() => { skill.enabled = enabled; row.classList.toggle("off", !enabled); }, error => { toggle.checked = !enabled; failed(error); });
-    saving = false;
-    toggle.removeAttribute("aria-busy");
+    try {
+      const path = `/api/skills/${encodeURIComponent(skill.name)}`;
+      if (checked) {
+        if (!skill.useRevision) throw new Error(t("skillUnavailable"));
+        const result = await api<{ name: string; enabled: boolean; useRevision: string }>(path + "/use",
+          { method: "PUT", json: { enabled, expectedRevision: skill.useRevision } });
+        if (result.name !== skill.name || result.enabled !== enabled || result.useRevision !== skill.useRevision) throw new Error(t("skillUseUnconfirmed"));
+      } else await api(path + "/enabled", { method: "PUT", json: { enabled } });
+      skill.enabled = toggle.checked = enabled;
+      row.classList.toggle("off", !enabled);
+    } catch (error) {
+      toggle.checked = skill.enabled;
+      failed(error);
+      checked?.refresh();
+    } finally {
+      saving = false;
+      toggle.removeAttribute("aria-busy");
+    }
   });
 }
 
 const deleteSkill = (skill: SkillRow, refresh: () => void): MenuItem => ({ label: t("delete"), icon: "trash", destructive: true, testID: "skill-delete", run: async () => {
-  if (await ask({ title: t("deleteSkillTitle", { name: skill.name }), message: t(skill.learned ? "deleteLearnedSkillBody" : "deleteSkillBody"), confirm: t("delete"), destructive: true }) !== "confirm") return;
+  if (await ask({ title: t("deleteSkillTitle", { name: skill.name }), message: t(skill.learned && "site" in skill.learned ? "deleteLearnedSkillBody" : "deleteSkillBody"), confirm: t("delete"), destructive: true }) !== "confirm") return;
   const path = `/api/skills/${encodeURIComponent(skill.name)}`;
   if (skill.removalRevision !== undefined) {
     await api(`${path}/personal`, { method: "DELETE", json: { expectedRevision: skill.removalRevision, confirm: true } }).then(refresh, failed);
   } else await api(path, { method: "DELETE" }).then(refresh, failed);
 } });
 
-function skillUpload(refresh: () => void) {
+function skillUpload(refresh: () => void, review = false) {
   const picker = h("input", { type: "file", accept: ".md,.skill,text/markdown", hidden: true, "data-testid": "skill-upload-input" });
-  picker.addEventListener("change", () => {
+  picker.addEventListener("change", async () => {
     const file = picker.files?.[0];
     picker.value = "";
-    if (file) void api<SkillRow>("/api/skills/import", { method: "POST", body: file }).then(skill => { toast(t("skillAdded", { name: skill.name })); refresh(); }, failed);
+    if (!file) return;
+    if (review) {
+      if (!/\.(md|skill)$/i.test(file.name) || !file.size || file.size > 1_048_576) { failed(new Error(t("skillFileLimit"))); return; }
+      if (await ask({ title: t("skillImportTitle", { name: file.name }), message: t("skillImportBody"), confirm: t("uploadSkill") }) !== "confirm" ||
+          !picker.isConnected) return;
+    }
+    void api<SkillRow>("/api/skills/import", { method: "POST", body: file }).then(skill => { toast(t("skillAdded", { name: skill.name })); refresh(); }, failed);
   });
   return picker;
 }
@@ -223,16 +244,23 @@ export function openSkillsSheet(onClose?: () => void) {
       h("div", { className: "sheet-tools" }, h("button", { type: "button", className: "icon-button", "aria-label": t("close"), title: t("close"), onclick: () => view.close() }, icon("close", 20)))), body);
   let token = 0;
   const draw = async () => {
-    const mine = ++token, live = () => mine === token && view.dialog.isConnected;
-    try { const page = await skillsSettings({ live, refresh: () => void draw() }); if (page && live()) body.replaceChildren(page); }
+    const mine = ++token, live = () => mine === token && view.open() && view.dialog.isConnected;
+    try {
+      const page = await skillsSettings({ live, refresh: () => void draw(), invalidate: () => { token++; } });
+      if (page && live()) {
+        const restore = keepFocus(body);
+        body.replaceChildren(page);
+        restore();
+      }
+    }
     catch (error) { if (live()) failed(error); }
   };
   void draw();
   return view;
 }
 
-export async function skillsSettings(options: { live(): boolean; refresh(): void }) {
-  const skills = (await api<{ skills: SkillRow[] }>("/api/skills")).skills;
+export async function skillsSettings(options: { live(): boolean; refresh(): void; invalidate(): void }) {
+  const { skills, checkedUse } = await api<{ skills: SkillRow[]; checkedUse?: boolean }>("/api/skills");
   if (!options.live()) return null;
   const sorted = [...skills].sort((a, b) => a.name.localeCompare(b.name));
   const groups = new Map<string, SkillRow[]>();
@@ -253,14 +281,16 @@ export async function skillsSettings(options: { live(): boolean; refresh(): void
         h("span", { className: "permission-row-title" }, skill.learned && "from" in skill.learned && skill.learned.title || skill.name),
         skill.description ? h("small", { className: "clamp" }, skill.description) : null,
         h("small", { className: "skill-meta", "data-testid": "skill-used" }, meta)),
-      toggle, skill.deletable ? more(skill.name, "skill-menu", () => [deleteSkill(skill, options.refresh)]) : h("span", { className: "icon-spacer", "aria-hidden": "true" }));
-    bindSkillToggle(toggle, element, skill);
+      checkedUse ? h("label", { className: "management-switch", "data-testid": "skill-toggle-target" }, toggle) : toggle,
+      skill.deletable && (!checkedUse || skill.source === "profile" && skill.removalRevision)
+        ? more(skill.name, "skill-menu", () => [deleteSkill(skill, options.refresh)]) : h("span", { className: "icon-spacer", "aria-hidden": "true" }));
+    bindSkillToggle(toggle, element, skill, checkedUse ? options : undefined);
     return element;
   };
   const section = (key: string, rows: Node[]) => h("section", { className: "permission-page permission-section skills-section", "data-testid": "skills-section", "data-section": key },
     h("h3", {}, title(key)), note(key) ? h("p", { className: "skills-note" }, note(key)) : null, h("div", { className: "permission-card" }, ...rows));
-  const picker = skillUpload(options.refresh);
-  return h("div", { className: "skills-settings", "data-testid": "skills-settings" },
+  const picker = skillUpload(options.refresh, checkedUse);
+  return h("div", { className: `skills-settings${checkedUse ? " checked-skills" : ""}`, "data-testid": "skills-settings" },
     h("div", { className: "skills-head" }, h("p", { className: "settings-intro" }, t("skillsBody")),
       h("div", { className: "setting-actions" },
         h("button", { type: "button", className: "button secondary small", "data-testid": "skill-upload", onclick: () => picker.click() }, icon("upload", 16), h("span", {}, t("uploadSkill"))),
