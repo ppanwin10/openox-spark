@@ -20,6 +20,8 @@ struct WorkspaceBrowserViewer: View {
     @State private var retry = 0
     @State private var started: Int?
     @State private var stopping = false
+    @ScaledMetric private var headingSize: CGFloat = 17
+    @ScaledMetric private var addressSize: CGFloat = 16
     @FocusState private var typing: Bool
 
     init(client: WorkspaceClient, session: WorkspaceSession, item: WorkspaceClient.BrowserTask, control: Bool) {
@@ -54,7 +56,7 @@ struct WorkspaceBrowserViewer: View {
             GeometryReader { proxy in
                 let width = Int(proxy.size.width.rounded()), height = Int(proxy.size.height.rounded())
                 stage
-                    .task(id: "\(current)-\(width)-\(height)-\(retry)") {
+                    .task(id: "\(current)-\(width)-\(height)-\(retry)-\(problem == nil)") {
                         await watch(width: width, height: height)
                     }
             }
@@ -68,7 +70,7 @@ struct WorkspaceBrowserViewer: View {
         .foregroundStyle(.white).background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .task(id: pending.isEmpty) { await sendPending() }
-        .task(id: "\(current)-\(busy)-\(session.browserRevision)") { await refresh() }
+        .task(id: "\(current)-\(busy)-\(session.browserRevision)-\(retry)") { await refresh() }
         .onChange(of: current) { _, available in if !available { release() } }
         .onDisappear { release() }
         .accessibilityAction(.escape) { dismiss() }
@@ -80,10 +82,10 @@ struct WorkspaceBrowserViewer: View {
                 .keyboardShortcut(.cancelAction)
             VStack(spacing: 2) {
                 Text(control ? String(localized: "You’re in control") : String(localized: "Browser"))
-                    .font(.body.weight(.medium))
+                    .font(.system(size: headingSize, weight: .medium))
                 if !control {
                     let state = busy ? String(localized: "Working…") : String(localized: "Completed")
-                    Text(verbatim: site.isEmpty ? state : "\(state) · \(site)").font(.subheadline).foregroundStyle(.secondary)
+                    Text(verbatim: site.isEmpty ? state : "\(state) · \(site)").font(.subheadline).foregroundStyle(Color(white: 0.68))
                 }
             }
             .frame(maxWidth: .infinity).lineLimit(1)
@@ -106,26 +108,40 @@ struct WorkspaceBrowserViewer: View {
             } label: {
                 Text(String(localized: "Take over")).fontWeight(.medium)
                     .padding(.horizontal, 18).frame(minHeight: 44)
-                    .foregroundStyle(.black).background(Theme.accent, in: Capsule())
+                    .foregroundStyle(.black).background(Color(red: 24 / 255, green: 147 / 255, blue: 1), in: Capsule())
             }
             .buttonStyle(WorkspacePress()).disabled(frame == nil).accessibilityIdentifier("workspace.browser-take-over")
         }
-        .padding(8).background(surface, in: RoundedRectangle(cornerRadius: 30))
-        .padding(.horizontal, 12).padding(.bottom, 12).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .font(.system(size: headingSize))
+        .padding(8).background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 30))
+        .padding(.horizontal, 12).padding(.top, 12).background(.white)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private var navigation: some View {
         HStack(spacing: 2) {
             icon("chevron.left", String(localized: "Back"), "back") { enqueue(Input(type: .back)) }
             icon("chevron.right", String(localized: "Forward"), "forward") { enqueue(Input(type: .forward)) }
-            TextField(String(localized: "Search or enter address"), text: $address)
-                .textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.go)
-                #if os(iOS)
-                .keyboardType(.webSearch).textInputAutocapitalization(.never)
-                #endif
-                .onSubmit { navigate() }
-                .padding(.horizontal, 16).frame(minHeight: 44).background(surface, in: Capsule())
-                .accessibilityIdentifier("workspace.browser-address")
+            let prompt = String(localized: "Search or enter address")
+            ZStack(alignment: .leading) {
+                if address.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text(prompt).fixedSize()
+                        Text(String(localized: "Search or URL")).fixedSize()
+                        Text(String(localized: "Search")).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(Color(white: 0.76)).allowsHitTesting(false).accessibilityHidden(true)
+                }
+                TextField("", text: $address)
+                    .textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.go)
+                    #if os(iOS)
+                    .keyboardType(.webSearch).textInputAutocapitalization(.never)
+                    #endif
+                    .onSubmit { navigate() }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .accessibilityLabel(prompt).accessibilityIdentifier("workspace.browser-address")
+            }
+            .font(.system(size: addressSize)).padding(.horizontal, 12).frame(minHeight: 44).background(surface, in: Capsule())
             icon("arrow.clockwise", String(localized: "Reload"), "reload") { enqueue(Input(type: .reload)) }
             icon("keyboard", String(localized: "Keyboard"), "keyboard") { keyboard.toggle(); typing = keyboard }
                 .accessibilityAddTraits(keyboard ? .isSelected : [])
@@ -140,7 +156,7 @@ struct WorkspaceBrowserViewer: View {
                 .focused($typing).textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.send)
                 .onSubmit { insert() }.padding(.horizontal, 16).frame(minHeight: 44)
                 .background(surface, in: Capsule()).accessibilityIdentifier("workspace.browser-text")
-            icon("arrow.up", String(localized: "Send"), "insert") { insert() }.disabled(text.isEmpty)
+            icon("arrow.up", String(localized: "Send"), "insert") { insert() }.disabled(!canInput || text.isEmpty)
             icon("return", String(localized: "Return"), "return") { enqueue(Input(type: .key, key: "Enter")) }
             icon("delete.left", String(localized: "Delete"), "delete") { enqueue(Input(type: .key, key: "Backspace")) }
         }
@@ -154,6 +170,7 @@ struct WorkspaceBrowserViewer: View {
                 .background(round ? surface : Color.clear, in: Circle()).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).accessibilityLabel(label).help(label)
+        .disabled(!round && key != "keyboard" && !canInput)
         .accessibilityIdentifier("workspace.browser-\(key)")
     }
 
@@ -195,7 +212,7 @@ struct WorkspaceBrowserViewer: View {
     }
 
     private func refresh() async {
-        guard current else { return }
+        guard current, problem == nil else { return }
         do {
             let page = try await client.browserPage(item)
             let start = busy ? try await client.chat(item.conversationId).runStartedAt : nil
@@ -227,8 +244,7 @@ struct WorkspaceBrowserViewer: View {
         if value.contains("://") { destination = URLComponents(string: value) }
         else if value.range(of: #"^[\w-]+(\.[\w-]+)+(/|$)"#, options: .regularExpression) != nil {
             destination = URLComponents(string: "https://" + value)
-        }
-        else {
+        } else {
             destination = URLComponents(string: "https://duckduckgo.com/")
             destination?.queryItems = [URLQueryItem(name: "q", value: value)]
         }

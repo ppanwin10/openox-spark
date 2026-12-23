@@ -19,7 +19,7 @@ export async function refreshOpenPages() {
 export const isPageOpen = (id: string) => openIDs.has(id);
 export function pagesChanged() { void current?.refresh(); }
 /** Rich pages: Muse's browser view. control = the owner drives it (address bar, ✓); otherwise watch the agent's browser until Take over. */
-export type MuseViewer = { control: boolean; agentName(): string; avatar(): string; busy(conversationId: number): boolean; stop(conversationId: number): void };
+export type MuseViewer = { control: boolean; checked?: boolean; agentName(): string; avatar(): string; busy(conversationId: number): boolean; stop(conversationId: number): void };
 type ViewerOptions = { address?: boolean; muse?: MuseViewer };
 export function openViewer(id: string, handoff?: Handoff, container?: HTMLElement, focusPage = true, options: ViewerOptions = {}) {
   const replacing = !!current;
@@ -85,7 +85,9 @@ class Viewer {
     if (options.muse && !handoff) {
       const muse = this.muse = options.muse;
       this.watching = !muse.control;
-      const address = h("input", { className: "muse-viewer-address", type: "text", inputmode: "url", placeholder: t("browserAddress"), "aria-label": t("browserAddress"),
+      const compact = muse.checked && matchMedia("(max-width: 479px)").matches;
+      const address = h("input", { className: "muse-viewer-address", type: "text", inputmode: "url",
+        placeholder: t(compact ? innerWidth < 356 ? "museSearch" : "browserAddressShort" : "browserAddress"), "aria-label": t("browserAddress"),
         autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-testid": "viewer-address-input" }) as HTMLInputElement;
       const go = (event: Event) => {
         event.preventDefault();
@@ -97,7 +99,7 @@ class Viewer {
       const round = (name: IconName, label: string, testID: string, run: () => void) => h("button", { type: "button", className: "muse-viewer-round", "aria-label": label, title: label, "data-testid": testID, onclick: run }, icon(name, 22));
       const flat = (name: "back" | "forward" | "reload", iconName: IconName, label: string) => h("button", { type: "button", className: "muse-viewer-flat", "aria-label": label, title: label, "data-testid": `viewer-${name}`, onclick: () => this.send({ type: name }) }, icon(iconName, 22));
       const takeOver = h("button", { type: "button", className: "muse-viewer-takeover", "data-testid": "viewer-take-over", onclick: () => this.setControl(true) }, t("viewerTakeOver"));
-      this.root = h("div", { className: "viewer muse-viewer", role: "dialog", "aria-modal": "true", "aria-label": t("livePage"), "data-testid": "page-viewer", "data-mode": muse.control ? "control" : "watch" },
+      this.root = h("div", { className: "viewer muse-viewer", role: "dialog", "aria-modal": "true", "aria-label": t("livePage"), "data-testid": "page-viewer", "data-checked": muse.checked ? "" : null, "data-mode": muse.control ? "control" : "watch" },
         h("div", { className: "viewer-sheet" },
           h("header", { className: "muse-viewer-bar" },
             round("close", t("closePage"), "viewer-close", () => this.close()),

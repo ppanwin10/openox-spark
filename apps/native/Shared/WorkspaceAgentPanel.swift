@@ -26,6 +26,7 @@ struct WorkspaceAgentPanel: View {
     let client: WorkspaceClient
     let index: WorkspaceClient.Index
     let session: WorkspaceSession
+    var docked = false
     let close: () -> Void
     @Namespace private var selector
     @State private var selected = WorkspaceClient.Tab.activity
@@ -92,7 +93,7 @@ struct WorkspaceAgentPanel: View {
                             .id("\(session.reload)-\(session.approvalRevision)")
                     } else if selected == .browsers {
                         if availableTabs.contains(.browsers) {
-                            WorkspaceBrowserTasks(client: client, session: session, index: index, close: close)
+                            WorkspaceBrowserTasks(client: client, session: session, index: index, docked: docked, close: close)
                         }
                     } else {
                         content

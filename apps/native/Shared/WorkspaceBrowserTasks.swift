@@ -5,6 +5,7 @@ struct WorkspaceBrowserTasks: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
+    let docked: Bool
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -18,6 +19,7 @@ struct WorkspaceBrowserTasks: View {
     @State private var closing: Item?
     @State private var viewer: Presentation?
     @State private var desktop: WorkspaceScreenClient.Status?
+    @State private var desktopFailed = false
     @State private var watching = false
 
     private enum Action: Equatable {
@@ -38,7 +40,16 @@ struct WorkspaceBrowserTasks: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if index.browserDesktop, let desktop { computer(desktop) }
+            if index.browserDesktop {
+                if let desktop { computer(desktop) }
+                else if desktopFailed {
+                    Button { retry += 1 } label: {
+                        Label(String(localized: "Check computer status again"), systemImage: "arrow.clockwise")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.browser-computer-retry")
+                }
+            }
             if let notice {
                 Text(verbatim: notice).font(.callout).accessibilityIdentifier("workspace.browser-notice")
             }
@@ -63,14 +74,16 @@ struct WorkspaceBrowserTasks: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!current || request != nil || session.sending || session.saving)
         .task(id: refresh) { await load() }
-        .task(id: "\(session.computerRevision)-\(index.browserDesktop)-\(current)-\(watching)") {
+        .task(id: "\(session.computerRevision)-\(index.browserDesktop)-\(current)-\(watching)-\(retry)") {
             guard current, index.browserDesktop, !watching else { desktop = nil; return }
+            desktopFailed = false
             do {
                 let status = try await client.screen.status()
                 if current && !Task.isCancelled { desktop = status }
             } catch {
                 guard current, !Task.isCancelled else { return }
                 desktop = nil
+                desktopFailed = true
                 session.accessFailed(error, from: client)
             }
         }
@@ -89,7 +102,9 @@ struct WorkspaceBrowserTasks: View {
         #if os(iOS)
         .fullScreenCover(item: $viewer) { value in browser(value) }
         #else
-        .sheet(item: $viewer) { value in browser(value).frame(width: 860, height: 640) }
+        .sheet(item: $viewer) { value in
+            browser(value).frame(minWidth: 460, idealWidth: 860, maxWidth: 1180, minHeight: 380, idealHeight: 640, maxHeight: 860)
+        }
         #endif
     }
 
@@ -100,7 +115,7 @@ struct WorkspaceBrowserTasks: View {
     private func heading(_ count: Int) -> some View {
         HStack(spacing: 12) {
             Text(count == 1 ? String(localized: "1 browser task") : String(localized: "\(count.formatted()) browser tasks"))
-                .font(.body.weight(.medium)).accessibilityAddTraits(.isHeader)
+                .font(.system(size: siteSize)).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace.browsers-count")
             Spacer(minLength: 0)
             if request != nil { ProgressView().controlSize(.small) }
@@ -120,6 +135,7 @@ struct WorkspaceBrowserTasks: View {
             } label: {
                 rowLabel(status.name, detail: detail) {
                     Image(systemName: "display").font(.system(size: 24)).foregroundStyle(Theme.workspaceSecondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.browser-computer")
@@ -138,19 +154,20 @@ struct WorkspaceBrowserTasks: View {
     private func row(_ item: Item) -> some View {
         layout {
             Button { request = .open(item) } label: {
-                rowLabel(item.name, detail: item.site.isEmpty ? item.label : item.site) {
-                    BrowserThumbnail(client: client, item: item).id(refresh)
+                rowLabel(item.name, detail: item.subtitle) {
+                    if viewer == nil && current { BrowserThumbnail(client: client, session: session, item: item).id(refresh) }
+                    else { Color.clear }
                 }
             }
             .buttonStyle(WorkspacePress())
             .accessibilityIdentifier("workspace.browser-open.\(item.key)")
             HStack(spacing: 8) {
                 WorkspaceAction(title: String(localized: "Ask the agent to take over"), icon: "bubble.left",
-                                id: "browser-ask.\(item.key)", size: 44, glyph: 18) { request = .draft(item) }
+                                id: "browser-ask.\(item.key)", glyph: 16) { request = .draft(item) }
                     .accessibilityValue(item.name)
                     .disabled(session.holdsHostSwitch || session.loading || session.recoveryText != nil)
                 WorkspaceAction(title: String(localized: "Close browser"), icon: "xmark",
-                                id: "browser-close.\(item.key)", size: 44, glyph: 16) { closing = item }
+                                id: "browser-close.\(item.key)", glyph: 14) { closing = item }
                     .accessibilityValue(item.name)
             }
         }
@@ -203,7 +220,7 @@ struct WorkspaceBrowserTasks: View {
                 if current && !Task.isCancelled { viewer = Presentation(item: page, control: true) }
             case .draft(let item):
                 try await session.prepareBrowserDraft(item, using: client)
-                close()
+                if !docked { close() }
             case .close(let item):
                 try await client.closeBrowser(item)
                 retry += 1
@@ -224,20 +241,30 @@ struct WorkspaceBrowserTasks: View {
 
 private struct BrowserThumbnail: View {
     let client: WorkspaceClient
+    let session: WorkspaceSession
     let item: WorkspaceClient.BrowserTask
     @State private var image: CGImage?
+    @State private var failed = false
 
     var body: some View {
         ZStack {
             if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
-            else { Image(systemName: "globe").foregroundStyle(Theme.workspaceSecondary) }
+            else {
+                Image(systemName: failed ? "photo.badge.exclamationmark" : "globe").foregroundStyle(Theme.workspaceSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .task(id: item) {
             image = nil
+            failed = false
             do {
                 let result = try await client.browserThumbnail(item)
-                if !Task.isCancelled { image = result }
-            } catch { if !Task.isCancelled { image = nil } }
+                if !Task.isCancelled && session.uses(client) { image = result }
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+                session.accessFailed(error, from: client)
+            }
         }
     }
 }

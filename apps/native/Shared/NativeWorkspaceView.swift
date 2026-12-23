@@ -147,7 +147,7 @@ private struct WorkspaceScreen: View {
                         #if os(macOS)
                         if showPanel && session.page == nil {
                             if !desktop { Divider() }
-                            WorkspaceAgentPanel(client: client, index: index, session: session) { panel = false }
+                            WorkspaceAgentPanel(client: client, index: index, session: session, docked: true) { panel = false }
                                 .frame(width: 359)
                                 .overlay(alignment: .leading) { if desktop { rule } }
                                 .transition(.opacity)

@@ -786,9 +786,11 @@ nonisolated struct WorkspaceClient: Sendable {
         let conversationId: Int
         let title, label, site: String
         var key: String { id.uuidString.lowercased() }
+        private var displayLabel: String { label == "Browser" ? String(localized: "Browser") : label }
+        var subtitle: String { site.isEmpty ? displayLabel : site }
         var name: String {
             let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? label : text
+            return text.isEmpty ? displayLabel : text
         }
         var draft: String {
             site.isEmpty ? String(localized: "Take over the browser I opened and continue from where I left it.") :
@@ -847,7 +849,7 @@ nonisolated struct WorkspaceClient: Sendable {
         guard let id = chat.id, id > 0 else { throw Issue.browserUnconfirmed }
         let result: BrowserResult = try await write("POST", "pages?native=1", ["conversation": id])
         guard result.page.valid, result.page.conversationId == id, result.page.site.isEmpty else { throw Issue.browserUnconfirmed }
-        return result.page
+        return try await reviewBrowser(result.page)
     }
 
     func closeBrowser(_ item: BrowserTask) async throws {

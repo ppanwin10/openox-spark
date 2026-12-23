@@ -1735,6 +1735,26 @@
         }
       }
     },
+    "Check computer status again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检查电脑状态"
+          }
+        }
+      }
+    },
+    "Search or URL": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索或网址"
+          }
+        }
+      }
+    },
     "Search or enter address": {
       "localizations": {
         "zh-Hans": {

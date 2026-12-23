@@ -1,4 +1,4 @@
-import { encryptedTransport, requestChannels, sameOrigin } from "./auth";
+import { encryptedTransport, requestChannels, requestToken, sameOrigin } from "./auth";
 import { browserJobsEnabled, multiBrowserEnabled, nativeBrowserTasksEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -67,14 +67,29 @@ function stream(host: Host, request: Request, url: URL, live: LivePage) {
   const width = Number(url.searchParams.get("width")), height = Number(url.searchParams.get("height"));
   const mobile = url.searchParams.get("mobile") === "1";
   let latest: Frame | undefined, wake: (() => void) | undefined, stopped = false, stop: (() => Promise<void>) | undefined;
+  let unsubscribe: (() => void) | undefined;
   const finish = () => {
     if (stopped) return;
     stopped = true;
+    unsubscribe?.();
+    latest = undefined;
     request.signal.removeEventListener("abort", finish);
     live.page.off("close", finish);
     wake?.();
     void stop?.();
   };
+  if (nativeBrowserTasksEnabled() && browserTask(live)) {
+    const token = requestToken(request, host.browserCookieName);
+    unsubscribe = host.subscribe(event => {
+      if (event.type === "content" || event.type === "settings" && !nativeBrowserTasksEnabled()) finish();
+      if (event.type === "devices") void host.devices.authenticate(token).then(current => {
+        if (!current) finish();
+      }, () => {
+        host.logs.warning("pages", "Could not recheck the browser viewer. Stopping the stream.");
+        finish();
+      });
+    });
+  }
   request.signal.addEventListener("abort", finish, { once: true });
   live.page.once("close", finish);
   if (request.signal.aborted) finish();
@@ -84,6 +99,7 @@ function stream(host: Host, request: Request, url: URL, live: LivePage) {
         if (stopped) { controller.close(); return; }
         controller.enqueue(encoder.encode("retry: 2000\n\n"));
         if (width > 0 && height > 0) await host.browser.resize(live, { width, height });
+        if (stopped) { controller.close(); return; }
         stop = await host.browser.stream(live, frame => { latest = frame; wake?.(); }, { mobile });
         if (stopped) await stop();
       } catch (error) {
@@ -160,7 +176,7 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
     if (native) {
       const review = await payload<{ title?: unknown; site?: unknown }>(request);
       const current = await taskState(host, live);
-      if (review?.title !== current.title || review.site !== current.site || host.browser.find(id) !== live || request.signal.aborted)
+      if (review?.title !== current.title || review.site !== current.site || host.browser.find(live.id) !== live || request.signal.aborted)
         throw new HTTPError(409, "This browser changed. Review it again.");
     }
     await host.browser.close(live.id);

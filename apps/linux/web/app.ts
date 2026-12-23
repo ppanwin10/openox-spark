@@ -46,7 +46,8 @@ function showComputer() {
 // Rich pages with presence: like Muse, the column opens to the live screen while the assistant is working with a page in this chat.
 // Rich pages: Muse's browser view; browsers the owner started here open in control, the agent's open to watch with Take over.
 const ownBrowsers = new Set<string>();
-const museViewer = (control: boolean): MuseViewer => ({ control, agentName: () => museAgentName(museHost), avatar: () => avatarURL(museHost),
+const museViewer = (control: boolean): MuseViewer => ({ control, checked: state.settings?.features?.nativeBrowserTasks === true,
+  agentName: () => museAgentName(museHost), avatar: () => avatarURL(museHost),
   busy: id => state.conversations.find(chat => chat.id === id)?.busy ?? false,
   stop: id => void api(`/api/conversations/${id}/stop`, { method: "POST" }).then(() => scheduleView(), failed) });
 function mountChatBrowser(id: number, header: HTMLElement) {
@@ -3532,7 +3533,10 @@ const museHost: MuseHost = {
   // Browsers tab (rich pages, several browsers): open a live browser with an address bar; draft a take-over message in its chat; start a chat for a new browser.
   browsersAvailable: () => state.settings?.features?.multiBrowser === true,
   checkedBrowsers: () => state.settings?.features?.nativeBrowserTasks === true,
-  openBrowser: (pageId: string, control?: boolean) => { if (control) ownBrowsers.add(pageId); openViewer(pageId, undefined, undefined, true, { muse: museViewer(control ?? ownBrowsers.has(pageId)) }); },
+  openBrowser: (pageId: string, control?: boolean) => {
+    if (control) ownBrowsers.add(pageId);
+    openViewer(pageId, undefined, undefined, true, { muse: museViewer(control ?? (!museHost.checkedBrowsers?.() && ownBrowsers.has(pageId))) });
+  },
   draftIn: (conversationId: number, text: string, browser?: boolean) => {
     const key = String(conversationId);
     if (browser && (transferring() || state.editing || state.editBackup || dictating())) { toast(t("spaceCreationWait")); return; }
