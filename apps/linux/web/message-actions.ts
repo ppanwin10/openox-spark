@@ -10,7 +10,7 @@ export interface MessageActionHost {
   refresh(): Promise<void>;
   changed(): void;
   reply(ref: MessageRef): void;
-  more(target: MessageTarget): MenuItem[];
+  more(target: MessageTarget, shareCancelled?: () => void): MenuItem[];
 }
 const keyOf = (ref: MessageRef) => `${ref.profileId}:${ref.conversationId}:${ref.source}`;
 const operations = new Map<string, Operation>();

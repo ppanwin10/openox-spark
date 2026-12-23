@@ -1,8 +1,8 @@
-import type { MenuItem } from "./client";
+import { failed, type MenuItem } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { t } from "./i18n";
 import { haptic } from "./app-shell";
-import { closePressLayer, polished, pressLayer } from "./overlay-kit";
+import { closePressLayer, polished, pressLayer, refocus, typingField } from "./overlay-kit";
 import { react, type MessageActionHost } from "./message-actions";
 import { reactionEmojis } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
@@ -94,7 +94,15 @@ function open(pressed: Pressed, host: PressHost) {
   // Inside the shell, so the copy keeps the message's own look (its styles hang off the shell and the turn).
   const shell = element.closest<HTMLElement>(".shell") ?? document.body;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const more = host.more(current.target), find = (id: string) => more.find(item => item.testID === id);
+  const transcript = polished() ? element.closest<HTMLElement>(".transcript") : null;
+  const opener = typingField() ?? document.activeElement;
+  const shareCancelled = () => {
+    if (!transcript || document.activeElement !== transcript || !(opener instanceof HTMLElement) || !transcript.contains(element) ||
+        document.hidden || !document.hasFocus() || document.querySelector("dialog[open]")) return;
+    const latest = host.current(source);
+    if (latest?.revision === current.revision && latest.target.ref.revision === current.target.ref.revision) refocus(opener);
+  };
+  const more = host.more(current.target, shareCancelled), find = (id: string) => more.find(item => item.testID === id);
   const copy = find("copy-message") ?? find("copy-reply"), share = find("share-reply");
   // Decision 0064 (C9): while the Host can't be reached, Copy and Select still work; the rest is greyed, with the reason under the list.
   const away = host.away?.() ?? null;
@@ -102,8 +110,15 @@ function open(pressed: Pressed, host: PressHost) {
     { label: t("mrReply"), icon: "reply", testID: "press-reply", run: () => host.reply(current.target.ref) },
     { label: t("pressCopy"), icon: "copy", testID: "press-copy", local: true, run: () => copy && !away ? copy.run() : host.copy(text) },
     { label: t("pressSelect"), icon: "crop", testID: "press-select", local: true, run: () => host.select(text) },
-    ...share ? [{ label: t("shareReply"), icon: "share" as const, testID: "press-share", run: () => share.run() }]
-      : typeof navigator.share === "function" ? [{ label: t("shareReply"), icon: "share" as const, testID: "press-share", local: true as const, run: () => { void navigator.share({ text }).catch(() => {}); } }] : [],
+    ...typeof navigator.share === "function" ? [{ label: t("shareReply"), icon: "share" as const, testID: "press-share",
+      local: share ? undefined : true as const, run: () => {
+        refocus(transcript);
+        if (share) return share.run();
+        void navigator.share({ text }).catch(error => {
+          if (error instanceof DOMException && error.name === "AbortError") shareCancelled();
+          else if (polished()) failed(error);
+        });
+      } }] : [],
     ...more.filter((item): item is MenuItem & { icon: IconName; testID: string } => !!item.icon && !!item.testID && !covered.has(item.testID))
       .map(item => ({ label: item.label, icon: item.icon, testID: `press-${item.testID}`, run: item.run })),
   ];

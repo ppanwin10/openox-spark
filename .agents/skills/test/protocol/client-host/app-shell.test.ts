@@ -2916,21 +2916,25 @@ for (const width of [390, 1280]) test(`NXW-340/341: cancelling Share returns the
         } });
       });
       const trigger = page.locator(".message-part").first().getByTestId("message-reply");
-      if (phone) {
-        const rect = await reply.boundingBox();
-        if (!rect) throw new Error("Missing reply");
-        await touchAt(page, rect.x + 36, rect.y + 18, 700);
-      } else {
-        await trigger.focus();
-        await page.keyboard.press("Shift+F10");
-      }
+      const lift = async (message: typeof reply) => {
+        if (!phone) {
+          await trigger.focus();
+          await page.keyboard.press("Shift+F10");
+        } else if (process.env.OX_ENGINE === "webkit") await message.click({ button: "right", position: { x: 24, y: 14 } });
+        else {
+          const rect = await message.boundingBox();
+          if (!rect) throw new Error("Missing message");
+          await touchAt(page, rect.x + 24, rect.y + 14, 700);
+        }
+        await page.getByTestId("press-menu").waitFor();
+      };
+      await lift(reply);
       await page.getByTestId("press-share").click();
       await page.getByTestId("press-layer").waitFor({ state: "detached" });
       expect(await page.evaluate(() => document.body.dataset.shared)).toBe(replies["Find a birthday gift for Mia"]);
       expect(await activeTestID(page)).not.toBe("composer-input");
       await page.evaluate(() => window.dispatchEvent(new Event("cancel-share")));
       await page.getByTestId("toast-info").filter({ hasText: "Sharing cancelled." }).waitFor();
-      await shot(page, `share-cancel-${width}`);
       if (phone) {
         await page.keyboard.type("9");
         expect(await input.inputValue()).toBe("Garden plan9");
@@ -2938,6 +2942,23 @@ for (const width of [390, 1280]) test(`NXW-340/341: cancelling Share returns the
         expect(await trigger.evaluate(node => node === document.activeElement)).toBeTrue();
         expect(await input.inputValue()).toBe("Garden plan");
       }
+      await shot(page, `share-cancel-${width}`);
+      const sender = page.locator(".turn.user").first().getByTestId("message-more");
+      if (phone) await page.locator(".turn.user .bubble").first().tap();
+      await sender.focus();
+      await page.keyboard.press("Shift+F10");
+      await page.getByTestId("press-share").click();
+      await page.getByTestId("press-layer").waitFor({ state: "detached" });
+      expect(await page.evaluate(() => document.body.dataset.shared)).toBe("Find a birthday gift for Mia");
+      await input.focus();
+      await page.evaluate(() => window.dispatchEvent(new Event("cancel-share")));
+      await page.keyboard.type("7");
+      expect(await input.inputValue()).toBe(phone ? "Garden plan97" : "Garden plan7");
+      expect(await page.getByTestId("user-message").count()).toBe(1);
+      await page.evaluate(() => { Object.defineProperty(navigator, "share", { value: undefined }); });
+      await lift(phone ? page.locator(".turn.user .bubble").first() : reply);
+      expect(await page.getByTestId("press-share").count()).toBe(0);
+      await page.keyboard.press("Escape");
     } finally { await page.context().close(); }
   }));
 }, 60_000);

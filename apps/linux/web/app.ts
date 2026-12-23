@@ -5486,11 +5486,16 @@ async function copyMuseMessage(text: string) {
     await navigator.clipboard.writeText(text); toast(t("mrCopied"));
   } catch (error) { failed(error); }
 }
-async function shareMuseMessage(text: string) {
+async function shareMuseMessage(text: string, cancelled?: () => void) {
   try { await navigator.share({ text: text.trim() || t("noReplyText") }); }
-  catch (error) { if (error instanceof DOMException && error.name === "AbortError") toast(t("mrShareCancelled")); else failed(error); }
+  catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      toast(t("mrShareCancelled"));
+      cancelled?.();
+    } else failed(error);
+  }
 }
-function legacyMessageItems(target: MessageTarget): MenuItem[] {
+function legacyMessageItems(target: MessageTarget, shareCancelled?: () => void): MenuItem[] {
   const view = state.view;
   if (!view || view.summary.id !== target.ref.conversationId) return [];
   const at = view.blocks.findIndex(block => block.kind.source === target.ref.source || (block.kind.items as Item[] | undefined)?.some(item => item.source === target.ref.source));
@@ -5511,9 +5516,9 @@ function legacyMessageItems(target: MessageTarget): MenuItem[] {
   }
   const text = view.blocks.slice(first, last).flatMap(block => block.kind.type === "agentContent" && !block.kind.failure
     ? ((block.kind.items as Item[] | undefined) ?? []).flatMap(item => item.text ? [item.text] : []) : []).join("\n\n");
-  return replyMenuItems(view, entry, text, String(at), target.ref.source);
+  return replyMenuItems(view, entry, text, String(at), target.ref.source, shareCancelled);
 }
-function replyMenuItems(view: View, entry: number | undefined, text: string, fallback = "", source?: string) {
+function replyMenuItems(view: View, entry: number | undefined, text: string, fallback = "", source?: string, shareCancelled?: () => void) {
   const id = view.summary.id;
   const items: MenuItem[] = [{ label: t("copyReply"), icon: "copy", testID: "copy-reply", run: () => void copyMuseMessage(text) }];
   if (canSpeak()) {
@@ -5526,7 +5531,7 @@ function replyMenuItems(view: View, entry: number | undefined, text: string, fal
     const button = reader;
     items.push({ label: button.getAttribute("aria-label") ?? t("readAloud"), icon: "speaker", testID: "read-aloud", run: () => button.click() });
   }
-  if (typeof navigator.share === "function") items.push({ label: t("shareReply"), icon: "share", testID: "share-reply", run: () => void shareMuseMessage(text) });
+  if (typeof navigator.share === "function") items.push({ label: t("shareReply"), icon: "share", testID: "share-reply", run: () => void shareMuseMessage(text, shareCancelled) });
   if (!view.busy && !view.summary.temporary && entry !== undefined) items.push(
     { label: t("branchReply"), icon: "branch", testID: "branch-reply", run: () => void branchFrom(id, entry) },
     { label: t("regenerateReply"), icon: "reload", testID: "regenerate-reply", run: () => void regenerate(id, entry, source) });

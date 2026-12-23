@@ -317,6 +317,21 @@ struct WorkspaceTextSelection: View {
 }
 
 #if os(iOS)
+private struct WorkspaceMessageShare: UIViewControllerRepresentable {
+    let text: String
+    let failed: (String) -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, error in
+            if let error { failed(error.localizedDescription) }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
 struct WorkspaceMessagePress: View {
     let item: WorkspacePressedMessage
     let session: WorkspaceSession
@@ -328,6 +343,7 @@ struct WorkspaceMessagePress: View {
     @State private var menuHeight: CGFloat = 0
     @State private var textHeight: CGFloat?
     @State private var presented = false
+    @State private var sharing = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -343,7 +359,7 @@ struct WorkspaceMessagePress: View {
                 Button(action: dismiss) {
                     Color.black.opacity(presented ? (scheme == .dark ? 0.5 : 0.32) : 0).ignoresSafeArea().contentShape(Rectangle())
                 }
-                    .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                    .buttonStyle(.plain).keyboardShortcut(sharing ? nil : .cancelAction)
                     .accessibilityLabel(String(localized: "Close")).accessibilityIdentifier("workspace.press-dismiss")
                 Group {
                     if room < preview {
@@ -361,7 +377,14 @@ struct WorkspaceMessagePress: View {
                 if height > 0 { withAnimation(reduced ? nil : .smooth(duration: 0.36)) { presented = true } }
             }
         }
-        .background { WorkspaceDismissKeys(cancel: dismiss) }
+        .disabled(sharing)
+        .sheet(isPresented: $sharing, onDismiss: dismiss) {
+            WorkspaceMessageShare(text: item.export) { message in
+                if item.current(in: session) { session.notice = message }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .background { if !sharing { WorkspaceDismissKeys(cancel: dismiss) } }
         .accessibilityAction(.escape, dismiss)
     }
 
@@ -422,8 +445,10 @@ struct WorkspaceMessagePress: View {
             }.disabled(session.destination == nil)
             choice(String(localized: "Copy"), icon: Image("ChatCopy"), id: "copy") { session.copyMessage(item.export); dismiss() }
             choice(String(localized: "Select"), icon: Image("ChatSelect"), id: "select", action: select)
-            ShareLink(item: item.export) { label(String(localized: "Share"), icon: Image("ChatShare")) }
-                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.press-share")
+            choice(String(localized: "Share"), icon: Image("ChatShare"), id: "share") {
+                guard item.current(in: session), !session.sending else { dismiss(); return }
+                sharing = true
+            }
             if let title = session.reader.title(for: item.target) {
                 choice(title, icon: Image("ChatSpeaker"), id: "reading") {
                     dismiss()
