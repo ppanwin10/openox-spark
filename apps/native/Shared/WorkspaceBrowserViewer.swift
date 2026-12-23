@@ -26,6 +26,7 @@ private struct WorkspaceBrowserPage: View {
     private let select: (Tab, [Tab]) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var control: Bool
     @State private var checked: Tab?
     @State private var tabs: [Tab]
@@ -163,17 +164,20 @@ private struct WorkspaceBrowserPage: View {
                 Text(String(localized: "Read only")).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("workspace.browser-read-only")
             } else {
-                Text(busy ? String(localized: "\(name) is working") : String(localized: "\(name) finished"))
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    guard current, frame != nil else { return }
-                    control = true
-                } label: {
-                    Text(String(localized: "Take over")).fontWeight(.medium)
-                        .padding(.horizontal, 18).frame(minHeight: 44)
-                        .foregroundStyle(.black).background(Color(red: 24 / 255, green: 147 / 255, blue: 1), in: Capsule())
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Text(busy ? String(localized: "\(name) is working") : String(localized: "\(name) finished"))
+                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        guard current, frame != nil else { return }
+                        control = true
+                    } label: {
+                        Text(String(localized: "Take over")).fontWeight(.medium)
+                            .padding(.horizontal, 18).frame(minHeight: 44)
+                            .foregroundStyle(.black).background(Color(red: 24 / 255, green: 147 / 255, blue: 1), in: Capsule())
+                    }
+                    .buttonStyle(WorkspacePress()).disabled(frame == nil).accessibilityIdentifier("workspace.browser-take-over")
                 }
-                .buttonStyle(WorkspacePress()).disabled(frame == nil).accessibilityIdentifier("workspace.browser-take-over")
             }
         }
         .font(.system(size: headingSize))
@@ -250,7 +254,11 @@ private struct WorkspaceBrowserPage: View {
         } else if current, let frame {
             ScreenSurface(frame: frame, input: canInput, mode: .touch, zoom: $zoom, send: pointer,
                           mark: nil, clearMark: {}, unavailable: {}, browser: true)
-        } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        } else {
+            ProgressView(String(localized: "Checking…")).tint(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("workspace.browser-checking")
+        }
     }
 
     private func watch(width: Int, height: Int) async {
