@@ -264,6 +264,7 @@ export const nativeRerunsEnabled = () => process.env.OPENOX_NATIVE_RERUNS === "1
 export const nativeRerunInputsEnabled = () => process.env.OPENOX_NATIVE_RERUN_INPUTS === "1" && nativeRerunsEnabled();
 export const nativeReadAloudEnabled = () => process.env.OPENOX_NATIVE_READ_ALOUD === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const nativeChatServicesEnabled = () => process.env.OPENOX_NATIVE_CHAT_SERVICES === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
+export const nativeConnectorReviewEnabled = () => process.env.OPENOX_NATIVE_CONNECTOR_REVIEW === "1" && nativeAppsEnabled() && chatSettingsEnabled();
 export const checkedFeedEnabled = () => process.env.OPENOX_CHECKED_FEED === "1" && appShellEnabled() && modelRoutePinEnabled();
 export const feedPicturesEnabled = () => process.env.OPENOX_FEED_PICTURES === "1" && appShellEnabled() && !phoneHostEnabled();
 /** Decision 0051: pairing QR codes open the public pairing page, which hands the invitation to the iPhone app or explains how to get it. */

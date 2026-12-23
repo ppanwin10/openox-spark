@@ -25,7 +25,7 @@ import { mountDataControls, type ArchivedChats } from "./data-controls";
 import { copyInfo, copyOn } from "./offline-copy";
 import { editsPending, editsReady } from "./offline-edits";
 import { shortDate } from "./combine";
-import { mountConnectors } from "./connectors";
+import { mountConnectors, type ConnectorTarget } from "./connectors";
 import { mountPermissions } from "./permissions";
 
 export type ModelChoice = { provider: string; connectionId?: string; modelId: string; thinkingLevel?: string };
@@ -60,6 +60,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     nativeSideChats?: boolean;
     nativeReruns?: boolean;
     nativeRerunInputs?: boolean;
+    nativeConnectorReview?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -206,9 +207,9 @@ let passwordRecovery: PasswordIntent | undefined;
 let passwordRecoveryKey: string | undefined;
 let dataPage: ReturnType<typeof mountDataControls> | undefined;
 let connectorPage: ReturnType<typeof mountConnectors> | undefined;
-let pendingConnector: string | undefined, pendingAdvanced = false;
+let pendingConnector: ConnectorTarget | undefined, pendingAdvanced = false;
 /** Decision 0056: the next Settings › Connectors opens this connector's page. */
-export function showConnector(domain: string) { pendingConnector = domain; }
+export function showConnector(domain: string, setup = false) { pendingConnector = { domain, setup }; }
 /** Decision 0063: the Connectors page's Advanced opens Settings › Connectors at its advanced list (custom services and repositories). */
 export function showAdvancedServices() { pendingAdvanced = true; }
 let serviceAdvanced = false;
@@ -282,6 +283,7 @@ let requestedConnection: string | undefined, requestedProvider: string | undefin
 export function focusModelConnection(id?: string, provider?: string) { requestedConnection = id; requestedProvider = provider; }
 
 export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
+  if (pendingConnector?.setup && connectorPage?.pending()) { pendingConnector = undefined; return; }
   disposePermissionPage();
   permissionAdvanced = false;
   disposeConnectorPage();

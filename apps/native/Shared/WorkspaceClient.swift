@@ -269,6 +269,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var runSignals = false
         var proactiveAgent = false
         var nativeChatServices = false
+        var nativeConnectorReview = false
         var nativeReadAloud = false
     }
 
@@ -280,6 +281,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let approvalHistory: Bool?
             let proactiveAgent: Bool?
             let nativeChatServices: Bool?
+            let nativeConnectorReview: Bool?
             let nativeReadAloud: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
@@ -495,6 +497,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      clearStatus: settings.features?.clearStatus == true,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
+                     nativeConnectorReview: settings.features?.nativeConnectorReview == true && settings.features?.chatSettings == true &&
+                         settings.features?.connectors == true && chatScope != nil,
                      nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)
     }
 

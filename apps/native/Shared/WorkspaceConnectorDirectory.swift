@@ -8,9 +8,10 @@ struct WorkspaceConnectorDirectory: View {
     let rows: [Row]
     let query: String
     let session: WorkspaceSession
-    @Binding var selected: Row?
     @Binding var connected: Bool
     @Binding var category: Category?
+    let review: Bool
+    let open: (Row, Bool) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     private let surface = Color(light: 0xEAEAEA, dark: 0x414344)
     private let action = Color(light: 0x0061AC, dark: 0x89CEFF)
@@ -124,7 +125,7 @@ struct WorkspaceConnectorDirectory: View {
 
     @ViewBuilder private func tile(_ row: Row) -> some View {
         if let item = row.connector {
-            Button { selected = row } label: {
+            Button { open(row, false) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     WorkspaceConnectorMark(item: item, size: 40).padding(.bottom, 10)
                     Text(verbatim: item.name).font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -140,37 +141,77 @@ struct WorkspaceConnectorDirectory: View {
         }
     }
 
+    private func name(_ item: WorkspaceClient.Connector.Listing) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: item.name)
+            if item.available && item.status.state != "unknown" {
+                Text(item.status.label).font(.caption).foregroundStyle(secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func controls(_ row: Row, item: WorkspaceClient.Connector.Listing) -> some View {
+        let setup = item.status.opensSetup
+        let label = !item.available ? String(localized: "Unavailable") : setup ? String(localized: "Connect") : String(localized: "View")
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Button { open(row, false) } label: {
+                HStack(spacing: 8) {
+                    WorkspaceConnectorMark(item: item, size: 32)
+                    name(item).padding(.vertical, 8)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("workspace.item.\(row.id)")
+            Button { open(row, setup) } label: {
+                Text(label).foregroundStyle(item.available ? action : secondary)
+                    .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+            .accessibilityLabel(Text(verbatim: "\(label): \(item.name)"))
+            .accessibilityIdentifier("workspace.connector.action.\(item.domain)")
+            .disabled(!item.available)
+        }
+        .buttonStyle(WorkspacePress()).multilineTextAlignment(.leading)
+        .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
+    }
+
     private func list(_ entries: [Row]) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(entries) { row in
                 if let item = row.connector {
                     if row.id != entries.first?.id { Divider() }
-                    Button { selected = row } label: {
-                        HStack(spacing: 8) {
-                            WorkspaceConnectorMark(item: item, size: 32)
-                            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                                : AnyLayout(HStackLayout(spacing: 10))
-                            layout {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: item.name)
-                                    if item.available && item.status.state != "unknown" {
-                                        Text(item.status.label).font(.caption).foregroundStyle(secondary)
-                                    }
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                                let view = item.status.connected || ["configured", "authorizationRequired"].contains(item.status.state)
-                                Text(!item.available ? String(localized: "Unavailable") :
-                                     view ? String(localized: "View") : String(localized: "Connect"))
-                                    .foregroundStyle(item.available ? action : secondary)
-                            }
-                        }
-                        .multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, minHeight: 49).contentShape(Rectangle())
+                    if review {
+                        controls(row, item: item)
+                    } else {
+                        originalRow(row, item: item)
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
                 }
             }
         }
         .background(surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func originalRow(_ row: Row, item: WorkspaceClient.Connector.Listing) -> some View {
+        Button { open(row, false) } label: {
+            HStack(spacing: 8) {
+                WorkspaceConnectorMark(item: item, size: 32)
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    name(item)
+                    let view = item.status.connected || ["configured", "authorizationRequired"].contains(item.status.state)
+                    Text(!item.available ? String(localized: "Unavailable") :
+                         view ? String(localized: "View") : String(localized: "Connect"))
+                        .foregroundStyle(item.available ? action : secondary)
+                }
+            }
+            .multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 49).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(row.id)")
     }
 }
 

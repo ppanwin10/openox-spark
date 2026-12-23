@@ -17,6 +17,7 @@ struct WorkspaceCollectionView: View {
     @State private var retry = 0
     @State private var readingSettings = false
     @State private var connectorCategory: WorkspaceClient.Connector.Category?
+    @State private var connectorPage: (row: Row, setup: Bool)?
     @State private var connectedOnly = false
     @State private var choosingModel = false
     @State private var choosingVoice = false
@@ -29,6 +30,10 @@ struct WorkspaceCollectionView: View {
 
     private var discovery: Bool {
         AppModel.nativeDiscovery && (page == .feed || page == .ideas) && client.chatScope != nil && client.matchesAccessHost(session.host)
+    }
+
+    private var connectorReview: Bool {
+        index.nativeConnectorReview && client.matchesAccessHost(session.host)
     }
 
     private var matches: [Row] {
@@ -45,6 +50,9 @@ struct WorkspaceCollectionView: View {
         } else if page == session.librarySection {
             WorkspaceLibraryView(page: page, client: client, session: session, layout: libraryLayout, selected: $selected)
                 .sheet(item: $selected, content: detail)
+        } else if page == .connectors, connectorReview, let target = connectorPage, let listing = target.row.connector {
+            WorkspaceConnectorView(item: target.row, domain: listing.domain, client: client, session: session,
+                                   changed: { retry += 1 }, back: { connectorPage = nil }, reviewing: target.setup)
         } else if page == .settings {
             settings
                 .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
@@ -116,7 +124,12 @@ struct WorkspaceCollectionView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if let records, page == .connectors {
                             WorkspaceConnectorDirectory(rows: records.rows, query: query, session: session,
-                                                        selected: $selected, connected: $connectedOnly, category: $connectorCategory)
+                                                        connected: $connectedOnly, category: $connectorCategory, review: connectorReview) { row, setup in
+                                if connectorReview {
+                                    filtering = false
+                                    connectorPage = (row, setup)
+                                } else { selected = row }
+                            }
                         } else if let records {
                             let items = matches
                             if discovery {
@@ -206,7 +219,7 @@ struct WorkspaceCollectionView: View {
         } else if let goal = row.goal {
             WorkspaceRecordEditor(.goal(goal), client: client, session: session) { retry += 1 }
         } else if let connector = row.connector, !row.missing {
-            WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session) { retry += 1 }
+            WorkspaceConnectorView(item: row, domain: connector.domain, client: client, session: session, changed: { retry += 1 })
         } else {
             WorkspaceItemView(item: row, client: client, session: session, spaceDetails: page == .library && session.librarySection == page) { retry += 1 }
         }

@@ -17,7 +17,8 @@ type Inventory = { available: boolean; coverage: "complete" | "incomplete"; tota
 type Intent = { requestId: string; domain: string };
 type Result = { requestId: string; state: string; replayed?: boolean; fields?: Detail["setup"]["fields"]; page?: { id: string }; sessions?: { id: string; label: string }[];
   authorization?: { issuer: string; resource: string; scopes: string[]; registration: string }; authorizationUrl?: string; connector?: Detail; error?: string; local?: string; revocation?: string };
-type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void; presentPage(id: string): void; extra?(): Promise<Node | null>; initial?: string };
+export type ConnectorTarget = { domain: string; setup: boolean };
+type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; advanced(): void; presentPage(id: string): void; extra?(): Promise<Node | null>; initial?: ConnectorTarget };
 const categoryKeys: Record<Category, StringKey> = { productivity: "cnProductivity", social: "cnSocial", health: "cnHealth", business: "cnBusiness", other: "cnOther" };
 const categoryIcons: Record<Category, IconName> = { productivity: "clock", social: "chat", health: "heart", business: "cube", other: "plug" };
 const policyScopeKeys = new Map<string, StringKey>([["action", "cnPolicyAction"], ["source", "cnPolicySource"],
@@ -48,6 +49,14 @@ const identityBody = (detail: Detail, requestId: string) => ({ requestId, expect
 // neither picks it up nor cancels it when it closes.
 const owners = new Map<string, object>();
 export function mountConnectors(target: HTMLElement, settings: Settings, bridge: Bridge) {
+  const checkedReview = settings.features?.nativeConnectorReview === true;
+  const opensSetup = (item: Row) => !item.status.connected && (checkedReview
+    ? ["unknown", "notConfigured", "notRequired", "disconnected"].includes(item.status.state)
+    : !["configured", "authorizationRequired"].includes(item.status.state));
+  const canSetUp = (item: Detail) => item.available && (checkedReview
+    ? (opensSetup(item) || !item.status.connected && item.status.state === "authorizationRequired") &&
+      ["web", "credentials", "verify", "oauth"].includes(item.setup.method)
+    : item.setup.method !== "unsupported");
   const recoveryKey = `ox.connectors.request.${settings.host.id}.${settings.profile.id}`, self = {};
   if (!owners.has(recoveryKey)) owners.set(recoveryKey, self);
   let disposed = false, mode: "directory" | "detail" | "review" | "credentials" | "flow" | "disconnect" | "result" = "directory", generation = 0, busy = false;
@@ -105,14 +114,15 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     const segments = h("div", { className: "connector-tabs", role: "tablist", "aria-label": t("museConnectors"), "data-testid": "connector-tabs" },
       ...["available", "connected"].map(value => h("button", { type: "button", role: "tab", "aria-selected": String(tab === value), "data-testid": `connector-tab-${value}`,
         onclick: () => { tab = value; drawDirectory(); } }, t(value === "available" ? "availableServices" : "museConnected"))));
-    const row = (item: Row) => h("div", { className: `connector-row${item.available ? "" : " unavailable"}`, "data-testid": "connector-row", "data-domain": item.domain },
-      h("button", { type: "button", className: "connector-row-open", "data-testid": "connector-open", "aria-label": item.name, onclick: () => void openDetail(item.domain) },
-        displayIcon(item), h("span", { className: "connector-name" }, item.name,
-          item.status.state !== "unknown" ? h("small", {}, statusText(item.status)) : null)),
-      h("button", { type: "button", className: "connector-row-action", "data-testid": "connector-row-action", disabled: !item.available,
-        "aria-label": `${t(item.status.connected || item.status.state === "configured" || item.status.state === "authorizationRequired" ? "cnView" : "connect")}: ${item.name}`,
-        onclick: () => void openDetail(item.domain, !item.status.connected && item.status.state !== "configured" && item.status.state !== "authorizationRequired") },
-        t(!item.available ? "cnUnavailable" : item.status.connected || item.status.state === "configured" || item.status.state === "authorizationRequired" ? "cnView" : "connect")));
+    const row = (item: Row) => {
+      const setup = opensSetup(item), label = t(!item.available ? "cnUnavailable" : setup ? "connect" : "cnView");
+      return h("div", { className: `connector-row${item.available ? "" : " unavailable"}`, "data-testid": "connector-row", "data-domain": item.domain },
+        h("button", { type: "button", className: "connector-row-open", "data-testid": "connector-open", "aria-label": item.name, onclick: () => void openDetail(item.domain, false, item) },
+          displayIcon(item), h("span", { className: "connector-name" }, item.name,
+            item.status.state !== "unknown" ? h("small", {}, statusText(item.status)) : null)),
+        h("button", { type: "button", className: "connector-row-action", "data-testid": "connector-row-action", disabled: !item.available,
+          "aria-label": `${label}: ${item.name}`, onclick: () => void openDetail(item.domain, setup, item) }, label));
+    };
     function draw() {
       query = search.value;
       const needle = query.trim().toLowerCase(), matches = inventory!.connectors.filter(item => (tab !== "connected" || item.status.connected)
@@ -123,7 +133,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
       lists.replaceChildren(...(!category && !needle && tab === "available" && featured.length ? [
         h("section", { className: "connector-featured", "data-testid": "connector-featured" }, h("h3", {}, t("cnFeatured")),
           h("div", { className: "connector-featured-grid" }, ...featured.slice(0, 3).map(item => h("button", { type: "button", className: "connector-featured-card",
-            "data-testid": `connector-featured-${item.domain}`, onclick: () => void openDetail(item.domain) }, displayIcon(item, true), h("strong", {}, item.name),
+            "data-testid": `connector-featured-${item.domain}`, onclick: () => void openDetail(item.domain, false, item) }, displayIcon(item, true), h("strong", {}, item.name),
             h("span", {}, item.description))))) ] : []),
         ...(!matches.length ? [note(t(tab === "connected" ? rich() ? "cnConnectedEmptyPlain" : "cnConnectedEmpty" : "cnEmpty"), "connector-empty"),
           // Settings design: an empty Connected tab offers a way to the catalogue.
@@ -145,8 +155,9 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     void bridge.extra?.().then(node => { if (node && active()) extra.replaceChildren(node); }, () => {});
     draw(); restore();
   }
-  async function openDetail(domain: string, setup = false) {
+  async function openDetail(domain: string, setup = false, previous?: Row) {
     if (!active() || busy) return;
+    if (checkedReview) detail = undefined;
     clearFields();
     bridge.heading(inventory?.connectors.find(item => item.domain === domain)?.name ?? domain, true);
     frame("detail", h("div", { className: "connector-loading", role: "status" }, loader(22), t("personalLoading")));
@@ -154,10 +165,17 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     try {
       const value = await read<Detail>(`/api/connectors/${encodeURIComponent(domain)}`);
       if (!active() || generation !== version) return;
-      if (!validRow(value) || !Array.isArray(value.actions) || !Array.isArray(value.setup?.verificationActions) || typeof value.definition !== "string") throw new Error(t("cnResultUnavailable"));
+      if (!validRow(value) || !Array.isArray(value.actions) || !Array.isArray(value.setup?.verificationActions) || typeof value.definition !== "string" ||
+        checkedReview && (value.domain !== domain || previous && value.id !== previous.id)) throw new Error(t("cnResultUnavailable"));
       detail = value;
-      if (setup && value.available) review(); else drawDetail();
-    } catch (failure) { if (active() && generation === version) frame("detail", reportError(failure), button(t("museRetry"), "connector-retry", () => void openDetail(domain))); }
+      const current = !previous || previous.revision === value.revision && previous.status.state === value.status.state;
+      if (setup && value.available && (!checkedReview || current && canSetUp(value))) review(); else drawDetail();
+    } catch (failure) { if (active() && generation === version) frame("detail", reportError(failure), button(t("museRetry"), "connector-retry", () => void openDetail(domain, checkedReview && setup, previous))); }
+  }
+  function connectButton(value: Detail) {
+    const connect = button(t("connect"), "connector-connect", checkedReview ? () => void openDetail(value.domain, true, value) : review, "primary");
+    connect.disabled = !canSetUp(value);
+    return connect;
   }
   function drawDetail(message?: string) {
     if (!active() || !detail) return;
@@ -168,8 +186,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     const verify = button(t("cnVerify"), "connector-verify", () => void submit("verify", value.kind === "api" ? { actionId: verification.value } : {}));
     verify.disabled = !value.available || ["paused", "disconnected"].includes(value.status.state) || value.kind === "api" && value.setup.verificationActions.length === 0;
     if (rich()) { drawRichDetail(value, verify, verification, message); return; }
-    const use = useButton(value), connect = button(t("connect"), "connector-connect", review, "primary");
-    connect.disabled = !value.available || value.setup.method === "unsupported";
+    const use = useButton(value), connect = connectButton(value);
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
         h("p", { className: "connector-status", "data-testid": "connector-status" }, statusText(value.status)))),
@@ -191,8 +208,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   function drawRichDetail(value: Detail, verify: HTMLButtonElement, verification: HTMLSelectElement, message?: string) {
     const connected = value.status.connected || value.status.state === "configured" || value.status.state === "verified" || value.status.state === "authorized" || value.status.state === "signedIn";
     verify.textContent = t("cnCheckConnection"); verify.classList.replace("secondary", "primary");
-    const use = useButton(value), connect = button(t("connect"), "connector-connect", review, "primary");
-    connect.disabled = !value.available || value.setup.method === "unsupported";
+    const use = useButton(value), connect = connectButton(value);
     const policy = (action: Detail["actions"][number]) => t(action.policy.policy === "allow" ? "policyAllow" : action.policy.policy === "block" ? "policyBlock" : "policyAsk");
     frame("detail", h("section", { className: "connector-detail", "data-testid": "connector-detail" },
       h("div", { className: "connector-detail-head" }, displayIcon(value, true), h("div", {}, h("h3", {}, value.name),
@@ -379,8 +395,8 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   const leave = () => { clearFields(); void cancel(true); };
   window.addEventListener("pagehide", leave);
   // Decision 0056: a connector chosen in the sidebar opens on its own page.
-  if (intent) { unknown(); void readResult(); } else if (bridge.initial) void openDetail(bridge.initial); else void loadDirectory();
-  return { target, refresh: () => {
+  if (intent) { unknown(); void readResult(); } else if (bridge.initial) void openDetail(bridge.initial.domain, checkedReview && bridge.initial.setup); else void loadDirectory();
+  return { target, pending: () => !!intent || busy, refresh: () => {
     if (!active() || busy || ["credentials", "review", "disconnect"].includes(mode)) return;
     if (intent) void readResult(true); else if (mode === "directory") void loadDirectory(); else if (mode === "detail" && detail) void openDetail(detail.domain);
   }, back: () => {

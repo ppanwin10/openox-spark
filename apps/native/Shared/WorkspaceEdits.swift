@@ -180,6 +180,8 @@ extension WorkspaceClient {
         struct Listing: Decodable, Identifiable, Sendable {
             let id, name, description, domain: String
             let available, featured: Bool
+            let revision: Int?
+            let reason: String?
             let category: Category
             let status: Status
             let faviconUrl: String?
@@ -208,6 +210,10 @@ extension WorkspaceClient {
         struct Status: Decodable, Sendable {
             let state: String
             let connected: Bool
+            var opensSetup: Bool {
+                !connected && ["unknown", "notConfigured", "notRequired", "disconnected"].contains(state)
+            }
+
             var label: String {
                 switch state {
                 case "paused": String(localized: "Paused")
@@ -223,16 +229,26 @@ extension WorkspaceClient {
                 }
             }
         }
+        struct Setup: Decodable, Sendable { let method: String }
         let id, name, domain, definition, description: String
         let kind, repository, provenance: String
         let repositoryName, destination: String?
         let revision: Int
         let available: Bool
         let status: Status
+        let setup: Setup?
         let spaceGrant: Grant?
         let canSetUse: Bool?
         let actions: [Action]
         var paused: Bool { status.state == "paused" }
+
+        var setupPath: String? {
+            guard available, !definition.isEmpty, revision >= 0, !status.connected,
+                  status.opensSetup || status.state == "authorizationRequired",
+                  let setup, ["web", "credentials", "verify", "oauth"].contains(setup.method),
+                  domain.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}\z"#, options: .regularExpression) != nil else { return nil }
+            return "settings/services?connector=" + ComputerAPI.segment(domain) + "&review=setup"
+        }
     }
 
     nonisolated func connector(_ domain: String) async throws -> Connector {

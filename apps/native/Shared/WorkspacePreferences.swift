@@ -1,19 +1,57 @@
 import SwiftUI
 
 struct WorkspaceConnectorView: View {
+    typealias Connector = WorkspaceClient.Connector
     let item: WorkspaceClient.Collection.Row
     let domain: String
     let client: WorkspaceClient
     let session: WorkspaceSession
     let changed: () -> Void
+    var back: (() -> Void)?
+    @State var reviewing = false
     @Environment(\.dismiss) private var dismiss
-    @State private var connector: WorkspaceClient.Connector?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var connector: Connector?
+    @State private var reading = true
     @State private var confirming = false
     @State private var saving = false
     @State private var problem: String?
     @State private var retry = 0
 
     var body: some View {
+        Group {
+            if let back { page(back) }
+            else { sheet }
+        }
+        .interactiveDismissDisabled(saving)
+        .task(id: retry) {
+            guard !item.missing else { return }
+            do {
+                let current = try await client.connector(domain)
+                guard !Task.isCancelled else { return }
+                guard session.uses(client), current.id == item.id else { throw WorkspaceClient.Issue.replaced }
+                if reviewing {
+                    reviewing = current.setupPath != nil && current.revision == (connector?.revision ?? item.connector?.revision) &&
+                        current.status.state == (connector?.status.state ?? item.connector?.status.state) &&
+                        (connector == nil || connector?.definition == current.definition)
+                }
+                connector = current
+                problem = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                problem = error.localizedDescription
+            }
+            reading = false
+        }
+        .alert(connector?.name ?? item.title, isPresented: $confirming, presenting: connector) { value in
+            Button(actionTitle) { change(value) }.accessibilityIdentifier("workspace.confirm-connector-use")
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(String(localized: "This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent."))
+        }
+    }
+
+    private var sheet: some View {
         VStack(spacing: 8) {
             HStack {
                 if let listing = item.connector { WorkspaceConnectorMark(item: listing, size: 40) }
@@ -62,23 +100,158 @@ struct WorkspaceConnectorView: View {
             .formStyle(.grouped).disabled(saving)
             if saving { ProgressView().controlSize(.small) }
         }
-        .interactiveDismissDisabled(saving)
-        .task(id: retry) {
-            do {
-                let current = try await client.connector(domain)
-                guard session.uses(client), current.id == item.id else { throw WorkspaceClient.Issue.replaced }
-                if !Task.isCancelled { connector = current; problem = nil }
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-        }
-        .alert(item.title, isPresented: $confirming, presenting: connector) { value in
-            Button(actionTitle) { change(value) }.accessibilityIdentifier("workspace.confirm-connector-use")
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(String(localized: "This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent."))
-        }
         #if os(macOS)
         .frame(width: 484, height: 452)
         #endif
+    }
+
+    private func page(_ back: @escaping () -> Void) -> some View {
+        let leave = {
+            if reviewing && !reading && problem == nil { reviewing = false }
+            else { back() }
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                WorkspaceAction(title: String(localized: "Back"), icon: "chevron.left", id: "connector.detail-back", size: 44, action: leave)
+                if let listing = item.connector { WorkspaceConnectorMark(item: listing, size: 40) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: connector?.name ?? item.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    if !reading, problem == nil, let status = connector?.status {
+                        Text(["unknown", "notConfigured"].contains(status.state) ? String(localized: "Not connected") : status.label)
+                            .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+                    }
+                }
+                if saving { ProgressView().controlSize(.small) }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if item.missing {
+                        Text(String(localized: "Unavailable")).font(.headline)
+                        if let reason = item.connector?.reason { Text(verbatim: reason) }
+                    } else if !session.uses(client) {
+                        Text(WorkspaceClient.Issue.replaced.localizedDescription)
+                    } else if reading {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else if let problem {
+                        Text(verbatim: problem)
+                        control(String(localized: "Refresh"), id: "refresh-connector") { refresh() }
+                    } else if let connector {
+                        if reviewing, let path = connector.setupPath { preview(connector, path: path) }
+                        else { details(connector) }
+                    }
+                }
+                .font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
+            }
+            .id(reviewing)
+        }
+        .disabled(saving)
+        .frame(maxWidth: 860, alignment: .leading).padding(.horizontal, 16).frame(maxWidth: .infinity)
+        #if os(macOS)
+        .onExitCommand(perform: leave)
+        #endif
+    }
+
+    private func refresh() {
+        reading = true
+        retry += 1
+    }
+
+    private var buttons: AnyLayout {
+        typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    }
+
+    private func control(_ title: String, id: String, primary: Bool = false, external: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                if external { Image(systemName: "arrow.up.forward").font(.caption).accessibilityHidden(true) }
+            }
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).frame(minHeight: 44)
+            .foregroundStyle(primary ? Color.black : Theme.text)
+            .background(primary ? Theme.accent : Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(id)")
+    }
+
+    @ViewBuilder private func details(_ value: Connector) -> some View {
+        if !value.description.isEmpty { Text(verbatim: value.description).foregroundStyle(Theme.workspaceSecondary) }
+        if value.setup?.method == "unsupported" {
+            Text(String(localized: "This Host doesn’t support setup for this connector."))
+        }
+        buttons {
+            if value.setupPath != nil {
+                control(String(localized: "Connect"), id: "connector.connect", primary: true) {
+                    reviewing = true
+                    refresh()
+                }
+            }
+            if value.canSetUse == true, value.spaceGrant?.proof.isEmpty == false {
+                control(actionTitle, id: "connector-use", primary: value.paused) { confirming = true }
+            }
+        }
+        if let path = item.path, value.setupPath == nil, !value.paused {
+            control(String(localized: "Manage connection in full workspace"), id: "connector-manage", external: true) { open(path) }
+        }
+        if !value.actions.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Text(String(localized: "What it can do")).font(.subheadline.weight(.medium))
+                    .accessibilityAddTraits(.isHeader).padding(.vertical, 12)
+                ForEach(value.actions) { action in
+                    Divider()
+                    pair(action.label, action.policy?.policy.title ?? String(localized: "Unavailable")).padding(.vertical, 10)
+                }
+            }
+        }
+        DisclosureGroup(String(localized: "About this connector")) {
+            facts(value)
+            Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
+                .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+        }
+        .accessibilityIdentifier("workspace.connector-about")
+    }
+
+    @ViewBuilder private func preview(_ value: Connector, path: String) -> some View {
+        Text(String(localized: "Review connection")).font(.title3.weight(.medium)).accessibilityAddTraits(.isHeader)
+        facts(value)
+        Text(String(localized: "Confirm setup and sign in if needed in this Host’s full workspace. Opening setup won’t connect your account."))
+        buttons {
+            control(String(localized: "Cancel"), id: "connector.cancel") { reviewing = false }
+            control(String(localized: "Open setup"), id: "connector.open-setup", primary: true, external: true) { open(path) }
+        }
+        Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
+            .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+    }
+
+    private func facts(_ value: Connector) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            pair(String(localized: "Destination"), value.destination ?? value.domain)
+            pair(String(localized: "Repository"), value.repositoryName ?? value.repository)
+            if !reviewing { pair(String(localized: "Connection type"), value.kind) }
+        }
+        .padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func pair(_ label: String, _ value: String) -> some View {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+        return layout {
+            Text(verbatim: label)
+            if !stacked { Spacer(minLength: 0) }
+            Text(verbatim: value).multilineTextAlignment(stacked ? .leading : .trailing).foregroundStyle(Theme.workspaceSecondary)
+        }
+        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+    }
+
+    private func open(_ path: String) {
+        guard session.uses(client), session.page == .connectors, session.index?.nativeConnectorReview == true,
+              client.matchesAccessHost(session.host) else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+        guard !session.holdsHostSwitch, !saving else {
+            problem = String(localized: "Finish any edits or tasks and close open dialogs before switching workspaces.")
+            return
+        }
+        session.openFull(path)
     }
 
     private var actionTitle: String { connector?.paused == true ? String(localized: "Resume connector") : String(localized: "Pause connector") }
