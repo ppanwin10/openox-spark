@@ -18,6 +18,35 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "documents" {
+            let peer = try await paired(input.peer)
+            let cards = try await client.identityEntries()
+            guard initial.polishedIdentity, let soul = cards.first(where: { $0.id == "soul" }),
+                  let memory = cards.first(where: { $0.id == "memory" }) else { throw WorkspaceClient.Issue.incompatible }
+            let guidance = "Lead with the route.\r\nUse short sentences."
+            try await peer.saveIdentity(soul, text: guidance)
+            try await peer.saveIdentity(memory, text: "Walk by the river.")
+            let source = try await client.identityOriginal(soul)
+            let current = try await client.identityOriginal(memory)
+            precondition(source.id == soul.id && source.detail.utf8.elementsEqual(guidance.utf8) && source.revision != soul.revision)
+            precondition(current.id == memory.id && current.detail == "Walk by the river." && current.revision != memory.revision)
+            do {
+                _ = try await client.identityOriginal(.init(id: "soul", title: "Soul", detail: "Display only"))
+                preconditionFailure("A display-only row became editable")
+            } catch WorkspaceClient.Issue.incompatible {}
+            do {
+                try await client.saveIdentity(memory, text: "Outdated", checked: true)
+                preconditionFailure("Saved against the earlier preview")
+            } catch let error as ComputerAPI.Failure where error.status == 409 {}
+            do {
+                try await client.saveIdentity(current, text: "Meet at the bridge.", checked: true)
+                preconditionFailure("Accepted a mismatched original receipt")
+            } catch WorkspaceClient.Issue.unconfirmed {}
+            let verified = try await client.identityOriginal(current)
+            precondition(verified.detail == "Meet at the bridge." && verified.revision != current.revision)
+            print(input.action)
+            return
+        }
         if input.action == "browsers" {
             let peer = try await paired(input.peer)
             let pages = try await client.browserTasks()

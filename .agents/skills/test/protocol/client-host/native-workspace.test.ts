@@ -765,6 +765,203 @@ test.if(process.platform === "darwin")("NXW-350–355 the paired Skills sheet ke
 
 const cardOptions = { ...agentOptions, OPENOX_UI_POLISH: "1" };
 
+async function identityCards(f: Fixture, compact: boolean) {
+  const page = await f.open(compact ? f.phone : f.mac, compact ? 375 : 1280, { touch: compact, dark: !compact });
+  page.setDefaultTimeout(6_000);
+  await page.getByTestId("composer-input").fill("Keep the river plan");
+  if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").press("Enter");
+  await page.getByTestId("muse-agent-identity").press("Enter");
+  await page.getByTestId("muse-memory").waitFor();
+  return page;
+}
+
+for (const soul of [true, false]) test(`NXW-424 late ${soul ? "guidance" : "memory"} cannot cover the newer selection`, () => fixture(async f => {
+  const model = await useModel(f), page = await identityCards(f, soul);
+  const path = soul ? "/api/identity" : "/api/review", source = await f.json(path);
+  const release = Promise.withResolvers<void>();
+  try {
+    const request = page.waitForRequest(req => req.url() === f.origin + path);
+    await page.route(url => url.pathname === path && !url.search, async route => {
+      await release.promise;
+      await route.fulfill({ json: source });
+    }, { times: 1 });
+    await page.getByTestId(soul ? "muse-soul" : "muse-memory").press("Enter");
+    await request;
+    if (soul) {
+      await page.getByTestId("muse-agent-approvals").press("Enter");
+      await page.getByTestId("muse-history-empty").waitFor();
+    } else {
+      await page.getByTestId("muse-soul").press("Enter");
+      await page.getByTestId("muse-soul-edit").waitFor();
+    }
+    const response = page.waitForResponse(r => r.url() === f.origin + path);
+    release.resolve();
+    await (await response).finished();
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await shot(page, `identity-late-${soul ? "soul" : "memory"}`);
+    expect(await page.getByTestId(soul ? "muse-soul-editor" : "review-memory-editor").count()).toBe(0);
+    expect(await page.getByTestId(soul ? "muse-history-empty" : "muse-soul-edit").isVisible()).toBeTrue();
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("Keep the river plan");
+    expect(model.requests).toHaveLength(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, cardOptions), 35_000);
+
+for (const soul of [true, false]) test(`NXW-425/428–431 protect a ${soul ? "SOUL" : "MEMORY"} draft until the original reloads`, () => fixture(async f => {
+  const model = await useModel(f), page = await identityCards(f, !soul);
+  const key = soul ? "muse-soul" : "review-memory", path = soul ? "/api/identity" : "/api/review";
+  const name = soul ? "SOUL.md" : "MEMORY.md", owner = soul ? "/api/identity/soul" : "/api/review/memory";
+  const read = () => soul ? f.host.profile.soulSnapshot() : f.host.profile.memorySnapshot();
+  const peer = async (text: string) => {
+    if (soul) await f.host.profile.setSoul(text, (await read()).revision);
+    else await f.host.profile.setMemory(text);
+  };
+  const held = Promise.withResolvers<void>();
+  const attempts: string[] = [];
+  page.on("request", req => { if (req.url() === f.origin + owner && req.method() === "PUT") attempts.push(req.postDataJSON().text); });
+  try {
+    const source = "Meet by the river.", newer = "Meet at the bridge.", edit = "Keep this draft.";
+    await peer(source);
+    await page.getByTestId(soul ? "muse-soul" : "muse-memory").press("Enter");
+    const field = page.getByTestId(key + "-input"), save = page.getByTestId(key + "-save"), reload = page.getByTestId(key + "-reload");
+    await field.waitFor();
+    expect(await field.inputValue()).toBe(source);
+    expect(await field.isEditable()).toBe(!soul);
+    if (soul) await page.getByTestId("muse-soul-edit").press("Enter");
+    await field.fill(edit);
+    await peer(newer);
+    await save.press("Enter");
+    await page.getByTestId(key + "-error").waitFor();
+    expect((await read()).text).toBe(newer);
+    const dialog = page.getByTestId("dialog");
+    await reload.press("Enter");
+    await dialog.waitFor();
+    const title = await dialog.getByRole("heading").innerText();
+    await shot(page, `identity-reload-${soul ? "soul" : "memory"}`);
+    await dialog.getByTestId("dialog-cancel").click();
+    expect(await field.inputValue()).toBe(edit);
+    const next = page.waitForRequest(req => req.url() === f.origin + path);
+    await page.route(url => url.pathname === path && !url.search, async route => {
+      await held.promise;
+      await route.fulfill({ json: soul ? { available: false } : { memory: { text: "No revision" } } });
+    }, { times: 1 });
+    await reload.press("Enter");
+    await dialog.getByTestId("dialog-confirm").click();
+    await next;
+    expect(await field.isEditable()).toBeFalse();
+    expect(await save.isDisabled()).toBeTrue();
+    held.resolve();
+    expect(await f.until(() => reload.isEnabled(), Boolean)).toBeTrue();
+    expect(await field.inputValue()).toBe(edit);
+    expect(title).toContain(name);
+    await reload.press("Enter");
+    await dialog.getByTestId("dialog-confirm").click();
+    expect(await f.until(() => field.inputValue(), value => value === newer)).toBe(newer);
+    if (soul) await page.getByTestId("muse-soul-edit").press("Enter");
+    await field.fill("");
+    await save.press("Enter");
+    await dialog.getByTestId("dialog-cancel").click();
+    expect(attempts).toEqual([edit]);
+    const final = "Use the east gate.";
+    await field.fill(final);
+    await save.press("Enter");
+    await page.getByTestId(key + "-editor").waitFor({ state: "detached" });
+    expect((await read()).text).toBe(final);
+    expect(attempts).toEqual([edit, final]);
+    expect(await page.getByTestId("composer-input").inputValue()).toBe("Keep the river plan");
+    expect(model.requests).toHaveLength(0);
+  } finally { held.resolve(); await page.context().close(); }
+}, cardOptions), 45_000);
+
+for (const soul of [true, false]) test(`NXW-427a/430a open ${soul ? "guidance" : "memory"} at the first line without rewriting it`, () => fixture(async f => {
+  await useModel(f);
+  const source = Array.from({ length: 42 }, (_, i) => `Line ${i + 1}: east entrance.`).join("\r\n");
+  if (soul) await f.host.profile.setSoul(source, (await f.host.profile.soulSnapshot()).revision);
+  else await f.host.profile.setMemory(source);
+  const page = await identityCards(f, true);
+  try {
+    const key = soul ? "muse-soul" : "review-memory", card = page.getByTestId(soul ? "muse-soul" : "muse-memory");
+    const input = page.getByTestId(key + "-input"), sheet = page.getByTestId(key + "-editor");
+    const dialog = page.getByTestId("dialog");
+    let writes = 0;
+    page.on("request", req => { if (req.method() === "PUT" && /\/(identity\/soul|review\/memory)$/.test(req.url())) writes++; });
+    await card.press("Enter");
+    await input.waitFor();
+    await shot(page, `identity-first-line-${soul ? "soul" : "memory"}`);
+    expect(await input.evaluate(n => n.scrollHeight > n.clientHeight && n.scrollTop === 0)).toBeTrue();
+    await page.getByTestId(key + "-close").press("Enter");
+    await sheet.waitFor({ state: "detached" });
+    expect(await dialog.count()).toBe(0);
+    expect(writes).toBe(0);
+    expect((await (soul ? f.host.profile.soulSnapshot() : f.host.profile.memorySnapshot())).text).toBe(source);
+    await card.press("Enter");
+    if (soul) await page.getByTestId("muse-soul-edit").press("Enter");
+    await input.fill("");
+    await page.getByTestId(key + "-save").press("Enter");
+    await dialog.getByTestId("dialog-cancel").click();
+    expect(writes).toBe(0);
+    await page.getByTestId(key + "-save").press("Enter");
+    await dialog.getByTestId("dialog-confirm").click();
+    await sheet.waitFor({ state: "detached" });
+    expect(writes).toBe(1);
+    expect((await (soul ? f.host.profile.soulSnapshot() : f.host.profile.memorySnapshot())).text).toBe("");
+  } finally { await page.context().close(); }
+}, cardOptions), 35_000);
+
+test("NXW-430a a wrong Memory receipt does not dismiss the draft", () => fixture(async f => {
+  await useModel(f);
+  const page = await identityCards(f, false);
+  try {
+    const original = await f.host.profile.memorySnapshot();
+    let puts = 0;
+    await page.route(url => url.pathname === "/api/review/memory", route => {
+      puts++;
+      return route.fulfill({ json: original });
+    });
+    await page.getByTestId("muse-memory").press("Enter");
+    const field = page.getByTestId("review-memory-input");
+    await field.fill("Keep the ferry time.");
+    await page.getByTestId("review-memory-save").press("Enter");
+    const error = page.getByTestId("review-memory-error");
+    await error.or(page.getByTestId("toast-info")).first().waitFor();
+    expect(await error.isVisible()).toBeTrue();
+    expect(await field.inputValue()).toBe("Keep the ferry time.");
+    expect(puts).toBe(1);
+    expect(await f.host.profile.memorySnapshot()).toEqual(original);
+  } finally { await page.context().close(); }
+}, cardOptions), 30_000);
+
+test.if(process.platform === "darwin")("NXW-425/426/429/430 paired document reads and receipts use the selected original", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await fixture(async f => {
+      const model = await useModel(f), permissions = await f.json("/api/permissions");
+      const route = f.host.route.bind(f.host), original = route("review");
+      if (!original) throw Error("Missing Memory owner");
+      let saved = 0;
+      const observed: typeof original = async (request, url, parts, owner) => {
+        const reply = await original(request, url, parts, owner);
+        if (url.pathname === "/api/review/memory" && request.method === "PUT" && reply.ok && ++saved === 2) {
+          const result = await reply.json() as { text: string };
+          return Response.json({ text: result.text, revision: "0".repeat(64) });
+        }
+        return reply;
+      };
+      f.host.route = key => key === "review" ? observed : route(key);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "documents" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe("documents");
+      expect(saved).toBe(2);
+      expect((await f.host.profile.soulSnapshot()).text).toBe("Lead with the route.\r\nUse short sentences.");
+      expect((await f.host.profile.memorySnapshot()).text).toBe("Meet at the bridge.");
+      expect(await f.json("/api/permissions")).toEqual(permissions);
+      expect(model.requests).toHaveLength(0);
+    }, cardOptions, { browser: false, name: "native-originals" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 for (const leave of [false, true]) test(`NXW-416–419 a failed Skills preview can ${leave ? "be left during retry" : "recover before opening the list"}`, () => fixture(async f => {
   const model = await useModel(f), skills = await f.json("/api/skills"), identity = await f.json("/api/identity");
   const page = await f.open(leave ? f.mac : f.phone, leave ? 1280 : 375, { touch: !leave, dark: leave, language: leave ? "zh" : "en" });
