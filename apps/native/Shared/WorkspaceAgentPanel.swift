@@ -181,12 +181,16 @@ struct WorkspaceAgentPanel: View {
 
     private func editPortrait(_ agent: WorkspaceClient.AgentProfile) -> some View {
         WorkspaceAction(title: String(localized: "Edit portrait"), icon: "pencil", id: "edit-portrait",
-                        selected: true, glyph: 16) { editingAgent = agent }
+                        selected: !index.polishedIdentity, glyph: 16) { editingAgent = agent }
+            .background {
+                if index.polishedIdentity { Circle().fill(Theme.surface).frame(width: 36, height: 36) }
+            }
     }
 
     #if os(macOS)
     private var hero: some View {
-        VStack(spacing: 0) {
+        let polished = index.desktopShell && index.polishedIdentity
+        return VStack(spacing: 0) {
             AgentPortrait(image: session.portrait, size: 128)
                 .overlay(alignment: .bottomTrailing) {
                     if let agent = session.index?.agentProfile {
@@ -194,14 +198,17 @@ struct WorkspaceAgentPanel: View {
                     }
                 }
             Text(verbatim: session.index?.agentName ?? index.agentName)
-                .font(.system(size: 18, weight: .medium)).multilineTextAlignment(.center)
-                .padding(.top, 12).accessibilityIdentifier("workspace.agent-name")
+                .font(.system(size: polished ? 21 : 18, weight: .medium)).multilineTextAlignment(.center)
+                .frame(minHeight: polished ? 26 : nil)
+                .padding(.top, polished ? 10 : 12).accessibilityIdentifier("workspace.agent-name")
             HStack(spacing: 5) {
                 Image(systemName: "bolt.circle.fill").font(.system(size: 14))
                     .foregroundStyle(.green).accessibilityHidden(true)
                 Text(session.chat?.busy == true ? String(localized: "Working…") : String(localized: "Connected"))
                     .font(.system(size: 16)).foregroundStyle(Theme.secondaryText)
-            }.padding(.top, 2)
+            }
+            .frame(minHeight: polished ? 22 : nil)
+            .padding(.top, polished ? 0 : 2)
         }
     }
     #endif
@@ -393,18 +400,18 @@ struct WorkspaceAgentPanel: View {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(entries) { entry in
                     if entry.revision != nil {
-                        Button { editing = entry } label: { IdentityCard(entry: entry) }
+                        Button { editing = entry } label: { IdentityCard(entry: entry, polished: index.polishedIdentity) }
                             .buttonStyle(WorkspacePress())
                             .accessibilityHint(String(localized: "Edit \(entry.title)"))
                             .accessibilityIdentifier("workspace.edit.\(entry.id)")
                     } else {
-                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry) }
+                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry, polished: index.polishedIdentity) }
                             .accessibilityIdentifier("workspace.identity.\(entry.id)")
                     }
                 }
             }
             Button { showingSkills = true } label: {
-                IdentityCard(skills: skills, failed: skillsFailed)
+                IdentityCard(skills: skills, failed: skillsFailed, polished: index.polishedIdentity)
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.agent.skills")
             .task {
@@ -428,11 +435,13 @@ struct WorkspaceAgentPanel: View {
 private struct IdentityCard: View {
     let title, caption, preview: String
     let colors: [Color]
-    let skills: Bool
+    let skills, polished: Bool
     @ScaledMetric(relativeTo: .body) private var heading: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption2) private var captionSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var note: CGFloat = 11
 
-    init(entry: WorkspaceClient.PanelItem) {
+    init(entry: WorkspaceClient.PanelItem, polished: Bool) {
+        self.polished = polished
         let memory = entry.id == "memory"
         title = memory ? "MEMORY" : "SOUL"
         caption = String(localized: "ACCESS WITH CARE")
@@ -445,7 +454,8 @@ private struct IdentityCard: View {
         skills = false
     }
 
-    init(skills rows: [WorkspaceClient.Collection.Row]?, failed: Bool) {
+    init(skills rows: [WorkspaceClient.Collection.Row]?, failed: Bool, polished: Bool) {
+        self.polished = polished
         title = String(localized: "Skills").localizedUppercase
         if let rows {
             let count = rows.count == 1 ? String(localized: "1 skill") : String(localized: "\(rows.count) skills")
@@ -463,11 +473,12 @@ private struct IdentityCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: title).font(.system(size: heading)).fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: caption).font(.system(size: note)).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: caption).font(.system(size: polished ? captionSize : note)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             HStack(alignment: .bottom, spacing: 4) {
                 Text(verbatim: preview).font(.system(size: note)).lineLimit(2).multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: polished ? .infinity : nil, alignment: .leading)
+                if !polished { Spacer(minLength: 0) }
                 Image(systemName: skills ? "wrench.fill" : "heart.fill")
                     .foregroundStyle(.white.opacity(0.6)).accessibilityHidden(true)
             }

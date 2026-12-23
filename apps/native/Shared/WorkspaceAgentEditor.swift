@@ -138,13 +138,19 @@ struct WorkspaceAgentEditor: View {
 
     @ViewBuilder private var fields: some View {
         Section {
-            TextField(String(localized: "Agent name"), text: $name, axis: .vertical)
+            let field = TextField(String(localized: "Agent name"), text: $name, axis: .vertical)
                 .focused($focused).autocorrectionDisabled()
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .contentShape(Rectangle()).onTapGesture { focused = true }.listRowInsets(EdgeInsets())
                 .accessibilityLabel(String(localized: "Agent name"))
                 .accessibilityIdentifier("workspace.agent-field")
+            #if os(macOS)
+            if session.index?.polishedIdentity == true { field.labelsHidden() }
+            else { field }
+            #else
+            field
+            #endif
             if !valid { Text(String(localized: "Enter an agent name of up to 100 characters.")).font(.callout) }
         } header: {
             Text(String(localized: "Agent name"))

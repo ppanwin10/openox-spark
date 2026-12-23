@@ -271,6 +271,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var approvalHistory = false
         var richPages = false
         var desktopShell = false
+        var polishedIdentity = false
         var clearStatus = false
         var runSignals = false
         var proactiveAgent = false
@@ -290,7 +291,7 @@ nonisolated struct WorkspaceClient: Sendable {
     private struct Settings: Decodable {
         struct Profile: Decodable { let id: String }
         struct Features: Decodable {
-            let appShell, desktopShell: Bool?
+            let appShell, desktopShell, uiPolish: Bool?
             let permissions: Bool?
             let approvalHistory: Bool?
             let proactiveAgent: Bool?
@@ -515,6 +516,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      richLibrary: settings.features?.richPages == true && settings.features?.library == true && settings.features?.spaces == true,
                      approvalHistory: settings.features?.approvalHistory == true,
                      richPages: settings.features?.richPages == true, desktopShell: settings.features?.desktopShell == true,
+                     polishedIdentity: settings.features?.richPages == true && settings.features?.uiPolish == true,
                      clearStatus: settings.features?.clearStatus == true,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
