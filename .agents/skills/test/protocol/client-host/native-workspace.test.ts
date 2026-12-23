@@ -299,6 +299,86 @@ test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+test("NXW-359a removing a paired viewer ends only that device's browser stream", () => fixture(async f => {
+  await useModel(f);
+  const chat = await newChat(f), item = await f.host.browser.openForOwner(chat);
+  const path = `${f.origin}/api/pages/${item.id}/stream?native=1&conversation=${chat}`;
+  const controller = new AbortController();
+  const watchers = async () => item.view?.listeners.size ?? 0;
+  const phone = (await f.host.devices.list()).find(device => device.name === "QA phone")!;
+  try {
+    const streams = await Promise.all([f.mac, f.phone].map(cookie => native(path, {
+      headers: { cookie, "x-openox-content-epoch": String(f.host.contentEpoch) }, signal: controller.signal,
+    })));
+    expect(streams.every(stream => stream.ok)).toBeTrue();
+    expect(await f.until(watchers, n => n === 2)).toBe(2);
+    expect((await f.api(`/api/devices/${phone.id}`, "DELETE")).ok).toBeTrue();
+    expect(await f.until(watchers, n => n === 1)).toBe(1);
+    expect(f.host.browser.find(item.id)).toBe(item);
+    const reader = streams[1]!.body!.getReader();
+    while (!(await reader.read()).done) {}
+    expect(await watchers()).toBe(1);
+  } finally { controller.abort(); }
+  expect(await f.until(watchers, n => n === 0)).toBe(0);
+}, browserOptions, { browser: false }), 45_000);
+
+test("NXW-360a a changed browser receipt never opens another page in control or repeats creation", () => fixture(async f => {
+  const model = await useModel(f), chat = await newChat(f);
+  const other = await f.host.browser.openForOwner(chat);
+  const page = await f.open(f.mac, 1280);
+  const original = await f.host.browser.state(other);
+  let creates = 0;
+  await page.route("**/api/pages*", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    creates++;
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    await route.fulfill({ response, json: { page: original } });
+  });
+  if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").click();
+  await page.getByTestId("muse-agent-browsers").click();
+  await page.getByTestId("browsers-new").click();
+  await page.getByTestId("toast-error").or(page.getByTestId("page-viewer")).first().waitFor();
+  expect(await page.getByTestId("page-viewer").count()).toBe(0);
+  await page.getByTestId("browser-row").nth(1).waitFor();
+  expect(creates).toBe(1);
+  expect(f.host.browser.list()).toHaveLength(2);
+  expect(await page.getByTestId("toast-error").innerText()).toContain("browser");
+  expect(model.requests).toHaveLength(0);
+  await page.close();
+}, browserOptions), 45_000);
+
+test("NXW-364a a narrow Agent has separate browser targets and a readable viewer", () => fixture(async f => {
+  await useModel(f);
+  const chat = await newChat(f);
+  const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
+  await original.page.setContent("<title>公园散步</title>");
+  const page = await f.open(f.phone, 375, { language: "zh", dark: true, touch: true });
+  await page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first().click();
+  await page.getByTestId("muse-agent-browsers").click();
+  await page.getByTestId("browser-row").waitFor();
+  for (const key of ["browsers-new", "browser-take-over", "browser-close"]) {
+    const box = (await page.getByTestId(key).boundingBox())!;
+    expect(Math.min(box.height, box.width)).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.getByTestId("browser-open").locator("small").innerText()).toBe("浏览器");
+  await page.getByTestId("browser-open").click();
+  const take = page.getByTestId("viewer-take-over");
+  const contrast = await take.evaluate(node => {
+    const luminance = (value: string) => value.match(/\d+/g)!.slice(0, 3).reduce((sum, c, i) => {
+      const n = Number(c) / 255;
+      return sum + (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]!;
+    }, 0);
+    const style = getComputedStyle(node), ink = luminance(style.color), fill = luminance(style.backgroundColor);
+    return (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
+  await take.click();
+  await page.getByTestId("viewer-address-input").waitFor();
+  expect(await page.getByTestId("viewer-address-input").evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
+  await page.close();
+}, browserOptions), 45_000);
+
 test("NXW-361/362 the Agent checks the browser before drafting or closing and keeps unsent words", () => fixture(async f => {
   const model = await useModel(f), chat = await newChat(f);
   const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
