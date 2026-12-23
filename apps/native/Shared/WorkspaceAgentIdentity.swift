@@ -8,8 +8,11 @@ extension WorkspaceClient {
         let id, sha256: String
 
         var valid: Bool {
-            !id.isEmpty && id.utf16.count <= 512 && sha256.utf8.count == 64 &&
-                sha256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            !id.isEmpty && id.utf16.count <= 512 && Self.validDigest(sha256)
+        }
+
+        static func validDigest(_ value: String) -> Bool {
+            value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
     }
 
@@ -17,6 +20,7 @@ extension WorkspaceClient {
         static let limit = 2 * 1024 * 1024
         let path: String
         let proof: Artwork
+        var vectorVersion: String?
         var id: String { proof.id }
     }
 
@@ -72,7 +76,8 @@ extension WorkspaceClient {
         var portrait: Portrait?
         if let path = agent.avatarPath, let proof = value.portrait {
             guard !missing, Document.validPath(path), proof.valid else { throw Issue.incompatible }
-            portrait = Portrait(path: path, proof: proof)
+            let version = path.lowercased().hasSuffix(".svg") ? value.portraitVersion : nil
+            portrait = Portrait(path: path, proof: proof, vectorVersion: version)
         }
         guard value.nativeEdit != nil else { return (nil, portrait) }
         return (AgentProfile(scope: scope, name: agent.name, revision: revision, portrait: portrait,
@@ -101,7 +106,12 @@ extension WorkspaceClient {
     }
 
     nonisolated func portrait(_ selected: Portrait) async throws -> CGImage {
-        guard Self.supportsPicture(selected.path), selected.proof.valid,
+        guard selected.proof.valid else { throw Issue.preview }
+        if let version = selected.vectorVersion {
+            guard selected.path.lowercased().hasSuffix(".svg") else { throw Issue.preview }
+            return try await vectorPortrait(version)
+        }
+        guard Self.supportsPicture(selected.path),
               let type = UTType(filenameExtension: (selected.path as NSString).pathExtension.lowercased()) else { throw Issue.preview }
         let data = try await fileContents(selected.path, limit: Portrait.limit)
         guard Self.digest(data) == selected.proof.sha256 else { throw Issue.replaced }

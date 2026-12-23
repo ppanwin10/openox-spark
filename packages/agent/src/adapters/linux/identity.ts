@@ -9,7 +9,7 @@ import { OxError } from "./functions";
 import { identityPatchSchema, type AgentIdentity } from "./identity-contracts";
 import { publicLibraryFile } from "./library";
 import { contentRevision } from "./review";
-import { validateArtwork, type ReadArtwork } from "./artwork";
+import { artworkByteLimit, artworkThumbnail, validateArtwork, type ReadArtwork } from "./artwork";
 
 const schema = Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }), avatarFileId: Type.Union([Type.String(), Type.Null()]),
   revision: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), updatedAt: Type.Union([Type.String({ format: "date-time" }), Type.Null()]) }, { additionalProperties: false });
@@ -64,12 +64,28 @@ export class IdentityStore {
   async get(): Promise<AgentIdentity> {
     return (await this.withPortrait()).agent;
   }
-  async withPortrait() {
+  private async portraitSource(versioned: boolean) {
     const state = validated(await this.harness.snapshot(Identity, context) ?? initial()), files = await this.harness.snapshot(ProfileFileState, context);
     const file = state.avatarFileId ? Object.values(files?.files ?? {}).find(file => [file.id, ...(file.aliases ?? [])].includes(state.avatarFileId!)
       && publicLibraryFile(file, files?.deletedConversations ?? [])) : undefined;
+    const version = versioned && file ? contentRevision(JSON.stringify([state.revision, file.id, file.path, file.sha256])) : undefined;
+    return { state, file, version, pending: files?.pending.length };
+  }
+  async withPortrait(versioned = false) {
+    const { state, file, version } = await this.portraitSource(versioned);
     const agent = { name: state.name, avatarPath: file?.path ?? null, avatarMissing: state.avatarFileId !== null && !file, revision: state.revision, updatedAt: state.updatedAt };
-    return { agent, portrait: file ? { id: file.aliases?.[0] ?? file.id, sha256: file.sha256 } : undefined };
+    return { agent, portrait: file ? { id: file.aliases?.[0] ?? file.id, sha256: file.sha256 } : undefined, portraitVersion: version };
+  }
+  async portraitPreview(expected: string) {
+    const { file, version, pending } = await this.portraitSource(true);
+    if (pending || !file || version !== expected) throw new OxError("conflict", "The Agent portrait changed. Refresh the original.");
+    if (!/\.svg$/i.test(file.path) || !file.size || file.size > artworkByteLimit) throw new OxError("invalid_argument", "Choose a supported vector portrait.");
+    const bytes = Buffer.from(await this.readArtwork(file));
+    return artworkThumbnail(bytes, "portrait");
+  }
+  async verifyPortrait(expected: string) {
+    const current = await this.portraitSource(true);
+    if (current.pending || current.version !== expected) throw new OxError("conflict", "The Agent portrait changed while it was being read.");
   }
   async update(value: unknown, expectedPortrait?: { id: string; sha256: string }) {
     const input = identityInput(identityPatchSchema, value);

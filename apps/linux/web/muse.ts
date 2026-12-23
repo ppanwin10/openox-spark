@@ -58,7 +58,7 @@ export interface MuseHost extends SearchHost {
 }
 let panel: { element: HTMLElement; host: MuseHost; tab: AgentTab; attentionLimit: number; tasksExpanded: boolean; lifetime: AbortController } | undefined;
 let generation = 0, portraitRequest = 0, refreshTimer: ReturnType<typeof setTimeout> | undefined;
-let agent: AgentIdentity | undefined, railHost: MuseHost | undefined;
+let agent: (AgentIdentity & { portraitVersion?: string }) | undefined, railHost: MuseHost | undefined;
 let disposeComputer: (() => void) | undefined;
 export function remountComputer() {
   const screen = panel?.element.querySelector<HTMLElement>(".muse-agent-screen");
@@ -66,7 +66,7 @@ export function remountComputer() {
   disposeComputer?.(); disposeComputer = panel.host.renderComputer(screen);
   return true;
 }
-type Identity = { available: boolean; documentAvailable?: boolean; agent: AgentIdentity; soul: SoulSnapshot };
+type Identity = { available: boolean; documentAvailable?: boolean; agent: AgentIdentity; soul: SoulSnapshot; portraitVersion?: string };
 const legacyDescribe = (error: unknown) => error instanceof TypeError && error.message === "Failed to fetch"
   ? t("museReadFailed") : hostText(error instanceof Error ? error.message : String(error));
 const describe = (error: unknown) => richDescribe(error, legacyDescribe);
@@ -88,8 +88,9 @@ function validSoul(value: SoulSnapshot) {
 export const museAgentName = (host: MuseHost) => host.identityAvailable() && agent ? agent.name : t("appName");
 /** Decision 0085: the agent's identity has been read (until then its name is the default's). */
 export const museAgentKnown = (host: MuseHost) => host.identityAvailable() && !!agent;
+const portraitURL = (path: string) => fileURL(path) + (agent?.avatarPath === path && agent.portraitVersion ? `&v=${agent.portraitVersion}` : "");
 // Decision 0081: an offline start shows the picture kept with the copy (and the page's own icon, which it carries inside).
-export const avatarURL = (host: MuseHost) => copiedAvatar() ?? (host.identityAvailable() && agent?.avatarPath ? fileURL(agent.avatarPath)
+export const avatarURL = (host: MuseHost) => copiedAvatar() ?? (host.identityAvailable() && agent?.avatarPath ? portraitURL(agent.avatarPath)
   : offlineShell() ? document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "/icon.svg" : "/icon.svg");
 function portrait(image: HTMLImageElement, url: string) {
   if (image.getAttribute("src") === url) return;
@@ -108,13 +109,15 @@ async function readIdentity(host: MuseHost) {
     const state = await api<Identity>("/api/identity", { signal: AbortSignal.timeout(10_000) });
     if (state.available !== true) throw new Error(t("museIdentityUnavailable"));
     validAgent(state.agent); validSoul(state.soul);
+    if (state.portraitVersion !== undefined && (typeof state.portraitVersion !== "string" || !/^[a-f0-9]{64}$/.test(state.portraitVersion)))
+      throw new Error(t("personalDataInvalid"));
     if (request === portraitRequest) {
       // Decision 0085: once its name is known, and whenever it changes (not at each reading again).
       const named = agent?.name;
-      agent = state.agent; drawPortrait(host);
+      agent = { ...state.agent, portraitVersion: state.portraitVersion }; drawPortrait(host);
+      if (agent.avatarPath) void keepAvatar(portraitURL(agent.avatarPath));
       if (named !== agent.name) dispatchEvent(new Event("ox-agent-identity"));
     }
-    if (state.agent.avatarPath) void keepAvatar(fileURL(state.agent.avatarPath));
     return state;
   } catch (error) { if (request === portraitRequest) drawPortrait(host, true); throw error; }
 }
@@ -750,11 +753,11 @@ function editIdentity(source: AgentIdentity, host: MuseHost, avatarFocus: boolea
   const drawChoices = (selected: string | null) => {
     selection.replaceChildren(h("option", { value: "" }, t("museAvatarDefault")),
       ...[...new Map([...choices, ...(selected ? [[selected, selected] as [string, string]] : [])])].map(([path, label]) => h("option", { value: path }, label)));
-    selection.value = selected ?? ""; portrait(preview, selected ? fileURL(selected) : "/icon.svg");
+    selection.value = selected ?? ""; portrait(preview, selected ? portraitURL(selected) : "/icon.svg");
   };
   const populate = () => { name.value = current.name; avatarTouched = false; drawChoices(current.avatarPath); };
   populate();
-  selection.addEventListener("change", () => { avatarTouched = true; portrait(preview, selection.value ? fileURL(selection.value) : "/icon.svg"); });
+  selection.addEventListener("change", () => { avatarTouched = true; portrait(preview, selection.value ? portraitURL(selection.value) : "/icon.svg"); });
   const beforeUnload = (event: BeforeUnloadEvent) => { if (working || changed()) { event.preventDefault(); event.returnValue = ""; } };
   window.addEventListener("beforeunload", beforeUnload);
   const view = sheet({ testID: "muse-identity-editor", className: "todo-editor-sheet muse-identity-editor", label: t("museEditIdentity"),

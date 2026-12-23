@@ -378,6 +378,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let available, documentAvailable: Bool?
         let nativeEdit, nativeDisplay: NativeScope?
         let portrait: Artwork?
+        let portraitVersion: String?
     }
 
     struct NativeScope: Codable, Hashable, Sendable {
@@ -614,6 +615,17 @@ nonisolated struct WorkspaceClient: Sendable {
         try Task.checkCancellation()
         let bytes = try await api.spaceIcon(id, revision: mark.sha256, contentEpoch: epoch)
         return try Self.decodePicture(bytes, expected: .png, maximumDimension: 96)
+    }
+
+    func vectorPortrait(_ version: String) async throws -> CGImage {
+        guard Artwork.validDigest(version), chatScope != nil,
+              api.origin.scheme == "https" || HostAddress.isLoopback(api.origin) else { throw Issue.preview }
+        try Task.checkCancellation()
+        let data = try await api.agentPortrait(version, contentEpoch: epoch)
+        try await verifyAccessScope(permissions: false)
+        let image = try Self.decodePicture(data, expected: .png, portrait: true, maximumDimension: 384)
+        guard image.width == 384, image.height == 384 else { throw Issue.preview }
+        return image
     }
 
     func feedPicture(_ entry: Discovery, slot: String) async throws -> CGImage {

@@ -257,14 +257,19 @@ nonisolated struct ComputerAPI: Sendable {
     func spaceIcon(_ space: UUID, revision: String, contentEpoch: Int) async throws -> Data {
         let id = space.uuidString.lowercased()
         return try await boundedRead("/api/spaces/\(id)/icon?v=\(Self.segment(revision))&native=1",
-                                     limit: 64 * 1024, contentEpoch: contentEpoch, icon: "\(id).\(revision)")
+                                     limit: 64 * 1024, contentEpoch: contentEpoch, png: ("X-OpenOx-Space-Icon", "\(id).\(revision)"))
+    }
+
+    func agentPortrait(_ version: String, contentEpoch: Int) async throws -> Data {
+        try await boundedRead("/api/identity/portrait?native=1&v=" + Self.segment(version),
+                              limit: 768 * 1024, contentEpoch: contentEpoch, png: ("X-OpenOx-Agent-Portrait", version))
     }
 
     func browserThumbnail(_ path: String, epoch: Int) async throws -> Data {
         try await boundedRead("/api/" + path, limit: 2 * 1024 * 1024, contentEpoch: epoch)
     }
 
-    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int, picture: String? = nil, icon: String? = nil) async throws -> Data {
+    private func boundedRead(_ path: String, limit: Int, contentEpoch: Int, picture: String? = nil, png: (header: String, version: String)? = nil) async throws -> Data {
         var request = try authorized("GET", path)
         if let picture { request.setValue(picture, forHTTPHeaderField: "X-OpenOx-Feed-Picture") }
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
@@ -278,8 +283,8 @@ nonisolated struct ComputerAPI: Sendable {
             guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-OpenOx-Feed-Picture") == picture,
                   response.mimeType == "image/png" || response.mimeType == "image/jpeg" else { throw URLError(.badServerResponse) }
         }
-        if let icon {
-            guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-OpenOx-Space-Icon") == icon,
+        if let png {
+            guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: png.header) == png.version,
                   response.mimeType == "image/png" else { throw URLError(.badServerResponse) }
         }
         guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }

@@ -256,6 +256,7 @@ export const vertexADCEnabled = () => process.env.OPENOX_VERTEX_ADC === "1";
 export const nativeAppsEnabled = () => museParityEnabled() && process.env.OPENOX_NATIVE_APPS === "1";
 export const nativePermissionEditsEnabled = () => nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled() && process.env.OPENOX_NATIVE_PERMISSION_EDITS === "1";
 export const nativeAgentIdentityEnabled = () => process.env.OPENOX_NATIVE_AGENT_IDENTITY === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
+export const nativePortraitPreviewEnabled = () => process.env.OPENOX_NATIVE_PORTRAIT_PREVIEW === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const nativeModelSettingsEnabled = () => process.env.OPENOX_NATIVE_MODEL_SETTINGS === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
 export const nativeUpdatesEnabled = () => process.env.OPENOX_NATIVE_UPDATES === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const nativeSideChatsEnabled = () => process.env.OPENOX_NATIVE_SIDE_CHATS === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();

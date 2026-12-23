@@ -1,7 +1,7 @@
 import { identityInput, identityPatchSchema, soulPatchSchema, OxError, type FunctionCall } from "@openox/agent/linux";
 import { Type } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { appShellEnabled, museParityEnabled, nativeAgentIdentityEnabled, nativeAppsEnabled, phoneHostEnabled } from "../config";
+import { appShellEnabled, museParityEnabled, nativeAgentIdentityEnabled, nativeAppsEnabled, nativePortraitPreviewEnabled, phoneHostEnabled } from "../config";
 import { HTTPError, json, payload } from "../http";
 import type { VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -29,11 +29,28 @@ export const identityModule: VMFactory = context => {
     try {
       if (!parts.length && request.method === "GET") {
         const displayOnly = url.searchParams.get("display") === "1" && !nativeAgentIdentityEnabled();
-        if (url.searchParams.get("native") !== "1" || !direct(displayOnly)) return json({ available: true, documentAvailable: true, ...await snapshot() });
+        const native = url.searchParams.get("native") === "1" && direct(displayOnly);
+        const preview = nativePortraitPreviewEnabled() && direct(true);
+        if (!native && !preview) return json({ available: true, documentAvailable: true, ...await snapshot() });
         await context.profile().syncLibrary();
-        const [identity, soul] = await Promise.all([context.profile().identity.withPortrait(), context.profile().soulSnapshot()]);
+        const [identity, soul] = await Promise.all([context.profile().identity.withPortrait(preview), context.profile().soulSnapshot()]);
+        if (!native) return json({ available: true, documentAvailable: true, agent: identity.agent, portraitVersion: identity.portraitVersion, soul });
         const caller = await scope(displayOnly);
         return json({ available: true, documentAvailable: true, ...identity, soul, ...displayOnly ? { nativeDisplay: caller } : { nativeEdit: caller } });
+      }
+      if (parts.length === 1 && parts[0] === "portrait" && request.method === "GET" && nativePortraitPreviewEnabled()) {
+        const version = url.searchParams.get("v") ?? "";
+        if (url.searchParams.size !== 2 || url.searchParams.get("native") !== "1" || !/^[a-f0-9]{64}$/.test(version))
+          throw new HTTPError(400, "Request the saved Agent portrait.");
+        const profile = context.profile(), caller = await scope(true);
+        if (request.headers.get("x-openox-content-epoch") !== String(caller.epoch)) throw new HTTPError(409, "Reopen the original workspace.");
+        await profile.syncLibrary();
+        const png = await profile.identity.portraitPreview(version);
+        const [current] = await Promise.all([scope(true), profile.identity.verifyPortrait(version)]);
+        if (!nativePortraitPreviewEnabled() || profile !== context.profile() || caller.epoch !== current.epoch || caller.connection !== current.connection)
+          throw new HTTPError(409, "Reopen the original workspace.");
+        return new Response(png, { headers: { "content-type": "image/png", "cache-control": "no-store",
+          "x-openox-agent-portrait": version, "x-content-type-options": "nosniff" } });
       }
       if (parts.length === 1 && parts[0] === "document") {
         if (request.method === "GET") return json(await context.profile().identity.document());

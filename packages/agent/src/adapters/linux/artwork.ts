@@ -8,14 +8,20 @@ const pixelLimit = 16_000_000;
 const pngEnd = Buffer.from("0000000049454e44ae426082", "hex");
 const invalid = () => new OxError("invalid_argument", "Artwork was not changed. Choose a complete image up to 2 MiB and 16 megapixels.");
 
-export async function spaceThumbnail(bytes: Buffer) {
+export async function artworkThumbnail(bytes: Buffer, kind: "space" | "portrait") {
   if (!bytes.length || bytes.length > artworkByteLimit) throw invalid();
   const { default: sharp } = await import("sharp");
   try {
-    return await sharp(bytes, { failOn: "warning", limitInputPixels: pixelLimit }).rotate()
+    const image = sharp(bytes, { failOn: "warning", limitInputPixels: pixelLimit });
+    if (kind === "portrait") {
+      if ((await image.metadata()).format !== "svg") throw invalid();
+      return await image.resize(384, 384, { fit: "cover" }).png().toBuffer();
+    }
+    return await image.rotate()
       .resize(96, 96, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
   } catch (cause) {
-    throw Object.assign(new OxError("unavailable", "The Space icon cannot be displayed."), { cause });
+    if (cause instanceof OxError) throw cause;
+    throw Object.assign(new OxError("unavailable", kind === "portrait" ? "The Agent portrait cannot be displayed." : "The Space icon cannot be displayed."), { cause });
   }
 }
 
