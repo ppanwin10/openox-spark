@@ -2129,6 +2129,41 @@ for (const enabled of [false, true]) test(`NXW-367/368/372/373 words beside a li
   await page.close();
 }, { ...settings, OPENOX_NATIVE_LINK_PRESS: enabled ? "1" : "0" }), 45_000);
 
+for (const width of [390, 1280]) test(`NXW-375–377 only the chosen paragraph lifts around a rendered card at ${width}`, () => fixture(async f => {
+  const model = await useModel(f), id = await newChat(f);
+  const card = { h: "walk.example", u: "https://walk.example/route", t: "Lakeside trail" };
+  const sentences = ["Visit the museum first.", "Meet under the trees."];
+  const text = [sentences[0], "```ox-cards\n" + JSON.stringify({ l: "list", items: [card] }) + "\n```", sentences[1]].join("\n\n");
+  model.plan = () => completions(text);
+  await f.json(`/api/conversations/${id}/messages`, "POST", { text: "Arrange a walk." });
+  const original = await f.until(() => view(f, id), value => !value.busy);
+  expect(original.busy).toBeFalse();
+  const page = await f.open(width === 390 ? f.phone : f.mac, width, { hash: `#/c/${id}`, touch: width === 390 });
+  page.setDefaultTimeout(6_000);
+  const tile = page.getByTestId("ox-card"), layer = page.getByTestId("press-layer"), draft = page.getByTestId("composer-input");
+  await tile.waitFor();
+  await draft.fill("Keep this draft");
+  for (const sentence of sentences) {
+    const words = page.getByText(sentence, { exact: true });
+    await words.click({ button: "right", position: { x: 22, y: 18 } });
+    await layer.waitFor();
+    expect(await layer.locator(".press-lift").innerText()).toBe(sentence);
+    expect(await tile.isVisible()).toBeTrue();
+    await page.getByTestId("press-select").click();
+    await layer.waitFor({ state: "detached" });
+    expect(await page.getByTestId("select-text").innerText()).toBe(sentence);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("select-text-dialog").waitFor({ state: "detached" });
+    await draft.click();
+  }
+  expect(await draft.inputValue()).toBe("Keep this draft");
+  expect(await tile.getAttribute("href")).toBe(card.u);
+  expect((await view(f, id)).messageActions).toEqual(original.messageActions);
+  expect(model.requests).toHaveLength(1);
+  expect(f.opened).toEqual([]);
+  await page.close();
+}, { ...settings, OPENOX_NATIVE_LINK_PRESS: "1" }), 45_000);
+
 test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219, NXW-369/370/369a: read original answer components, a bounded picture and the chat file list with another client", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-content-"));
   try {
