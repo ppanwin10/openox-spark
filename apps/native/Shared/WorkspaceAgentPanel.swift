@@ -173,7 +173,12 @@ struct WorkspaceAgentPanel: View {
                 page = result
             } catch {
                 guard !Task.isCancelled, selected == current, session.uses(client) else { return }
-                page = .error(error.localizedDescription)
+                if current == .activity, index.polishedIdentity,
+                   error as? WorkspaceClient.Issue == .incompatible || error is DecodingError {
+                    page = .error(String(localized: "Couldn’t load activity updates."))
+                } else {
+                    page = .error(error.localizedDescription)
+                }
                 session.accessFailed(error, from: client)
             }
         }

@@ -1005,6 +1005,16 @@
         }
       }
     },
+    "Couldn’t load activity updates.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载活动更新。"
+          }
+        }
+      }
+    },
     "Couldn’t load approval history.": {
       "localizations": {
         "zh-Hans": {
