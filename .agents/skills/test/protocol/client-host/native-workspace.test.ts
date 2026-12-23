@@ -2113,7 +2113,7 @@ test("NXW-367/368/372 words beside a link lift independently of the destination 
   await page.close();
 }, settings), 45_000);
 
-test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219, NXW-369/370: read original answer components, a bounded picture and the chat file list with another client", async () => {
+test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219, NXW-369/370/369a: read original answer components, a bounded picture and the chat file list with another client", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-content-"));
   try {
     await fixture(async f => {
@@ -2123,7 +2123,7 @@ test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219, NXW-369/370:
       const section = (type: string, data: object) => "```ox-" + type + "\n" + JSON.stringify(data) + "\n```";
       const answer = ["An afternoon outside.", section("cards", { l: "list", g: "Walks", items: [card] }),
         "Compare the stops.", section("table", { c: ["Gate", "Time"], r: [{ ...source, cells: ["North", "10:00"] }] }),
-        section("timeline", { items: [{ ...source, d: "12 May", t: "Garden opens" }] }), "Where next?", optionsBlock].join("\n\n");
+        section("timeline", { items: [{ ...source, d: "12 May", t: "Garden opens" }] }), "An afternoon outside.", optionsBlock].join("\n\n");
       const examples = ["````text\n" + optionsBlock + "\n````", section("cards", { l: "list", items: [{ ...card, h: "other.example" }] }),
         section("cards", { l: "grid", items: [{ ...card, u: "https://user@walk.example/" }] }),
         section("table", { c: ["One", "Two"], r: [{ ...source, cells: ["One"] }] }),

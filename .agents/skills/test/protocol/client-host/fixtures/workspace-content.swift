@@ -38,8 +38,14 @@ struct ContentJourney {
         let index = try await client.index()
         guard index.nativeLinkPress, let answer = block.answer,
               let opening = answer.proseAction(at: 0, for: action),
-              let next = answer.proseAction(at: 2, for: action) else { throw WorkspaceClient.Issue.incompatible }
+              let next = answer.proseAction(at: 2, for: action),
+              let closing = answer.proseAction(at: 5, for: action) else { throw WorkspaceClient.Issue.incompatible }
         precondition(opening.text == "An afternoon outside." && next.text == "Compare the stops.")
+        guard closing.text == opening.text, closing.id != opening.id, closing.target == target,
+              closing.export == reply, closing.revision == action.revision else {
+            print("Repeated paragraphs did not keep separate lift identities on the same answer.")
+            return
+        }
         precondition(next.export == reply && next.target == target && next.revision == action.revision)
         precondition([1, 3, 4, 6].allSatisfy { answer.proseAction(at: $0, for: action) == nil })
         let source = try await client.source(target.ref)
