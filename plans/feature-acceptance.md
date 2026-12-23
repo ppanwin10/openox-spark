@@ -571,6 +571,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-436–437 | Open Voice and avatar → Voice input or use the chat shortcut. Cancel a selection, confirm another and change it on a peer before confirmation. | Show the selected engine and its availability. Never record on entry or overwrite a detected change. Back returns to the parent. |
 | NXW-438–439 | Hold a save, reject it or return the wrong choice. Check again after a malformed list. Repeat on compact and desktop in both languages. | No optimistic success or duplicate writes. Recover with a read, not a second save. Keep the draft, focus and correct active section without starting speech. |
 | NXW-438a/439a | Reopen Voice input while its original write is held. Inspect General’s switch alignment and scroll to the final section at maximum text. | No second editable selection until the original resolves. Reflect the Host’s choice. Align adjacent controls and keep the last action clear of the footer. |
+| NXW-438b | Drop a committed voice setting’s response and deliver its Settings notification late. | Keep Check result available until the person reads the current selection. One choice, one write. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 

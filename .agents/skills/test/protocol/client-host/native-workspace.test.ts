@@ -1101,6 +1101,41 @@ test("NXW-438a reopening Voice input waits for the same save and reads the actua
   } finally { release.resolve(); await page.context().close(); }
 }, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
 
+test("NXW-438b a late Settings refresh cannot dismiss Check result after a lost voice reply", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280);
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  try {
+    await simulatedSpeech(page);
+    await page.getByTestId("dictate").click();
+    await page.getByTestId("voice-settings").click();
+    const browser = page.getByTestId("voice-input-browser").locator("input");
+    await browser.waitFor();
+    await page.route("**/api/settings", async route => {
+      await release.promise;
+      await route.continue();
+    });
+    await page.route("**/api/voice-input", async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      writes++;
+      await route.fetch();
+      await route.abort();
+    });
+    await browser.click();
+    const check = page.getByTestId("voice-input-check");
+    await check.waitFor({ timeout: 5000 });
+    const refreshed = page.waitForResponse(f.origin + "/api/settings", { timeout: 5000 });
+    release.resolve();
+    await (await refreshed).finished();
+    expect((await f.json("/api/voice-input")).engine).toBe("browser");
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await check.click({ timeout: 3000 });
+    await browser.waitFor();
+    expect(await browser.isChecked()).toBeTrue();
+    expect(writes).toBe(1);
+  } finally { release.resolve(); await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
+
 test.if(process.platform === "darwin")("NXW-425/426/429/430 paired document reads and receipts use the selected original", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
