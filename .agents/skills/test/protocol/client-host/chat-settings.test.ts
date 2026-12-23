@@ -116,6 +116,88 @@ test("NXW-20 pause on a paired phone, resume in chat and refuse the old detail w
   }, { ...flags, OPENOX_CHAT_SETTINGS: "0" }, isolated);
 }, 60_000);
 
+const reviewFlags = { ...flags, OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_CONNECTOR_REVIEW: "1" };
+
+test("NXW-344–347 the connector name and action differ; a peer pause wins over the old Connect button", async () => {
+  await fixture(async f => {
+    const path = "/api/connectors/github.com", original = await f.json(path);
+    const page = await f.open(f.phone, 375, { hash: "#/settings/services", touch: true });
+    const search = page.getByTestId("connector-search"), detail = page.getByTestId("connector-detail");
+    const row = page.locator('[data-testid="connector-row"][data-domain="github.com"]');
+    const action = row.getByTestId("connector-row-action"), review = page.getByTestId("connector-review");
+    const writes: string[] = [];
+    page.on("request", r => { if (r.method() !== "GET" && new URL(r.url()).pathname.startsWith("/api/connectors")) writes.push(r.method()); });
+    try {
+      await search.fill("github.com");
+      await row.getByTestId("connector-open").tap();
+      await detail.waitFor();
+      expect(await review.count()).toBe(0);
+      await page.getByTestId("settings-back").tap();
+      expect(await search.inputValue()).toBe("github.com");
+      await action.tap();
+      expect(await review.innerText()).toContain(original.destination ?? original.domain);
+      await page.getByTestId("connector-cancel").tap();
+      await detail.waitFor();
+      await page.getByTestId("settings-back").tap();
+      await page.route(`**${path}`, async route => {
+        await f.json(path + "/enabled", "PUT", { enabled: false, expectedProof: original.spaceGrant.proof, confirm: true });
+        await route.continue();
+      }, { times: 1 });
+      await action.tap();
+      await detail.or(review).waitFor({ timeout: 5_000 });
+      expect(await review.count()).toBe(0);
+      expect(await page.getByTestId("connector-use").innerText()).toBe("Resume connector");
+      await page.getByTestId("settings-back").tap();
+      expect(await action.innerText()).toBe("View");
+      await action.tap();
+      await detail.waitFor();
+      expect(await page.getByTestId("connector-connect").count()).toBe(0);
+      expect(writes).toEqual([]);
+      expect(f.opened).toEqual([]);
+      expect(await f.json(path)).toMatchObject({ revision: original.revision + 1, definition: original.definition, status: { state: "paused", connected: false } });
+    } finally { await page.context().close(); }
+  }, reviewFlags);
+}, 40_000);
+
+test("NXW-348/349 a named setup review can be opened, never submitted, by navigation", async () => {
+  const plain = "#/settings/services?connector=github.com", setup = plain + "&review=setup";
+  await fixture(async f => {
+    const path = "/api/connectors/github.com", original = await f.json(path);
+    for (const phone of [false, true]) {
+      const page = await f.open(phone ? f.phone : f.mac, phone ? 390 : 1280,
+        { hash: phone ? plain : setup, touch: phone, dark: phone, language: phone ? "zh" : "en" });
+      try {
+        if (phone) {
+          await page.getByTestId("connector-detail").waitFor();
+          await page.evaluate(hash => { location.hash = hash; }, setup);
+        }
+        const review = page.getByTestId("connector-review");
+        await review.waitFor({ timeout: 5_000 });
+        expect(await review.innerText()).toContain(original.repositoryName ?? original.repository);
+        expect(await review.innerText()).toContain(original.destination ?? original.domain);
+        expect(await page.locator('input[type="password"]').count()).toBe(0);
+        await shot(page, phone ? "nxw348-zh" : "nxw348-en");
+        await page.getByTestId("connector-cancel").click();
+        await page.getByTestId("connector-detail").waitFor();
+        expect(await page.getByTestId("connector-connect").isVisible()).toBeTrue();
+        await page.evaluate(hash => { location.hash = hash; }, setup + "&review=setup");
+        await page.getByTestId("connector-detail").waitFor({ state: "detached" });
+        expect(await review.count()).toBe(0);
+      } finally { await page.context().close(); }
+    }
+    expect(await f.json(path)).toMatchObject({ revision: original.revision, status: original.status });
+    expect(f.opened).toEqual([]);
+  }, reviewFlags);
+  await fixture(async f => {
+    const page = await f.open(f.mac, 1280, { hash: setup });
+    try {
+      await page.getByTestId("settings").waitFor();
+      expect(await page.getByTestId("connector-review").count()).toBe(0);
+      expect((await f.json("/api/settings?workspace=1")).features.nativeConnectorReview).toBeUndefined();
+    } finally { await page.context().close(); }
+  }, { ...reviewFlags, OPENOX_NATIVE_CONNECTOR_REVIEW: "0" });
+}, 50_000);
+
 test("NAC-03 trusted handoff opens the requested connector; no automatic sign-in or secret in the request", async () => {
   await fixture(async f => {
     const model = await useModel(f), id = await newChat(f);
