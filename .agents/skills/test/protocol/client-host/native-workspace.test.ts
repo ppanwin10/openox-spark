@@ -1136,6 +1136,88 @@ test("NXW-438b a late Settings refresh cannot dismiss Check result after a lost 
   } finally { release.resolve(); await page.context().close(); }
 }, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
 
+type AppearanceScope = { profile: string; device: string; epoch: number };
+type AppearanceEdit = { field: string; before: string; value: string };
+const appearance = ({ scope, edit }: { scope: AppearanceScope; edit?: AppearanceEdit }) =>
+  (window as Window & { openoxWorkspaceAppearance?(scope: AppearanceScope, edit?: AppearanceEdit): unknown }).openoxWorkspaceAppearance?.(scope, edit);
+
+for (const platform of ["ios", "macos"] as const) test(`NXW-440/441/445/446 ${platform} preview and General share the device appearance without reloading`, () => fixture(async f => {
+  const model = await useModel(f), touch = platform === "ios";
+  const page = await f.open(f.phone, touch ? 375 : 1280, { touch, dark: touch });
+  try {
+    const scope = { profile: f.host.settings.profile.id, epoch: f.host.contentEpoch,
+      device: await page.evaluate(async () => (await (await fetch("/api/session")).json()).device.id) };
+    expect(await page.evaluate(appearance, { scope })).toBeUndefined();
+    const language = touch ? "zh-Hans" : "en";
+    await page.evaluate(language => localStorage.setItem("ox.language", language), language);
+    await page.addInitScript(value => Reflect.set(window, "openoxNative", { platform: value, showHosts() {}, previewWorkspace() {} }), platform);
+    await page.reload();
+    const box = page.getByTestId("composer-input");
+    await box.fill("Keep the web draft");
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    const purple = page.getByTestId("muse-accent-purple");
+    await purple.waitFor();
+    const read = (edit?: AppearanceEdit) => page.evaluate(appearance, { scope, edit });
+    const selected = () => page.locator(".muse-mode-picker [aria-pressed=true], .muse-accent-picker [aria-pressed=true]")
+      .evaluateAll(controls => controls.map(el => el.getAttribute("data-testid")));
+    const initial = { mode: "system", accent: "auto", language };
+    expect(await read()).toEqual(initial);
+    await purple.click();
+    expect(await read()).toEqual({ ...initial, accent: "purple" });
+    const mode = touch ? "light" : "dark";
+    expect(await read({ field: "mode", before: "system", value: mode })).toEqual({ mode, accent: "purple", language });
+    expect(await read({ field: "accent", before: "purple", value: "neutral" })).toEqual({ mode, accent: "neutral", language });
+    const wanted = [`muse-theme-${mode}`, "muse-accent-neutral"];
+    expect(await f.until(selected, keys => keys.join() === wanted.join())).toEqual(wanted);
+    expect(await page.evaluate(() => [document.documentElement.dataset.theme, document.documentElement.style.getPropertyValue("--accent"),
+      document.documentElement.style.getPropertyValue("--primary-text"), localStorage.getItem("ox.language")])).toEqual([mode, "#EEEEEE", "#181818", language]);
+    await shot(page, `settings-neutral-${platform}`);
+    expect(await read({ field: "mode", before: mode, value: "system" })).toEqual({ ...initial, accent: "neutral" });
+    expect(await read({ field: "accent", before: "neutral", value: "auto" })).toEqual(initial);
+    expect(await page.evaluate(() => [localStorage.getItem("ox.theme"), localStorage.getItem("ox.muse-accent"),
+      document.documentElement.hasAttribute("data-auto-accent")])).toEqual([null, "auto", true]);
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.getByTestId("settings").waitFor({ state: "detached" });
+    expect(await box.inputValue()).toBe("Keep the web draft");
+    expect(model.requests).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
+
+for (const polish of [true, false]) test(`NXW-443 preview refuses a different owner, stale choice and unavailable storage (polish ${polish})`, () => fixture(async f => {
+  const page = await f.open(f.phone, 980);
+  try {
+    await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "macos", showHosts() {}, previewWorkspace() {} }));
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    const scope = { profile: f.host.settings.profile.id, epoch: f.host.contentEpoch,
+      device: await page.evaluate(async () => (await (await fetch("/api/session")).json()).device.id) };
+    const edit = { field: "mode", before: "system", value: "dark" };
+    if (polish) {
+      for (const wrong of [{ device: "elsewhere" }, { profile: "elsewhere" }, { epoch: scope.epoch + 1 }]) {
+        expect(await page.evaluate(appearance, { scope: { ...scope, ...wrong }, edit })).toBeNull();
+      }
+      for (const wrong of [{ field: "language", value: "en" }, { value: "midnight" }, { field: "accent", before: "auto" }]) {
+        expect(await page.evaluate(appearance, { scope, edit: { ...edit, ...wrong } })).toBeNull();
+      }
+      await page.evaluate(() => localStorage.setItem("ox.theme", "light"));
+      expect(await page.evaluate(appearance, { scope, edit })).toBeNull();
+      expect(await page.evaluate(appearance, { scope })).toEqual({ mode: "light", accent: "auto", language: "auto" });
+      await page.evaluate(() => {
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === "ox.theme") throw new DOMException("Not available", "QuotaExceededError");
+          original.call(this, key, value);
+        };
+      });
+      expect(await page.evaluate(appearance, { scope, edit: { ...edit, before: "light" } })).toBeNull();
+    } else {
+      expect(await page.evaluate(appearance, { scope, edit })).toBeNull();
+    }
+    expect(await page.evaluate(() => ["ox.theme", "ox.muse-accent", "ox.language"].map(k => localStorage.getItem(k))))
+      .toEqual([polish ? "light" : null, null, null]);
+  } finally { await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: polish ? "1" : "0" }), 30_000);
+
 test.if(process.platform === "darwin")("NXW-425/426/429/430 paired document reads and receipts use the selected original", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
