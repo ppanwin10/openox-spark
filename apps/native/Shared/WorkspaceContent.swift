@@ -204,7 +204,8 @@ extension WorkspaceClient {
         return try Self.decodePicture(data, expected: expected)
     }
 
-    nonisolated static func decodePicture(_ data: Data, expected: UTType? = nil, portrait: Bool = false, maximumDimension: Int = 16_384) throws -> CGImage {
+    nonisolated static func decodePicture(_ data: Data, expected: UTType? = nil, portrait: Bool = false, maximumDimension: Int = 16_384,
+                                          thumbnailSize: Int = 2560) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let type = CGImageSourceGetType(source) as String?, let format = UTType(type),
               [UTType.jpeg, .png, .webP, .gif].contains(format) || format == UTType(mimeType: "image/avif"),
@@ -215,7 +216,7 @@ extension WorkspaceClient {
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (1...maximumDimension).contains(width), (1...maximumDimension).contains(height), width * height <= (portrait ? 16_000_000 : 32_000_000) else { throw Issue.preview }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), portrait ? 512 : 2560)]
+                                        kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), portrait ? 512 : thumbnailSize)]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { throw Issue.preview }
         try Task.checkCancellation()

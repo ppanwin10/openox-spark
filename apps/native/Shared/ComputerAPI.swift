@@ -260,6 +260,10 @@ nonisolated struct ComputerAPI: Sendable {
                                      limit: 64 * 1024, contentEpoch: contentEpoch, icon: "\(id).\(revision)")
     }
 
+    func browserThumbnail(_ path: String, epoch: Int) async throws -> Data {
+        try await boundedRead("/api/" + path, limit: 2 * 1024 * 1024, contentEpoch: epoch)
+    }
+
     private func boundedRead(_ path: String, limit: Int, contentEpoch: Int, picture: String? = nil, icon: String? = nil) async throws -> Data {
         var request = try authorized("GET", path)
         if let picture { request.setValue(picture, forHTTPHeaderField: "X-OpenOx-Feed-Picture") }
@@ -291,10 +295,14 @@ nonisolated struct ComputerAPI: Sendable {
     }
 
     func screenEvents(phone: Bool, epoch: Int, receive: @Sendable (String, Data) async throws -> Bool) async throws {
+        let path = "/api/computer/screen/stream?viewer=bound&width=1600&height=1000" + (phone ? "&control=ios" : "")
+        try await frameEvents(path, epoch: epoch, receive: receive)
+    }
+
+    func frameEvents(_ path: String, epoch: Int, receive: @Sendable (String, Data) async throws -> Bool) async throws {
         guard let address = HostAddress.origin(of: origin), address.scheme == "https" || HostAddress.isLoopback(address) else {
             throw HostProbeError.wrongHost
         }
-        let path = "/api/computer/screen/stream?viewer=bound&width=1600&height=1000" + (phone ? "&control=ios" : "")
         var request = try authorized("GET", path)
         request.setValue(address.absoluteString, forHTTPHeaderField: "Origin")
         request.setValue(String(epoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")

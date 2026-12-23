@@ -1,4 +1,5 @@
-import { browserJobsEnabled, multiBrowserEnabled } from "./config";
+import { encryptedTransport, requestChannels, sameOrigin } from "./auth";
+import { browserJobsEnabled, multiBrowserEnabled, nativeBrowserTasksEnabled } from "./config";
 import type { Host } from "./host";
 import { HTTPError, json, payload } from "./http";
 import { isPageKey } from "./vm/browser/manager";
@@ -107,31 +108,68 @@ function stream(host: Host, request: Request, url: URL, live: LivePage) {
   return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
 }
 
+const browserOwner = /^browser:(\d+)(?::[a-z0-9-]+|#reading)?$/;
+const browserTask = (live: LivePage) => live.conversationId !== undefined && live.conversationId > 0 &&
+  browserOwner.exec(live.owner)?.[1] === String(live.conversationId);
+
+async function taskState(host: Host, live: LivePage) {
+  const { id, conversationId, label, title, url } = await host.browser.state(live);
+  const site = URL.canParse(url) ? new URL(url).host.replace(/^www\./, "") : "";
+  return { id, conversationId, label, title, site };
+}
+
+function checkTaskRequest(host: Host, request: Request, url: URL, parts: string[]) {
+  if (!nativeBrowserTasksEnabled() || url.searchParams.getAll("native").join() !== "1" || parts.length > 2 ||
+    parts[1] && !["snapshot", "stream", "input"].includes(parts[1])) throw new HTTPError(404, "Not found");
+  if (requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request)) throw new HTTPError(403, "Use a direct paired workspace.");
+  if (request.headers.get("x-openox-content-epoch") !== String(host.contentEpoch)) throw new HTTPError(409, "The workspace changed. Refresh the browser list.");
+}
+
 export async function pagesRoute(host: Host, request: Request, url: URL, parts: string[]) {
   const [id, action] = parts;
+  const native = url.searchParams.has("native");
+  if (native) checkTaskRequest(host, request, url, parts);
   if (!id && request.method === "GET") {
     const conversation = url.searchParams.get("conversation");
     const pages = host.browser.list().filter(page => conversation === null || String(page.conversationId) === conversation);
+    if (native) return json({ pages: await Promise.all(pages.filter(browserTask).map(page => taskState(host, page))) });
     return json({ pages: await Promise.all(pages.map(page => host.browser.state(page))) });
   }
   if (!id && request.method === "POST" && multiBrowserEnabled()) {
     const body = await payload<{ conversation?: unknown; url?: unknown }>(request);
+    if (native && (!Number.isSafeInteger(body?.conversation) || Object.keys(body).length !== 1)) throw new HTTPError(400, "Send only the new chat.");
     const conversation = Number(body.conversation), url = typeof body.url === "string" && body.url ? body.url : undefined;
     if (!Number.isSafeInteger(conversation) || conversation <= 0) throw new HTTPError(400, "Send the chat to open the browser in");
     await host.profile.summary(conversation).catch(() => { throw new HTTPError(404, "Chat not found"); });
     const live = await host.browser.openForOwner(conversation, url).catch(error => { throw new HTTPError(400, error instanceof Error ? error.message : String(error)); });
+    if (native) {
+      await live.page.setContent(await startPage(host));
+      return json({ page: await taskState(host, live) }, { status: 201 });
+    }
     if (!url) await live.page.setContent(await startPage(host)).catch(() => {});
     return json({ page: await host.browser.state(live) }, { status: 201 });
   }
   const live = id ? host.browser.find(id) : undefined;
   if (!live) throw new HTTPError(404, "This page is no longer open");
+  if (native) {
+    if (!browserTask(live)) throw new HTTPError(403, "Only browser tasks are available here.");
+    if (url.searchParams.getAll("conversation").join() !== String(live.conversationId)) throw new HTTPError(409, "This browser belongs to another chat.");
+  }
   if (!action && request.method === "DELETE" && multiBrowserEnabled()) {
-    if (!/^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(live.owner)) throw new HTTPError(403, "Only browsers can be closed here");
+    if (!browserOwner.test(live.owner)) throw new HTTPError(403, "Only browsers can be closed here");
+    if (native) {
+      const review = await payload<{ title?: unknown; site?: unknown }>(request);
+      const current = await taskState(host, live);
+      if (review?.title !== current.title || review.site !== current.site || host.browser.find(id) !== live || request.signal.aborted)
+        throw new HTTPError(409, "This browser changed. Review it again.");
+    }
     await host.browser.close(live.id);
+    if (host.browser.find(live.id)) throw new HTTPError(409, "The browser is still open.");
     host.logs.info("pages", `closed page=${live.id} by owner`);
     return json({ closed: true });
   }
   if (!action && request.method === "GET") {
+    if (native) return json({ page: await taskState(host, live) });
     return json({ page: await host.browser.state(live), related: await Promise.all(host.browser.related(live.id).map(page => host.browser.state(page))) });
   }
   if (action === "stream" && request.method === "GET") return stream(host, request, url, live);
@@ -162,7 +200,9 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
     return json({ status: result.status });
   }
   if (action === "input" && request.method === "POST") {
-    await host.browser.input(live, input(await payload<Record<string, unknown>>(request)));
+    const command = input(await payload<Record<string, unknown>>(request));
+    if (native && (!live.view?.listeners.size || request.signal.aborted)) throw new HTTPError(409, "Open the browser before sending input.");
+    await host.browser.input(live, command);
     return json({ ok: true });
   }
   throw new HTTPError(404, "Not found");

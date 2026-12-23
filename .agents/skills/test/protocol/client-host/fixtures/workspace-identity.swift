@@ -27,11 +27,13 @@ struct AgentJourney {
             precondition(image.width > 0 && image.height > 0)
             try await client.watchBrowser(item, width: 390, height: 640, mobile: true) { frame in
                 precondition(frame.width > 0 && frame.height > 0)
+                try await client.browserInput(.init(type: .tap, x: 0.5, y: 0.5), in: item)
                 return false
             }
-            try await client.browserInput(.init(type: .tap, x: 0.5, y: 0.5), in: item)
             let created = try await client.newBrowser()
             precondition(created.id != item.id && created.conversationId != item.conversationId && created.name.hasSuffix(" Browser"))
+            let newChat = try await peer.chat(created.conversationId)
+            precondition(newChat.summary.id == created.conversationId && !newChat.busy && newChat.summary.mainChat != true)
             let checked = try await peer.browserTasks()
             precondition(Set(checked.map(\.id)) == [item.id, created.id])
             try await client.closeBrowser(created)

@@ -3531,15 +3531,20 @@ const museHost: MuseHost = {
   navigate: hash => go(hash),
   // Browsers tab (rich pages, several browsers): open a live browser with an address bar; draft a take-over message in its chat; start a chat for a new browser.
   browsersAvailable: () => state.settings?.features?.multiBrowser === true,
+  checkedBrowsers: () => state.settings?.features?.nativeBrowserTasks === true,
   openBrowser: (pageId: string, control?: boolean) => { if (control) ownBrowsers.add(pageId); openViewer(pageId, undefined, undefined, true, { muse: museViewer(control ?? ownBrowsers.has(pageId)) }); },
-  draftIn: (conversationId: number, text: string) => {
+  draftIn: (conversationId: number, text: string, browser?: boolean) => {
     const key = String(conversationId);
-    if (!state.drafts.get(key)) state.drafts.set(key, text);
+    if (browser && (transferring() || state.editing || state.editBackup || dictating())) { toast(t("spaceCreationWait")); return; }
+    const occupied = browser && (state.drafts.get(key) || state.attachmentDrafts.get(key)?.length || state.replyDrafts.has(key)
+      || replySends.has(key) || state.unconfirmedSends.has(key) || shownKey() === key && (composerRefs?.textarea.value || state.attachments.length));
+    if (occupied) toast(t("browserDraftKept"));
+    else if (!state.drafts.get(key)) state.drafts.set(key, text);
     if (!wide.matches) museHost.openAgent(null);
     // Already in that chat: put the message in the composer now, since the route doesn't change.
     if (chatID() === conversationId && composerRefs) {
       const field = composerRefs.textarea;
-      if (!field.value.trim()) { field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); }
+      if (!occupied && !field.value.trim()) { field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); }
       field.focus();
     } else go(`#/c/${conversationId}`);
   },

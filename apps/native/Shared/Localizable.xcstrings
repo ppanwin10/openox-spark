@@ -1515,6 +1515,266 @@
         }
       }
     },
+    "Browsers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器"
+          }
+        }
+      }
+    },
+    "Computer and browsers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑和浏览器"
+          }
+        }
+      }
+    },
+    "Desktop and browsers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面和浏览器"
+          }
+        }
+      }
+    },
+    "%@ browser tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 个浏览器任务"
+          }
+        }
+      }
+    },
+    "1 browser task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个浏览器任务"
+          }
+        }
+      }
+    },
+    "No browsers open. Start one with +, or ask your agent to look something up.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有打开的浏览器。点 + 新开一个，或者让助手去查点东西。"
+          }
+        }
+      }
+    },
+    "New browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建浏览器"
+          }
+        }
+      }
+    },
+    "Ask the agent to take over": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让助手接手"
+          }
+        }
+      }
+    },
+    "Close browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭浏览器"
+          }
+        }
+      }
+    },
+    "Close “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭“%@”？"
+          }
+        }
+      }
+    },
+    "Take over the browser I opened on %@ and continue from where I left it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接手我在 %@ 打开的浏览器，从我停下的地方继续。"
+          }
+        }
+      }
+    },
+    "Take over the browser I opened and continue from where I left it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接手我打开的浏览器，从我停下的地方继续。"
+          }
+        }
+      }
+    },
+    "Your draft is unchanged. Nothing was added.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保留原草稿，没有添加新内容。"
+          }
+        }
+      }
+    },
+    "Remote control is off": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控制已关闭"
+          }
+        }
+      }
+    },
+    "Couldn’t load browser tasks.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载浏览器任务。"
+          }
+        }
+      }
+    },
+    "This browser changed. Review it again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器中的页面已变化，请重新查看。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the browser action. Check the page before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认操作结果，请先查看网页再重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t show this browser. Check that it’s still open.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法显示这个浏览器，请确认它是否仍然打开。"
+          }
+        }
+      }
+    },
+    "%@ is working": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在操作"
+          }
+        }
+      }
+    },
+    "%@ finished": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已完成"
+          }
+        }
+      }
+    },
+    "Stop task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止任务"
+          }
+        }
+      }
+    },
+    "Forward": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前进"
+          }
+        }
+      }
+    },
+    "Search or enter address": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索或输入网址"
+          }
+        }
+      }
+    },
+    "Check the address or search terms.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查网址或搜索词。"
+          }
+        }
+      }
+    },
+    "Type here": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这里输入"
+          }
+        }
+      }
+    },
+    "Type up to 4,000 characters at a time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次最多输入 4,000 个字符。"
+          }
+        }
+      }
+    },
     "Cache read: %@ · Write: %@": {
       "localizations": {
         "zh-Hans": {

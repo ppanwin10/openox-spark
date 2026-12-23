@@ -1,10 +1,14 @@
 import SwiftUI
 
 private extension WorkspaceClient.Tab {
-    var title: String {
+    func title(in index: WorkspaceClient.Index) -> String {
         switch self {
         case .activity: String(localized: "Activity")
         case .approvals: String(localized: "Approvals")
+        case .browsers:
+            if !index.browserDesktop { String(localized: "Browsers") }
+            else if index.computerPath == "computer" { String(localized: "Computer and browsers") }
+            else { String(localized: "Desktop and browsers") }
         case .identity: String(localized: "Identity")
         }
     }
@@ -12,6 +16,7 @@ private extension WorkspaceClient.Tab {
         switch self {
         case .activity: "list.bullet"
         case .approvals: "checkmark.shield"
+        case .browsers: "display"
         case .identity: "touchid"
         }
     }
@@ -85,6 +90,10 @@ struct WorkspaceAgentPanel: View {
                     if selected == .approvals {
                         WorkspaceApprovalHistory(client: client, session: session, index: index) { approval = $0 }
                             .id("\(session.reload)-\(session.approvalRevision)")
+                    } else if selected == .browsers {
+                        if availableTabs.contains(.browsers) {
+                            WorkspaceBrowserTasks(client: client, session: session, index: index, close: close)
+                        }
                     } else {
                         content
                     }
@@ -142,6 +151,9 @@ struct WorkspaceAgentPanel: View {
         .onChange(of: phase) { _, next in if next != .active { openingChat = nil } }
         .onChange(of: session.selection) { _, _ in openingChat = nil }
         .onChange(of: session.page) { _, _ in openingChat = nil }
+        .onChange(of: availableTabs) { _, next in
+            if !next.contains(selected) { selected = .activity; page = .loading }
+        }
         .task(id: "\(selected.rawValue)-\(retry)-\(session.reload)-\(session.panelRevision)") {
             let current = selected
             if current != .activity { page = .loading }
@@ -150,7 +162,7 @@ struct WorkspaceAgentPanel: View {
                 switch current {
                 case .activity: records = try await client.inboxEntries()
                 case .identity: records = try await client.identityEntries()
-                case .approvals: return
+                case .approvals, .browsers: return
                 }
                 guard !Task.isCancelled, selected == current else { return }
                 page = .content(records)
@@ -228,10 +240,15 @@ struct WorkspaceAgentPanel: View {
         }
     }
 
+    private var availableTabs: [WorkspaceClient.Tab] {
+        index.agentTabs.filter { $0 != .browsers || client.matchesAccessHost(session.host) }
+    }
+
     private var tabs: some View {
         HStack(spacing: 0) {
-            ForEach(WorkspaceClient.Tab.allCases) { tab in
+            ForEach(availableTabs) { tab in
                 let active = selected == tab
+                let title = tab.title(in: index)
                 Button {
                     guard !active else { return }
                     openingChat = nil
@@ -261,8 +278,8 @@ struct WorkspaceAgentPanel: View {
                 .onHover { over in
                     if over { hovered = tab } else if hovered == tab { hovered = nil }
                 }
-                .workspaceHint(tab.title, visible: hovered == tab || focus == tab)
-                .accessibilityLabel(tab.title)
+                .workspaceHint(title, visible: hovered == tab || focus == tab)
+                .accessibilityLabel(title)
                 .accessibilityAddTraits(active ? .isSelected : [])
                 .accessibilityIdentifier("workspace.agent.\(tab.rawValue)")
             }

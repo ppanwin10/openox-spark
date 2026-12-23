@@ -20,6 +20,7 @@ nonisolated struct WorkspaceClient: Sendable {
     enum Issue: LocalizedError {
         case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, checkUnavailable, unanswered, attachment, reaction, preview
         case branchUnconfirmed, rerunUnconfirmed, searchSource, skillChanged, skillFile, skillUnconfirmed
+        case browserChanged, browserUnconfirmed
 
         var errorDescription: String? {
             switch self {
@@ -41,6 +42,8 @@ nonisolated struct WorkspaceClient: Sendable {
             case .skillChanged: String(localized: "This skill changed. Check the latest version before trying again.")
             case .skillFile: String(localized: "Choose a nonempty .md or .skill file up to 1 MiB.")
             case .skillUnconfirmed: String(localized: "Couldn’t confirm the change. Check the latest list before trying again.")
+            case .browserChanged: String(localized: "This browser changed. Review it again.")
+            case .browserUnconfirmed: String(localized: "Couldn’t confirm the browser action. Check the page before trying again.")
             }
         }
     }
@@ -274,7 +277,13 @@ nonisolated struct WorkspaceClient: Sendable {
         var nativeChatServices = false
         var nativeConnectorReview = false
         var nativeSkillSheet = false
+        var nativeBrowserTasks = false
+        var browserDesktop = false
         var nativeReadAloud = false
+
+        var agentTabs: [Tab] {
+            nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
+        }
     }
 
     private struct Settings: Decodable {
@@ -287,6 +296,10 @@ nonisolated struct WorkspaceClient: Sendable {
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
+            let nativeBrowserTasks, browserJobs, multiBrowser: Bool?
+            var offersBrowsers: Bool {
+                nativeBrowserTasks == true && appShell == true && richPages == true && browserJobs == true && multiBrowser == true
+            }
             let nativeReadAloud: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
@@ -505,6 +518,9 @@ nonisolated struct WorkspaceClient: Sendable {
                      nativeConnectorReview: settings.features?.nativeConnectorReview == true && settings.features?.chatSettings == true &&
                          settings.features?.connectors == true && chatScope != nil,
                      nativeSkillSheet: settings.features?.nativeSkillSheet == true && settings.features?.richPages == true && chatScope != nil,
+                     nativeBrowserTasks: settings.features?.offersBrowsers == true && chatScope != nil &&
+                         (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
+                     browserDesktop: settings.features?.remoteControl == true,
                      nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)
     }
 
@@ -761,8 +777,105 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     enum Tab: String, CaseIterable, Identifiable, Sendable {
-        case activity, approvals, identity
+        case activity, approvals, browsers, identity
         var id: String { rawValue }
+    }
+
+    struct BrowserTask: Decodable, Equatable, Identifiable, Sendable {
+        let id: UUID
+        let conversationId: Int
+        let title, label, site: String
+        var key: String { id.uuidString.lowercased() }
+        var name: String {
+            let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? label : text
+        }
+        var draft: String {
+            site.isEmpty ? String(localized: "Take over the browser I opened and continue from where I left it.") :
+                String(localized: "Take over the browser I opened on \(site) and continue from where I left it.")
+        }
+        var valid: Bool {
+            conversationId > 0 && !name.isEmpty && site.utf8.count <= 512 &&
+                site.rangeOfCharacter(from: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "/?#@"))) == nil
+        }
+        func path(_ action: String = "") -> String {
+            "pages/\(key)\(action)?native=1&conversation=\(conversationId)"
+        }
+    }
+
+    struct BrowserInput: Encodable, Sendable {
+        enum Kind: String, Encodable, Sendable { case tap, scroll, touch, key, text, navigate, back, forward, reload }
+        struct Touch: Encodable, Sendable {
+            struct Point: Encodable, Sendable {
+                let id = 0
+                let x, y: Double
+            }
+            let kind: String
+            let at: Double
+            let points: [Point]
+        }
+        let type: Kind
+        var x, y, deltaX, deltaY: Double?
+        var key, text, url: String?
+        var events: [Touch]?
+        var sentAt: Double?
+    }
+
+    private struct BrowserResult: Decodable { let page: BrowserTask }
+
+    func browserTasks() async throws -> [BrowserTask] {
+        struct Listing: Decodable { let pages: [BrowserTask] }
+        let result: Listing = try await get("pages?native=1")
+        guard result.pages.allSatisfy(\.valid), Set(result.pages.map(\.id)).count == result.pages.count else { throw Issue.browserChanged }
+        return result.pages
+    }
+
+    func browserPage(_ item: BrowserTask) async throws -> BrowserTask {
+        let result: BrowserResult = try await get(item.path())
+        guard result.page.valid, result.page.id == item.id, result.page.conversationId == item.conversationId else { throw Issue.browserChanged }
+        return result.page
+    }
+
+    func reviewBrowser(_ item: BrowserTask) async throws -> BrowserTask {
+        guard try await browserPage(item) == item else { throw Issue.browserChanged }
+        return item
+    }
+
+    func newBrowser() async throws -> BrowserTask {
+        guard chatScope != nil, try await currentSettings().features?.offersBrowsers == true else { throw Issue.incompatible }
+        let chat: ConversationID = try await write("POST", "conversations", [String: Int]())
+        guard let id = chat.id, id > 0 else { throw Issue.browserUnconfirmed }
+        let result: BrowserResult = try await write("POST", "pages?native=1", ["conversation": id])
+        guard result.page.valid, result.page.conversationId == id, result.page.site.isEmpty else { throw Issue.browserUnconfirmed }
+        return result.page
+    }
+
+    func closeBrowser(_ item: BrowserTask) async throws {
+        struct Reply: Decodable { let closed: Bool }
+        let result: Reply = try await write("DELETE", item.path(), ["title": item.title, "site": item.site])
+        guard result.closed else { throw Issue.browserUnconfirmed }
+    }
+
+    func browserThumbnail(_ item: BrowserTask) async throws -> CGImage {
+        let data = try await api.browserThumbnail(item.path("/snapshot"), epoch: epoch)
+        return try Self.decodePicture(data, expected: .jpeg, maximumDimension: 1600, thumbnailSize: 256)
+    }
+
+    @concurrent func watchBrowser(_ item: BrowserTask, width: Int, height: Int, mobile: Bool,
+                                  receive: @escaping @MainActor @Sendable (WorkspaceScreenClient.Frame) async throws -> Bool) async throws {
+        let path = "/api/" + item.path("/stream") + "&width=\(width)&height=\(height)" + (mobile ? "&mobile=1" : "")
+        try await api.frameEvents(path, epoch: epoch) { name, data in
+            guard name == "frame" else { throw Issue.browserChanged }
+            let frame = try WorkspaceScreenClient.Frame(data)
+            try Task.checkCancellation()
+            return try await receive(frame)
+        }
+    }
+
+    func browserInput(_ input: BrowserInput, in item: BrowserTask) async throws {
+        struct Receipt: Decodable { let ok: Bool }
+        let reply: Receipt = try await write("POST", item.path("/input"), input)
+        guard reply.ok else { throw Issue.browserUnconfirmed }
     }
 
     struct PanelItem: Identifiable, Sendable {

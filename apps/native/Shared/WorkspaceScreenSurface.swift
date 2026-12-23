@@ -12,6 +12,7 @@ struct ScreenSurface: View {
     let mark: WorkspaceScreenClient.Mark?
     let clearMark: () -> Void
     let unavailable: () -> Void
+    var browser = false
     @State private var offset = CGSize.zero
     @State private var cursor = Point(x: 0.5, y: 0.5)
     @State private var holding: CGPoint?
@@ -56,8 +57,8 @@ struct ScreenSurface: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(String(localized: "Shared screen"))
-            .accessibilityIdentifier("workspace.screen-picture")
+            .accessibilityLabel(browser ? String(localized: "Browser") : String(localized: "Shared screen"))
+            .accessibilityIdentifier(browser ? "workspace.browser-stage" : "workspace.screen-picture")
             .onChange(of: mark) { _, value in
                 if let value, value.expires > .now, stage.bounds(for: value, in: frame) == nil { unavailable() }
             }

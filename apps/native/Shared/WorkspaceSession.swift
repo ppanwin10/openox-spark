@@ -123,6 +123,7 @@ final class WorkspaceSession {
     private var reading = Set<Int>()
     private var readProblems: [Int: ReadProblem] = [:]
     private(set) var computerRevision = 0
+    private(set) var browserRevision = 0
     var reload = 0
     var problem: String?
     var chatProblem: String?
@@ -805,6 +806,23 @@ final class WorkspaceSession {
         select(selection)
     }
 
+    func prepareBrowserDraft(_ browser: WorkspaceClient.BrowserTask, using client: WorkspaceClient) async throws {
+        let previous = selection
+        let id = browser.conversationId
+        let original = try await client.chat(id)
+        _ = try await client.reviewBrowser(browser)
+        guard !Task.isCancelled, uses(client), index?.nativeBrowserTasks == true, selection == previous,
+              page == nil, !loading, !holdsHostSwitch, recoveryText == nil,
+              (original.summary.mainChat == true) == (index?.main == id) else { throw WorkspaceClient.Issue.browserChanged }
+        let target: Selection = index?.main == id ? .main : .side(id)
+        if selection != target { select(target) }
+        if drafts[target] != nil || chosenModels[target] != nil || outbox != nil {
+            notice = String(localized: "Your draft is unchanged. Nothing was added.")
+        } else {
+            drafts[target] = Draft(text: browser.draft, model: original.summary.model)
+        }
+    }
+
     enum DiscoveryAction { case discuss, similar, originalChat, feedback(WorkspaceClient.DiscoveryChange) }
 
     func perform(_ action: DiscoveryAction, on entry: WorkspaceClient.Discovery) async {
@@ -1208,6 +1226,7 @@ final class WorkspaceSession {
                 case "devices":
                     reload += 1
                 case "computer": computerRevision += 1
+                case "pages" where index?.nativeBrowserTasks == true: browserRevision += 1
                 case "services" where page == nil && index?.nativeChatServices == true: serviceRevision += 1
                 case "settings", "identity", "library", "discovery", "goals", "services", "skills":
                     pending?.cancel()

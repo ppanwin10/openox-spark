@@ -1,0 +1,304 @@
+import SwiftUI
+
+struct WorkspaceBrowserViewer: View {
+    private typealias Input = WorkspaceClient.BrowserInput
+    private let client: WorkspaceClient
+    private let session: WorkspaceSession
+    private let item: WorkspaceClient.BrowserTask
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var control: Bool
+    @State private var site: String
+    @State private var frame: WorkspaceScreenClient.Frame?
+    @State private var zoom: CGFloat = 1
+    @State private var keyboard = false
+    @State private var address = ""
+    @State private var text = ""
+    @State private var pending: [Input] = []
+    @State private var problem: String?
+    @State private var notice: String?
+    @State private var retry = 0
+    @State private var started: Int?
+    @State private var stopping = false
+    @FocusState private var typing: Bool
+
+    init(client: WorkspaceClient, session: WorkspaceSession, item: WorkspaceClient.BrowserTask, control: Bool) {
+        self.client = client
+        self.session = session
+        self.item = item
+        _control = State(initialValue: control)
+        _site = State(initialValue: item.site)
+    }
+
+    private var current: Bool {
+        phase == .active && session.uses(client) && client.matchesAccessHost(session.host) && session.index?.nativeBrowserTasks == true
+    }
+    private var busy: Bool {
+        if let chat = session.chat, chat.summary.id == item.conversationId { return chat.busy }
+        return session.index?.chats.first { $0.id == item.conversationId }?.busy == true
+    }
+    private var canInput: Bool { current && frame != nil && control && problem == nil }
+    private let surface = Color(white: 0.18)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if problem == nil {
+                if control { navigation }
+                else { banner }
+            }
+            if let notice {
+                Text(verbatim: notice).font(.callout).lineLimit(3).padding(8)
+                    .accessibilityIdentifier("workspace.browser-notice")
+            }
+            GeometryReader { proxy in
+                let width = Int(proxy.size.width.rounded()), height = Int(proxy.size.height.rounded())
+                stage
+                    .task(id: "\(current)-\(width)-\(height)-\(retry)") {
+                        await watch(width: width, height: height)
+                    }
+            }
+            if control && keyboard { keys }
+            if busy, let started {
+                Button(String(localized: "Stop task")) { stop(started) }
+                    .buttonStyle(PillButtonStyle(kind: .secondary)).padding(12)
+                    .disabled(stopping).accessibilityIdentifier("workspace.browser-stop")
+            }
+        }
+        .foregroundStyle(.white).background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .task(id: pending.isEmpty) { await sendPending() }
+        .task(id: "\(current)-\(busy)-\(session.browserRevision)") { await refresh() }
+        .onChange(of: current) { _, available in if !available { release() } }
+        .onDisappear { release() }
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            icon("xmark", String(localized: "Close"), "dismiss", round: true) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            VStack(spacing: 2) {
+                Text(control ? String(localized: "You’re in control") : String(localized: "Browser"))
+                    .font(.body.weight(.medium))
+                if !control {
+                    let state = busy ? String(localized: "Working…") : String(localized: "Completed")
+                    Text(verbatim: site.isEmpty ? state : "\(state) · \(site)").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity).lineLimit(1)
+            icon("checkmark", String(localized: "Done"), "done", round: true) { dismiss() }
+                .opacity(control ? 1 : 0).disabled(!control).accessibilityHidden(!control)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private var banner: some View {
+        HStack(spacing: 12) {
+            AgentPortrait(image: session.portrait, size: 44)
+            let name = session.index?.agentName ?? ""
+            Text(busy ? String(localized: "\(name) is working") : String(localized: "\(name) finished"))
+                .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                guard current, frame != nil else { return }
+                control = true
+            } label: {
+                Text(String(localized: "Take over")).fontWeight(.medium)
+                    .padding(.horizontal, 18).frame(minHeight: 44)
+                    .foregroundStyle(.black).background(Theme.accent, in: Capsule())
+            }
+            .buttonStyle(WorkspacePress()).disabled(frame == nil).accessibilityIdentifier("workspace.browser-take-over")
+        }
+        .padding(8).background(surface, in: RoundedRectangle(cornerRadius: 30))
+        .padding(.horizontal, 12).padding(.bottom, 12).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 2) {
+            icon("chevron.left", String(localized: "Back"), "back") { enqueue(Input(type: .back)) }
+            icon("chevron.right", String(localized: "Forward"), "forward") { enqueue(Input(type: .forward)) }
+            TextField(String(localized: "Search or enter address"), text: $address)
+                .textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.go)
+                #if os(iOS)
+                .keyboardType(.webSearch).textInputAutocapitalization(.never)
+                #endif
+                .onSubmit { navigate() }
+                .padding(.horizontal, 16).frame(minHeight: 44).background(surface, in: Capsule())
+                .accessibilityIdentifier("workspace.browser-address")
+            icon("arrow.clockwise", String(localized: "Reload"), "reload") { enqueue(Input(type: .reload)) }
+            icon("keyboard", String(localized: "Keyboard"), "keyboard") { keyboard.toggle(); typing = keyboard }
+                .accessibilityAddTraits(keyboard ? .isSelected : [])
+        }
+        .padding(.horizontal, 8).padding(.bottom, 12)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var keys: some View {
+        HStack(spacing: 4) {
+            TextField(String(localized: "Type here"), text: $text)
+                .focused($typing).textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.send)
+                .onSubmit { insert() }.padding(.horizontal, 16).frame(minHeight: 44)
+                .background(surface, in: Capsule()).accessibilityIdentifier("workspace.browser-text")
+            icon("arrow.up", String(localized: "Send"), "insert") { insert() }.disabled(text.isEmpty)
+            icon("return", String(localized: "Return"), "return") { enqueue(Input(type: .key, key: "Enter")) }
+            icon("delete.left", String(localized: "Delete"), "delete") { enqueue(Input(type: .key, key: "Backspace")) }
+        }
+        .padding(8)
+    }
+
+    private func icon(_ symbol: String, _ label: String, _ key: String, round: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 19, weight: .medium))
+                .frame(width: round ? 48 : 44, height: round ? 48 : 44)
+                .background(round ? surface : Color.clear, in: Circle()).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).accessibilityLabel(label).help(label)
+        .accessibilityIdentifier("workspace.browser-\(key)")
+    }
+
+    @ViewBuilder private var stage: some View {
+        if let problem {
+            VStack(spacing: 16) {
+                Text(verbatim: problem).multilineTextAlignment(.center)
+                Button(String(localized: "Try Again")) { self.problem = nil; retry += 1 }
+                    .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.browser-retry")
+            }
+            .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if current, let frame {
+            ScreenSurface(frame: frame, input: canInput, mode: .touch, zoom: $zoom, send: pointer,
+                          mark: nil, clearMark: {}, unavailable: {}, browser: true)
+        } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+    }
+
+    private func watch(width: Int, height: Int) async {
+        frame = nil
+        pending.removeAll()
+        guard current, width > 0, height > 0, problem == nil else { return }
+        #if os(iOS)
+        let mobile = true
+        #else
+        let mobile = false
+        #endif
+        do {
+            try await client.watchBrowser(item, width: width, height: height, mobile: mobile) { update in
+                guard !Task.isCancelled, current, problem == nil else { return false }
+                frame = update
+                return true
+            }
+        } catch {
+            guard current, !Task.isCancelled else { return }
+            release()
+            problem = String(localized: "Couldn’t show this browser. Check that it’s still open.")
+            session.accessFailed(error, from: client)
+        }
+    }
+
+    private func refresh() async {
+        guard current else { return }
+        do {
+            let page = try await client.browserPage(item)
+            let start = busy ? try await client.chat(item.conversationId).runStartedAt : nil
+            guard current, !Task.isCancelled else { return }
+            site = page.site
+            started = start
+        } catch {
+            guard current, !Task.isCancelled else { return }
+            release()
+            problem = WorkspaceClient.Issue.browserChanged.localizedDescription
+            session.accessFailed(error, from: client)
+        }
+    }
+
+    private func stop(_ start: Int) {
+        guard current, started == start, busy, !stopping else { return }
+        stopping = true
+        Task {
+            defer { stopping = false }
+            do { try await client.stop(item.conversationId, started: start) }
+            catch { if current { notice = error.localizedDescription; session.accessFailed(error, from: client) } }
+        }
+    }
+
+    private func navigate() {
+        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        var destination: URLComponents?
+        if value.contains("://") { destination = URLComponents(string: value) }
+        else if value.range(of: #"^[\w-]+(\.[\w-]+)+(/|$)"#, options: .regularExpression) != nil {
+            destination = URLComponents(string: "https://" + value)
+        }
+        else {
+            destination = URLComponents(string: "https://duckduckgo.com/")
+            destination?.queryItems = [URLQueryItem(name: "q", value: value)]
+        }
+        guard let destination, ["https", "http"].contains(destination.scheme?.lowercased() ?? ""),
+              destination.user == nil, destination.password == nil, destination.host?.isEmpty == false,
+              let url = destination.string, url.utf16.count <= 2048 else {
+            notice = String(localized: "Check the address or search terms.")
+            return
+        }
+        enqueue(Input(type: .navigate, url: url))
+    }
+
+    private func insert() {
+        guard canInput, !text.isEmpty else { return }
+        guard text.utf16.count <= 4000 else { notice = String(localized: "Type up to 4,000 characters at a time."); return }
+        enqueue(Input(type: .text, text: text))
+        text = ""
+    }
+
+    private func pointer(_ motion: WorkspaceScreenClient.Input) {
+        switch motion {
+        case let .tap(x, y, _): enqueue(Input(type: .tap, x: x, y: y))
+        case let .secondClick(point, _): enqueue(Input(type: .tap, x: point.x, y: point.y))
+        case let .scroll(point, dx, dy, _): enqueue(Input(type: .scroll, x: point.x, y: point.y, deltaX: dx, deltaY: dy))
+        case let .gesture(from, to, duration, _):
+            var events = [Input.Touch(kind: "start", at: 0, points: [.init(x: from.x, y: from.y)])]
+            if let to { events.append(.init(kind: "move", at: duration, points: [.init(x: to.x, y: to.y)])) }
+            events.append(.init(kind: "end", at: duration, points: []))
+            enqueue(Input(type: .touch, events: events, sentAt: duration))
+        case .move, .key, .text, .modifiers: break
+        }
+    }
+
+    private func enqueue(_ input: Input) {
+        guard canInput else { return }
+        if input.type == .scroll, let last = pending.last, last.type == .scroll, pending.count > 1 {
+            pending[pending.count - 1] = Input(type: .scroll, x: input.x, y: input.y,
+                                               deltaX: (last.deltaX ?? 0) + (input.deltaX ?? 0),
+                                               deltaY: (last.deltaY ?? 0) + (input.deltaY ?? 0))
+            return
+        }
+        guard pending.count < 64 else {
+            release()
+            problem = WorkspaceClient.Issue.browserUnconfirmed.localizedDescription
+            return
+        }
+        notice = nil
+        pending.append(input)
+    }
+
+    private func sendPending() async {
+        do {
+            while canInput, !Task.isCancelled, let input = pending.first {
+                try await client.browserInput(input, in: item)
+                guard canInput, !Task.isCancelled, !pending.isEmpty else { return }
+                pending.removeFirst()
+            }
+        } catch {
+            guard current, !Task.isCancelled else { return }
+            pending.removeAll()
+            notice = WorkspaceClient.Issue.browserUnconfirmed.localizedDescription
+            session.accessFailed(error, from: client)
+        }
+    }
+
+    private func release() {
+        control = false
+        keyboard = false
+        pending.removeAll()
+        frame = nil
+        started = nil
+    }
+}

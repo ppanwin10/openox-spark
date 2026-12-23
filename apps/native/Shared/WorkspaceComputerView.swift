@@ -109,7 +109,7 @@ struct WorkspaceComputerView: View {
     }
 }
 
-private extension View {
+extension View {
     func workspaceScreen(isPresented: Binding<Bool>, client: WorkspaceClient, session: WorkspaceSession) -> some View {
         #if os(iOS)
         fullScreenCover(isPresented: isPresented) {

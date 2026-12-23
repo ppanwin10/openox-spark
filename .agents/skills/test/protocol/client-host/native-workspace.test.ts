@@ -244,6 +244,7 @@ test("NXW-357/358/362 only current browser tasks can open from Agent or be close
       expect((await f.api(path(4, action), "GET", undefined, headers)).status).toBe(403);
     }
     expect((await f.api(path(4, "/input"), "POST", { type: "reload" }, headers)).status).toBe(403);
+    expect((await f.api(path(0, "/input"), "POST", { type: "reload" }, headers)).status).toBe(409);
     const review = { title: "Garden guide", site: "" };
     expect((await f.api(path(3), "DELETE", review, headers)).status).toBe(403);
     await pages[0]!.page.evaluate(() => { document.title = "Changed"; });
@@ -275,7 +276,13 @@ test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the
     await fixture(async f => {
       const model = await useModel(f), chat = await newChat(f);
       const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
-      await original.page.setContent(`<title>Riverside</title><button style="position:fixed;inset:0" onclick="this.textContent='Opened'">Guide</button>`);
+      await original.page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Riverside</title>
+        <button style="position:fixed;inset:0;width:100vw;height:100vh" onclick="this.textContent='Opened'">Guide</button>`);
+      const writes: string[] = [], request = f.host.withContentRequest.bind(f.host);
+      f.host.withContentRequest = (req, mutation, run) => {
+        if (mutation) writes.push(`${req.method} ${new URL(req.url).pathname}`);
+        return request(req, mutation, run);
+      };
       const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "browsers" };
       const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
       const result = await new Response(child.stdout).text();
@@ -284,7 +291,8 @@ test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the
       expect(await original.page.locator("button").innerText()).toBe("Opened");
       expect(await f.until(async () => original.view?.listeners.size ?? 0, count => !count)).toBe(0);
       expect(f.host.browser.list().map(item => item.id)).toEqual([original.id]);
-      expect((await f.json("/api/conversations")).items).toHaveLength(2);
+      expect(writes).toEqual([`POST /api/pages/${original.id}/input`, "POST /api/conversations", "POST /api/pages",
+        expect.stringMatching(/^DELETE \/api\/pages\/[a-f0-9-]+$/)]);
       expect(model.requests).toHaveLength(0);
       expect(f.opened).toEqual([]);
     }, browserOptions, { browser: false, name: "native-browsers" });
@@ -319,7 +327,7 @@ test("NXW-361/362 the Agent checks the browser before drafting or closing and ke
   expect(await composer.inputValue()).toBe("");
   await ask.click();
   await page.getByTestId("muse-agent").waitFor({ state: "hidden" });
-  expect(await composer.inputValue()).toBe("Take over the browser I opened on Browser and continue from where I left it.");
+  expect(await composer.inputValue()).toBe("Take over the browser I opened and continue from where I left it.");
   await panel();
   await close.click();
   await page.getByTestId("dialog-confirm").click();

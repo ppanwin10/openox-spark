@@ -51,8 +51,9 @@ export interface MuseHost extends SearchHost {
   renderComputer(body: HTMLElement): () => void;
   navigate(hash: string): void;
   browsersAvailable?(): boolean;
+  checkedBrowsers?(): boolean;
   openBrowser?(pageId: string, control?: boolean): void;
-  draftIn?(conversationId: number, text: string): void;
+  draftIn?(conversationId: number, text: string, browser?: boolean): void;
   newChat?(): Promise<number>;
 }
 let panel: { element: HTMLElement; host: MuseHost; tab: AgentTab; attentionLimit: number; tasksExpanded: boolean; lifetime: AbortController } | undefined;
@@ -615,10 +616,14 @@ type BrowserPage = { id: string; owner: string; label: string; conversationId: n
 const siteOf = (url: string) => { try { return new URL(url).host.replace(/^www\./, ""); } catch { return ""; } };
 type DesktopSummary = { name: string; enabled: boolean; bridge: boolean; local: boolean };
 async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => boolean) {
+  const checked = host.checkedBrowsers?.() === true;
   const [{ pages }, desktop] = await Promise.all([api<{ pages: BrowserPage[] }>("/api/pages"),
     host.desktopAvailable() ? api<DesktopSummary>("/api/computer").catch(() => null) : null]);
   if (!active()) return;
-  const browsers = pages.filter(page => page.conversationId !== null && /^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(page.owner));
+  const browsers = pages.filter(page => {
+    const match = /^browser:(\d+)(?::[a-z0-9-]+|#reading)?$/.exec(page.owner);
+    return page.conversationId !== null && match && (!checked || page.conversationId > 0 && match[1] === String(page.conversationId));
+  });
   const stamp = Date.now();
   const add = h("button", { type: "button", className: "icon-button muse-browsers-add", "aria-label": t("browserNew"), title: t("browserNew"), "data-testid": "browsers-new", onclick: async () => {
     add.disabled = true;
@@ -629,20 +634,39 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
     } catch (error) { failed(error); } finally { add.disabled = false; }
   } }, icon("plus", 18)) as HTMLButtonElement;
   const row = (page: BrowserPage) => {
-    const site = siteOf(page.url) || page.title || "";
+    const domain = siteOf(page.url), site = domain || (checked ? page.label : page.title) || "";
     // Named by the page's own title, so two tasks on the same site don't read as duplicate "Browser" rows.
     const name = page.title.trim() || page.label;
+    const path = `/api/pages/${encodeURIComponent(page.id)}` + (checked ? `?native=1&conversation=${page.conversationId}` : "");
+    const select = async (draft: boolean) => {
+      try {
+        if (checked) {
+          const { page: original } = await api<{ page: Omit<BrowserPage, "owner" | "url"> & { site: string } }>(path);
+          if (!active()) return;
+          if (original?.id !== page.id || original.conversationId !== page.conversationId || original.title !== page.title || original.site !== domain)
+            throw new Error(t("browserChanged"));
+        }
+        if (draft) host.draftIn?.(page.conversationId!, checked && !domain ? t("browserTakeOverBlank") : t("browserTakeOverDraft", { site: site || page.label }), checked);
+        else host.openBrowser!(page.id);
+      } catch (error) {
+        if (active()) { failed(error); refreshMuseAgent(); }
+      }
+    };
     return h("div", { className: "muse-browser-row", "data-testid": "browser-row", "data-page": page.id },
-      h("button", { type: "button", className: "muse-browser-open", "data-testid": "browser-open", "aria-label": `${name}${site ? `, ${site}` : ""}`, onclick: () => host.openBrowser!(page.id) },
+      h("button", { type: "button", className: "muse-browser-open", "data-testid": "browser-open", "aria-label": `${name}${site ? `, ${site}` : ""}`, onclick: () => void select(false) },
         h("span", { className: "muse-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${stamp}`, alt: "" })),
         h("span", { className: "muse-browser-text" }, h("strong", {}, name), h("small", {}, site))),
       h("button", { type: "button", className: "icon-button", "aria-label": t("browserTakeOver"), title: t("browserTakeOver"), "data-testid": "browser-take-over",
-        onclick: () => host.draftIn?.(page.conversationId!, t("browserTakeOverDraft", { site: site || page.label })) }, icon("chat", 18)),
+        onclick: () => void select(true) }, icon("chat", 18)),
       h("button", { type: "button", className: "icon-button", "aria-label": t("browserClose"), title: t("browserClose"), "data-testid": "browser-close",
         onclick: async (event: Event) => {
-          const button = event.currentTarget as HTMLButtonElement; button.disabled = true;
-          try { await api(`/api/pages/${encodeURIComponent(page.id)}`, { method: "DELETE" }); }
-          catch (error) { button.disabled = false; failed(error); return; }
+          const button = event.currentTarget as HTMLButtonElement;
+          if (checked && (await ask({ title: t("browserCloseQuestion", { name }), confirm: t("browserClose"), destructive: true, opener: button }) !== "confirm" || !active())) return;
+          button.disabled = true;
+          try {
+            const result = await api<{ closed: boolean }>(path, { method: "DELETE", ...checked ? { json: { title: page.title, site: domain } } : {} });
+            if (checked && result.closed !== true) throw new Error(t("browserChanged"));
+          } catch (error) { button.disabled = false; failed(error); if (checked) refreshMuseAgent(); return; }
           if (active()) await renderBrowsers(body, host, active).catch(failed);
         } }, icon("close", 18)));
   };

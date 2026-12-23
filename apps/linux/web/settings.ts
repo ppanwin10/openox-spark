@@ -61,6 +61,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     nativeReruns?: boolean;
     nativeRerunInputs?: boolean;
     nativeConnectorReview?: boolean;
+    nativeBrowserTasks?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
