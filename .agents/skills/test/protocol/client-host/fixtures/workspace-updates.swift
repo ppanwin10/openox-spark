@@ -25,7 +25,31 @@ struct UpdateJourney {
                                                      expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie)
-        let list = try await client.inboxEntries()
+        if input.action == "totals" {
+            for (step, count) in [0, 31, 30, 30].enumerated() {
+                let snapshot = try await client.inboxEntries(includingCount: true)
+                precondition(snapshot.unreadCount == count)
+                if step == 0 { precondition(snapshot.entries.isEmpty) }
+                else if step == 3 {
+                    precondition(snapshot.entries.count == 31)
+                    precondition(snapshot.entries.allSatisfy { $0.linkedChat == nil && $0.update == nil })
+                } else {
+                    precondition(snapshot.entries.count == 32 && snapshot.entries.filter { $0.update?.cancelled == true }.count == 1)
+                }
+            }
+            let older = try await client.inboxEntries(includingCount: true)
+            precondition(older.unreadCount == nil && older.entries.count > 30 && older.entries.allSatisfy { $0.update == nil })
+            for _ in 0..<3 {
+                do {
+                    _ = try await client.inboxEntries(includingCount: true)
+                    preconditionFailure("An invalid current total cannot be shown")
+                } catch WorkspaceClient.Issue.incompatible {}
+            }
+            print(input.action)
+            return
+        }
+        let snapshot = try await client.inboxEntries(includingCount: true)
+        let list = snapshot.entries
         precondition(list.count == input.invalid.count + 4)
         if let activity = input.activity {
             let index = try await client.index()
@@ -41,6 +65,7 @@ struct UpdateJourney {
         }
         if input.action == "disabled" {
             precondition(list.allSatisfy { $0.update == nil && $0.linkedChat == nil })
+            precondition(snapshot.unreadCount == list.count)
             print(input.action)
             return
         }
@@ -81,7 +106,9 @@ struct UpdateJourney {
             let marked = try await client.markUpdate(detail)
             let checked = try await client.updateDetail(detail)
             precondition(!marked.unread && checked.readAt == marked.readAt && marked.delivery == .accepted)
-            let other = try await peer.inboxEntries()
+            let after = try await peer.inboxEntries(includingCount: true)
+            precondition(after.unreadCount == snapshot.unreadCount.map { $0 - 1 })
+            let other = after.entries
             precondition(other.first(where: { $0.id == input.id })?.update?.readAt == marked.readAt)
             precondition(other.first(where: { $0.id == input.later })?.update?.unread == true)
         }

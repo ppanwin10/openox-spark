@@ -1665,6 +1665,55 @@ test("NXW-57/58: only the exact active update can acquire a shared read time; ca
   }, updateOptions, { browser: false, name: "native-updates" });
 }, 60_000);
 
+test.if(process.platform === "darwin")("NXW-411–414 Activity distinguishes an empty inbox from an unavailable count without acquiring read access", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-activity-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-updates");
+    await fixture(async f => {
+      const model = await useModel(f), store = f.host.profile.inbox;
+      const route = f.host.route.bind(f.host), original = route("notifications");
+      if (!original) throw Error("Missing notifications owner");
+      let reads = 0, writes = 0, peerRead = "";
+      const observed: typeof original = async (request, url, parts, owner) => {
+        if (request.method !== "GET") writes++;
+        if (parts.length || url.searchParams.get("native") !== "1") return original(request, url, parts, owner);
+        const step = ++reads;
+        if (step === 2) {
+          const todos = f.host.profile.todos;
+          await todos.create({ title: "Rescheduled", dueAt: new Date(Date.now() - 60_000).toISOString(), timeZone: "UTC" }, crypto.randomUUID());
+          const [due] = await todos.queueDue((todo, id) => updateDraft(`/#/todos/${todo.id}`, id));
+          if (!due) throw Error("Missing test reminder");
+          await todos.delete(due.todo.id, due.todo.revision);
+          for (let i = 0; i < 31; i++) peerRead = (await store.enqueue(updateDraft("/#/schedules"))).id;
+        }
+        if (step === 3) await store.read(peerRead);
+        const result = await original(request, url, parts, owner);
+        if (!result.ok || step < 4) return result;
+        const { nativeUpdates, unreadCount, ...list } = await result.json() as { nativeUpdates: object; unreadCount: number };
+        if (step === 4) return Response.json({ ...list, unreadCount });
+        if (step === 5) return Response.json(list);
+        if (step === 6) return Response.json({ ...list, unreadCount: 0 });
+        if (step === 7) return Response.json({ ...list, available: false, unreadCount });
+        return Response.json({ ...list, nativeUpdates, unreadCount: unreadCount + 1 });
+      };
+      f.host.route = key => key === "notifications" ? observed : route(key);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, action: "totals",
+        chat: 0, id: "", later: "", task: "", todo: "", schedule: "", invalid: [] };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+      const answer = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(answer.trim()).toBe("totals");
+      expect(reads).toBe(8);
+      expect(writes).toBe(0);
+      expect((await store.list()).unreadCount).toBe(30);
+      expect((await store.list()).notifications.filter(item => item.cancelledAt !== null)).toHaveLength(1);
+      expect((await store.list()).notifications.filter(item => item.readAt !== null).map(item => item.id)).toEqual([peerRead]);
+      expect(model.requests).toHaveLength(0);
+      expect(f.opened).toEqual([]);
+    }, { ...updateOptions, OPENOX_PROACTIVE_AGENT: "0", OPENOX_UI_POLISH: "1" }, { browser: false, name: "native-activity" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 test.if(process.platform === "darwin")("NXW-59–61 / NXW-171–173 / NXW-176–178: paired Activity preserves original task and chat links and shares just one update read", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-updates-"));
   try {
