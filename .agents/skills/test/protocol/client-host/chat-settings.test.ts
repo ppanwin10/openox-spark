@@ -230,6 +230,57 @@ test("NXW-347/348 setup navigation cannot bypass an unsupported method or replac
   }, reviewFlags);
 }, 40_000);
 
+test("NXW-349a the polished dark review keeps the fact labels and confirmation readable in portrait and landscape", async () => {
+  await fixture(async f => {
+    const page = await f.open(f.phone, 375, { hash: "#/settings/services?connector=github.com&review=setup", touch: true, dark: true });
+    try {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const review = page.getByTestId("connector-review");
+      for (const [width, height] of [[375, 812], [812, 375]] as const) {
+        await page.setViewportSize({ width, height });
+        const ratios = await review.evaluate(root => {
+          const light = (color: string) => {
+            const [r, g, b] = color.match(/[\d.]+/g)!.map(v => Number(v) / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+            return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+          };
+          const ratio = (label: Element, surface: Element) => {
+            const a = light(getComputedStyle(label).color), b = light(getComputedStyle(surface).backgroundColor);
+            return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+          };
+          const button = root.querySelector(".button.primary")!;
+          return [ratio(button, button), ratio(root.querySelector("dt")!, root.querySelector("dl")!)];
+        });
+        expect(Math.min(...ratios)).toBeGreaterThanOrEqual(4.5);
+        expect(await review.evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
+      }
+      await page.getByTestId("connector-cancel").tap();
+      await page.getByTestId("connector-detail").waitFor();
+    } finally { await page.context().close(); }
+  }, { ...reviewFlags, OPENOX_UI_POLISH: "1" });
+}, 40_000);
+
+test("NXW-349b a replaced definition or incompatible setup method cannot carry an earlier Connect forward", async () => {
+  await fixture(async f => {
+    const path = "/api/connectors/github.com", original = await f.json(path);
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/services?connector=github.com" });
+    const detail = page.getByTestId("connector-detail"), review = page.getByTestId("connector-review");
+    const connect = page.getByTestId("connector-connect");
+    try {
+      await detail.waitFor();
+      const changed = { ...original, definition: original.definition + "-new", description: "Updated integration" };
+      for (const current of [changed, { ...changed, setup: { ...changed.setup, method: "credentials" } }]) {
+        await page.route(`**${path}`, route => route.fulfill({ json: current }), { times: 1 });
+        await connect.click();
+        await detail.or(review).waitFor();
+        expect(await review.count()).toBe(0);
+        expect(await detail.innerText()).toContain(changed.description);
+      }
+      expect(await connect.isDisabled()).toBeTrue();
+      expect(f.opened).toEqual([]);
+    } finally { await page.context().close(); }
+  }, reviewFlags);
+}, 40_000);
+
 test("NAC-03 trusted handoff opens the requested connector; no automatic sign-in or secret in the request", async () => {
   await fixture(async f => {
     const model = await useModel(f), id = await newChat(f);
