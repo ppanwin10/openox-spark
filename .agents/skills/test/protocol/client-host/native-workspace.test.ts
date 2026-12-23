@@ -221,6 +221,65 @@ const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AG
 
 const browserOptions = { ...agentOptions, OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1", OPENOX_NATIVE_BROWSER_TASKS: "1" };
 
+for (const browsers of [false, true]) test(`NXW-404/405/407 Agent keyboard navigation uses only the ${browsers ? "four" : "three"} visible tabs`, () => fixture(async f => {
+  const model = await useModel(f);
+  await f.json("/api/conversations/main", "POST", {});
+  const offers = browsers ? ["activity", "approvals", "browsers", "identity"] : ["activity", "approvals", "identity"];
+  const permissions = await f.json("/api/permissions");
+  for (const width of browsers ? [1280, 375] : [375, 1280]) {
+    const compact = width === 375;
+    const page = await f.open(compact ? f.phone : f.mac, width, { touch: compact, dark: browsers, language: browsers ? "zh" : "en" });
+    page.setDefaultTimeout(7_000);
+    const held = Promise.withResolvers<void>();
+    try {
+      await page.emulateMedia({ reducedMotion: browsers ? "reduce" : "no-preference" });
+      const panel = page.getByTestId("muse-agent"), draft = page.getByTestId("composer-input");
+      const avatar = page.locator("[data-testid=agent-presence-avatar]:visible, [data-testid=muse-agent-open]:visible").first();
+      const tab = (key: string) => page.getByTestId(`muse-agent-${key}`);
+      if (await panel.isVisible()) await page.getByTestId("muse-agent-close").click();
+      await draft.fill("Keep these words");
+      await avatar.press("Enter");
+      await panel.waitFor();
+      expect(await panel.getByRole("tab").evaluateAll(nodes => nodes.map(n => n.id))).toEqual(offers.map(key => `muse-tab-${key}`));
+      expect(await panel.evaluate(n => n.contains(document.activeElement))).toBeTrue();
+      if (compact) expect(await tab("activity").evaluate(n => n === document.activeElement)).toBeTrue();
+      else await tab("activity").focus();
+      const move = async (key: string, target: string) => {
+        await page.keyboard.press(key);
+        expect(await tab(target).evaluate(n => n === document.activeElement && n.getAttribute("aria-selected") === "true")).toBeTrue();
+        expect(await panel.getByRole("tab", { selected: true }).count()).toBe(1);
+        expect(await page.getByTestId("muse-agent-body").getAttribute("aria-labelledby")).toBe(`muse-tab-${target}`);
+      };
+      await move("ArrowLeft", "identity");
+      await page.getByTestId("muse-skills").waitFor();
+      await move("ArrowRight", "activity");
+      await move("ArrowRight", "approvals");
+      await move("ArrowRight", browsers ? "browsers" : "identity");
+      await move("End", "identity");
+      await move("Home", "activity");
+      const requested = page.waitForRequest(request => new URL(request.url()).pathname === "/api/review");
+      await page.route(url => url.pathname === "/api/review", async route => { await held.promise; await route.continue(); });
+      await move("End", "identity");
+      await requested;
+      await move("Home", "activity");
+      const late = page.waitForResponse(response => new URL(response.url()).pathname === "/api/review");
+      held.resolve();
+      await (await late).finished();
+      expect(await page.getByTestId("muse-identity-summary").count()).toBe(0);
+      await move("Shift+ArrowRight", "activity");
+      if (compact) await page.keyboard.press("Escape");
+      else await page.getByTestId("muse-agent-close").press("Enter");
+      await panel.waitFor({ state: "detached" });
+      expect(await avatar.evaluate(n => n === document.activeElement)).toBeTrue();
+      expect(await draft.inputValue()).toBe("Keep these words");
+    } finally { held.resolve(); await page.context().close(); }
+  }
+  expect(await f.json("/api/permissions")).toEqual(permissions);
+  expect(f.host.browser.list()).toHaveLength(0);
+  expect(model.requests).toHaveLength(0);
+  expect(f.opened).toEqual([]);
+}, { ...(browsers ? browserOptions : agentOptions), OPENOX_UI_POLISH: "1" }), 55_000);
+
 test("NXW-357/358/362/391 only current browser tasks and their original tabs are visible in the reviewed workspace", async () => {
   await fixture(async f => {
     await useModel(f);
