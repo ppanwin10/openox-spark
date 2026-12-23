@@ -18,6 +18,44 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "skills" {
+            let peer = try await paired(input.peer)
+            let catalog = try await client.skillCatalog()
+            precondition(initial.nativeSkillSheet && catalog.groups(matching: "").map(\.id) == ["learned", "profile", "system"])
+            let results = catalog.groups(matching: "day in the garden")
+            guard results.count == 1, let learned = results.first?.items.first, learned.name == "garden-guide",
+                  learned.learned?.uses == 3, learned.title == "A day in the garden",
+                  let personal = catalog.skills.first(where: { $0.name == "walk-list" }),
+                  let builtIn = catalog.skills.first(where: { $0.name == "checkout" }) else { throw WorkspaceClient.Issue.incompatible }
+            precondition(catalog.groups(matching: "trails.example").first?.items.first?.name == "trail-site")
+            precondition(!builtIn.removable && personal.removable && learned.removable)
+            try await client.setSkill(learned, enabled: false)
+            let paused = try await peer.skillCatalog()
+            guard let other = paused.skills.first(where: { $0.name == learned.name }), !other.enabled else { throw WorkspaceClient.Issue.replaced }
+            try await peer.setSkill(other, enabled: true)
+            let original = try await peer.skill(personal.name)
+            try await peer.updateSkill(original, description: "Updated walk", instructions: original.instructions)
+            do {
+                try await client.setSkill(personal, enabled: false)
+                preconditionFailure("Changed a replacement skill")
+            } catch let error as ComputerAPI.Failure where error.status == 409 {}
+            do {
+                _ = try await WorkspaceClient.SkillFile.read(directory.appending(path: "large.skill"))
+                preconditionFailure("Accepted an oversized skill")
+            } catch WorkspaceClient.Issue.skillFile {}
+            let file = try await WorkspaceClient.SkillFile.read(directory.appending(path: "notes.md"))
+            try Data("not the selected bytes".utf8).write(to: directory.appending(path: "notes.md"))
+            let name = try await client.importSkill(file)
+            let saved = try await peer.skill(name)
+            precondition(saved.personal && saved.name == "walk-notes" && saved.instructions == "List the meeting point.")
+            do {
+                _ = try await client.importSkill(file)
+                preconditionFailure("Replaced an existing skill")
+            } catch let error as ComputerAPI.Failure where error.status == 409 {}
+            try await client.deleteSkill(saved)
+            print(input.action)
+            return
+        }
         if input.action == "cards" {
             let all = try await client.library(.library, filter: .init(sort: .name))
             let recent = all.recentSpaces(at: .now)

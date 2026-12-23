@@ -219,6 +219,109 @@ test.if(process.platform === "darwin")("NWP-01–05 / NXW-07–13,16–20,23a,28
 const trail = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAFCAIAAAD38zoCAAAAFElEQVR4nGNUbIpgwAaYsIpSVwIAe1ABBX4Xb8kAAAAASUVORK5CYII=", "base64");
 const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AGENT_PRESENCE: "1", OPENOX_DESKTOP_SHELL: "1" };
 
+const skillSheetOptions = { ...agentOptions, OPENOX_NATIVE_SKILL_SHEET: "1", OPENOX_EVIDENCE_ONLY: "1" };
+const trailSkill = "---\nname: Walk Notes\ndescription: Prepare walk notes.\n---\nList the meeting point.";
+
+async function skillExamples(f: Fixture) {
+  const savedAt = new Date().toISOString();
+  for (const name of ["walk-list", "garden-guide", "trail-site"]) {
+    await f.json("/api/skills", "POST", { name, description: `Use ${name} on a walk.`, instructions: "Check the meeting point." });
+  }
+  await f.host.profile.writeFile("skills/garden-guide/references/learned.json", JSON.stringify({
+    name: "garden-guide", from: "chats", profile: f.host.settings.profile.id, savedAt, uses: 3, title: "A day in the garden",
+  }));
+  await f.host.profile.writeFile("skills/trail-site/references/learned.json", JSON.stringify({ site: "trails.example", updatedAt: savedAt }));
+}
+
+test.if(process.platform === "darwin")("NXW-350–355 the paired Skills sheet keeps original sources, use receipts and reviewed file bytes", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await writeFile(join(work, "notes.md"), trailSkill);
+    await writeFile(join(work, "large.skill"), new Uint8Array(1_048_577));
+    await fixture(async f => {
+      await skillExamples(f);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "skills" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe("skills");
+      expect((await f.json("/api/skills/garden-guide")).enabled).toBeTrue();
+      expect((await f.api("/api/skills/walk-notes")).status).toBe(404);
+      expect(f.opened).toEqual([]);
+    }, skillSheetOptions, { browser: false, name: "native-skill-sheet" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+test("NXW-351/352 a reviewed switch cannot target a replaced skill or fall back when the trial is off", async () => {
+  await fixture(async f => {
+    await skillExamples(f);
+    const path = "/api/skills/walk-list";
+    const entry = async () => (await f.json<{ skills: { name: string; useRevision: string }[] }>("/api/skills")).skills.find(s => s.name === "walk-list")!;
+    const change = (expectedRevision: string) => f.api(path + "/use", "PUT", { enabled: false, expectedRevision });
+    const before = await entry();
+    await f.host.profile.writeFile("skills/walk-list/references/extra.md", "Bring the printed route.");
+    expect((await change(before.useRevision)).status).toBe(409);
+    expect((await f.json(path)).enabled).toBeTrue();
+    const current = await entry();
+    expect((await f.api(path + "/use", "PUT", { expectedRevision: current.useRevision, enabled: false },
+      { "x-openox-content-epoch": String(f.host.contentEpoch + 1) })).status).toBe(409);
+    expect((await change(current.useRevision)).status).toBe(200);
+    expect((await f.json(path)).enabled).toBeFalse();
+    expect((await f.json("/api/skills/garden-guide")).enabled).toBeTrue();
+  }, skillSheetOptions, { browser: false });
+  await fixture(async f => {
+    expect((await f.json("/api/settings?workspace=1")).features.nativeSkillSheet).toBeUndefined();
+    expect((await f.json("/api/skills")).checkedUse).toBeUndefined();
+    expect((await f.api("/api/skills/checkout/use", "PUT", { enabled: false, expectedRevision: "a".repeat(64) })).status).toBe(404);
+    expect((await f.json("/api/skills/checkout/enabled", "PUT", { enabled: false })).enabled).toBeFalse();
+  }, { ...skillSheetOptions, OPENOX_NATIVE_SKILL_SHEET: "0" }, { browser: false });
+}, 40_000);
+
+test("NXW-353–356 Skills from Identity separates a switch, a refused change, file approval and removal", async () => {
+  await fixture(async f => {
+    await skillExamples(f);
+    const page = await f.open(f.phone, 390, { touch: true, dark: true });
+    const writes: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() !== "GET" && path.startsWith("/api/skills")) writes.push(path);
+    });
+    page.setDefaultTimeout(5_000);
+    try {
+      await page.evaluate(() => { location.hash = "#/settings/skills"; });
+      const sheet = page.getByTestId("skills-sheet"), row = (name: string) => sheet.locator(`[data-skill="${name}"]`);
+      await row("garden-guide").waitFor();
+      expect(await sheet.getByTestId("skills-section").evaluateAll(nodes => nodes.map(el => el.getAttribute("data-section")))).toEqual(["learned", "profile", "system"]);
+      expect(await row("garden-guide").innerText()).toContain("A day in the garden");
+      expect(await row("trail-site").innerText()).toContain("trails.example");
+      expect(await row("checkout").getByTestId("skill-menu").count()).toBe(0);
+      const changed = row("walk-list").getByTestId("skill-toggle");
+      await f.host.profile.writeFile("skills/walk-list/references/extra.md", "A different itinerary.");
+      const flip = () => Promise.all([page.waitForResponse(r => r.request().method() === "PUT" && r.url().includes("skills/walk-list/")), changed.tap()]);
+      expect((await flip())[0].status()).toBe(409);
+      expect((await f.json("/api/skills/walk-list")).enabled).toBeTrue();
+      await sheet.getByTestId("skill-toggle").first().waitFor();
+      expect((await flip())[0].ok()).toBeTrue();
+      expect((await f.json("/api/skills/walk-list")).enabled).toBeFalse();
+      await shot(page, "nxw356-skills");
+      const choose = () => sheet.getByTestId("skill-upload-input").setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(trailSkill) });
+      await choose();
+      await page.getByTestId("dialog-cancel").tap();
+      expect(writes).toEqual(["/api/skills/walk-list/use", "/api/skills/walk-list/use"]);
+      await choose();
+      await page.getByTestId("dialog-confirm").tap();
+      await row("walk-notes").waitFor();
+      expect((await f.json("/api/skills/walk-notes")).instructions).toBe("List the meeting point.");
+      await row("walk-notes").getByTestId("skill-menu").tap();
+      await page.getByTestId("skill-delete").tap();
+      await page.getByTestId("dialog-cancel").tap();
+      expect(writes.slice(2)).toEqual(["/api/skills/import"]);
+      expect(f.opened).toEqual([]);
+    } finally { await page.context().close(); }
+  }, { ...skillSheetOptions, OPENOX_UI_POLISH: "1" });
+}, 60_000);
+
 test("NXW-270–274: mixed Recents and partial Search stay on the original Host and keep a separate draft", () => fixture(async f => {
   const model = await useModel(f), side = await newChat(f);
   await f.json(`/api/conversations/${side}/messages`, "POST", { text: "Garden route" });
