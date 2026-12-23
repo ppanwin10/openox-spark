@@ -583,6 +583,55 @@ test("NXW-400 closing the active page retires the strip, not its other browser",
   } finally { await page.context().close(); }
 }, browserOptions), 45_000);
 
+test("NXW-401 Done paints on entering control without another interaction", () => fixture(async f => {
+  const model = await useModel(f), chat = await newChat(f);
+  const main = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
+  await main.page.setContent("<meta name='viewport' content='width=device-width,initial-scale=1'><title>河畔植物园 · 周末自然观察路线和开放时间</title><p>河畔植物园</p>");
+  await f.host.browser.showReadingContent(chat, "Research", "<title>春季花期</title>");
+  for (const [width, height] of [[1280, 820], [375, 812], [812, 375]] as const) {
+    const page = await f.open(width === 1280 ? f.mac : f.phone, width, { touch: width !== 1280, language: "zh", dark: true });
+    try {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize({ width, height });
+      await page.getByTestId("composer-input").fill("Keep Main");
+      if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").click();
+      await page.getByTestId("muse-agent-browsers").press("Enter");
+      await page.getByTestId("browser-row").filter({ hasText: "河畔植物园" }).getByTestId("browser-open").press("Enter");
+      const done = page.getByTestId("viewer-done-control");
+      const painted = async () => {
+        await page.locator(".viewer-frame[src]").evaluate(img => (img as HTMLImageElement).decode());
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        });
+        return page.screenshot({ animations: "disabled" });
+      };
+      await painted();
+      expect(await done.isVisible()).toBeFalse();
+      await page.getByTestId("viewer-take-over").press("Enter");
+      await page.getByTestId("viewer-address-input").waitFor();
+      const image = await painted();
+      if (shots) await writeFile(join(shots, `nxw-401-control-${width}.png`), image);
+      const ink = await done.evaluate(async (node, png) => {
+        const box = node.getBoundingClientRect();
+        const capture = new Image();
+        capture.src = `data:image/png;base64,${png}`;
+        await capture.decode();
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.drawImage(capture, box.x + box.width / 2 - 10, box.y + box.height / 2 - 10, 20, 20, 0, 0, 20, 20);
+        return ctx.getImageData(0, 0, 20, 20).data.filter((value, index) => index % 4 === 0 && value > 180).length;
+      }, image.toString("base64"));
+      expect(ink).toBeGreaterThan(10);
+      await done.press("Enter");
+      await page.getByTestId("page-viewer").waitFor({ state: "detached" });
+      expect(await page.getByTestId("composer-input").inputValue()).toBe("Keep Main");
+      expect(f.host.browser.find(main.id)).toBe(main);
+      expect(await f.until(async () => main.view?.listeners.size ?? 0, size => !size)).toBe(0);
+    } finally { await page.context().close(); }
+  }
+  expect(model.requests).toHaveLength(0);
+}, { ...browserOptions, OPENOX_UI_POLISH: "1", OPENOX_FAST_OPEN: "1" }), 45_000);
+
 test("NXW-361/362 the Agent checks the browser before drafting or closing and keeps unsent words", () => fixture(async f => {
   const model = await useModel(f), chat = await newChat(f);
   const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
