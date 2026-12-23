@@ -35,7 +35,20 @@ import Foundation
                     throw WorkspaceClient.Issue.incompatible
                 }
             }
-            print("Skill argument verified")
+            let reviewed = try await first.chat(input.id)
+            guard let reply = reviewed.requests.first?.body.first, let target = reviewed.target(for: reply),
+                  let choice = reviewed.rerun(for: target) else { throw WorkspaceClient.Issue.incompatible }
+            try await second.setSkill("tidy", enabled: false)
+            do {
+                _ = try await first.rerun(choice, in: reviewed, text: nil, request: UUID())
+                preconditionFailure("A disabled skill ran again")
+            } catch let failure as ComputerAPI.Failure {
+                guard failure.status == 409,
+                      failure.rerunMessage == String(localized: "This skill changed or is unavailable. Check it before trying again.") else {
+                    throw failure
+                }
+            }
+            print("Skill argument and refusal verified")
             return
         }
         if input.rerun == true {

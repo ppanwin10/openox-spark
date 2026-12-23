@@ -256,7 +256,7 @@ test("NXW-319/320/325: review the submitted file in both web layouts without sen
   expect(model.requests).toHaveLength(2);
 }, withInputs, { name: "rerun-web-files" }), 65_000);
 
-test("NXW-337: reloading a refused caption keeps the edit and the original draft", () => fixture(async f => {
+test("NXW-337/339a: a refused caption keeps Cancel reachable, the edit and the original draft", () => fixture(async f => {
   const model = await useModel(f), id = await main(f), file = `conversations/${id}/Map.txt`;
   await f.host.profile.writeFile(file, "River walk");
   await f.json(path(id) + "/messages", "POST", { text: "Original caption", attachments: [file] });
@@ -280,6 +280,22 @@ test("NXW-337: reloading a refused caption keeps the edit and the original draft
     expect(await notice.innerText()).toContain("Review the original request and its attachments again.");
     expect(await input.inputValue()).toBe("Revised caption");
     await shot(page, "web-file-refused");
+    const cancel = page.getByTestId("editing-chip");
+    for (const [width, height] of [[375, 812], [812, 375]] as const) {
+      await page.setViewportSize({ width, height });
+      await cancel.waitFor();
+      const bounds = await cancel.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        const warning = document.querySelector('[data-testid="toast-error"]')!.getBoundingClientRect();
+        return { hit: button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+          gap: rect.top - warning.bottom, height: warning.height };
+      });
+      expect(bounds.hit).toBeTrue();
+      expect(bounds.gap).toBeGreaterThanOrEqual(7);
+      expect(bounds.height).toBeLessThanOrEqual(200);
+      await shot(page, `web-file-refused-${width}`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
     const read = page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === path(id));
     const documentStart = await page.evaluate(() => performance.timeOrigin);
     await notice.getByTestId("toast-action").tap();
@@ -287,12 +303,24 @@ test("NXW-337: reloading a refused caption keeps the edit and the original draft
     await notice.waitFor({ state: "hidden" });
     expect(await input.inputValue()).toBe("Revised caption");
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
-    await page.getByTestId("editing-chip").tap();
+    await cancel.tap();
     expect(await input.inputValue()).toBe("My unsent draft");
     expect(await page.getByTestId("user-message").first().innerText()).toContain("Original caption");
     expect((await f.json("/api/conversations/main")).id).toBe(id);
     expect(model.requests).toHaveLength(1);
     await shot(page, "web-file-return");
+    const more = turn.getByTestId("message-more");
+    if (!await more.isVisible()) await turn.getByText("Original caption", { exact: true }).tap();
+    await more.tap();
+    await page.getByTestId("edit-message").click();
+    await input.fill("Second edit");
+    await page.getByTestId("send").tap();
+    await page.getByTestId("dialog-confirm").click();
+    await notice.waitFor();
+    await cancel.tap();
+    await notice.waitFor({ state: "hidden" });
+    expect(await input.inputValue()).toBe("My unsent draft");
+    expect(model.requests).toHaveLength(1);
   } finally { await page.context().close(); }
 }, withInputs, { name: "rerun-reload" }), 45_000);
 
@@ -325,6 +353,9 @@ for (const phone of [true, false]) test(`NXW-326/327/336/338: explain a disabled
     expect(await main(f)).toBe(id);
     expect(model.requests).toHaveLength(1);
     await shot(page, phone ? "web-skill-off" : "web-skill-off-zh");
+    const box = await page.getByTestId("composer").boundingBox(), warning = await page.getByTestId("toast-error").boundingBox();
+    if (!box || !warning) throw new Error("The warning and composer must both be visible");
+    expect(Math.abs(box.x + box.width / 2 - warning.x - warning.width / 2)).toBeLessThanOrEqual(1);
     await page.getByTestId(phone ? "toast-dismiss" : "toast-action").click();
     await page.getByTestId("toast-error").waitFor({ state: "hidden" });
     expect(await input.inputValue()).toBe("Parked");
@@ -333,7 +364,7 @@ for (const phone of [true, false]) test(`NXW-326/327/336/338: explain a disabled
   } finally { await page.context().close(); }
 }, withInputs, { name: "rerun-web-skill" }), 45_000);
 
-test.if(process.platform === "darwin")("NXW-328–332: the skill is a control, not part of selected or quoted words", async () => {
+test.if(process.platform === "darwin")("NXW-328–333: the skill is separate from the selected words and a peer can disable it before confirmation", async () => {
   const work = await mkdtemp(join(tmpdir(), "skill-turn-"));
   try {
     const app = await workspaceCaller(work, "workspace-side-chats");
@@ -366,7 +397,8 @@ test.if(process.platform === "darwin")("NXW-328–332: the skill is a control, n
       const caller = Bun.spawn([app], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 25_000 });
       const output = await new Response(caller.stdout).text();
       expect(await caller.exited).toBe(0);
-      expect(output.trim()).toBe("Skill argument verified");
+      expect(output.trim()).toBe("Skill argument and refusal verified");
+      expect(words(await read(f, id)).filter(word => word?.startsWith("Answer "))).toEqual(["Answer 1", "Answer 2"]);
       expect(model.requests).toHaveLength(2);
     }, withInputs, { name: "skill-turn" });
   } finally { await rm(work, { recursive: true, force: true }); }
