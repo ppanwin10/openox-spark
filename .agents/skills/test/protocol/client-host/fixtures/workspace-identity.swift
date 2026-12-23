@@ -21,8 +21,13 @@ struct AgentJourney {
         if input.action == "browsers" {
             let peer = try await paired(input.peer)
             let pages = try await client.browserTasks()
-            guard initial.agentTabs == [.activity, .approvals, .browsers, .identity], pages.count == 1,
-                  let item = pages.first, item.name == "Riverside" else { throw WorkspaceClient.Issue.incompatible }
+            guard initial.agentTabs == [.activity, .approvals, .browsers, .identity], pages.count == 2,
+                  let item = pages.first, item.name == "Riverside", !item.readOnly,
+                  let reader = pages.last, reader.name == "Report", reader.readOnly else { throw WorkspaceClient.Issue.incompatible }
+            do {
+                try await client.browserInput(.init(type: .reload), in: reader)
+                preconditionFailure("Reading is view-only")
+            } catch WorkspaceClient.Issue.browserChanged {}
             let image = try await client.browserThumbnail(item)
             precondition(image.width > 0 && image.height > 0)
             try await client.watchBrowser(item, width: 390, height: 640, mobile: true) { frame in
@@ -35,7 +40,7 @@ struct AgentJourney {
             let newChat = try await peer.chat(created.conversationId)
             precondition(newChat.summary.id == created.conversationId && !newChat.busy && newChat.summary.mainChat != true)
             let checked = try await peer.browserTasks()
-            precondition(Set(checked.map(\.id)) == [item.id, created.id])
+            precondition(Set(checked.map(\.id)) == [item.id, reader.id, created.id])
             try await client.closeBrowser(created)
             do {
                 _ = try await peer.reviewBrowser(created)

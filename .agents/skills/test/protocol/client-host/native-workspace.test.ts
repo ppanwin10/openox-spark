@@ -278,6 +278,8 @@ test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the
       const original = await f.host.browser.open(`browser:${chat}`, "Browser", chat);
       await original.page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Riverside</title>
         <button style="position:fixed;inset:0;width:100vw;height:100vh" onclick="this.textContent='Opened'">Guide</button>`);
+      await f.host.browser.showReadingContent(chat, "Research", "<title>Report</title><p>Reading</p>");
+      const reader = f.host.browser.byOwner(`browser:${chat}#reading`)!;
       const writes: string[] = [], request = f.host.withContentRequest.bind(f.host);
       f.host.withContentRequest = (req, mutation, run) => {
         if (mutation) writes.push(`${req.method} ${new URL(req.url).pathname}`);
@@ -290,7 +292,7 @@ test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the
       expect(result.trim()).toBe("browsers");
       expect(await original.page.locator("button").innerText()).toBe("Opened");
       expect(await f.until(async () => original.view?.listeners.size ?? 0, count => !count)).toBe(0);
-      expect(f.host.browser.list().map(item => item.id)).toEqual([original.id]);
+      expect(f.host.browser.list().map(item => item.id)).toEqual([original.id, reader.id]);
       expect(writes).toEqual([`POST /api/pages/${original.id}/input`, "POST /api/conversations", "POST /api/pages",
         expect.stringMatching(/^DELETE \/api\/pages\/[a-f0-9-]+$/)]);
       expect(model.requests).toHaveLength(0);
@@ -378,6 +380,40 @@ test("NXW-364a a narrow Agent has separate browser targets and a readable viewer
   expect(await page.getByTestId("viewer-address-input").evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
   await page.close();
 }, browserOptions), 45_000);
+
+test("NXW-365/366 a reading page cannot inherit control or become a browser draft", () => fixture(async f => {
+  const model = await useModel(f), chat = await newChat(f);
+  const live = await f.host.browser.openForOwner(chat);
+  await live.page.setContent("<title>Garden</title><p>Interactive</p>");
+  await f.host.browser.showReadingContent(chat, "Research", "<title>Report</title><p>Reading</p>");
+  const reader = f.host.browser.byOwner(`browser:${chat}#reading`)!;
+  const page = await f.open(f.mac, 1280, { language: "zh", dark: true });
+  if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").click();
+  await page.getByTestId("muse-agent-browsers").click();
+  const reading = page.getByTestId("browser-row").filter({ hasText: "Report" });
+  await reading.waitFor();
+  expect(await reading.getByTestId("browser-take-over").count()).toBe(0);
+  expect(await reading.innerText()).toContain("只读");
+  await page.getByTestId("browser-row").filter({ hasText: "Garden" }).getByTestId("browser-open").click();
+  await page.getByTestId("viewer-take-over").click();
+  await page.getByTestId("viewer-address-input").waitFor();
+  expect(await page.locator(".viewer-title").innerText()).toBe("由你操作");
+  await page.locator(".viewer-tab").filter({ hasText: "Report" }).click();
+  await page.getByTestId("viewer-banner-text").filter({ hasText: "只读" }).waitFor();
+  await page.locator(".viewer-frame[src]").waitFor();
+  expect(await page.getByTestId("viewer-take-over").isVisible()).toBeFalse();
+  expect(await page.getByTestId("viewer-address-input").isVisible()).toBeFalse();
+  const path = `/api/pages/${reader.id}/input`;
+  const headers = { "x-openox-content-epoch": String(f.host.contentEpoch) };
+  expect((await f.api(`${path}?native=1&conversation=${chat}`, "POST", { type: "reload" }, headers)).status).toBe(403);
+  expect((await f.api(path, "POST", { type: "reload" }, headers)).status).toBe(403);
+  await page.locator(".viewer-tab").filter({ hasText: "Garden" }).click();
+  await page.getByTestId("viewer-take-over").waitFor();
+  expect(await page.getByTestId("page-viewer").getAttribute("data-mode")).toBe("watch");
+  expect(await reader.page.title()).toBe("Report");
+  expect(model.requests).toHaveLength(0);
+  await page.close();
+}, browserOptions), 50_000);
 
 test("NXW-361/362 the Agent checks the browser before drafting or closing and keeps unsent words", () => fixture(async f => {
   const model = await useModel(f), chat = await newChat(f);

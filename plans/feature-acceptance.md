@@ -532,6 +532,7 @@ Use the isolated remote-control fixture, its simulated Mac, and a real paired iP
 | NXW-363/364 | Compare optional computer status and real tab controls across desktop web, phone web, Mac and paired iPhone. Check retry, EN/ZH, large text, touch, keyboard and return. | Status is not screen access. Keep the computer's own eligibility, watch-first behavior and existing controls. Separate Ask, Close and viewer targets; no covered actions. |
 | NXW-359a/360a | Revoke one of two watching devices. Interrupt a successful new browser receipt. | Only that viewer ends; the other viewer and page survive. No repeated creation or control of a different task. |
 | NXW-364a | Inspect the docked panel after Ask, compact action targets, Chinese fallback, viewer banner and address prompt. | Wide panel stays open. Separate 44 pt phone targets and readable, fitting controls. |
+| NXW-365/366 | Compare a real anonymous reader and an interactive browser in one chat, including a switch in the viewer. Check the Chinese control heading. | Show the reading frame, never an input, control or takeover draft for it. Browser control is not computer control. |
 
 The desktop WebKit journey is attended only (`OPENOX_TEST_MAC_MAIN=attended`). Rebuilding a temporary Mac executable can prompt for Keychain access even with a nonpersistent website store. Stop on system prompts; never grant access for a test. Ordinary runs exercise the paired Swift client and web release contract without starting that executable.
 
