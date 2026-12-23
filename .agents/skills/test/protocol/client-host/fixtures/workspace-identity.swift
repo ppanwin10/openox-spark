@@ -165,6 +165,24 @@ struct AgentJourney {
             print(input.action)
             return
         }
+        if input.action == "vector" {
+            guard initial.agentProfile == nil, let portrait = initial.agentPortrait, initial.agentName == "Harbor" else {
+                throw WorkspaceClient.Issue.incompatible
+            }
+            do {
+                let image = try await client.portrait(portrait)
+                precondition(image.width == 384 && image.height == 384)
+            } catch WorkspaceClient.Issue.preview {
+                print("Saved vector portrait is unsupported")
+                return
+            }
+            do {
+                _ = try await client.currentAgent()
+                preconditionFailure("Portrait preview offered an editor")
+            } catch WorkspaceClient.Issue.replaced {}
+            print(input.action)
+            return
+        }
         if input.action == "display" {
             guard initial.agentProfile == nil, let portrait = initial.agentPortrait else { throw WorkspaceClient.Issue.incompatible }
             let image = try await client.portrait(portrait)

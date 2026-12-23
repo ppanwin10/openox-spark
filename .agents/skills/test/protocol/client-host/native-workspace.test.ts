@@ -1877,6 +1877,102 @@ test.if(process.platform === "darwin")("NXW-143: the Swift Library and navigatio
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+const portraitOptions = { ...agentOptions, OPENOX_NATIVE_AGENT_IDENTITY: "0", OPENOX_NATIVE_PORTRAIT_PREVIEW: "1" };
+const portraitPath = "artifacts/Harbor + 海.svg";
+const changedMark = spaceMark.replace("#047766", "#b83a6d");
+async function setVectorPortrait(f: Fixture) {
+  await f.host.profile.writeFile(portraitPath, spaceMark);
+  const original = await f.json("/api/identity");
+  return f.json("/api/identity", "PATCH", { expectedRevision: original.agent.revision, name: "Harbor", avatarPath: portraitPath });
+}
+
+test("NXW-378/379: a direct read renders only the current saved vector, without offering an edit", () => fixture(async f => {
+  const agent = await setVectorPortrait(f);
+  const read = () => f.json("/api/identity?native=1&display=1");
+  const current = await read();
+  expect(current.nativeEdit).toBeUndefined();
+  expect(current.agent).toEqual(agent);
+  expect(current.portraitVersion).toMatch(/^[a-f0-9]{64}$/);
+  const regular = await f.json("/api/identity");
+  expect(regular.portrait).toBeUndefined();
+  expect(regular.portraitVersion).toBe(current.portraitVersion);
+  const url = (v: string) => `/api/identity/portrait?native=1&v=${v}`;
+  const path = url(current.portraitVersion);
+  const preview = (route: string, epoch = current.nativeDisplay.epoch) =>
+    f.api(route, "GET", undefined, { "X-OpenOx-Content-Epoch": String(epoch) });
+  const response = await preview(path);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("image/png");
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("x-openox-agent-portrait")).toBe(current.portraitVersion);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([384, 384]);
+  expect(bytes.length).toBeLessThanOrEqual(768 * 1024);
+  expect((await native(f.origin + path)).status).toBe(401);
+  expect((await preview(path, current.nativeDisplay.epoch + 1)).status).toBe(409);
+  expect((await preview(path + "&path=other.svg")).status).toBe(400);
+  expect((await preview(url("0".repeat(64)))).status).toBe(409);
+  expect((await f.api("/api/identity", "PATCH", { nativeEdit: current.nativeDisplay, expectedRevision: agent.revision, avatarPath: null })).status).toBe(403);
+  const moved = "artifacts/Moved.svg";
+  await f.json("/api/files/move", "POST", { from: portraitPath, to: moved });
+  await f.host.profile.writeFile(portraitPath, changedMark);
+  const after = await read();
+  expect(after.agent).toMatchObject({ avatarPath: moved, revision: agent.revision });
+  expect(after.portrait).toEqual(current.portrait);
+  expect((await preview(path)).status).toBe(409);
+  expect(Buffer.from(await (await preview(url(after.portraitVersion))).arrayBuffer())).toEqual(bytes);
+  await f.host.profile.writeFile(moved, changedMark);
+  expect((await preview(url(after.portraitVersion))).status).toBe(409);
+  const latest = await read();
+  expect(latest.agent).toEqual(after.agent);
+  expect(latest.portraitVersion).not.toBe(after.portraitVersion);
+  expect((await preview(url(latest.portraitVersion))).status).toBe(200);
+  expect(await (await f.api("/api/files/content?path=" + encodeURIComponent(moved))).text()).toBe(changedMark);
+  await f.host.profile.writeFile(moved, "Not an SVG");
+  expect((await preview(url((await read()).portraitVersion))).status).toBe(400);
+  process.env.OPENOX_NATIVE_PORTRAIT_PREVIEW = "0";
+  expect((await read()).portraitVersion).toBeUndefined();
+  expect((await f.json("/api/identity")).portraitVersion).toBeUndefined();
+  expect((await preview(path)).status).toBe(404);
+  expect(f.opened).toEqual([]);
+}, portraitOptions, { browser: false, name: "portrait-original" }), 45_000);
+
+for (const width of [375, 1280]) test(`NXW-380/382: an open Agent portrait refreshes at the same path at ${width}`, () => fixture(async f => {
+  const agent = await setVectorPortrait(f);
+  const touch = width === 375;
+  const page = await f.open(touch ? f.phone : f.mac, width, { touch, language: touch ? "zh" : "en", dark: touch });
+  page.setDefaultTimeout(7_000);
+  const draft = page.getByTestId("composer-input");
+  await draft.fill("Keep this draft");
+  const image = page.locator("img[data-muse-avatar]:visible").first();
+  await image.waitFor();
+  const tint = () => image.evaluate(async (node: HTMLImageElement) => {
+    await node.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 32;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(node, 0, 0, 32, 32);
+    const pixel = ctx.getImageData(4, 16, 1, 1).data;
+    return pixel[0]! - pixel[1]!;
+  });
+  expect(await f.until(tint, n => n < -70)).toBeLessThan(-70);
+  const rect = await image.boundingBox();
+  await shot(page, `portrait-original-${width}`);
+  const peer = await native(`${f.origin}/api/files/content?path=${encodeURIComponent(portraitPath)}&overwrite=1`, {
+    method: "PUT", headers: { cookie: touch ? f.mac : f.phone, "content-type": "image/svg+xml", "X-OpenOx-Content-Epoch": String(f.host.contentEpoch) },
+    body: changedMark,
+  });
+  expect(peer.status).toBe(201);
+  expect(await f.until(tint, n => n > 70)).toBeGreaterThan(70);
+  expect(await image.boundingBox()).toEqual(rect);
+  expect(await draft.inputValue()).toBe("Keep this draft");
+  expect((await f.json("/api/identity")).agent).toEqual(agent);
+  expect(f.opened).toEqual([]);
+  await shot(page, `portrait-updated-${width}`);
+  await page.context().close();
+}, portraitOptions, { name: "portrait-refresh" }), 45_000);
+
 test("NXW-47/48: only the reviewed image and original revision can change a paired agent", async () => {
   await fixture(async f => {
     const path = "artifacts/Coast + 海.png", moved = "artifacts/Moved.png";
@@ -1952,6 +2048,12 @@ test.if(process.platform === "darwin")("NXW-49/50: the paired Swift editor and b
       };
       process.env.OPENOX_NATIVE_AGENT_IDENTITY = "0";
       await journey("disabled");
+      const vector = await setVectorPortrait(f);
+      process.env.OPENOX_NATIVE_PORTRAIT_PREVIEW = "1";
+      await journey("vector");
+      expect((await f.json("/api/identity")).agent).toEqual(vector);
+      await f.json("/api/identity", "PATCH", { expectedRevision: vector.revision, name: before.agent.name, avatarPath: null });
+      await f.host.profile.removeFile(portraitPath);
       process.env.OPENOX_NATIVE_AGENT_IDENTITY = "1";
       await journey("edit");
       const current = await f.json("/api/identity");
@@ -1990,7 +2092,7 @@ test.if(process.platform === "darwin")("NXW-49/50: the paired Swift editor and b
       expect((await f.json("/api/review")).memory).toEqual(memory);
       expect((await f.json("/api/settings")).profile).toEqual(profile);
       expect(f.opened).toEqual([]);
-    }, agentOptions, { name: "native-agent" });
+    }, { ...agentOptions, OPENOX_NATIVE_PORTRAIT_PREVIEW: "0" }, { name: "native-agent" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
