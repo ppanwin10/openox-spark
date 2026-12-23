@@ -807,6 +807,9 @@ final class WorkspaceSession {
     }
 
     func prepareBrowserDraft(_ browser: WorkspaceClient.BrowserTask, using client: WorkspaceClient) async throws {
+        guard !browser.readOnly, uses(client), client.matchesAccessHost(host), index?.nativeBrowserTasks == true else {
+            throw WorkspaceClient.Issue.browserChanged
+        }
         let previous = selection
         let id = browser.conversationId
         let original = try await client.chat(id)

@@ -162,10 +162,12 @@ struct WorkspaceBrowserTasks: View {
             .buttonStyle(WorkspacePress())
             .accessibilityIdentifier("workspace.browser-open.\(item.key)")
             HStack(spacing: 8) {
-                WorkspaceAction(title: String(localized: "Ask the agent to take over"), icon: "bubble.left",
-                                id: "browser-ask.\(item.key)", glyph: 16) { request = .draft(item) }
-                    .accessibilityValue(item.name)
-                    .disabled(session.holdsHostSwitch || session.loading || session.recoveryText != nil)
+                if !item.readOnly {
+                    WorkspaceAction(title: String(localized: "Ask the agent to take over"), icon: "bubble.left",
+                                    id: "browser-ask.\(item.key)", glyph: 16) { request = .draft(item) }
+                        .accessibilityValue(item.name)
+                        .disabled(session.holdsHostSwitch || session.loading || session.recoveryText != nil)
+                }
                 WorkspaceAction(title: String(localized: "Close browser"), icon: "xmark",
                                 id: "browser-close.\(item.key)", glyph: 14) { closing = item }
                     .accessibilityValue(item.name)

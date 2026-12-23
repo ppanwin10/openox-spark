@@ -785,9 +785,13 @@ nonisolated struct WorkspaceClient: Sendable {
         let id: UUID
         let conversationId: Int
         let title, label, site: String
+        let readOnly: Bool
         var key: String { id.uuidString.lowercased() }
         private var displayLabel: String { label == "Browser" ? String(localized: "Browser") : label }
-        var subtitle: String { site.isEmpty ? displayLabel : site }
+        var subtitle: String {
+            if readOnly { return [String(localized: "Read only"), site].filter { !$0.isEmpty }.joined(separator: " · ") }
+            return site.isEmpty ? displayLabel : site
+        }
         var name: String {
             let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? displayLabel : text
@@ -834,7 +838,8 @@ nonisolated struct WorkspaceClient: Sendable {
 
     func browserPage(_ item: BrowserTask) async throws -> BrowserTask {
         let result: BrowserResult = try await get(item.path())
-        guard result.page.valid, result.page.id == item.id, result.page.conversationId == item.conversationId else { throw Issue.browserChanged }
+        guard result.page.valid, result.page.id == item.id, result.page.conversationId == item.conversationId,
+              result.page.readOnly == item.readOnly else { throw Issue.browserChanged }
         return result.page
     }
 
@@ -848,7 +853,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let chat: ConversationID = try await write("POST", "conversations", [String: Int]())
         guard let id = chat.id, id > 0 else { throw Issue.browserUnconfirmed }
         let result: BrowserResult = try await write("POST", "pages?native=1", ["conversation": id])
-        guard result.page.valid, result.page.conversationId == id, result.page.site.isEmpty else { throw Issue.browserUnconfirmed }
+        guard result.page.valid, result.page.conversationId == id, result.page.site.isEmpty, !result.page.readOnly else { throw Issue.browserUnconfirmed }
         return try await reviewBrowser(result.page)
     }
 
@@ -876,6 +881,7 @@ nonisolated struct WorkspaceClient: Sendable {
 
     func browserInput(_ input: BrowserInput, in item: BrowserTask) async throws {
         struct Receipt: Decodable { let ok: Bool }
+        guard !item.readOnly else { throw Issue.browserChanged }
         let reply: Receipt = try await write("POST", item.path("/input"), input)
         guard reply.ok else { throw Issue.browserUnconfirmed }
     }

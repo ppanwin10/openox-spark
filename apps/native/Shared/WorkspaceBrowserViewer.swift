@@ -28,7 +28,7 @@ struct WorkspaceBrowserViewer: View {
         self.client = client
         self.session = session
         self.item = item
-        _control = State(initialValue: control)
+        _control = State(initialValue: control && !item.readOnly)
         _site = State(initialValue: item.site)
     }
 
@@ -81,7 +81,7 @@ struct WorkspaceBrowserViewer: View {
             icon("xmark", String(localized: "Close"), "dismiss", round: true) { dismiss() }
                 .keyboardShortcut(.cancelAction)
             VStack(spacing: 2) {
-                Text(control ? String(localized: "You’re in control") : String(localized: "Browser"))
+                Text(control ? String(localized: "Browser control", defaultValue: "You're in control") : String(localized: "Browser"))
                     .font(.system(size: headingSize, weight: .medium))
                 if !control {
                     let state = busy ? String(localized: "Working…") : String(localized: "Completed")
@@ -100,17 +100,22 @@ struct WorkspaceBrowserViewer: View {
         HStack(spacing: 12) {
             AgentPortrait(image: session.portrait, size: 44)
             let name = session.index?.agentName ?? ""
-            Text(busy ? String(localized: "\(name) is working") : String(localized: "\(name) finished"))
-                .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                guard current, frame != nil else { return }
-                control = true
-            } label: {
-                Text(String(localized: "Take over")).fontWeight(.medium)
-                    .padding(.horizontal, 18).frame(minHeight: 44)
-                    .foregroundStyle(.black).background(Color(red: 24 / 255, green: 147 / 255, blue: 1), in: Capsule())
+            if item.readOnly {
+                Text(String(localized: "Read only")).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("workspace.browser-read-only")
+            } else {
+                Text(busy ? String(localized: "\(name) is working") : String(localized: "\(name) finished"))
+                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    guard current, frame != nil else { return }
+                    control = true
+                } label: {
+                    Text(String(localized: "Take over")).fontWeight(.medium)
+                        .padding(.horizontal, 18).frame(minHeight: 44)
+                        .foregroundStyle(.black).background(Color(red: 24 / 255, green: 147 / 255, blue: 1), in: Capsule())
+                }
+                .buttonStyle(WorkspacePress()).disabled(frame == nil).accessibilityIdentifier("workspace.browser-take-over")
             }
-            .buttonStyle(WorkspacePress()).disabled(frame == nil).accessibilityIdentifier("workspace.browser-take-over")
         }
         .font(.system(size: headingSize))
         .padding(8).background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 30))

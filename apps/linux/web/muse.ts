@@ -613,18 +613,19 @@ function computerActivity(agent: ComputerAgent, host: MuseHost) {
 // drive it, start a new one with +, and ask the agent to take it over.
 const browsersAvailable = (host: MuseHost) => document.documentElement.hasAttribute("data-rich-pages") && host.computerAvailable() && host.browsersAvailable?.() === true;
 type BrowserPage = { id: string; owner: string; label: string; conversationId: number | null; url: string; title: string };
-type BrowserTask = Pick<BrowserPage, "id" | "label" | "title"> & { conversationId: number; site: string };
+type BrowserTask = Pick<BrowserPage, "id" | "label" | "title"> & { conversationId: number; site: string; readOnly: boolean };
 const siteOf = (url: string) => { try { return new URL(url).host.replace(/^www\./, ""); } catch { return ""; } };
 const taskPath = (page: BrowserTask) => `/api/pages/${encodeURIComponent(page.id)}?native=1&conversation=${page.conversationId}`;
 async function browserTasks(checked: boolean): Promise<BrowserTask[]> {
   if (checked) return (await api<{ pages: BrowserTask[] }>("/api/pages?native=1")).pages;
   const { pages } = await api<{ pages: BrowserPage[] }>("/api/pages");
   return pages.flatMap(page => page.conversationId !== null && /^browser:\d+(:[a-z0-9-]+|#reading)?$/.test(page.owner)
-    ? [{ ...page, conversationId: page.conversationId, site: siteOf(page.url) }] : []);
+    ? [{ ...page, conversationId: page.conversationId, site: siteOf(page.url), readOnly: false }] : []);
 }
 async function reviewBrowser(page: BrowserTask) {
   const { page: original } = await api<{ page: BrowserTask }>(taskPath(page));
-  if (original?.id !== page.id || original.conversationId !== page.conversationId || original.title !== page.title || original.site !== page.site)
+  if (original?.id !== page.id || original.conversationId !== page.conversationId || original.title !== page.title ||
+      original.site !== page.site || original.readOnly !== page.readOnly || typeof page.readOnly !== "boolean")
     throw new Error(t("browserChanged"));
 }
 type DesktopSummary = { name: string; enabled: boolean; bridge: boolean; local: boolean };
@@ -643,7 +644,7 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
       if (checked && !sameTab()) return;
       const { page } = await api<{ page: BrowserTask }>(checked ? "/api/pages?native=1" : "/api/pages", { method: "POST", json: { conversation: chat } });
       if (checked) {
-        if (!page?.id || page.conversationId !== chat || page.site !== "" || browsers.some(other => other.id === page.id)) throw new Error(t("browserUnconfirmed"));
+        if (!page?.id || page.conversationId !== chat || page.site !== "" || page.readOnly !== false || browsers.some(other => other.id === page.id)) throw new Error(t("browserUnconfirmed"));
         await reviewBrowser(page);
         if (!sameTab()) return;
       }
@@ -656,7 +657,7 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
   } }, icon("plus", 18)) as HTMLButtonElement;
   const row = (page: BrowserTask) => {
     const label = checked && page.label === "Browser" ? t("browserPill") : page.label;
-    const site = page.site || (checked ? label : page.title) || "";
+    const site = page.readOnly ? [t("spReadOnly"), page.site].filter(Boolean).join(" · ") : page.site || (checked ? label : page.title) || "";
     // Named by the page's own title, so two tasks on the same site don't read as duplicate "Browser" rows.
     const name = page.title.trim() || label;
     const path = checked ? taskPath(page) : `/api/pages/${encodeURIComponent(page.id)}`;
@@ -676,7 +677,7 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
       h("button", { type: "button", className: "muse-browser-open", "data-testid": "browser-open", "aria-label": `${name}${site ? `, ${site}` : ""}`, onclick: () => void select(false) },
         h("span", { className: "muse-browser-thumb" }, h("img", { src: `/api/pages/${encodeURIComponent(page.id)}/snapshot?t=${stamp}`, alt: "" })),
         h("span", { className: "muse-browser-text" }, h("strong", {}, name), h("small", {}, site))),
-      h("button", { type: "button", className: "icon-button", "aria-label": t("browserTakeOver"), title: t("browserTakeOver"), "data-testid": "browser-take-over",
+      page.readOnly ? null : h("button", { type: "button", className: "icon-button", "aria-label": t("browserTakeOver"), title: t("browserTakeOver"), "data-testid": "browser-take-over",
         onclick: () => void select(true) }, icon("chat", 18)),
       h("button", { type: "button", className: "icon-button", "aria-label": t("browserClose"), title: t("browserClose"), "data-testid": "browser-close",
         onclick: async (event: Event) => {

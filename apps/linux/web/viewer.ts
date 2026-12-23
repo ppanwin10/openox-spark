@@ -60,6 +60,7 @@ class Viewer {
 
   private muse?: MuseViewer;
   private watching = false;
+  private readOnly?: boolean;
   private conversationId: number | null = null;
   private site = "";
   private tick?: ReturnType<typeof setInterval>;
@@ -162,8 +163,15 @@ class Viewer {
 
   async refresh() {
     if (this.closed) return;
+    const id = this.id;
     try {
-      const { page, related } = await api<{ page: PageState; related: PageState[] }>(`/api/pages/${encodeURIComponent(this.id)}`);
+      const { page, related } = await api<{ page: PageState; related: PageState[] }>(`/api/pages/${encodeURIComponent(id)}`);
+      if (this.closed || this.id !== id) return;
+      if (this.muse?.checked) {
+        if (page.id !== id) { this.markGone(); return; }
+        this.readOnly = page.owner.endsWith("#reading");
+        if (this.readOnly) this.setControl(false);
+      }
       this.conversationId = page.conversationId ?? null; this.site = host(page.url);
       if (this.muse) this.museState();
       else this.heading.replaceChildren(h("div", { className: "viewer-title" }, page.title || page.label), h("div", { className: "viewer-host" }, host(page.url)));
@@ -171,12 +179,22 @@ class Viewer {
       this.tabs.replaceChildren(...related.map(item => h("button", { type: "button", className: `viewer-tab${item.id === this.id ? " active" : ""}`,
         onclick: () => { if (item.id !== this.id) this.switchTo(item.id); } }, item.title || host(item.url) || item.label)));
     } catch (error) {
-      if (error instanceof APIError && error.status === 404) this.markGone();
+      if (this.id === id && error instanceof APIError && error.status === 404) this.markGone();
     }
   }
 
   private switchTo(id: string) {
     this.id = id;
+    if (this.muse?.checked) {
+      clearTimeout(this.typing);
+      this.typed = "";
+      this.keys.hidden = true;
+      this.root.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.value = ""; });
+      this.readOnly = undefined;
+      this.conversationId = null;
+      this.site = "";
+      this.setControl(false);
+    }
     this.frame = { width: 0, height: 0 };
     this.outbox = [];
     this.image.removeAttribute("src");
@@ -186,6 +204,11 @@ class Viewer {
 
   private markGone() {
     this.gone = true;
+    if (this.muse?.checked) {
+      this.readOnly = undefined;
+      this.keys.hidden = true;
+      this.setControl(false);
+    }
     this.events?.close();
     this.status.replaceChildren(h("span", {}, t("pageGone")));
     this.status.hidden = false;
@@ -227,6 +250,7 @@ class Viewer {
       if (event.isComposing || event.altKey) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() !== "a") return;
       if (event.key === "Escape") { event.preventDefault(); this.close(); return; }
+      if (this.muse?.checked && (this.watching || this.readOnly !== false)) return;
       const primary = event.metaKey || event.ctrlKey, key = event.key === " " ? "Space" : primary ? event.key.toLowerCase() : event.key;
       const base = specialKeys.has(event.key) ? event.key : key;
       if (specialKeys.has(base) || (primary && base === "a")) {
@@ -254,6 +278,7 @@ class Viewer {
   }
 
   private setControl(control: boolean) {
+    if (control && this.muse?.checked && this.readOnly !== false) return;
     this.watching = !control;
     this.root.dataset.mode = control ? "control" : "watch";
     this.museState();
@@ -267,7 +292,9 @@ class Viewer {
     this.heading.replaceChildren(h("div", { className: "viewer-title" }, this.watching ? t("browserPill") : t("viewerInControl")),
       ...this.watching ? [h("div", { className: "viewer-host" }, [t(busy ? "browserPillWorking" : "viewerCompleted"), this.site].filter(Boolean).join(" · "))] : []);
     const banner = this.root.querySelector<HTMLElement>("[data-testid=viewer-banner-text]");
-    if (banner) banner.textContent = t(busy ? "viewerAgentWorking" : "viewerAgentFinished", { name });
+    if (banner) banner.textContent = this.readOnly ? t("spReadOnly") : t(busy ? "viewerAgentWorking" : "viewerAgentFinished", { name });
+    const takeOver = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-take-over]");
+    if (takeOver && muse.checked) takeOver.hidden = this.readOnly !== false;
     const stop = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-stop]");
     if (stop) stop.hidden = !busy;
   }
@@ -275,7 +302,7 @@ class Viewer {
   private send(input: Input) {
     if (this.gone || this.closed) return;
     // Watching the agent's browser: the owner's input starts only after Take over.
-    if (this.watching) return;
+    if (this.watching || this.muse?.checked && this.readOnly !== false) return;
     const tail = this.outbox.at(-1);
     if (tail?.type === "touch" && input.type === "touch" && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
     else if (tail?.type === "scroll" && input.type === "scroll") Object.assign(tail, { x: input.x, y: input.y, deltaX: tail.deltaX + input.deltaX, deltaY: tail.deltaY + input.deltaY });

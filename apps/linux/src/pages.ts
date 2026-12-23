@@ -131,7 +131,7 @@ const browserTask = (live: LivePage) => live.conversationId !== undefined && liv
 async function taskState(host: Host, live: LivePage) {
   const { id, conversationId, label, title, url } = await host.browser.state(live);
   const site = URL.canParse(url) ? new URL(url).host.replace(/^www\./, "") : "";
-  return { id, conversationId, label, title, site };
+  return { id, conversationId, label, title, site, readOnly: live.owner.endsWith("#reading") };
 }
 
 function checkTaskRequest(host: Host, request: Request, url: URL, parts: string[]) {
@@ -167,6 +167,9 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
   }
   const live = id ? host.browser.find(id) : undefined;
   if (!live) throw new HTTPError(404, "This page is no longer open");
+  if (request.method === "POST" && nativeBrowserTasksEnabled() && live.owner.endsWith("#reading")) {
+    throw new HTTPError(403, "This research page is read only.");
+  }
   if (native) {
     if (!browserTask(live)) throw new HTTPError(403, "Only browser tasks are available here.");
     if (url.searchParams.getAll("conversation").join() !== String(live.conversationId)) throw new HTTPError(409, "This browser belongs to another chat.");
@@ -180,7 +183,7 @@ export async function pagesRoute(host: Host, request: Request, url: URL, parts: 
         throw new HTTPError(409, "This browser changed. Review it again.");
     }
     await host.browser.close(live.id);
-    if (host.browser.find(live.id)) throw new HTTPError(409, "The browser is still open.");
+    if (native && host.browser.find(live.id)) throw new HTTPError(409, "The browser is still open.");
     host.logs.info("pages", `closed page=${live.id} by owner`);
     return json({ closed: true });
   }
