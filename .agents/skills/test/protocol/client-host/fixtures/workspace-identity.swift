@@ -24,6 +24,10 @@ struct AgentJourney {
             guard initial.agentTabs == [.activity, .approvals, .browsers, .identity], pages.count == 2,
                   let item = pages.first, item.name == "Riverside", !item.readOnly,
                   let reader = pages.last, reader.name == "Report", reader.readOnly else { throw WorkspaceClient.Issue.incompatible }
+            for page in [item, reader] {
+                let group = try await client.browserPage(page, includingTabs: true)
+                precondition(group.page == page && group.tabs == pages)
+            }
             do {
                 try await client.browserInput(.init(type: .reload), in: reader)
                 preconditionFailure("Reading is view-only")
@@ -37,6 +41,8 @@ struct AgentJourney {
             }
             let created = try await client.newBrowser()
             precondition(created.id != item.id && created.conversationId != item.conversationId && created.name.hasSuffix(" Browser"))
+            let single = try await client.browserPage(created, includingTabs: true)
+            precondition(single.tabs == [created])
             let newChat = try await peer.chat(created.conversationId)
             precondition(newChat.summary.id == created.conversationId && !newChat.busy && newChat.summary.mainChat != true)
             let checked = try await peer.browserTasks()

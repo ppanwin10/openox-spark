@@ -221,7 +221,7 @@ const agentOptions = { ...settings, OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_AG
 
 const browserOptions = { ...agentOptions, OPENOX_BROWSER_JOBS: "1", OPENOX_MULTI_BROWSER: "1", OPENOX_NATIVE_BROWSER_TASKS: "1" };
 
-test("NXW-357/358/362 only current browser tasks can open from Agent or be closed in the reviewed workspace", async () => {
+test("NXW-357/358/362/391 only current browser tasks and their original tabs are visible in the reviewed workspace", async () => {
   await fixture(async f => {
     await useModel(f);
     const id = await newChat(f), browser = f.host.browser;
@@ -237,6 +237,19 @@ test("NXW-357/358/362 only current browser tasks can open from Agent or be close
     const listed = await f.json<{ pages: { id: string; title: string; site: string }[] }>(list, "GET", undefined, headers);
     expect(listed.pages.map(page => page.id).sort()).toEqual(pages.slice(0, 3).map(page => page.id).sort());
     expect(listed.pages.every(p => p.title === "Garden guide" && p.site === "" && !("url" in p))).toBeTrue();
+    const popup = await browser.open(`browser:${id}#popup`, "Separate window", id);
+    const tabs = (at: number) => f.json<{ page: { id: string }; related: { id: string; readOnly: boolean }[] }>(
+      path(at) + "&tabs=1", "GET", undefined, headers);
+    for (const at of [0, 2]) {
+      const group = await tabs(at);
+      expect(group.page.id).toBe(pages[at]!.id);
+      expect(group.related.map(item => item.id).sort()).toEqual([pages[0]!.id, pages[2]!.id].sort());
+      expect(group.related.find(item => item.readOnly)?.id).toBe(pages[2]!.id);
+      expect(group.related.every(item => !("url" in item) && !("owner" in item))).toBeTrue();
+    }
+    expect((await tabs(1)).related.map(item => item.id)).toEqual([pages[1]!.id]);
+    expect((await f.json(path(0), "GET", undefined, headers)).related).toBeUndefined();
+    await browser.close(popup.id);
     expect(pages.every(page => !page.view?.listeners.size)).toBeTrue();
     expect((await f.api(list, "GET", undefined, { "x-openox-content-epoch": String(f.host.contentEpoch + 1) })).status).toBe(409);
     expect((await f.api(path(0, "", id + 1), "GET", undefined, headers)).status).toBe(409);
@@ -269,7 +282,7 @@ test("NXW-357/358/362 only current browser tasks can open from Agent or be close
   }
 }, 90_000);
 
-test.if(process.platform === "darwin")("NXW-357–362 the paired Agent opens the original browser stream, creates one browser and closes only that page", async () => {
+test.if(process.platform === "darwin")("NXW-357–362/392 the paired Agent opens the original browser stream, creates one browser and closes only that page", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
     const executable = await workspaceCaller(work, "workspace-identity");
@@ -381,7 +394,7 @@ test("NXW-364a a narrow Agent has separate browser targets and a readable viewer
   await page.close();
 }, browserOptions), 45_000);
 
-test("NXW-365/366 a reading page cannot inherit control or become a browser draft", () => fixture(async f => {
+test("NXW-365/366/393 a reading page cannot inherit control or become a browser draft", () => fixture(async f => {
   const model = await useModel(f), chat = await newChat(f);
   const live = await f.host.browser.openForOwner(chat);
   await live.page.setContent("<title>Garden</title><p>Interactive</p>");
@@ -398,11 +411,18 @@ test("NXW-365/366 a reading page cannot inherit control or become a browser draf
   await page.getByTestId("viewer-take-over").click();
   await page.getByTestId("viewer-address-input").waitFor();
   expect(await page.locator(".viewer-title").innerText()).toBe("由你操作");
-  await page.locator(".viewer-tab").filter({ hasText: "Report" }).click();
+  await page.getByTestId("viewer-address-input").fill("unsent address");
+  await page.getByTestId("viewer-keyboard").click();
+  await page.getByTestId("viewer-text").fill("unsent text");
+  const report = page.locator(".viewer-tab").filter({ hasText: "Report" });
+  await report.press("Enter");
   await page.getByTestId("viewer-banner-text").filter({ hasText: "只读" }).waitFor();
   await page.locator(".viewer-frame[src]").waitFor();
   expect(await page.getByTestId("viewer-take-over").isVisible()).toBeFalse();
   expect(await page.getByTestId("viewer-address-input").isVisible()).toBeFalse();
+  expect(await page.getByTestId("viewer-text").isVisible()).toBeFalse();
+  expect(await report.getAttribute("aria-pressed")).toBe("true");
+  expect(await report.evaluate(button => button === document.activeElement)).toBeTrue();
   const path = `/api/pages/${reader.id}/input`;
   const headers = { "x-openox-content-epoch": String(f.host.contentEpoch) };
   expect((await f.api(`${path}?native=1&conversation=${chat}`, "POST", { type: "reload" }, headers)).status).toBe(403);
@@ -410,10 +430,57 @@ test("NXW-365/366 a reading page cannot inherit control or become a browser draf
   await page.locator(".viewer-tab").filter({ hasText: "Garden" }).click();
   await page.getByTestId("viewer-take-over").waitFor();
   expect(await page.getByTestId("page-viewer").getAttribute("data-mode")).toBe("watch");
+  await page.getByTestId("viewer-take-over").click();
+  expect(await page.getByTestId("viewer-address-input").inputValue()).toBe("");
+  await page.getByTestId("viewer-keyboard").click();
+  expect(await page.getByTestId("viewer-text").inputValue()).toBe("");
   expect(await reader.page.title()).toBe("Report");
   expect(model.requests).toHaveLength(0);
   await page.close();
 }, browserOptions), 50_000);
+
+test("NXW-394/395 a late input failure belongs to the previous tab, not the new reading view", () => fixture(async f => {
+  const model = await useModel(f), chat = await newChat(f);
+  const original = await f.host.browser.openForOwner(chat);
+  await original.page.setContent("<title>Garden</title><p>Guide</p>");
+  await f.host.browser.showReadingContent(chat, "Research", "<title>Report</title><p>Issued today</p>");
+  const page = await f.open(f.phone, 375, { touch: true });
+  page.setDefaultTimeout(7_000);
+  const delayed = Promise.withResolvers<void>(), path = `/api/pages/${original.id}/input`;
+  let inputs = 0;
+  await page.route(url => url.pathname.endsWith("/input"), async route => {
+    inputs++;
+    await delayed.promise;
+    await route.fulfill({ status: 404, json: { error: "Previous view is gone" } });
+  });
+  try {
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-agent-browsers").click();
+    await page.getByTestId("browser-row").filter({ hasText: "Garden" }).getByTestId("browser-open").click();
+    const take = page.getByTestId("viewer-take-over"), frame = page.locator(".viewer-frame[src]");
+    await frame.waitFor();
+    await take.click();
+    const sent = page.waitForRequest(request => new URL(request.url()).pathname === path);
+    const failed = page.waitForResponse(response => new URL(response.url()).pathname === path);
+    await page.getByTestId("viewer-reload").click();
+    await sent;
+    const report = page.locator(".viewer-tab").filter({ hasText: "Report" });
+    await report.tap();
+    await page.getByTestId("viewer-banner-text").filter({ hasText: "Read only" }).waitFor();
+    await frame.waitFor();
+    delayed.resolve();
+    await (await failed).finished();
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await page.getByTestId("viewer-status").isVisible()).toBeFalse();
+    expect(await frame.count()).toBe(1);
+    expect((await report.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(await report.getAttribute("aria-pressed")).toBe("true");
+    expect(await take.isVisible()).toBeFalse();
+    expect(inputs).toBe(1);
+    expect(model.requests).toHaveLength(0);
+    expect(f.opened).toEqual([]);
+  } finally { delayed.resolve(); await page.context().close(); }
+}, browserOptions), 45_000);
 
 test("NXW-361/362 the Agent checks the browser before drafting or closing and keeps unsent words", () => fixture(async f => {
   const model = await useModel(f), chat = await newChat(f);
