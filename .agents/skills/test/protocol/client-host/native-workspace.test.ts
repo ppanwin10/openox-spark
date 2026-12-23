@@ -363,6 +363,17 @@ test("NXW-360a a changed browser receipt never opens another page in control or 
   await page.close();
 }, browserOptions), 45_000);
 
+const viewerContrast = (node: Element) => {
+  const luminance = (value: string) => value.match(/\d+/g)!.slice(0, 3).reduce((sum, c, i) => {
+    const n = Number(c) / 255;
+    return sum + (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]!;
+  }, 0);
+  let surface = node;
+  while (surface.parentElement && getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") surface = surface.parentElement;
+  const ink = luminance(getComputedStyle(node).color), fill = luminance(getComputedStyle(surface).backgroundColor);
+  return (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05);
+};
+
 test("NXW-364a a narrow Agent has separate browser targets and a readable viewer", () => fixture(async f => {
   await useModel(f);
   const chat = await newChat(f);
@@ -379,15 +390,7 @@ test("NXW-364a a narrow Agent has separate browser targets and a readable viewer
   expect(await page.getByTestId("browser-open").locator("small").innerText()).toBe("浏览器");
   await page.getByTestId("browser-open").click();
   const take = page.getByTestId("viewer-take-over");
-  const contrast = await take.evaluate(node => {
-    const luminance = (value: string) => value.match(/\d+/g)!.slice(0, 3).reduce((sum, c, i) => {
-      const n = Number(c) / 255;
-      return sum + (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]!;
-    }, 0);
-    const style = getComputedStyle(node), ink = luminance(style.color), fill = luminance(style.backgroundColor);
-    return (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05);
-  });
-  expect(contrast).toBeGreaterThanOrEqual(4.5);
+  expect(await take.evaluate(viewerContrast)).toBeGreaterThanOrEqual(4.5);
   await take.click();
   await page.getByTestId("viewer-address-input").waitFor();
   expect(await page.getByTestId("viewer-address-input").evaluate(node => node.scrollWidth <= node.clientWidth)).toBeTrue();
@@ -480,6 +483,104 @@ test("NXW-394/395 a late input failure belongs to the previous tab, not the new 
     expect(model.requests).toHaveLength(0);
     expect(f.opened).toEqual([]);
   } finally { delayed.resolve(); await page.context().close(); }
+}, browserOptions), 45_000);
+
+test("NXW-397/399 a pending reading tab stays marked and can be left before its answer", () => fixture(async f => {
+  const model = await useModel(f), chat = await newChat(f);
+  const main = await f.host.browser.openForOwner(chat);
+  await main.page.setContent("<title>Garden opening times, maps and walks along the river</title>");
+  const title = "Report on spring plants and flowers in the riverside garden";
+  await f.host.browser.showReadingContent(chat, "Research", `<title>${title}</title>`);
+  const reader = f.host.browser.byOwner(`browser:${chat}#reading`)!;
+  const page = await f.open(f.phone, 375, { touch: true });
+  page.setDefaultTimeout(7_000);
+  const held = Promise.withResolvers<void>();
+  try {
+    await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-agent-browsers").click();
+    await page.getByTestId("browser-row").filter({ hasText: "Garden opening" }).getByTestId("browser-open").click();
+    const take = page.getByTestId("viewer-take-over"), tabs = page.locator(".viewer-tabs");
+    await take.click();
+    const path = `/api/pages/${reader.id}`;
+    await page.route(url => url.pathname === path, async route => {
+      await held.promise;
+      await route.fulfill({ status: 404, json: { error: "Previous page closed" } });
+    });
+    const started = page.waitForRequest(request => new URL(request.url()).pathname === path);
+    const report = tabs.getByRole("button", { name: title });
+    await report.press("Enter");
+    await started;
+    await shot(page, "nxw-397-pending");
+    expect(await report.getAttribute("aria-pressed")).toBe("true");
+    expect(await report.evaluate(button => button === document.activeElement && button.getBoundingClientRect().right <= innerWidth)).toBeTrue();
+    expect(await page.getByTestId("viewer-status").isVisible()).toBeTrue();
+    expect(await page.locator(".viewer-frame[src], .muse-viewer-banner:visible, .muse-viewer-nav:visible").count()).toBe(0);
+    const returned = tabs.getByRole("button", { name: /Garden opening/ });
+    await returned.press("Enter");
+    await take.waitFor();
+    await page.locator(".viewer-frame[src]").waitFor();
+    const late = page.waitForResponse(response => new URL(response.url()).pathname === path);
+    held.resolve();
+    await (await late).finished();
+    expect(await f.until(async () => [main, reader].map(p => p.view?.listeners.size ?? 0), n => n[0] === 1 && n[1] === 0)).toEqual([1, 0]);
+    expect(await returned.evaluate(button => button === document.activeElement && button.getBoundingClientRect().left >= 0)).toBeTrue();
+    expect(await returned.getAttribute("aria-pressed")).toBe("true");
+    expect(await page.getByTestId("page-viewer").getAttribute("data-mode")).toBe("watch");
+    expect(await take.isEnabled()).toBeTrue();
+    expect(await page.getByTestId("viewer-status").isVisible()).toBeFalse();
+    expect(model.requests).toHaveLength(0);
+  } finally { held.resolve(); await page.context().close(); }
+}, browserOptions), 45_000);
+
+test("NXW-398 keyboard actions are visible on the black viewer in either workspace theme", () => fixture(async f => {
+  await useModel(f);
+  const browser = await f.host.browser.openForOwner(await newChat(f));
+  await browser.page.setContent("<title>Garden</title>");
+  for (const dark of [false, true]) {
+    const page = await f.open(f.phone, 375, { touch: true, dark, language: dark ? "zh" : "en" });
+    try {
+      await page.getByTestId("agent-presence-avatar").click();
+      await page.getByTestId("muse-agent-browsers").click();
+      await page.getByTestId("browser-open").click();
+      await page.getByTestId("viewer-take-over").click();
+      await page.getByTestId("viewer-keyboard").click();
+      await page.getByTestId("viewer-text").fill("Keep unsent");
+      await shot(page, `nxw-398-keys-${dark ? "dark" : "light"}`);
+      const keys = page.locator(".viewer-keys .icon-button");
+      expect(await keys.count()).toBe(2);
+      for (const key of await keys.all()) expect(await key.evaluate(viewerContrast)).toBeGreaterThanOrEqual(3);
+      for (const id of ["viewer-text", "viewer-send-text"]) expect(await page.getByTestId(id).evaluate(viewerContrast)).toBeGreaterThanOrEqual(4.5);
+      expect(await page.locator(".viewer-keys > *").evaluateAll(items => items.every(item => {
+        const { width, height, left, right } = item.getBoundingClientRect();
+        return width >= 44 && height >= 44 && left >= 0 && right <= innerWidth;
+      }))).toBeTrue();
+    } finally { await page.context().close(); }
+  }
+}, browserOptions), 45_000);
+
+test("NXW-400 closing the active page retires the strip, not its other browser", () => fixture(async f => {
+  await useModel(f);
+  const chat = await newChat(f), main = await f.host.browser.openForOwner(chat);
+  await main.page.setContent("<title>Garden</title>");
+  await f.host.browser.showReadingContent(chat, "Research", "<title>Report</title>");
+  const reader = f.host.browser.byOwner(`browser:${chat}#reading`)!;
+  const page = await f.open(f.mac, 1280);
+  try {
+    if (!await page.getByTestId("muse-agent").isVisible()) await page.getByTestId("agent-presence-avatar").click();
+    await page.getByTestId("muse-agent-browsers").click();
+    await page.getByTestId("browser-row").filter({ hasText: "Garden" }).getByTestId("browser-open").click();
+    await page.getByTestId("viewer-take-over").click();
+    await page.locator(".viewer-tab.active").waitFor();
+    await f.host.browser.close(main.id);
+    await page.getByTestId("viewer-status").filter({ hasText: "no longer open" }).waitFor();
+    await shot(page, "nxw-400-closed");
+    expect(await page.locator(".viewer-tabs:visible, .muse-viewer-banner:visible, .muse-viewer-nav:visible, .viewer-frame[src]").count()).toBe(0);
+    expect(await page.getByTestId("viewer-close").isEnabled()).toBeTrue();
+    expect(f.host.browser.find(reader.id)).toBe(reader);
+    expect(reader.view?.listeners.size ?? 0).toBe(0);
+    await page.getByTestId("viewer-close").click();
+    await page.getByTestId("browser-row").filter({ hasText: "Report" }).waitFor();
+  } finally { await page.context().close(); }
 }, browserOptions), 45_000);
 
 test("NXW-361/362 the Agent checks the browser before drafting or closing and keeps unsent words", () => fixture(async f => {
