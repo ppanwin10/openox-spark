@@ -5,12 +5,13 @@ struct WorkspaceBrowserViewer: View {
     let session: WorkspaceSession
     let item: WorkspaceClient.BrowserTask
     let control: Bool
-    @State private var selected: WorkspaceClient.BrowserTask?
+    @State private var selection: (page: WorkspaceClient.BrowserTask, tabs: [WorkspaceClient.BrowserTask])?
 
     var body: some View {
-        let page = selected ?? item
-        WorkspaceBrowserPage(client: client, session: session, item: page, control: selected == nil && control) {
-            selected = $0
+        let page = selection?.page ?? item
+        WorkspaceBrowserPage(client: client, session: session, item: page, control: selection == nil && control,
+                             tabs: selection?.tabs ?? []) { next, tabs in
+            selection = (next, tabs)
         }
         .id(page.id)
     }
@@ -18,15 +19,16 @@ struct WorkspaceBrowserViewer: View {
 
 private struct WorkspaceBrowserPage: View {
     private typealias Input = WorkspaceClient.BrowserInput
+    typealias Tab = WorkspaceClient.BrowserTask
     private let client: WorkspaceClient
     private let session: WorkspaceSession
-    private let item: WorkspaceClient.BrowserTask
-    private let select: (WorkspaceClient.BrowserTask) -> Void
+    private let item: Tab
+    private let select: (Tab, [Tab]) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var control: Bool
-    @State private var site: String
-    @State private var tabs: [WorkspaceClient.BrowserTask] = []
+    @State private var checked: Tab?
+    @State private var tabs: [Tab]
     @State private var frame: WorkspaceScreenClient.Frame?
     @State private var zoom: CGFloat = 1
     @State private var keyboard = false
@@ -40,16 +42,17 @@ private struct WorkspaceBrowserPage: View {
     @State private var stopping = false
     @ScaledMetric private var headingSize: CGFloat = 17
     @ScaledMetric private var addressSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .footnote) private var tabSize: CGFloat = 13
     @FocusState private var typing: Bool
 
-    init(client: WorkspaceClient, session: WorkspaceSession, item: WorkspaceClient.BrowserTask, control: Bool,
-         select: @escaping (WorkspaceClient.BrowserTask) -> Void) {
+    init(client: WorkspaceClient, session: WorkspaceSession, item: Tab, control: Bool,
+         tabs: [Tab], select: @escaping (Tab, [Tab]) -> Void) {
         self.client = client
         self.session = session
         self.item = item
         self.select = select
         _control = State(initialValue: control && !item.readOnly)
-        _site = State(initialValue: item.site)
+        _tabs = State(initialValue: tabs)
     }
 
     private var current: Bool {
@@ -59,7 +62,7 @@ private struct WorkspaceBrowserPage: View {
         if let chat = session.chat, chat.summary.id == item.conversationId { return chat.busy }
         return session.index?.chats.first { $0.id == item.conversationId }?.busy == true
     }
-    private var canInput: Bool { current && frame != nil && control && problem == nil }
+    private var canInput: Bool { current && checked != nil && frame != nil && control && problem == nil }
     private let surface = Color(white: 0.18)
 
     var body: some View {
@@ -68,7 +71,7 @@ private struct WorkspaceBrowserPage: View {
             if problem == nil {
                 if control { navigation }
                 if tabs.count > 1 { tabStrip }
-                if !control { banner }
+                if !control, checked != nil { banner }
             }
             if let notice {
                 Text(verbatim: notice).font(.callout).lineLimit(3).padding(8)
@@ -77,7 +80,7 @@ private struct WorkspaceBrowserPage: View {
             GeometryReader { proxy in
                 let width = Int(proxy.size.width.rounded()), height = Int(proxy.size.height.rounded())
                 stage
-                    .task(id: "\(current)-\(width)-\(height)-\(retry)-\(problem == nil)-\(tabs.isEmpty)") {
+                    .task(id: "\(current)-\(width)-\(height)-\(retry)-\(checked != nil)") {
                         await watch(width: width, height: height)
                     }
             }
@@ -103,18 +106,19 @@ private struct WorkspaceBrowserPage: View {
                 HStack(spacing: 8) {
                     ForEach(tabs) { tab in
                         let active = tab.id == item.id
-                        let title = tab.title.isEmpty && !tab.site.isEmpty ? tab.site : tab.name
+                        let title = tab.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !tab.site.isEmpty ? tab.site : tab.name
+                        let shape = Capsule(style: .circular)
                         Button {
                             guard current, !active, !stopping, tabs.contains(tab) else { return }
+                            select(tab, tabs)
                             release()
-                            select(tab)
                         } label: {
-                            Text(verbatim: title).font(.subheadline.weight(.medium)).lineLimit(1)
-                                .padding(.horizontal, 12).frame(minWidth: 44, maxWidth: 220, minHeight: 44)
+                            Text(verbatim: title).font(.system(size: tabSize, weight: .medium)).lineLimit(1)
+                                .padding(.horizontal, 13).frame(minWidth: 44, maxWidth: 220, minHeight: 44)
                                 .foregroundStyle(active ? Color.white : Color(white: 0.78))
-                                .background(active ? surface : .clear, in: Capsule())
-                                .overlay { Capsule().strokeBorder(active ? .white : Color(white: 0.5), lineWidth: 1) }
-                                .contentShape(Capsule())
+                                .background(active ? surface : .clear, in: shape)
+                                .overlay { shape.strokeBorder(active ? .white : Color(white: 0.5), lineWidth: 1) }
+                                .clipShape(shape).contentShape(shape)
                         }
                         .buttonStyle(WorkspacePress())
                         .help(title).accessibilityValue(tab.readOnly ? String(localized: "Read only") : "")
@@ -138,7 +142,7 @@ private struct WorkspaceBrowserPage: View {
             VStack(spacing: 2) {
                 Text(control ? String(localized: "Browser control", defaultValue: "You're in control") : String(localized: "Browser"))
                     .font(.system(size: headingSize, weight: .medium))
-                if !control {
+                if !control, let site = checked?.site {
                     let state = busy ? String(localized: "Working…") : String(localized: "Completed")
                     Text(verbatim: site.isEmpty ? state : "\(state) · \(site)").font(.subheadline).foregroundStyle(Color(white: 0.68))
                 }
@@ -211,8 +215,9 @@ private struct WorkspaceBrowserPage: View {
     }
 
     private var keys: some View {
-        HStack(spacing: 4) {
-            TextField(String(localized: "Type here"), text: $text)
+        HStack(spacing: 8) {
+            let prompt = String(localized: "Type here")
+            TextField(prompt, text: $text, prompt: Text(prompt).foregroundColor(Color(white: 0.76)))
                 .focused($typing).textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.send)
                 .onSubmit { insert() }.padding(.horizontal, 16).frame(minHeight: 44)
                 .background(surface, in: Capsule()).accessibilityIdentifier("workspace.browser-text")
@@ -251,7 +256,7 @@ private struct WorkspaceBrowserPage: View {
     private func watch(width: Int, height: Int) async {
         frame = nil
         pending.removeAll()
-        guard current, !tabs.isEmpty, width > 0, height > 0, problem == nil else { return }
+        guard current, checked != nil, width > 0, height > 0, problem == nil else { return }
         #if os(iOS)
         let mobile = true
         #else
@@ -259,7 +264,7 @@ private struct WorkspaceBrowserPage: View {
         #endif
         do {
             try await client.watchBrowser(item, width: width, height: height, mobile: mobile) { update in
-                guard !Task.isCancelled, current, problem == nil else { return false }
+                guard !Task.isCancelled, current, checked != nil, problem == nil else { return false }
                 frame = update
                 return true
             }
@@ -277,7 +282,7 @@ private struct WorkspaceBrowserPage: View {
             let (page, related) = try await client.browserPage(item, includingTabs: true)
             let start = busy ? try await client.chat(item.conversationId).runStartedAt : nil
             guard current, !Task.isCancelled else { return }
-            site = page.site
+            checked = page
             tabs = related
             started = start
         } catch {
@@ -377,6 +382,7 @@ private struct WorkspaceBrowserPage: View {
         typing = false
         address = ""
         text = ""
+        checked = nil
         tabs = []
         pending.removeAll()
         frame = nil

@@ -151,7 +151,7 @@ class Viewer {
     if (focusPage) this.stage.focus({ preventScroll: true });
     else this.root.querySelector<HTMLElement>("[data-testid=viewer-close]")?.focus({ preventScroll: true });
     void this.refresh();
-    requestAnimationFrame(() => this.connect());
+    if (!this.muse?.checked) requestAnimationFrame(() => this.connect());
   }
 
   within(container: HTMLElement) { return !this.closed && container.contains(this.root); }
@@ -163,12 +163,12 @@ class Viewer {
   }
 
   async refresh() {
-    if (this.closed) return;
-    const id = this.id, visit = this.visit;
+    if (this.closed || this.gone) return;
+    const id = this.id, visit = this.visit, checked = this.muse?.checked;
     try {
       const { page, related } = await api<{ page: PageState; related: PageState[] }>(`/api/pages/${encodeURIComponent(id)}`);
-      if (this.closed || this.id !== id || this.visit !== visit) return;
-      if (this.muse?.checked) {
+      if (this.closed || this.gone || this.id !== id || this.visit !== visit) return;
+      if (checked) {
         if (page.id !== id) { this.markGone(); return; }
         this.readOnly = page.owner.endsWith("#reading");
         if (this.readOnly) this.setControl(false);
@@ -176,52 +176,84 @@ class Viewer {
       this.conversationId = page.conversationId ?? null; this.site = host(page.url);
       if (this.muse) this.museState();
       else this.heading.replaceChildren(h("div", { className: "viewer-title" }, page.title || page.label), h("div", { className: "viewer-host" }, host(page.url)));
-      const checked = this.muse?.checked, focused = checked && this.tabs.contains(document.activeElement) ? document.activeElement?.getAttribute("data-page") : null;
+      const focused = checked && this.tabs.contains(document.activeElement) ? document.activeElement?.getAttribute("data-page") : null;
       this.tabs.hidden = related.length < 2;
-      const buttons = related.map(item => {
-        const active = item.id === id, label = item.title || host(item.url) || item.label;
-        return h("button", { type: "button", className: `viewer-tab${active ? " active" : ""}`,
-          ...(checked ? { "aria-pressed": String(active), "data-page": item.id, title: label,
+      this.tabs.replaceChildren(...related.map(item => {
+        const label = (checked ? item.title.trim() : item.title) || host(item.url) || item.label;
+        return h("button", { type: "button", className: `viewer-tab${item.id === id ? " active" : ""}`,
+          ...(checked ? { "data-page": item.id, title: label,
             "aria-description": item.owner.endsWith("#reading") ? t("spReadOnly") : null } : {}),
-          onclick: () => { if (!active) this.switchTo(item.id); } }, label);
-      });
-      this.tabs.replaceChildren(...buttons);
-      if (focused && !this.tabs.hidden) buttons.find(button => button.dataset.page === focused)?.focus({ preventScroll: true });
+          onclick: () => { if (item.id !== this.id) this.switchTo(item.id); } }, label);
+      }));
+      if (checked) {
+        this.selectTab(focused);
+        if (!this.events) this.connect();
+      }
     } catch (error) {
-      if (!this.closed && this.visit === visit && this.id === id && error instanceof APIError && error.status === 404) this.markGone();
+      if (this.closed || this.gone || this.visit !== visit || this.id !== id) return;
+      if (error instanceof APIError && error.status === 404) this.markGone();
+      else if (checked) this.markGone(t("pageUnavailable"));
     }
+  }
+
+  private selectTab(focused?: string | null) {
+    if (this.tabs.hidden) {
+      if (focused) this.root.querySelector<HTMLElement>("[data-testid=viewer-close]")?.focus({ preventScroll: true });
+      return;
+    }
+    for (const button of this.tabs.querySelectorAll("button")) {
+      const active = button.dataset.page === this.id;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+      if (button.dataset.page === focused) button.focus({ preventScroll: true });
+      if (button.dataset.page === (focused ?? this.id)) button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+
+  private releasePage() {
+    this.visit++;
+    this.events?.close();
+    this.events = undefined;
+    clearTimeout(this.retry);
+    clearTimeout(this.resizing);
+    clearTimeout(this.typing);
+    this.typed = "";
+    this.keys.hidden = true;
+    this.root.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.value = ""; });
+    this.readOnly = undefined;
+    this.conversationId = null;
+    this.site = "";
+    this.image.hidden = true;
+    delete this.stage.dataset.zoom;
+    delete this.stage.dataset.scrollX;
+    delete this.stage.dataset.scrollY;
+    this.setControl(false);
   }
 
   private switchTo(id: string) {
     if (this.gone || this.closed) return;
     this.id = id;
-    if (this.muse?.checked) {
-      this.visit++;
-      clearTimeout(this.typing);
-      this.typed = "";
-      this.keys.hidden = true;
-      this.root.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.value = ""; });
-      this.readOnly = undefined;
-      this.conversationId = null;
-      this.site = "";
-      this.setControl(false);
-    }
     this.frame = { width: 0, height: 0 };
     this.outbox = [];
     this.image.removeAttribute("src");
+    if (this.muse?.checked) {
+      this.releasePage();
+      this.selectTab();
+      this.status.hidden = false;
+    }
     void this.refresh();
-    this.connect();
+    if (!this.muse?.checked) this.connect();
   }
 
-  private markGone() {
+  private markGone(message = t("pageGone")) {
     this.gone = true;
     if (this.muse?.checked) {
-      this.readOnly = undefined;
-      this.keys.hidden = true;
-      this.setControl(false);
+      this.releasePage();
+      this.tabs.hidden = true;
+      this.root.querySelector<HTMLElement>("[data-testid=viewer-close]")?.focus({ preventScroll: true });
     }
     this.events?.close();
-    this.status.replaceChildren(h("span", {}, t("pageGone")));
+    this.status.replaceChildren(h("span", {}, message));
     this.status.hidden = false;
     this.image.removeAttribute("src");
     if (document.documentElement.hasAttribute("data-muse")) {
@@ -231,7 +263,7 @@ class Viewer {
   }
 
   private connect() {
-    if (this.closed || this.gone) return;
+    if (this.closed || this.gone || this.muse?.checked && this.readOnly === undefined) return;
     clearTimeout(this.retry);
     this.events?.close();
     const width = Math.round(this.stage.clientWidth), height = Math.round(this.stage.clientHeight);
@@ -244,13 +276,16 @@ class Viewer {
       this.frame = { width: frame.width, height: frame.height };
       Object.assign(this.stage.dataset, { scrollX: String(frame.scrollX), scrollY: String(frame.scrollY), zoom: String(frame.zoom) });
       this.image.src = `data:image/jpeg;base64,${frame.data}`;
+      this.image.hidden = false;
       this.status.hidden = true;
       if (first && this.muse?.checked) this.museState();
     });
     events.onerror = () => {
       events.close();
-      if (this.events !== events || this.closed) return;
-      void this.refresh().then(() => { if (!this.gone && !this.closed) this.retry = setTimeout(() => this.connect(), 1_500); });
+      if (this.events !== events || this.closed || this.gone) return;
+      void this.refresh().then(() => {
+        if (this.events === events && !this.gone && !this.closed) this.retry = setTimeout(() => this.connect(), 1_500);
+      });
     };
   }
 
@@ -263,7 +298,7 @@ class Viewer {
       if (event.isComposing || event.altKey) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() !== "a") return;
       if (event.key === "Escape") { event.preventDefault(); this.close(); return; }
-      if (this.muse?.checked && (this.watching || this.readOnly !== false)) return;
+      if (this.muse?.checked && (this.watching || this.readOnly !== false || !this.frame.width)) return;
       const primary = event.metaKey || event.ctrlKey, key = event.key === " " ? "Space" : primary ? event.key.toLowerCase() : event.key;
       const base = specialKeys.has(event.key) ? event.key : key;
       if (specialKeys.has(base) || (primary && base === "a")) {
@@ -301,9 +336,12 @@ class Viewer {
   private museState() {
     const muse = this.muse;
     if (!muse || this.closed) return;
+    const confirmed = !muse.checked || this.readOnly !== undefined;
     const busy = this.conversationId !== null && muse.busy(this.conversationId), name = muse.agentName();
     this.heading.replaceChildren(h("div", { className: "viewer-title" }, this.watching ? t("browserPill") : t("viewerInControl")),
-      ...this.watching ? [h("div", { className: "viewer-host" }, [t(busy ? "browserPillWorking" : "viewerCompleted"), this.site].filter(Boolean).join(" · "))] : []);
+      ...this.watching && confirmed ? [h("div", { className: "viewer-host" }, [t(busy ? "browserPillWorking" : "viewerCompleted"), this.site].filter(Boolean).join(" · "))] : []);
+    const bar = this.root.querySelector<HTMLElement>("[data-testid=viewer-banner]");
+    if (bar && muse.checked) bar.hidden = !confirmed;
     const banner = this.root.querySelector<HTMLElement>("[data-testid=viewer-banner-text]");
     if (banner) banner.textContent = this.readOnly ? t("spReadOnly") : t(busy ? "viewerAgentWorking" : "viewerAgentFinished", { name });
     const takeOver = this.root.querySelector<HTMLButtonElement>("[data-testid=viewer-take-over]");
@@ -318,7 +356,7 @@ class Viewer {
   private send(input: Input) {
     if (this.gone || this.closed) return;
     // Watching the agent's browser: the owner's input starts only after Take over.
-    if (this.watching || this.muse?.checked && this.readOnly !== false) return;
+    if (this.watching || this.muse?.checked && (this.readOnly !== false || !this.frame.width)) return;
     const tail = this.outbox.at(-1);
     if (tail?.type === "touch" && input.type === "touch" && tail.events.length + input.events.length <= gestureLimit) tail.events.push(...input.events);
     else if (tail?.type === "scroll" && input.type === "scroll") Object.assign(tail, { x: input.x, y: input.y, deltaX: tail.deltaX + input.deltaX, deltaY: tail.deltaY + input.deltaY });

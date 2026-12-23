@@ -2994,10 +2994,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .muse-viewer-takeover { flex: none; height: 44px; padding: 0 20px; border: 0; border-radius: 22px; background: #1893FF; color: #fff; font: inherit; font-size: 17px; font-weight: 500; cursor: pointer; }
 .muse-viewer[data-mode="control"] .muse-viewer-banner { display: none; }
 .muse-viewer[data-checked] .muse-viewer-takeover { color: #000; }
-.muse-viewer[data-checked] .viewer-tabs { flex: none; gap: 8px; }
+.muse-viewer[data-checked] .viewer-tabs { flex: none; gap: 8px; scroll-padding-inline: 10px; }
 .muse-viewer[data-checked] .viewer-tab { min-width: 44px; min-height: 44px; color: #C7C7CC; border-color: #808080; }
 .muse-viewer[data-checked] .viewer-tab.active { background: #2C2C2E; color: #fff; border-color: #fff; }
 .muse-viewer[data-checked] .viewer-tab:focus-visible { outline: 2px solid #1893FF; outline-offset: 2px; }
+.muse-viewer[data-checked] .viewer-status { color: #49494D; }
+.muse-viewer[data-checked] .viewer-status .spinner { border-color: #D1D1D6; border-top-color: currentColor; }
 .muse-viewer[data-checked] .muse-viewer-address::placeholder { color: #B9B9BE; opacity: 1; }
 @media (max-width: 599px) {
   :is(.muse-browsers-head, .muse-browser-row)[data-checked] > .icon-button { width: 44px; height: 44px; }
@@ -3005,6 +3007,11 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
   .muse-viewer[data-checked] .muse-viewer-address { margin: 0; padding-inline: 12px; }
 }
 .muse-viewer .viewer-keys { background: #000; border-top: 0; }
+.muse-viewer[data-checked] .viewer-keys { gap: 8px; padding: 8px 8px calc(8px + var(--safe-bottom, 0px)); }
+.muse-viewer[data-checked] .viewer-keys .field { min-height: 44px; border-radius: 22px; background: #2C2C2E; color: #fff; font-size: 16px; }
+.muse-viewer[data-checked] .viewer-keys .field::placeholder { color: #C7C7CC; opacity: 1; }
+.muse-viewer[data-checked] .viewer-keys .icon-button { width: 44px; height: 44px; color: #fff; }
+.muse-viewer[data-checked] .viewer-keys .button { min-width: 44px; height: 44px; color: #000; background: #1893FF; }
 .muse-viewer-stop { position: absolute; left: 16px; right: 16px; bottom: calc(16px + var(--safe-bottom, 0px)); z-index: 2; height: 56px; border: 0; border-radius: 28px; background: #2C2C2E; color: #fff; font: inherit; font-size: 17px; cursor: pointer; box-shadow: 0 4px 16px rgb(0 0 0 / 25%); }
 .muse-viewer-stop[hidden] { display: none; }
 .muse-viewer-round:focus-visible, .muse-viewer-flat:focus-visible, .muse-viewer-takeover:focus-visible, .muse-viewer-stop:focus-visible { outline: 2px solid #1893FF; outline-offset: 2px; }
