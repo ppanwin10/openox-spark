@@ -1072,6 +1072,35 @@ for (const compact of [false, true]) test(`NXW-438/439 an unconfirmed voice choi
   } finally { release.resolve(); await page.context().close(); }
 }, { ...settings, OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" }), 45_000);
 
+test("NXW-438a reopening Voice input waits for the same save and reads the actual result", () => fixture(async f => {
+  const model = await useModel(f);
+  const page = await f.open(f.phone, 390, { touch: true });
+  const release = Promise.withResolvers<void>();
+  let writes = 0;
+  try {
+    await simulatedSpeech(page);
+    await page.route("**/api/voice-input", async route => {
+      if (route.request().method() === "PUT") { writes++; await release.promise; }
+      await route.continue();
+    });
+    await page.getByTestId("dictate").tap();
+    await page.getByTestId("voice-settings").tap();
+    const choice = page.getByTestId("voice-input-browser").locator("input");
+    await choice.tap();
+    expect(await f.until(async () => writes, n => n === 1)).toBe(1);
+    await page.getByTestId("settings-back").tap();
+    await page.getByTestId("voice-input-row").tap();
+    await page.getByTestId("settings-body").getByRole("status").or(choice).first().waitFor({ timeout: 4000 });
+    expect(await page.locator('[data-testid="voice-input-settings"] input:enabled').count()).toBe(0);
+    release.resolve();
+    expect(await f.until(async () => (await f.json("/api/voice-input")).engine, engine => engine === "browser")).toBe("browser");
+    await page.locator('[data-testid="voice-input-browser"] input:checked:enabled').waitFor({ timeout: 5000 });
+    expect(writes).toBe(1);
+    expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+    expect(model.requests).toHaveLength(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
+
 test.if(process.platform === "darwin")("NXW-425/426/429/430 paired document reads and receipts use the selected original", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
