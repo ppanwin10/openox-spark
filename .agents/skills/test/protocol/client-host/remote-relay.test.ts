@@ -148,10 +148,11 @@ test("NXW-47: a direct agent portrait offer is not transferable to the relay", a
     expect(remote.status).toBe(200);
     expect(remote.json()).toEqual(await r.f.json(path));
     expect((await r.get(path + "?native=1&display=1", { token: true })).json()).toEqual(await r.f.json(path));
+    expect((await r.get(path + "/portrait?native=1&v=" + "0".repeat(64), { token: true })).status).toBe(403);
     const body = { name: "Not applied", expectedRevision: direct.agent.revision, nativeEdit: direct.nativeEdit };
     expect((await r.send({ method: "PATCH", path, token: true, body: JSON.stringify(body) })).status).toBe(403);
     expect((await r.f.json(path)).agent).toEqual(direct.agent);
-  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_AGENT_IDENTITY: "1" });
+  }, { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_AGENT_IDENTITY: "1", OPENOX_NATIVE_PORTRAIT_PREVIEW: "1" });
 }, 30_000);
 
 test("RA-45 / NXW-32a: read the entire permission list with native editing off", async () => {

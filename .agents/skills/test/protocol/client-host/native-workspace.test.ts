@@ -1929,14 +1929,39 @@ test("NXW-378/379: a direct read renders only the current saved vector, without 
   expect(latest.portraitVersion).not.toBe(after.portraitVersion);
   expect((await preview(url(latest.portraitVersion))).status).toBe(200);
   expect(await (await f.api("/api/files/content?path=" + encodeURIComponent(moved))).text()).toBe(changedMark);
-  await f.host.profile.writeFile(moved, "Not an SVG");
-  expect((await preview(url((await read()).portraitVersion))).status).toBe(400);
+  await expect(f.host.profile.writeFile(moved, "Not an SVG")).rejects.toThrow();
+  expect((await read()).portraitVersion).toBe(latest.portraitVersion);
+  await f.host.profile.removeFile(moved);
+  expect((await read()).agent.avatarMissing).toBeTrue();
+  expect((await preview(url(latest.portraitVersion))).status).toBe(409);
   process.env.OPENOX_NATIVE_PORTRAIT_PREVIEW = "0";
   expect((await read()).portraitVersion).toBeUndefined();
   expect((await f.json("/api/identity")).portraitVersion).toBeUndefined();
   expect((await preview(path)).status).toBe(404);
   expect(f.opened).toEqual([]);
 }, portraitOptions, { browser: false, name: "portrait-original" }), 45_000);
+
+for (const change of ["replace", "clear"]) test(`NXW-379a: ${change} a saved portrait after rendering but before delivery`, () => fixture(async f => {
+  const agent = await setVectorPortrait(f);
+  const { portraitVersion } = await f.json("/api/identity?native=1&display=1");
+  const store = f.host.profile.identity, render = store.portraitPreview.bind(store);
+  let rendered = false;
+  store.portraitPreview = async version => {
+    const png = await render(version);
+    rendered = true;
+    if (change === "replace") await f.host.profile.writeFile(portraitPath, changedMark);
+    else await f.json("/api/identity", "PATCH", { expectedRevision: agent.revision, avatarPath: null });
+    return png;
+  };
+  try {
+    const result = await f.api(`/api/identity/portrait?native=1&v=${portraitVersion}`, "GET", undefined,
+      { "X-OpenOx-Content-Epoch": String(f.host.contentEpoch) });
+    expect(rendered).toBeTrue();
+    expect(result.status).toBe(409);
+    expect(result.headers.get("x-openox-agent-portrait")).toBeNull();
+    expect(result.headers.get("content-type")).not.toBe("image/png");
+  } finally { store.portraitPreview = render; }
+}, portraitOptions, { browser: false, name: "portrait-interrupted" }), 30_000);
 
 for (const width of [375, 1280]) test(`NXW-380/382: an open Agent portrait refreshes at the same path at ${width}`, () => fixture(async f => {
   const agent = await setVectorPortrait(f);
