@@ -2087,7 +2087,7 @@ test("NXW-39: an ordinary suggested reply belongs to one current assistant part"
   }, contentOptions, { browser: false, name: "native-reply" });
 }, 45_000);
 
-test("NXW-367/368/372 words beside a link lift independently of the destination and keep the unsent draft", () => fixture(async f => {
+for (const enabled of [false, true]) test(`NXW-367/368/372/373 words beside a link keep selection, destination and draft separate (trial ${enabled})`, () => fixture(async f => {
   const model = await useModel(f), id = await newChat(f);
   const message = "Start at the [museum](https://museum.example/open) and meet by the lake.";
   model.plan = () => completions(message);
@@ -2095,23 +2095,39 @@ test("NXW-367/368/372 words beside a link lift independently of the destination 
   const original = await f.until(() => view(f, id), value => !value.busy);
   expect(original.busy).toBeFalse();
   const page = await f.open(f.mac, 1280, { hash: `#/c/${id}` });
+  page.setDefaultTimeout(6_000);
   const words = page.locator(".message-part > .message-text").filter({ hasText: "Start at the museum" });
   await words.waitFor();
   const link = words.getByRole("link", { name: "museum" });
-  await page.getByTestId("composer-input").fill("Keep this draft");
+  const draft = page.getByTestId("composer-input"), layer = page.getByTestId("press-layer");
+  const secondary = () => words.click({ button: "right", position: { x: 18, y: 14 } });
+  await draft.fill("Keep this draft");
   await link.click({ button: "right" });
-  expect(await page.getByTestId("press-layer").count()).toBe(0);
-  await words.click({ button: "right", position: { x: 18, y: 14 } });
-  await page.getByTestId("press-select").click();
-  expect(await page.getByTestId("select-text").innerText()).toBe("Start at the museum and meet by the lake.");
-  await page.keyboard.press("Escape");
-  expect(await page.getByTestId("composer-input").inputValue()).toBe("Keep this draft");
+  expect(await layer.count()).toBe(0);
+  await words.selectText();
+  const selected = () => page.evaluate(() => getSelection()?.toString());
+  expect(await selected()).toContain("Start at the museum");
+  await secondary();
+  expect(await layer.count()).toBe(0);
+  expect(await selected()).toContain("Start");
+  await draft.click();
+  expect(await selected()).toBe("");
+  await secondary();
+  if (!enabled && process.env.OX_ENGINE === "webkit") {
+    expect(await layer.count()).toBe(0);
+    expect(await selected()).toBe("Start");
+  } else {
+    await page.getByTestId("press-select").click();
+    expect(await page.getByTestId("select-text").innerText()).toBe("Start at the museum and meet by the lake.");
+    await page.keyboard.press("Escape");
+  }
+  expect(await draft.inputValue()).toBe("Keep this draft");
   expect((await view(f, id)).messageActions).toEqual(original.messageActions);
   expect(model.requests).toHaveLength(1);
   expect(f.opened).toEqual([]);
-  expect((await f.json("/api/settings?workspace=1")).features.nativeLinkPress).toBeUndefined();
+  expect((await f.json("/api/settings?workspace=1")).features.nativeLinkPress).toBe(enabled ? true : undefined);
   await page.close();
-}, settings), 45_000);
+}, { ...settings, OPENOX_NATIVE_LINK_PRESS: enabled ? "1" : "0" }), 45_000);
 
 test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219, NXW-369/370/369a: read original answer components, a bounded picture and the chat file list with another client", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-content-"));
