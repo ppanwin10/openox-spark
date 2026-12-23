@@ -256,7 +256,47 @@ test("NXW-319/320/325: review the submitted file in both web layouts without sen
   expect(model.requests).toHaveLength(2);
 }, withInputs, { name: "rerun-web-files" }), 65_000);
 
-for (const phone of [true, false]) test(`NXW-326/327/336: explain a disabled skill without repeating it on ${phone ? "phone" : "desktop"}`, () => fixture(async f => {
+test("NXW-337: reloading a refused caption keeps the edit and the original draft", () => fixture(async f => {
+  const model = await useModel(f), id = await main(f), file = `conversations/${id}/Map.txt`;
+  await f.host.profile.writeFile(file, "River walk");
+  await f.json(path(id) + "/messages", "POST", { text: "Original caption", attachments: [file] });
+  await settled(f, id);
+  const page = await f.open(f.phone, 390, { touch: true });
+  page.setDefaultTimeout(7_000);
+  try {
+    const input = page.getByTestId("composer-input");
+    await input.fill("My unsent draft");
+    const turn = page.getByTestId("user-message").first();
+    await turn.getByText("Original caption", { exact: true }).tap();
+    await turn.getByTestId("message-more").tap();
+    await page.getByTestId("edit-message").click();
+    await input.fill("Revised caption");
+    await page.getByTestId("send").tap();
+    await page.getByTestId("dialog-confirm").waitFor();
+    await f.host.profile.removeFile(file);
+    await page.getByTestId("dialog-confirm").click();
+    const notice = page.getByTestId("toast-error");
+    await notice.waitFor();
+    expect(await notice.innerText()).toContain("Review the original request and its attachments again.");
+    expect(await input.inputValue()).toBe("Revised caption");
+    await shot(page, "web-file-refused");
+    const read = page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === path(id));
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await notice.getByTestId("toast-action").tap();
+    expect((await read).status()).toBe(200);
+    await notice.waitFor({ state: "hidden" });
+    expect(await input.inputValue()).toBe("Revised caption");
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    await page.getByTestId("editing-chip").tap();
+    expect(await input.inputValue()).toBe("My unsent draft");
+    expect(await page.getByTestId("user-message").first().innerText()).toContain("Original caption");
+    expect((await f.json("/api/conversations/main")).id).toBe(id);
+    expect(model.requests).toHaveLength(1);
+    await shot(page, "web-file-return");
+  } finally { await page.context().close(); }
+}, withInputs, { name: "rerun-reload" }), 45_000);
+
+for (const phone of [true, false]) test(`NXW-326/327/336/338: explain a disabled skill without repeating it on ${phone ? "phone" : "desktop"}`, () => fixture(async f => {
   const model = await useModel(f), id = await main(f);
   await f.host.profile.writeFile("skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidy notes.\n---\nTidy the notes.");
   await f.json(path(id) + "/messages", "POST", { skill: "tidy", text: "the garden" });
@@ -285,6 +325,10 @@ for (const phone of [true, false]) test(`NXW-326/327/336: explain a disabled ski
     expect(await main(f)).toBe(id);
     expect(model.requests).toHaveLength(1);
     await shot(page, phone ? "web-skill-off" : "web-skill-off-zh");
+    await page.getByTestId(phone ? "toast-dismiss" : "toast-action").click();
+    await page.getByTestId("toast-error").waitFor({ state: "hidden" });
+    expect(await input.inputValue()).toBe("Parked");
+    expect(model.requests).toHaveLength(1);
     expect(await result.json()).toMatchObject({ code: "rerun_skill_unavailable" });
   } finally { await page.context().close(); }
 }, withInputs, { name: "rerun-web-skill" }), 45_000);
