@@ -229,7 +229,17 @@ function skillUpload(refresh: () => void, review = false) {
       if (await ask({ title: t("skillImportTitle", { name: file.name }), message: t("skillImportBody"), confirm: t("uploadSkill") }) !== "confirm" ||
           !picker.isConnected) return;
     }
-    void api<SkillRow>("/api/skills/import", { method: "POST", body: file }).then(skill => { toast(t("skillAdded", { name: skill.name })); refresh(); }, failed);
+    try {
+      const skill = await api<SkillRow>("/api/skills/import", { method: "POST", body: file });
+      if (review && (!skill?.name || skill.source !== "profile" || !skill.deletable || !skill.useRevision)) {
+        throw new Error(t("skillUseUnconfirmed"));
+      }
+      toast(t("skillAdded", { name: skill.name }));
+      refresh();
+    } catch (error) {
+      failed(error, review ? t("skillUseUnconfirmed") : undefined);
+      if (review) refresh();
+    }
   });
   return picker;
 }

@@ -1366,7 +1366,8 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     const chatService = group === "services" && request.method === "PUT" && rest.length === 2 && rest[1] === "attach";
     return await host.withContentRequest(request, request.method !== "GET" && !reading && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals", "talk"].includes(group ?? "")
-      || chatService || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
+      || chatService || group === "skills" && nativeSkillSheetEnabled()
+      || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
     if (group === "talk" && voiceSteerEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");
       try { return await host.talk.route(request, rest, device, clientTimeZone(request)); }

@@ -334,21 +334,23 @@ test("NXW-356c approving an import after the workspace changed cannot create a s
 test("NXW-356c an unreadable import receipt checks the resulting list without reporting success or sending twice", async () => {
   await fixture(async f => {
     const page = await f.open(f.mac, 1280, { hash: "#/settings/skills" });
-    let uploads = 0;
+    const uploads: number[] = [];
     page.setDefaultTimeout(5_000);
     try {
-      await page.route("**/api/skills/import", async route => {
-        uploads++;
-        const saved = await route.fetch();
-        expect(saved.status()).toBe(201);
-        await route.fulfill({ status: 201, json: {} });
+      page.on("response", response => { if (response.url().endsWith("/api/skills/import")) uploads.push(response.status()); });
+      await page.evaluate(() => {
+        const send = window.fetch.bind(window);
+        window.fetch = Object.assign(async (...args: Parameters<typeof window.fetch>) => {
+          const result = await send(...args);
+          return result.url.endsWith("/api/skills/import") && result.status === 201 ? Response.json({}, { status: 201 }) : result;
+        }, window.fetch);
       });
       await page.getByTestId("skill-upload-input").setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(trailSkill) });
       await page.getByTestId("dialog-confirm").click();
       await page.getByTestId("toast-error").or(page.getByTestId("toast-info")).first().waitFor();
       expect(await page.getByTestId("toast-info").count()).toBe(0);
       await page.locator('[data-testid="skill-row"][data-skill="walk-notes"]').waitFor();
-      expect(uploads).toBe(1);
+      expect(uploads).toEqual([201]);
       expect((await f.json("/api/skills/walk-notes")).instructions).toBe("List the meeting point.");
     } finally { await page.context().close(); }
   }, skillSheetOptions);
