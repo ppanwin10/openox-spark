@@ -35,6 +35,13 @@ struct ContentJourney {
         guard let reply = chat.requests.first(where: { $0.body.contains(block) })?.replyText,
               let action = chat.pressedMessage(for: block, replyText: reply) else { throw WorkspaceClient.Issue.incompatible }
         precondition(action.target == target && action.export == reply && !action.export.isEmpty)
+        let index = try await client.index()
+        guard index.nativeLinkPress, let answer = block.answer,
+              let opening = answer.proseAction(at: 0, for: action),
+              let next = answer.proseAction(at: 2, for: action) else { throw WorkspaceClient.Issue.incompatible }
+        precondition(opening.text == "An afternoon outside." && next.text == "Compare the stops.")
+        precondition(next.export == reply && next.target == target && next.revision == action.revision)
+        precondition([1, 3, 4, 6].allSatisfy { answer.proseAction(at: $0, for: action) == nil })
         let source = try await client.source(target.ref)
         precondition(source.excerpt.hasPrefix("An afternoon outside."))
         let invalid = try await client.chat(input.inactive, nativeReplies: true)
