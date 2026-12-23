@@ -4,7 +4,7 @@ import { appShellOn, polished } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
 import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, pagePreview, type IconName } from "./dom";
-import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow } from "./capabilities";
+import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow, type SkillRow } from "./capabilities";
 import { fileURL, needsHost } from "./file-viewer";
 import { isNetworkError } from "./connection";
 import { editMemory } from "./review";
@@ -454,7 +454,8 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
 async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentTab) {
   const current = ++generation, body = element.querySelector<HTMLElement>(".muse-agent-body")!;
   const active = () => current === generation && element.isConnected;
-  const restore = keepFocus(body), scroll = body.scrollTop;
+  const restore = tab === "identity" && polishedIdentity() ? null : keepFocus(body);
+  const scroll = body.scrollTop;
   const fromTaskRetry = body.querySelector('[data-testid="muse-task-retry"]:focus') !== null;
   // A refresh of the tab already shown keeps its content until the new content is ready.
   const cold = body.dataset.shown !== tab || !body.childElementCount;
@@ -478,7 +479,7 @@ async function renderAgentBody(element: HTMLElement, host: MuseHost, tab: AgentT
   } finally {
     if (active()) {
       body.scrollTop = scroll;
-      if (document.activeElement === document.body || body.contains(document.activeElement)) restore();
+      if (document.activeElement === document.body || body.contains(document.activeElement)) restore?.();
       if (fromTaskRetry && document.activeElement === document.body) {
         body.querySelector<HTMLButtonElement>('[data-testid="muse-task-count"]')?.focus({ preventScroll: true });
       }
@@ -707,11 +708,17 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
     h("h3", { className: "muse-section-heading", "data-testid": "browsers-count" }, t(browsers.length === 1 ? "browserTasksOne" : "browserTasks", { count: browsers.length })), add),
     ...browsers.length ? browsers.map(row) : [h("p", { className: "muse-panel-note", "data-testid": "browsers-empty" }, t("browsersEmpty"))]);
 }
+const polishedIdentity = () => polished() && document.documentElement.hasAttribute("data-rich-pages");
+type SkillPreview = Pick<SkillRow, "name" | "learned">;
+function readSkillsPreview() {
+  return api<{ skills: SkillPreview[] }>("/api/skills").then(value =>
+    Array.isArray(value?.skills) && value.skills.every(row => typeof row?.name === "string" && row.name.trim()) ? value.skills : null, () => null);
+}
 async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => boolean) {
   const rich = document.documentElement.hasAttribute("data-rich-pages");
   const [identity, state, skills] = await Promise.all([host.identityAvailable() ? readIdentity(host) : undefined,
     api<{ memory: { text: string; revision: string } }>("/api/review"),
-    rich ? api<{ skills: { name: string; learned?: unknown }[] }>("/api/skills").then(value => Array.isArray(value.skills) ? value.skills : null, () => null) : null]);
+    rich ? readSkillsPreview() : null]);
   if (!state.memory || typeof state.memory.text !== "string" || typeof state.memory.revision !== "string") throw new Error(t("personalDataInvalid"));
   if (!active()) return;
   const memory = h("button", { type: "button", className: "muse-file-card memory", "data-testid": "muse-memory",
@@ -723,19 +730,45 @@ async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => b
     title: identity ? "SOUL.md" : t("museSoulUnavailable"), "aria-label": `SOUL. ${identity ? t("museAccessCare") : t("museSoulUnavailable")}`,
     onclick: () => { if (identity) void openSoulEditor(host).catch(failed); } }, h("strong", {}, "SOUL"), h("span", {}, t("museAccessCare")),
     h("small", {}, identity ? identity.soul.text?.trim().split("\n")[0]?.slice(0, 80) || t(identity.soul.exists ? "museSoulEmpty" : "museSoulMissing") : t("museNotConnected")), icon("heart", 20));
+  const restore = polishedIdentity() ? keepFocus(body) : null;
   body.replaceChildren(h("div", { className: "muse-identity-summary", "data-testid": "muse-identity-summary" },
     h("p", {}, t(identity ? "museIdentitySummary" : "museIdentityPending")),
     identity ? h("button", { type: "button", className: "muse-identity-edit", "data-testid": "muse-identity-edit",
-      onclick: () => void openIdentityEditor(host).catch(failed) }, icon("pencil", 16), t("edit")) : null), h("div", { className: "muse-file-cards" }, soul, memory, skills ? skillsCard(skills, host,
+      onclick: () => void openIdentityEditor(host).catch(failed) }, icon("pencil", 16), t("edit")) : null),
+    h("div", { className: "muse-file-cards" }, soul, memory, skills || polishedIdentity() ? skillsCard(skills, active,
       () => { if (active()) void renderIdentity(body, host, active).catch(failed); }) : null));
+  restore?.();
 }
 /** Rich pages: the skills the agent can use, below SOUL and MEMORY; opens the Skills sheet and refreshes when it closes. */
-function skillsCard(skills: { name: string; learned?: unknown }[], _host: MuseHost, changed: () => void) {
-  const learned = skills.filter(skill => skill.learned).length;
-  const count = [skills.length === 1 ? t("museSkillsOne") : t("skillsCount", { count: skills.length }), learned ? t("museSkillsLearned", { count: learned }) : null].filter(Boolean).join(" · ");
-  return h("button", { type: "button", className: "muse-file-card skills", "data-testid": "muse-skills", "aria-label": `${t("skills")}. ${count}`,
-    onclick: () => void openSkillsSheet(changed) }, h("strong", {}, t("skills").toUpperCase()), h("span", {}, count),
-    h("small", {}, skills.map(skill => skill.name).slice(0, 5).join(", ") || t("museSkillsBody")), icon("tools", 20));
+function skillsCard(skills: SkillPreview[] | null, active: () => boolean, changed: () => void) {
+  const caption = h("span", { role: polished() ? "status" : null }), preview = h("small");
+  const card = h("button", { type: "button", className: "muse-file-card skills", "data-testid": "muse-skills", onclick: async () => {
+    if (!active() || !card.isConnected || card.hasAttribute("aria-busy")) return;
+    if (skills) { openSkillsSheet(changed); return; }
+    card.setAttribute("aria-busy", "true");
+    card.setAttribute("aria-disabled", "true");
+    show(t("museSkillsLoading"), "");
+    const result = await readSkillsPreview();
+    if (!active() || !card.isConnected) return;
+    skills = result;
+    display();
+    card.removeAttribute("aria-disabled");
+    card.removeAttribute("aria-busy");
+  } }, h("strong", {}, t("skills").toUpperCase()), caption, preview, icon("tools", 20));
+  function show(message: string, examples: string) {
+    caption.textContent = message;
+    preview.textContent = examples;
+    card.setAttribute("aria-label", `${t("skills")}. ${message}${skills || !examples ? "" : ` ${examples}`}`);
+  }
+  function display() {
+    if (!skills) return show(t("museSkillsFailed"), t("museRetry"));
+    const learned = skills.filter(skill => skill.learned).length;
+    const count = skills.length === 1 ? t("museSkillsOne") : t("skillsCount", { count: skills.length });
+    show(learned ? `${count} · ${t("museSkillsLearned", { count: learned })}` : count,
+      skills.slice(0, 5).map(skill => skill.name).join(", ") || t("museSkillsBody"));
+  }
+  display();
+  return card;
 }
 function editIdentity(source: AgentIdentity, host: MuseHost, avatarFocus: boolean, documentAvailable: boolean) {
   placeToasts().querySelectorAll(".toast.info").forEach(element => element.remove());

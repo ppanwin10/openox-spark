@@ -2883,6 +2883,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .skill-learned, .dialog p.skill-learned { margin: 0; padding: 10px 12px; border-radius: 12px; background: light-dark(#EAEAEA, #414344); color: var(--text); font-size: 13px; line-height: 18px; }
 @media (max-width: 599px) { .skills-head { flex-direction: column; gap: 12px; } }
 .muse-file-card.skills { grid-column: 1 / -1; height: 104px; background: radial-gradient(ellipse at 75% 100%, #1F9D74, #0B6B4D 70%); }
+:root[data-ui-polish][data-rich-pages] .muse-file-card.skills { background: radial-gradient(ellipse at 75% 100%, #16825F, #0B6B4D 70%); }
+:root[data-ui-polish][data-rich-pages] .muse-file-card small { margin-right: 18px; overflow-wrap: anywhere; }
 
 /* Folder access gate: Settings → Folders and its folder picker. */
 .folder-row > svg, .folder-entry > svg:first-child { flex: none; color: var(--text-secondary); }

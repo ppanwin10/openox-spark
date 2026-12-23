@@ -37,8 +37,8 @@ struct WorkspaceAgentPanel: View {
     @State private var editing: WorkspaceClient.PanelItem?
     @State private var editingAgent: WorkspaceClient.AgentProfile?
     @State private var showingSkills = false
-    @State private var skills: [WorkspaceClient.Collection.Row]?
-    @State private var skillsFailed = false
+    @State private var skills = SkillsPreview.loading
+    @State private var skillsRetry = 0
     @State private var approval: WorkspaceClient.ApprovalRecord?
     @State private var update: WorkspaceClient.AgentUpdate?
     @State private var openingChat: WorkspaceClient.AgentUpdate?
@@ -423,21 +423,33 @@ struct WorkspaceAgentPanel: View {
     }
 
     private func identity(_ entries: [WorkspaceClient.PanelItem]) -> some View {
-        VStack(spacing: 16) {
+        let polished = index.polishedIdentity
+        let editInset = polished ? max(0, (Theme.buttonHeight - 44) / 2) : 0
+        return VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(String(localized: "Shape how your Agent shows up."))
+                    .font(polished ? .system(size: noteSize) : nil)
                     .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                     .foregroundStyle(Color(light: 0x666666, dark: 0xB6B8BC))
                     .accessibilityIdentifier("workspace.section.identity")
                 if let agent = session.index?.agentProfile {
                     Button { editingAgent = agent } label: {
-                        Label(String(localized: "Edit"), systemImage: "pencil")
-                            .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
-                            .background(Color(light: 0xD5D5D5, dark: 0x434445), in: Capsule())
-                            .contentShape(Capsule())
+                        Group {
+                            if polished {
+                                HStack(spacing: 8) {
+                                    TabGlyph(key: "pencil").stroke(style: .navigation(16))
+                                        .frame(width: 16, height: 16).accessibilityHidden(true)
+                                    Text(String(localized: "Edit")).font(.system(size: sectionSize))
+                                }
+                            } else { Label(String(localized: "Edit"), systemImage: "pencil") }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                        .background { Capsule().fill(Color(light: 0xD5D5D5, dark: 0x434445)).padding(.vertical, editInset) }
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Edit agent identity"))
                     .accessibilityIdentifier("workspace.edit-agent")
+                    .padding(.vertical, -editInset)
                 } else {
                     Text(String(localized: "Edit the name and portrait in the full workspace."))
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -451,31 +463,38 @@ struct WorkspaceAgentPanel: View {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(entries) { entry in
                     if entry.revision != nil {
-                        Button { editing = entry } label: { IdentityCard(entry: entry, polished: index.polishedIdentity) }
+                        Button { editing = entry } label: { IdentityCard(entry: entry, polished: polished) }
                             .buttonStyle(WorkspacePress())
                             .accessibilityHint(String(localized: "Edit \(entry.title)"))
                             .accessibilityIdentifier("workspace.edit.\(entry.id)")
                     } else {
-                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry, polished: index.polishedIdentity) }
+                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry, polished: polished) }
                             .accessibilityIdentifier("workspace.identity.\(entry.id)")
                     }
                 }
             }
-            Button { showingSkills = true } label: {
-                IdentityCard(skills: skills, failed: skillsFailed, polished: index.polishedIdentity)
+            Button {
+                guard selected == .identity, session.uses(client) else { return }
+                if polished, case .failed = skills {
+                    skills = .loading
+                    skillsRetry += 1
+                } else if !polished || !skills.isLoading {
+                    showingSkills = true
+                }
+            } label: {
+                IdentityCard(skills: skills, polished: polished)
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.agent.skills")
-            .task {
-                skills = nil
-                skillsFailed = false
+            .disabled(polished && skills.isLoading)
+            .task(id: skillsRetry) {
+                skills = .loading
                 do {
                     let rows = try await client.collection(.skills).rows
-                    guard !Task.isCancelled else { return }
-                    skills = rows
+                    guard !Task.isCancelled, selected == .identity, session.uses(client) else { return }
+                    skills = .ready(rows)
                 } catch {
-                    guard !Task.isCancelled else { return }
-                    skills = nil
-                    skillsFailed = true
+                    guard !Task.isCancelled, selected == .identity, session.uses(client) else { return }
+                    skills = .failed
                     session.accessFailed(error, from: client)
                 }
             }
@@ -483,9 +502,21 @@ struct WorkspaceAgentPanel: View {
     }
 }
 
+private enum SkillsPreview {
+    case loading, failed
+    case ready([WorkspaceClient.Collection.Row])
+
+    var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+}
+
 private struct IdentityCard: View {
     let title, caption, preview: String
     let colors: [Color]
+    let center: UnitPoint
+    let stop: CGFloat
     let skills, polished: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var heading: CGFloat = 16
@@ -501,47 +532,75 @@ private struct IdentityCard: View {
             entry.revision == "missing" ? String(localized: "No SOUL.md yet") : String(localized: "No guidance yet")
         preview = entry.detail.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(maxSplits: 1, whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? empty
-        colors = memory ? [Color(red: 0.35, green: 0.32, blue: 0.86), Color(red: 0.145, green: 0.133, blue: 0.694)]
-            : [Color(red: 0.8, green: 0.21, blue: 0.33), Color(red: 0.68, green: 0.06, blue: 0.18)]
+        center = UnitPoint(x: memory ? 0.6 : 0.7, y: 0.9)
+        stop = memory ? 0.7 : 0.65
+        if polished {
+            colors = memory ? [Color(red: 98/255, green: 89/255, blue: 234/255), Color(red: 37/255, green: 34/255, blue: 177/255)]
+                : [Color(red: 207/255, green: 61/255, blue: 88/255), Color(red: 172/255, green: 16/255, blue: 47/255)]
+        } else {
+            colors = memory ? [Color(red: 0.35, green: 0.32, blue: 0.86), Color(red: 0.145, green: 0.133, blue: 0.694)]
+                : [Color(red: 0.8, green: 0.21, blue: 0.33), Color(red: 0.68, green: 0.06, blue: 0.18)]
+        }
         skills = false
     }
 
-    init(skills rows: [WorkspaceClient.Collection.Row]?, failed: Bool, polished: Bool) {
+    init(skills state: SkillsPreview, polished: Bool) {
         self.polished = polished
         title = String(localized: "Skills").localizedUppercase
-        if let rows {
+        switch state {
+        case .ready(let rows):
             let count = rows.count == 1 ? String(localized: "1 skill") : String(localized: "\(rows.count) skills")
             let learned = rows.filter(\.learned).count
             caption = learned == 0 ? count : count + " · " + String(localized: "\(learned) learned")
             preview = rows.isEmpty ? String(localized: "What your agent knows how to do") : rows.prefix(5).map(\.title).joined(separator: ", ")
-        } else {
-            caption = failed ? String(localized: "Couldn’t load skills.") : String(localized: "Loading skills…")
+        case .failed:
+            caption = String(localized: "Couldn’t load skills.")
+            preview = polished ? String(localized: "Try Again") : ""
+        case .loading:
+            caption = String(localized: "Loading skills…")
             preview = ""
         }
-        colors = [Color(red: 0.08, green: 0.46, blue: 0.34), Color(red: 0.04, green: 0.35, blue: 0.25)]
+        center = UnitPoint(x: 0.75, y: 1)
+        stop = 0.7
+        colors = polished ? [Color(red: 22/255, green: 130/255, blue: 95/255), Color(red: 11/255, green: 107/255, blue: 77/255)]
+            : [Color(red: 0.08, green: 0.46, blue: 0.34), Color(red: 0.04, green: 0.35, blue: 0.25)]
         skills = true
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: polished ? 0 : 2) {
             Text(verbatim: title).font(.system(size: heading)).fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: polished ? 22 : nil)
             Text(verbatim: caption).font(.system(size: polished ? captionSize : note)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            HStack(alignment: .bottom, spacing: 4) {
+            HStack(alignment: .bottom, spacing: polished ? 0 : 4) {
                 Text(verbatim: preview).font(.system(size: note))
                     .lineLimit(polished && skills && typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: polished ? .infinity : nil, alignment: .leading)
-                if !polished { Spacer(minLength: 0) }
-                Image(systemName: skills ? "wrench.fill" : "heart.fill")
-                    .foregroundStyle(.white.opacity(0.6)).accessibilityHidden(true)
+                if polished {
+                    TabGlyph(key: skills ? "tools" : "heart").fill(.white.opacity(136/255))
+                        .frame(width: 20, height: 20).padding(.trailing, -2).accessibilityHidden(true)
+                } else {
+                    Spacer(minLength: 0)
+                    Image(systemName: skills ? "wrench.fill" : "heart.fill")
+                        .foregroundStyle(.white.opacity(0.6)).accessibilityHidden(true)
+                }
             }
         }
         .foregroundStyle(.white).multilineTextAlignment(.leading)
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: skills ? 104 : 140, alignment: .topLeading)
-        .background(RadialGradient(colors: colors, center: UnitPoint(x: 0.7, y: 0.9), startRadius: 0,
-                                   endRadius: skills ? 225 : 100), in: RoundedRectangle(cornerRadius: 22))
+        .background {
+            if polished {
+                EllipticalGradient(colors: colors, center: center, endRadiusFraction: sqrt(2) * center.x * stop)
+                    .scaleEffect(x: 1, y: center.y / center.x, anchor: center)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .circular))
+            } else {
+                RoundedRectangle(cornerRadius: 22).fill(RadialGradient(colors: colors, center: UnitPoint(x: 0.7, y: 0.9),
+                                                                      startRadius: 0, endRadius: skills ? 225 : 100))
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 22))
         .accessibilityElement(children: .combine)
     }
