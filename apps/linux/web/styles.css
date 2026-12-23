@@ -1508,6 +1508,9 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .muse-avatar-controls > .stack { flex: 1; min-width: 0; }
 .muse-avatar-preview { flex: none; border-radius: 50%; object-fit: cover; }
 .muse-source-revision { display: block; overflow-wrap: anywhere; color: var(--text-secondary); font-size: 11px; }
+:root[data-ui-polish][data-auto-accent] :is(.identity-original, .identity-original[open] + .dialog) .button.primary {
+  color: light-dark(#FFF, #181818); --accent-pressed: color-mix(in srgb, var(--accent) 85%, light-dark(#000, #FFF));
+}
 .muse-history-title { min-height: 30px; font-size: 16px; line-height: 24px; }
 .muse-history-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 72px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--outline);
   background: transparent; color: var(--text); text-align: left; }

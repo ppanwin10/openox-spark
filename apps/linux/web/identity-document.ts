@@ -12,6 +12,24 @@ function checked(doc: Document) {
 }
 const read = async () => checked(await api<Document>(route, { signal: AbortSignal.timeout(10_000) }));
 
+export function showOriginal(field: HTMLTextAreaElement, source: string) {
+  field.value = source;
+  field.setSelectionRange(0, 0);
+  field.scrollTop = 0;
+  return field.value;
+}
+
+export function originalLineEndings(source: string | null, value: string) {
+  const crlf = source?.includes("\r\n") && !/[\r\n]/.test(source.replaceAll("\r\n", ""));
+  return crlf ? value.replaceAll("\n", "\r\n") : value;
+}
+
+export async function originalMatches(text: string, revision: string) {
+  if (!crypto.subtle) throw new Error(t("documentSecure"));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return revision === Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function editIdentityDocument(opener: HTMLButtonElement) {
   if (opener.disabled) return;
   const epoch = getContentEpoch(), here = () => opener.isConnected && getContentEpoch() === epoch;
@@ -22,12 +40,12 @@ export async function editIdentityDocument(opener: HTMLButtonElement) {
     const text = h("textarea", { className: "field", rows: 8, maxlength: 8_000, "aria-label": "Identity.md", "data-testid": "muse-identity-document-text",
       placeholder: t("identityDocumentPlaceholder"), spellcheck: "false" });
     text.value = source.text ?? "";
-    const baseline = text.value, crlf = source.text?.includes("\r\n") && !/[\r\n]/.test(source.text.replaceAll("\r\n", ""));
+    const baseline = text.value;
     const saved = await formDialog({ title: "Identity.md", testID: "muse-identity-document", message: t("identityDocumentHelp"), protectDraft: true,
       content: h("div", { className: "stack" }, h("label", { className: "stack" }, h("span", { className: "label" }, t("identityDocumentDescription")), text),
         h("p", { className: "muted small" }, t(source.exists ? "identityDocumentExisting" : "identityDocumentMissing"))), submit: async () => {
         if (text.value === baseline) return;
-        const draft = crlf ? text.value.replaceAll("\n", "\r\n") : text.value;
+        const draft = originalLineEndings(source.text, text.value);
         if (!draft && await ask({ title: t("identityDocumentClear"), message: t("identityDocumentClearBody"), confirm: t("identityDocumentClear"),
           testID: "identity-document-clear", destructive: true }) !== "confirm") throw new Error(t("identityDocumentNotCleared"));
         if (!here()) throw new Error(t("museIdentityUnavailable"));

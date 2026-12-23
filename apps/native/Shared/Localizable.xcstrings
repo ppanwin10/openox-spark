@@ -2975,6 +2975,26 @@
         }
       }
     },
+    "Couldn’t load %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法加载 %@。"
+          }
+        }
+      }
+    },
+    "Couldn’t load the latest version. Your edits are still here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法载入最新版本。你的修改仍在。"
+          }
+        }
+      }
+    },
     "Couldn’t load skills.": {
       "localizations": {
         "zh-Hans": {
@@ -3285,6 +3305,16 @@
         }
       }
     },
+    "Discard changes and reload %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要放弃修改并重新载入 %@ 吗？"
+          }
+        }
+      }
+    },
     "Discard changes and reload?": {
       "localizations": {
         "zh-Hans": {
@@ -3461,6 +3491,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "已断开"
+          }
+        }
+      }
+    },
+    "Edit current memory": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑当前记忆"
+          }
+        }
+      }
+    },
+    "Editing or clearing memory doesn’t erase chat history, journals or backups.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑或清空记忆不会删除对话记录、日志或备份。"
           }
         }
       }
@@ -4361,6 +4411,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "已保存的偏好没有变化。你的修改还在这里。"
+          }
+        }
+      }
+    },
+    "Your agent uses SOUL.md as guidance when replying in this workspace. It can’t change permissions, override core rules or remove limits on this computer. Memory is separate.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SOUL.md 指导助理如何回复，但不能改变权限、基本规则或这台电脑的限制。记忆单独保存。"
+          }
+        }
+      }
+    },
+    "The saved document is unchanged. Your edits are still here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的文档没有变化。你的修改仍在。"
+          }
+        }
+      }
+    },
+    "This document changed elsewhere. Your edits are still here. Load the latest version to review it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档已在别处更新。你的修改仍在，可以载入最新版本查看。"
           }
         }
       }
@@ -6770,6 +6850,16 @@
         }
       }
     },
+    "No SOUL.md yet. Choose Edit and save your guidance to create it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有 SOUL.md。点按“编辑”，写好指导内容并保存即可创建。"
+          }
+        }
+      }
+    },
     "No SOUL.md yet": {
       "localizations": {
         "zh-Hans": {
@@ -7966,6 +8056,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "低"
+          }
+        }
+      }
+    },
+    "Load latest": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "载入最新版本"
+          }
+        }
+      }
+    },
+    "Loading document…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载文档…"
+          }
+        }
+      }
+    },
+    "MEMORY.md is the current memory for this workspace. Your changes may be included in later requests to the model.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MEMORY.md 保存着这个工作区的当前记忆。之后向模型发出请求时，可能会带上你的修改。"
           }
         }
       }
@@ -9991,6 +10111,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "推荐"
+          }
+        }
+      }
+    },
+    "Original workspace document. Loaded revision:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作区原始文档，当前载入的版本："
           }
         }
       }

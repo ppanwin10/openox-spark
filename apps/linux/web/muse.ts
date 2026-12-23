@@ -1,15 +1,15 @@
-import { copiedAvatar, copyOn, keepAvatar, offlineShell, offlineStart } from "./offline-copy";
+import { copiedAvatar, copyOn, copyPreview, keepAvatar, offlineShell, offlineStart } from "./offline-copy";
 import { readFailure, richDescribe } from "./explain";
 import { appShellOn, polished } from "./overlay-kit";
 import type { AgentIdentity, ApprovalReceipt, SoulSnapshot } from "@openox/agent/linux";
-import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
+import { api, APIError, ask, closeOnBackdrop, deferRefreshWhileDialogOpen, failed, formDialog, getContentEpoch, hostConsole, menu, openHostConsole, placeToasts, relativeTime, sheet, toast } from "./client";
 import { h, icon, pagePreview, type IconName } from "./dom";
 import { keepFocus, openScheduleDetails, openSkillsSheet, scheduleSummary, type ScheduleRow, type SkillRow } from "./capabilities";
 import { fileURL, needsHost } from "./file-viewer";
-import { isNetworkError } from "./connection";
-import { editMemory } from "./review";
+import { HostAwayError, isNetworkError } from "./connection";
+import { editMemory, readMemory } from "./review";
 import { memoryWaiting } from "./offline-edits";
-import { editIdentityDocument } from "./identity-document";
+import { editIdentityDocument, originalLineEndings, originalMatches, showOriginal } from "./identity-document";
 import { hostText, locale, region, t, type StringKey } from "./i18n";
 import { loadNotices, loadTodoList, reminderAt } from "./personal-agent";
 import { noticeConversationID } from "../../../packages/agent/src/adapters/linux/notice-target";
@@ -126,19 +126,6 @@ async function openIdentityEditor(host: MuseHost, avatarFocus = false) {
   if (!element?.isConnected || document.querySelector('[data-testid="muse-identity-editor"]')) return;
   const state = await readIdentity(host);
   if (element.isConnected && !document.querySelector('[data-testid="muse-identity-editor"]')) editIdentity(state.agent, host, avatarFocus, state.documentAvailable === true);
-}
-async function openSoulEditor(host: MuseHost) {
-  const element = panel?.element;
-  if (!element?.isConnected || document.querySelector('[data-testid="muse-soul-editor"]')) return;
-  const state = await readIdentity(host);
-  if (element.isConnected && !document.querySelector('[data-testid="muse-soul-editor"]')) openSoul(state.soul, host);
-}
-async function openMemoryEditor() {
-  const element = panel?.element;
-  if (!element?.isConnected || document.querySelector('[data-testid="review-memory-editor"]')) return;
-  const state = await api<{ memory: { text: string; revision: string } }>("/api/review", { signal: AbortSignal.timeout(10_000) });
-  if (!state.memory || typeof state.memory.text !== "string" || typeof state.memory.revision !== "string") throw new Error(t("personalDataInvalid"));
-  if (element.isConnected && !document.querySelector('[data-testid="review-memory-editor"]')) editMemory(state.memory, refreshMuseAgent);
 }
 const desktopEntry = (host: MuseHost) => host.computerPageAvailable() ? { href: "#/computer", label: t("museComputer") }
   : host.desktopAvailable() ? { href: "#/desktop", label: t("museDesktop") } : null;
@@ -709,6 +696,17 @@ async function renderBrowsers(body: HTMLElement, host: MuseHost, active: () => b
     ...browsers.length ? browsers.map(row) : [h("p", { className: "muse-panel-note", "data-testid": "browsers-empty" }, t("browsersEmpty"))]);
 }
 const polishedIdentity = () => polished() && document.documentElement.hasAttribute("data-rich-pages");
+async function readGuidance(host: MuseHost, guarded: boolean, live = false) {
+  if (!guarded) return (await readIdentity(host)).soul;
+  if (live && (offlineStart() || copyPreview())) throw new HostAwayError();
+  const result = await api<Identity>("/api/identity", { signal: AbortSignal.timeout(10_000), live });
+  if (!result?.available) throw new Error(t("museIdentityUnavailable"));
+  const source = validSoul(result.soul);
+  if (source.text !== null && (source.text.length > 8_000 || !await originalMatches(source.text, source.revision))) {
+    throw new Error(t("personalDataInvalid"));
+  }
+  return source;
+}
 type SkillPreview = Pick<SkillRow, "name" | "learned">;
 function readSkillsPreview() {
   return api<{ skills: SkillPreview[] }>("/api/skills").then(value =>
@@ -721,14 +719,42 @@ async function renderIdentity(body: HTMLElement, host: MuseHost, active: () => b
     rich ? readSkillsPreview() : null]);
   if (!state.memory || typeof state.memory.text !== "string" || typeof state.memory.revision !== "string") throw new Error(t("personalDataInvalid"));
   if (!active()) return;
+  const guarded = polishedIdentity(), epoch = getContentEpoch();
+  const checked = guarded && !!crypto.subtle;
+  let opening: { button: HTMLButtonElement } | undefined;
+  async function openDocument(button: HTMLButtonElement) {
+    const element = panel?.element, guidance = button === soul;
+    const selector = guidance ? '[data-testid="muse-soul-editor"]' : '[data-testid="review-memory-editor"]';
+    if (!element?.isConnected || document.querySelector(selector) || opening?.button === button) return;
+    const intent = { button };
+    const current = () => element.isConnected && (guarded ? intent === opening && active() && button.isConnected &&
+      epoch === getContentEpoch() && !document.querySelector("dialog[open]") : !document.querySelector(selector));
+    if (guarded) {
+      opening?.button.removeAttribute("aria-busy");
+      opening = intent;
+      button.setAttribute("aria-busy", "true");
+    }
+    try {
+      if (guidance) {
+        const latest = await readGuidance(host, checked);
+        if (current()) openSoul(latest, host, checked);
+      } else {
+        const latest = await readMemory(checked);
+        if (current()) editMemory(latest, refreshMuseAgent, checked);
+      }
+    } catch (error) { if (current()) failed(error); }
+    finally {
+      if (opening === intent) { opening = undefined; button.removeAttribute("aria-busy"); }
+    }
+  }
   const memory = h("button", { type: "button", className: "muse-file-card memory", "data-testid": "muse-memory",
-    onclick: () => void openMemoryEditor().catch(failed) }, h("strong", {}, "MEMORY"),
+    onclick: () => void openDocument(memory) }, h("strong", {}, "MEMORY"),
     // Decision 0105 (step 3, 3b): changed here without the Host, it says so until the Host has it.
     memoryWaiting() ? h("span", { className: "muse-memory-waiting", "data-testid": "muse-memory-waiting" }, t("editWaiting")) : h("span", {}, t("museAccessCare")),
     h("small", {}, state.memory.text.trim().split("\n")[0]?.slice(0, 80) || t("museNoMemory")), icon("heart", 20));
   const soul = h("button", { type: "button", className: "muse-file-card soul", disabled: !identity, "data-testid": "muse-soul",
     title: identity ? "SOUL.md" : t("museSoulUnavailable"), "aria-label": `SOUL. ${identity ? t("museAccessCare") : t("museSoulUnavailable")}`,
-    onclick: () => { if (identity) void openSoulEditor(host).catch(failed); } }, h("strong", {}, "SOUL"), h("span", {}, t("museAccessCare")),
+    onclick: () => { if (identity) void openDocument(soul); } }, h("strong", {}, "SOUL"), h("span", {}, t("museAccessCare")),
     h("small", {}, identity ? identity.soul.text?.trim().split("\n")[0]?.slice(0, 80) || t(identity.soul.exists ? "museSoulEmpty" : "museSoulMissing") : t("museNotConnected")), icon("heart", 20));
   const restore = polishedIdentity() ? keepFocus(body) : null;
   body.replaceChildren(h("div", { className: "muse-identity-summary", "data-testid": "muse-identity-summary" },
@@ -877,12 +903,14 @@ function editIdentity(source: AgentIdentity, host: MuseHost, avatarFocus: boolea
     h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "muse-identity-close", onclick: () => void view.attempt() }, icon("close"))), form);
   void loadImages().then(() => { if (view.open()) (avatarFocus ? selection : name).focus(); });
 }
-function openSoul(source: SoulSnapshot, host: MuseHost) {
+function openSoul(source: SoulSnapshot, host: MuseHost, guarded: boolean) {
   placeToasts().querySelectorAll(".toast.info").forEach(element => element.remove());
-  let current = source, baseline = source.text ?? "", working = false;
+  const epoch = getContentEpoch();
+  let current = source, working = false;
   const text = h("textarea", { className: "field review-memory-input", rows: 14, maxlength: 8_000, readonly: true,
     "aria-label": "SOUL.md", "data-testid": "muse-soul-input", placeholder: t("museSoulMissingBody") });
-  text.value = baseline;
+  const show = (value: string) => guarded ? showOriginal(text, value) : (text.value = value);
+  let baseline = show(source.text ?? "");
   const status = h("p", { className: "muted small", "data-testid": "muse-soul-status" });
   const revision = h("code", { className: "muse-source-revision", "data-testid": "muse-soul-revision" });
   const draw = () => {
@@ -893,7 +921,7 @@ function openSoul(source: SoulSnapshot, host: MuseHost) {
   const changed = () => text.value !== baseline;
   const beforeUnload = (event: BeforeUnloadEvent) => { if (working || changed()) { event.preventDefault(); event.returnValue = ""; } };
   window.addEventListener("beforeunload", beforeUnload);
-  const view = sheet({ testID: "muse-soul-editor", className: "todo-editor-sheet", label: "SOUL.md",
+  const view = sheet({ testID: "muse-soul-editor", className: guarded ? "todo-editor-sheet identity-original" : "todo-editor-sheet", label: "SOUL.md",
     onClose: () => { window.removeEventListener("beforeunload", beforeUnload); refreshMuseAgent(); },
     canClose: async () => !working && (!changed() || await ask({ title: t("discardChanges"), message: t("formCloseBody"), confirm: t("discard"), destructive: true }) === "confirm") });
   const error = h("p", { className: "form-error", role: "alert", hidden: true, "data-testid": "muse-soul-error" });
@@ -909,27 +937,41 @@ function openSoul(source: SoulSnapshot, host: MuseHost) {
     text.readOnly = false; edit.hidden = true; save.hidden = false; text.focus();
   } }, t("edit"));
   const reload = h("button", { type: "button", className: "button secondary", "data-testid": "muse-soul-reload", onclick: async () => {
-    if (working || changed() && await ask({ title: t("todoReloadTitle"), message: t("museSoulReloadBody"), confirm: t("todoReload") }) !== "confirm") return;
+    if (working || changed() && await ask({ title: guarded ? t("documentReloadTitle", { name: "SOUL.md" }) : t("todoReloadTitle"),
+      message: t("museSoulReloadBody"), confirm: t("todoReload") }) !== "confirm") return;
     lock(true);
-    try { current = (await readIdentity(host)).soul; text.value = baseline = current.text ?? ""; draw(); error.hidden = true; feedback.hidden = true; }
-    catch (failure) { error.textContent = describe(failure); error.hidden = false; feedback.hidden = false; }
+    try {
+      const latest = await readGuidance(host, guarded, true);
+      if (guarded && (!view.open() || epoch !== getContentEpoch())) throw new Error(t("documentWorkspaceChanged"));
+      current = latest;
+      baseline = show(current.text ?? ""); draw(); error.hidden = true; feedback.hidden = true;
+      if (guarded) { text.readOnly = true; edit.hidden = false; save.hidden = true; }
+    } catch (failure) { error.textContent = describe(failure); error.hidden = false; feedback.hidden = false; }
     finally { lock(false); }
   } }, t("todoReload"));
   const save = h("button", { type: "submit", className: "button primary", hidden: true, "data-testid": "muse-soul-save" }, t("save"));
   const form = h("form", { className: "todo-editor-form", onsubmit: async (event: Event) => {
     event.preventDefault(); if (working || text.readOnly) return;
-    const draft = text.value; lock(true, "personalSaving"); error.hidden = true; feedback.hidden = true;
+    if (guarded && !changed()) { view.close(); return; }
+    const draft = guarded ? originalLineEndings(current.text, text.value) : text.value;
+    if (guarded && !draft.trim() && await ask({ title: t("museClearSoul"), confirm: t("documentClear"), destructive: true }) !== "confirm") return;
+    if (guarded && (!view.open() || epoch !== getContentEpoch())) {
+      error.textContent = t("documentWorkspaceChanged"); error.hidden = false; feedback.hidden = false; return;
+    }
+    lock(true, "personalSaving"); error.hidden = true; feedback.hidden = true;
     const finish = (saved: SoulSnapshot, verified = false) => { current = saved; baseline = draft; view.close(); toast(t(verified ? "museVerifiedSave" : "saved")); };
     try {
       const saved = validSoul(await api<SoulSnapshot>("/api/identity/soul", { method: "PUT", json: { expectedSourceRevision: current.revision, text: draft } }));
-      if (saved.text !== draft || !saved.exists) throw new Error(t("personalDataInvalid"));
+      if (saved.text !== draft || !saved.exists || guarded && (!await originalMatches(draft, saved.revision) ||
+        epoch !== getContentEpoch() || !view.open())) throw new Error(t("personalDataInvalid"));
       finish(saved);
     } catch (failure) {
       if (unknownSave(failure)) {
         try {
-          const saved = (await readIdentity(host)).soul;
-          const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(draft)))].map(byte => byte.toString(16).padStart(2, "0")).join("");
-          if (saved.exists && saved.text === draft && saved.revision === digest) { finish(saved, true); return; }
+          const saved = await readGuidance(host, guarded, true);
+          if (saved.exists && saved.text === draft && (guarded ? epoch === getContentEpoch() && view.open() : await originalMatches(draft, saved.revision))) {
+            finish(saved, true); return;
+          }
         } catch {}
       }
       error.textContent = unknownSave(failure) ? t("museSoulSaveUnknown") : failure instanceof APIError && failure.status === 409 ? t("museSoulConflict") : describe(failure);

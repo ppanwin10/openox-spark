@@ -103,8 +103,35 @@ extension WorkspaceClient {
         guard result.deleted else { throw Issue.replaced }
     }
 
-    nonisolated func saveIdentity(_ item: PanelItem, text: String) async throws {
-        struct Source: Decodable { let text, revision: String }
+    private nonisolated struct IdentitySource: Decodable {
+        let text, path: String?
+        let revision: String
+        let exists: Bool?
+    }
+
+    nonisolated func identityOriginal(_ item: PanelItem) async throws -> PanelItem {
+        struct Guidance: Decodable { let available: Bool; let soul: IdentitySource }
+        struct Review: Decodable { let available: Bool; let memory: IdentitySource }
+        guard item.revision?.isEmpty == false else { throw Issue.incompatible }
+        let source: IdentitySource
+        switch item.id {
+        case "soul":
+            let latest: Guidance = try await get("identity")
+            source = latest.soul
+            guard latest.available, source.path == "SOUL.md", source.exists == (source.text != nil),
+                  (source.text?.utf16.count ?? 0) <= 8_000 else { throw Issue.incompatible }
+        case "memory":
+            let latest: Review = try await get("review")
+            source = latest.memory
+            guard latest.available, let text = source.text, text.utf8.count <= 524_288 else { throw Issue.incompatible }
+        default: throw Issue.incompatible
+        }
+        guard source.revision == (source.text.map { Self.digest(Data($0.utf8)) } ?? "missing") else { throw Issue.incompatible }
+        try await verifyAccessScope(permissions: false)
+        return PanelItem(id: item.id, title: item.title, detail: source.text ?? "", revision: source.revision)
+    }
+
+    nonisolated func saveIdentity(_ item: PanelItem, text: String, checked: Bool = false) async throws {
         guard let revision = item.revision else { throw Issue.incompatible }
         let path: String
         switch item.id {
@@ -115,9 +142,14 @@ extension WorkspaceClient {
             path = "identity/document"
         default: throw Issue.incompatible
         }
-        let result: Source = try await write("PUT", path, ["text": text, "expectedSourceRevision": revision])
-        guard result.text == text, !result.revision.isEmpty else { throw Issue.replaced }
-        if item.id == "description", result.revision != Self.digest(Data(text.utf8)) { throw Issue.unconfirmed }
+        let result: IdentitySource = try await write("PUT", path, ["text": text, "expectedSourceRevision": revision])
+        if checked {
+            guard result.text?.utf8.elementsEqual(text.utf8) == true, result.revision == Self.digest(Data(text.utf8)),
+                  item.id != "soul" || result.path == "SOUL.md" && result.exists == true else { throw Issue.unconfirmed }
+        } else {
+            guard result.text == text, !result.revision.isEmpty else { throw Issue.replaced }
+            if item.id == "description", result.revision != Self.digest(Data(text.utf8)) { throw Issue.unconfirmed }
+        }
     }
 
     nonisolated struct Skill: Decodable, Identifiable, Sendable {

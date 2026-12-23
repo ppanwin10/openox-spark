@@ -114,7 +114,11 @@ struct WorkspaceAgentPanel: View {
         .presentationCornerRadius(24)
         #endif
         .sheet(item: $editing) { entry in
-            WorkspaceRecordEditor(.identity(entry), client: client, session: session) { retry += 1 }
+            if index.polishedIdentity {
+                WorkspaceIdentityDocument(item: entry, client: client, session: session) { retry += 1 }
+            } else {
+                WorkspaceRecordEditor(.identity(entry), client: client, session: session) { retry += 1 }
+            }
         }
         .sheet(item: $editingAgent) { agent in
             WorkspaceAgentEditor(agent: agent, client: client, session: session)

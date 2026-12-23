@@ -1,5 +1,8 @@
 import type { ReviewCandidate, ReviewSource } from "@openox/agent/linux";
-import { api, APIError, ask, failed, formDialog, menu, sheet, toast } from "./client";
+import { api, APIError, ask, failed, formDialog, getContentEpoch, menu, sheet, toast } from "./client";
+import { HostAwayError } from "./connection";
+import { originalLineEndings, originalMatches, showOriginal } from "./identity-document";
+import { copyPreview, offlineStart } from "./offline-copy";
 import { keepFocus, skillsContent, type PageHost } from "./capabilities";
 import { h, icon, loader } from "./dom";
 import { combineOn, reasonText } from "./combine-labels";
@@ -37,44 +40,73 @@ export async function loadReviewSummary(): Promise<ReviewSummary> {
   }
 }
 
-export function editMemory(memory: Memory, refresh: () => void) {
+async function matchesMemory(memory: Memory) {
+  if (typeof memory?.text !== "string" || typeof memory.revision !== "string") return false;
+  return memoryWaiting() && memory.revision.startsWith("offline:") || await originalMatches(memory.text, memory.revision);
+}
+
+export async function readMemory(guarded: boolean, live = false) {
+  if (live && (offlineStart() || copyPreview() || memoryWaiting())) throw new HostAwayError();
+  const result = await api<State>("/api/review", { signal: AbortSignal.timeout(10_000), live });
+  const memory = result?.memory;
+  if (typeof memory?.text !== "string" || typeof memory.revision !== "string" ||
+    guarded && (!result.available || !await matchesMemory(memory))) throw new Error(t("personalDataInvalid"));
+  return memory;
+}
+
+export function editMemory(memory: Memory, refresh: () => void, guarded = false) {
   const text = h("textarea", { className: "field review-memory-input", rows: 14, "aria-label": t("memory"), "data-testid": "review-memory-input" });
-  text.value = memory.text;
-  let baseline = memory.text, revision = memory.revision, saving = false;
+  const epoch = getContentEpoch();
+  const show = (value: string) => guarded ? showOriginal(text, value) : (text.value = value);
+  let baseline = show(memory.text), saving = false;
   const error = h("p", { className: "form-error", role: "alert", hidden: true, "data-testid": "review-memory-error" });
   const beforeUnload = (event: BeforeUnloadEvent) => { if (text.value !== baseline) { event.preventDefault(); event.returnValue = ""; } };
   window.addEventListener("beforeunload", beforeUnload);
-  const view = sheet({ testID: "review-memory-editor", className: "todo-editor-sheet", label: t("reviewEditMemory"),
+  const view = sheet({ testID: "review-memory-editor", className: guarded ? "todo-editor-sheet identity-original" : "todo-editor-sheet", label: t("reviewEditMemory"),
     onClose: () => { window.removeEventListener("beforeunload", beforeUnload); refresh(); },
     canClose: async () => !saving && (text.value === baseline
       || await ask({ title: t("discardChanges"), message: t("todoCloseBody"), confirm: t("discard"), destructive: true }) === "confirm") });
   const save = h("button", { type: "submit", className: "button primary", "data-testid": "review-memory-save" }, t("save"));
   const cancel = h("button", { type: "button", className: "button secondary", "data-testid": "review-memory-cancel", onclick: () => void view.attempt() }, t("cancel"));
   const close = h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "review-memory-close", onclick: () => void view.attempt() }, icon("close"));
+  function lock(value: boolean) {
+    saving = value;
+    for (const control of [text, save, cancel, close, reload]) control.disabled = value;
+    if (guarded) view.dialog.setAttribute("aria-busy", String(value));
+  }
+  const here = () => view.open() && epoch === getContentEpoch();
   const reload = h("button", { type: "button", className: "button secondary", hidden: true, "data-testid": "review-memory-reload", onclick: async () => {
-    if (saving || text.value !== baseline && await ask({ title: t("todoReloadTitle"), message: t("reviewReloadBody"), confirm: t("todoReload") }) !== "confirm") return;
-    reload.disabled = true;
+    if (saving || text.value !== baseline && await ask({ title: guarded ? t("documentReloadTitle", { name: "MEMORY.md" }) : t("todoReloadTitle"),
+      message: t("reviewReloadBody"), confirm: t("todoReload") }) !== "confirm") return;
+    if (guarded) lock(true); else reload.disabled = true;
     try {
-      const current = (await api<State>("/api/review")).memory;
-      text.value = baseline = current.text; revision = current.revision;
+      const current = guarded ? await readMemory(true, true) : (await api<State>("/api/review")).memory;
+      if (guarded && !here()) throw new Error(t("documentWorkspaceChanged"));
+      baseline = show(current.text); memory = current;
       feedback.hidden = true; reload.hidden = true;
     } catch (failure) { error.textContent = hostText(failure instanceof Error ? failure.message : String(failure)); error.hidden = false; feedback.hidden = false; }
-    finally { reload.disabled = false; }
+    finally { if (guarded) lock(false); else reload.disabled = false; }
   } }, t("todoReload"));
   const feedback = h("div", { className: "personal-form-feedback", hidden: true }, error, reload);
   const form = h("form", { className: "todo-editor-form", onsubmit: async (event: Event) => {
     event.preventDefault();
     if (saving) return;
-    saving = true; feedback.hidden = true;
-    for (const control of [text, save, cancel, close, reload]) control.disabled = true;
+    if (guarded && text.value === baseline) { view.close(); return; }
+    const draft = guarded ? originalLineEndings(memory.text, text.value) : text.value;
+    if (guarded && !draft.trim() && await ask({ title: t("reviewClearTitle"), message: t("reviewHistoryNote"),
+      confirm: t("reviewClear"), destructive: true }) !== "confirm") return;
+    lock(true); feedback.hidden = true;
     try {
+      if (guarded && !here()) throw new Error(t("documentWorkspaceChanged"));
       // Decision 0105 (step 3, 3b): without the Host, the edit waits for it (when its settings offer that).
-      await api("/api/review/memory", { method: "PUT", json: { text: text.value, expectedSourceRevision: revision }, waits: memoryEditsOn() });
+      const result = await api<Memory>("/api/review/memory", { method: "PUT", json: { text: draft, expectedSourceRevision: memory.revision }, waits: memoryEditsOn() });
+      if (guarded && (result?.text !== draft || !await matchesMemory(result) || !here())) throw new Error(t("reviewMemoryUnknown"));
       baseline = text.value; view.close(); toast(t("saved"));
     } catch (failure) {
-      error.textContent = hostText(failure instanceof Error ? failure.message : String(failure));
+      error.textContent = guarded && failure instanceof APIError && failure.status === 409 ? t("reviewMemoryConflict")
+        : hostText(failure instanceof Error ? failure.message : String(failure));
       error.hidden = false; reload.hidden = false; feedback.hidden = false;
-    } finally { saving = false; for (const control of [text, save, cancel, close, reload]) control.disabled = false; }
+    } finally { lock(false); }
   } }, h("div", { className: "sheet-body todo-editor-body" }, note(t("reviewMemoryAuthority")), text, note(t("reviewHistoryNote"))),
   feedback, h("div", { className: "personal-form-actions" }, cancel, save));
   view.dialog.append(h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title" }, t("reviewEditMemory")), close), form);
