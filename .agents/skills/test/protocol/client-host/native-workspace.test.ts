@@ -907,7 +907,27 @@ for (const soul of [true, false]) test(`NXW-427a/430a open ${soul ? "guidance" :
   } finally { await page.context().close(); }
 }, cardOptions), 35_000);
 
-test("NXW-430a a wrong Memory receipt does not dismiss the draft", () => fixture(async f => {
+test("NXW-427b both dark document actions and the replacement question remain readable", () => fixture(async f => {
+  await useModel(f);
+  const page = await identityCards(f, false);
+  try {
+    await page.getByTestId("muse-soul").press("Enter");
+    await page.getByTestId("muse-soul-edit").press("Enter");
+    await page.getByTestId("muse-soul-input").fill("Keep the original directions.");
+    const save = await page.getByTestId("muse-soul-save").evaluate(viewerContrast);
+    await page.getByTestId("muse-soul-reload").press("Enter");
+    const load = await page.getByTestId("dialog-confirm").evaluate(viewerContrast);
+    await page.getByTestId("dialog-cancel").click();
+    await page.getByTestId("muse-soul-close").press("Enter");
+    await page.getByTestId("dialog-confirm").click();
+    await page.getByTestId("muse-soul-editor").waitFor({ state: "detached" });
+    await page.getByTestId("muse-memory").press("Enter");
+    const memory = await page.getByTestId("review-memory-save").evaluate(viewerContrast);
+    expect(Math.min(save, load, memory)).toBeGreaterThanOrEqual(4.5);
+  } finally { await page.context().close(); }
+}, cardOptions), 30_000);
+
+for (const wrongVersion of [false, true]) test(`NXW-430a/430b wrong Memory ${wrongVersion ? "revision" : "text"} does not dismiss the draft`, () => fixture(async f => {
   await useModel(f);
   const page = await identityCards(f, false);
   try {
@@ -915,7 +935,7 @@ test("NXW-430a a wrong Memory receipt does not dismiss the draft", () => fixture
     let puts = 0;
     await page.route(url => url.pathname === "/api/review/memory", route => {
       puts++;
-      return route.fulfill({ json: original });
+      return route.fulfill({ json: wrongVersion ? { ...original, text: "Keep the ferry time." } : original });
     });
     await page.getByTestId("muse-memory").press("Enter");
     const field = page.getByTestId("review-memory-input");
@@ -927,6 +947,17 @@ test("NXW-430a a wrong Memory receipt does not dismiss the draft", () => fixture
     expect(await field.inputValue()).toBe("Keep the ferry time.");
     expect(puts).toBe(1);
     expect(await f.host.profile.memorySnapshot()).toEqual(original);
+    await page.route(url => url.pathname === "/api/review" && !url.search, route =>
+      route.fulfill({ json: { available: true, memory: { ...original, text: "Wrong replacement" } } }), { times: 1 });
+    const reload = page.getByTestId("review-memory-reload");
+    await reload.press("Enter");
+    const read = page.waitForResponse(r => r.url() === f.origin + "/api/review");
+    await page.getByTestId("dialog-confirm").click();
+    await (await read).finished();
+    expect(await f.until(() => field.isEditable(), Boolean)).toBeTrue();
+    expect(await field.inputValue()).toBe("Keep the ferry time.");
+    expect(await error.isVisible()).toBeTrue();
+    expect(puts).toBe(1);
   } finally { await page.context().close(); }
 }, cardOptions), 30_000);
 
