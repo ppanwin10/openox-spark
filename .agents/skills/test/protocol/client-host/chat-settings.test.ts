@@ -198,6 +198,38 @@ test("NXW-348/349 a named setup review can be opened, never submitted, by naviga
   }, { ...reviewFlags, OPENOX_NATIVE_CONNECTOR_REVIEW: "0" });
 }, 50_000);
 
+test("NXW-347/348 setup navigation cannot bypass an unsupported method or replace a pending request", async () => {
+  await fixture(async f => {
+    const page = await f.open(f.mac, 1280, { hash: "#/settings/services" });
+    const path = "/api/connectors/github.com", original = await f.json(path), settings = await f.json("/api/settings");
+    const id = crypto.randomUUID(), key = `ox.connectors.request.${settings.host.id}.${settings.profile.id}`;
+    const methods: string[] = [];
+    try {
+      await page.getByTestId("connector-search").fill("github.com");
+      await page.route(`**${path}`, route => route.fulfill({ json: { ...original, setup: { ...original.setup, method: "unsupported" } } }), { times: 1 });
+      await page.getByTestId("connector-row-action").press("Enter");
+      await page.getByTestId("connector-detail").or(page.getByTestId("connector-review")).waitFor();
+      expect(await page.getByTestId("connector-review").count()).toBe(0);
+      expect(await page.getByTestId("connector-connect").isDisabled()).toBeTrue();
+      await page.route(`**/api/connectors/requests/${id}`, route => {
+        methods.push(route.request().method());
+        return route.fulfill({ json: { requestId: id, state: "authorizing" } });
+      });
+      await page.evaluate(({ key, id }) => sessionStorage.setItem(key, JSON.stringify({ requestId: id, domain: "github.com" })), { key, id });
+      await page.reload();
+      await page.getByTestId("connector-read-result").waitFor();
+      await page.evaluate(() => new Promise<void>(resolve => {
+        window.addEventListener("hashchange", () => resolve(), { once: true });
+        location.hash = "#/settings/services?connector=drive.google.com&review=setup";
+      }));
+      expect(await page.getByTestId("connector-read-result").isVisible()).toBeTrue();
+      expect(methods.length).toBeGreaterThan(0);
+      expect(methods.every(method => method === "GET")).toBeTrue();
+      expect(f.opened).toEqual([]);
+    } finally { await page.context().close(); }
+  }, reviewFlags);
+}, 40_000);
+
 test("NAC-03 trusted handoff opens the requested connector; no automatic sign-in or secret in the request", async () => {
   await fixture(async f => {
     const model = await useModel(f), id = await newChat(f);
