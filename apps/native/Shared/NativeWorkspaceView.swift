@@ -1363,7 +1363,7 @@ private struct WorkspaceChat: View {
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
             if !block.fromPerson {
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target,
-                                     replyText: replyText, item: item, select: answer == nil ? { selecting = item } : nil)
+                                     replyText: replyText, item: prose ?? item, select: answer == nil ? { selecting = item } : nil)
             }
         }
         .frame(maxWidth: 660, alignment: alignment)

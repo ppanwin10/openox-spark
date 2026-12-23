@@ -475,7 +475,7 @@ struct WorkspaceMessageMenu: View {
             if let agent = target?.agentEmoji {
                 Text(verbatim: agent).accessibilityLabel(String(localized: "Agent reaction: \(agent)"))
             }
-            Menu {
+            let menu = Menu {
                 if let target {
                     Button {
                         Task { await session.reply(to: target) }
@@ -511,14 +511,17 @@ struct WorkspaceMessageMenu: View {
                 }.frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
-            #if os(macOS)
-            .menuStyle(.borderlessButton).fixedSize()
-            #endif
             .disabled(session.sending)
             .help(String(localized: "Message actions"))
             .accessibilityLabel(String(localized: "Message actions"))
             .accessibilityValue(target?.emoji ?? "")
             .accessibilityIdentifier("workspace.actions.\(block.id)")
+            #if os(macOS)
+            if item?.requiresLinkPress == true { menu.workspaceValueMenu().fixedSize() }
+            else { menu.menuStyle(.borderlessButton).fixedSize() }
+            #else
+            menu
+            #endif
         }
     }
 }
