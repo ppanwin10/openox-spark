@@ -172,8 +172,8 @@ struct WorkspaceConnectorView: View {
                 if external { Image(systemName: "arrow.up.forward").font(.caption).accessibilityHidden(true) }
             }
             .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
-            .foregroundStyle(primary ? Color.workspaceBackground : Theme.text)
-            .background(primary ? Theme.workspaceAccent : WorkspaceConnectorDirectory.surface, in: RoundedRectangle(cornerRadius: 22))
+            .foregroundStyle(primary ? (session.palette == .auto ? Color.workspaceBackground : session.palette.ink) : Theme.text)
+            .background(primary ? session.palette.fill : WorkspaceConnectorDirectory.surface, in: RoundedRectangle(cornerRadius: 22))
             .contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(id)")
@@ -307,7 +307,8 @@ struct WorkspaceTaskPreferences: View {
                     Text(String(localized: "Tasks")).foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
                     WorkspaceSettingsCard {
                         if let value = options?.finishedLine {
-                            finished(value).toggleStyle(WorkspaceSwitch()).padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 56)
+                            finished(value).toggleStyle(WorkspaceSwitch(accent: session.palette))
+                                .padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 56)
                         }
                         if let current = options?.minutes {
                             if options?.finishedLine != nil { Theme.settingsDivider }

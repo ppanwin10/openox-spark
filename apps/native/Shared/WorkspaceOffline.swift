@@ -23,7 +23,7 @@ enum WorkspaceOutbox {
         let model: WorkspaceClient.Model?
     }
 
-    private static func workspace(_ host: HostRecord, scope: HostRecord.ChatScope, allowLocal: Bool = false) -> WKWebView? {
+    static func workspace(_ host: HostRecord, scope: HostRecord.ChatScope, allowLocal: Bool = false) -> WKWebView? {
         let app = AppModel.shared
         guard let page = app.webView, let selected = app.previewHost,
               host.kind == .remote && host.connectionID == scope.profile || allowLocal && host.kind == .thisMac && HostAddress.isLoopback(host.origin),

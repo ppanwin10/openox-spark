@@ -43,6 +43,10 @@ final class WorkspaceSession {
                 portrait = nil
                 portraitProblem = nil
             }
+            if index?.settingsSections.isEmpty != false {
+                appearance = nil
+                appearanceStatus = .idle
+            }
         }
     }
     private(set) var portrait: CGImage?
@@ -61,6 +65,9 @@ final class WorkspaceSession {
         didSet { if page != oldValue { pageRevision += 1; goalIssue = nil } }
     }
     var settingsPresented = false
+    private(set) var appearance: WorkspaceAppearance?
+    private(set) var appearanceStatus = WorkspaceAppearance.Status.idle
+    var palette: WorkspaceAppearance.Accent { appearance?.accent ?? .auto }
     var libraryFilters: [WorkspaceClient.Page: WorkspaceClient.LibraryFilter] = [:]
     var librarySection: WorkspaceClient.Page? {
         guard let page, WorkspaceClient.Page.libraryPages.contains(page), index?.richLibrary == true,
@@ -1040,6 +1047,34 @@ final class WorkspaceSession {
             guard revision == pageRevision else { return }
             notice = String(localized: "Couldn’t confirm this request. Check its latest status before trying again.")
             reload += 1
+        }
+    }
+
+    func checkAppearance(using source: WorkspaceClient, choosing choice: WorkspaceAppearance.Choice? = nil) async {
+        guard !Task.isCancelled, uses(source), source.matchesAccessHost(host), index?.settingsSections.isEmpty == false,
+              appearanceStatus != .checking else { return }
+        if let choice {
+            guard settingsPresented, !saving, !sending, !loading, appearanceStatus == .idle,
+                  let appearance, !choice.matches(appearance) else { return }
+            saving = true
+        }
+        appearanceStatus = .checking
+        defer {
+            if choice != nil { saving = false }
+            if appearanceStatus == .checking { appearanceStatus = .idle }
+        }
+        do {
+            let result = try await WorkspaceAppearance.checked(in: self, using: source, choice: choice)
+            guard !Task.isCancelled, uses(source), index?.settingsSections.isEmpty == false else { return }
+            appearance = result
+            #if os(macOS)
+            if AppModel.workspaceChrome {
+                AppModel.shared.workspaceTheme = result.mode.scheme.map { (host.id, $0) }
+            }
+            #endif
+        } catch {
+            guard !Task.isCancelled, uses(source), index?.settingsSections.isEmpty == false else { return }
+            appearanceStatus = .unavailable
         }
     }
 

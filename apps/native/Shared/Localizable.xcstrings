@@ -11385,6 +11385,91 @@
         }
       }
     },
+    "Full workspace language": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完整工作区语言" } }
+      }
+    },
+    "Auto-detect": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自动检测" } }
+      }
+    },
+    "Appearance": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "外观" } }
+      }
+    },
+    "Mode": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模式" } }
+      }
+    },
+    "Light": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "浅色" } }
+      }
+    },
+    "Dark": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "深色" } }
+      }
+    },
+    "System": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "跟随系统" } }
+      }
+    },
+    "Theme color": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "主题色" } }
+      }
+    },
+    "Blue": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "蓝色" } }
+      }
+    },
+    "Azure": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "天蓝" } }
+      }
+    },
+    "Purple": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "紫色" } }
+      }
+    },
+    "Pink": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粉色" } }
+      }
+    },
+    "Amber": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "琥珀色" } }
+      }
+    },
+    "Olive": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "橄榄绿" } }
+      }
+    },
+    "Sand": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "沙色" } }
+      }
+    },
+    "Neutral": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "中性色" } }
+      }
+    },
+    "Couldn’t confirm the appearance on this device.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法确认这台设备上的外观设置。" } }
+      }
+    },
     "Settings voice section": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "语音与形象" } }

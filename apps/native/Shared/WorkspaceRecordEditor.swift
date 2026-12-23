@@ -193,8 +193,8 @@ struct WorkspaceIdentityDocument: View {
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(minWidth: 44, maxWidth: typeSize >= .xxLarge ? .infinity : nil, minHeight: 44)
-                .foregroundStyle(primary ? Color.workspaceBackground : Theme.text)
-                .background(primary ? Theme.workspaceAccent : Color(light: 0xEAEAEA, dark: 0x333333), in: Capsule())
+                .foregroundStyle(primary ? (session.palette == .auto ? Color.workspaceBackground : session.palette.ink) : Theme.text)
+                .background(primary ? session.palette.fill : Color(light: 0xEAEAEA, dark: 0x333333), in: Capsule())
                 .contentShape(Capsule())
         }
         .accessibilityIdentifier("workspace.editor-\(id)")

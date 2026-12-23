@@ -175,7 +175,8 @@ struct WorkspaceSkillsView: View {
                 Button { creating = true } label: {
                     Label(String(localized: "New skill"), systemImage: "plus")
                         .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: actionHeight)
-                        .foregroundStyle(Color.workspaceBackground).background(Theme.workspaceAccent, in: RoundedRectangle(cornerRadius: actionHeight / 2))
+                        .foregroundStyle(session.palette == .auto ? Color.workspaceBackground : session.palette.ink)
+                        .background(session.palette.fill, in: RoundedRectangle(cornerRadius: actionHeight / 2))
                         .contentShape(Rectangle())
                 }
                 .frame(minHeight: 44).contentShape(Rectangle())
@@ -249,7 +250,7 @@ struct WorkspaceSkillsView: View {
                 Toggle(String(localized: "Use \(skill.name)"), isOn: Binding(get: { skill.enabled }, set: { value in
                     run { try await client.setSkill(skill, enabled: value); retry += 1 }
                 }))
-                .toggleStyle(WorkspaceSwitch(showsLabel: false))
+                .toggleStyle(WorkspaceSwitch(showsLabel: false, accent: session.palette))
                 .accessibilityIdentifier("workspace.skill-use.\(skill.name)")
                 if skill.removable {
                     Menu {

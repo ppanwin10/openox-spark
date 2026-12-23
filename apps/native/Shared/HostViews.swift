@@ -414,6 +414,7 @@ struct HostsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var removing: HostRecord?
     #if os(iOS)
+    @Environment(\.colorScheme) private var systemScheme
     @State private var preview = false
     #endif
     /// Decision 0083 (part 3a): in builds with This iPhone, a computer is left (Leave…) rather than removed.
@@ -480,7 +481,7 @@ struct HostsView: View {
             .navigationTitle(String(localized: "Hosts"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .fullScreenCover(isPresented: $preview) { NativeWorkspaceView() }
+            .fullScreenCover(isPresented: $preview) { NativeWorkspaceView(systemScheme: systemScheme) }
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

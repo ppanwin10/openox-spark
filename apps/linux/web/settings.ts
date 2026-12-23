@@ -244,6 +244,42 @@ const accents = [
   { id: "sand", color: "#B59B77", text: "#211507", label: () => t("museAccentSand") },
   { id: "neutral", color: "#EEEEEE", text: "#181818", label: () => t("museAccentNeutral") },
 ];
+const modes: readonly Theme[] = ["light", "dark", "system"];
+const isMode = (value: string): value is Theme => modes.some(mode => mode === value);
+const isAccent = (value: string) => accents.some(accent => accent.id === value);
+
+export function workspaceAppearance(edit?: { field: "mode" | "accent"; before: string; value: string }) {
+  const read = () => {
+    const mode = localStorage.getItem("ox.theme") ?? "system";
+    const accent = localStorage.getItem("ox.muse-accent") ?? "auto";
+    const language = localStorage.getItem("ox.language") ?? "auto";
+    if (!isMode(mode) || !isAccent(accent) || !["auto", "en", "zh-Hans"].includes(language)) return null;
+    return { mode, accent, language };
+  };
+  try {
+    const previous = read();
+    if (!previous || edit === undefined) return previous;
+    if (!edit || (edit.field !== "mode" && edit.field !== "accent") || previous[edit.field] !== edit.before) return null;
+    if (edit.field === "mode") {
+      if (!isMode(edit.value)) return null;
+      if (edit.value === "system") localStorage.removeItem("ox.theme");
+      else localStorage.setItem("ox.theme", edit.value);
+    } else {
+      if (!isAccent(edit.value)) return null;
+      localStorage.setItem("ox.muse-accent", edit.value);
+    }
+    const result = read();
+    if (!result || result[edit.field] !== edit.value) return null;
+    applyTheme(result.mode);
+    applyMuseAccent(true);
+    refreshSettings("general");
+    return result;
+  } catch (error) {
+    if (error instanceof DOMException) return null;
+    throw error;
+  }
+}
+
 export function applyMuseAccent(enabled: boolean) {
   const root = document.documentElement;
   const selected = accents.find(accent => accent.id === stored("ox.muse-accent")) ?? accents[0]!;
@@ -546,7 +582,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
   if (!live()) return;
   const theme = (stored("ox.theme") as Theme | null) ?? "system";
   const mode = h("div", { className: "muse-mode-picker", role: "group", "aria-label": t("appearance") },
-    ...(["light", "dark", "system"] as const).map(value => h("button", { type: "button", "data-testid": `muse-theme-${value}`,
+    ...modes.map(value => h("button", { type: "button", "data-testid": `muse-theme-${value}`,
       title: t(value === "light" ? "themeLight" : value === "dark" ? "themeDark" : "themeSystem"),
       "aria-label": t(value === "light" ? "themeLight" : value === "dark" ? "themeDark" : "themeSystem"), "aria-pressed": String(theme === value),
       onclick: () => { applyTheme(value, true); renderBody(); } }, icon(value === "light" ? "sun" : value === "dark" ? "moon" : "monitor", 18))));

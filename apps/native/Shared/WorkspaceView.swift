@@ -5,6 +5,7 @@ import WebKit
 struct RootView: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
+    @Environment(\.colorScheme) private var systemScheme
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
@@ -53,7 +54,9 @@ struct RootView: View {
         #endif
         #if os(iOS)
         .sheet(item: $model.download) { DownloadSheet(file: $0) }
-        .fullScreenCover(isPresented: $model.previewPresented, onDismiss: model.finishPreviewDismissal) { NativeWorkspaceView() }
+        .fullScreenCover(isPresented: $model.previewPresented, onDismiss: model.finishPreviewDismissal) {
+            NativeWorkspaceView(systemScheme: systemScheme)
+        }
         // Decision 0085: the away chat, over its computer's workspace.
         .fullScreenCover(item: Binding(get: { AwayCenter.shared.shown }, set: { AwayCenter.shared.shown = $0 })) { AwayChatView(shown: $0) }
         // Decision 0083 (part 2): a copy that didn't finish, a pairing still watched, the backup's end and Undo on the computer, at launch and on return.

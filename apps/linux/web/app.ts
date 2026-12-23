@@ -16,7 +16,7 @@ import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUp
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
-  pendingSettingsVerification, settingsHeading, showConnector, type SettingsHost, type SettingsTab, type Provider } from "./settings";
+  pendingSettingsVerification, settingsHeading, showConnector, workspaceAppearance, type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
@@ -5948,6 +5948,14 @@ async function sideChatReady(input: NativeScope & { chat: number; request?: stri
   return true;
 }
 
+function nativeAppearance(scope: NativeScope, edit?: Parameters<typeof workspaceAppearance>[0]) {
+  const settings = state.settings;
+  if (!uiPolish() || !settings?.features?.nativeApps || !settings.features.permissions || !state.paired || onPhone()
+    || readOnly() || hostAway() || offlineStart() || leavingForLive || document.documentElement.inert
+    || !scope?.device || scope.device !== state.deviceID || scope.profile !== settings.profile.id || scope.epoch !== settings.contentEpoch) return null;
+  return workspaceAppearance(edit);
+}
+
 function nativeChatEntry() {
   const { route, settings, view } = state;
   if (route.name !== "chat" || contextRoute() || !appShell() || !settings?.features?.nativeApps || onPhone()
@@ -6954,6 +6962,7 @@ if (window.top === window && nativeShell()?.previewWorkspace) {
     Object.defineProperty(window, "openoxReleaseWorkspace", { value: releaseForNative(), writable: false, configurable: false });
   } else {
     Object.defineProperty(window, "openoxPreviewChat", { value: nativeChatEntry, writable: false, configurable: false });
+    Object.defineProperty(window, "openoxWorkspaceAppearance", { value: nativeAppearance, writable: false, configurable: false });
   }
   if (nativeShell()?.hostSwitch === true) {
     Object.defineProperty(window, "openoxHostSwitch", { value: releaseForHostSwitch(), writable: false, configurable: false });

@@ -189,8 +189,8 @@ struct WorkspaceSettingsView: View {
                         }
                     } else {
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 24) {
-                                if page == .voice { voice } else { general }
+                            VStack(alignment: .leading, spacing: page == .voice ? 24 : 20) {
+                                if page == .voice { voice } else { general(wide: wide) }
                             }
                             .padding(.horizontal, wide ? 24 : 20).padding(.bottom, 24)
                         }
@@ -294,12 +294,10 @@ struct WorkspaceSettingsView: View {
         .accessibilityIdentifier("workspace.settings-full")
     }
 
-    @ViewBuilder private var general: some View {
+    @ViewBuilder private func general(wide: Bool) -> some View {
         if let notice = session.notice { Text(verbatim: notice).font(.callout) }
-        WorkspaceSettingsCard {
-            WorkspaceSettingLink(title: String(localized: "Appearance and language"), id: "settings-appearance", external: true) {
-                full("settings/general")
-            }
+        WorkspaceAppearance.Controls(client: client, session: session, wide: wide) {
+            full("settings/general")
         }
         if let enabled = session.index?.automaticHelp {
             WorkspaceSettingsCard {
@@ -312,7 +310,7 @@ struct WorkspaceSettingsView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .toggleStyle(WorkspaceSwitch())
+                .toggleStyle(WorkspaceSwitch(accent: session.palette))
                 .padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 56)
                 .disabled(readingHelp || session.loading).accessibilityIdentifier("workspace.automatic-help")
             }

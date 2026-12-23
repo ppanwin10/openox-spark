@@ -4,6 +4,9 @@ import OSLog
 
 struct NativeWorkspaceView: View {
     var main: (session: WorkspaceSession, returnToFull: () -> Void)?
+    #if os(iOS)
+    let systemScheme: ColorScheme
+    #endif
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
@@ -13,6 +16,9 @@ struct NativeWorkspaceView: View {
                 WorkspaceScreen(session: main.session, returnToFull: main.returnToFull).id(main.session.host.id)
             } else if let session = model.preview, let host = model.previewHost, session.matches(host) {
                 WorkspaceScreen(session: session).id(host.id)
+                    #if os(iOS)
+                    .preferredColorScheme(session.appearance.map { $0.mode.scheme ?? systemScheme })
+                    #endif
             } else {
                 ContentUnavailableView {
                     Label(String(localized: "Select a computer"), systemImage: "desktopcomputer")
@@ -46,6 +52,7 @@ private struct WorkspaceScreen: View {
     @State private var pressed: WorkspacePressedMessage?
     @State private var selecting: WorkspacePressedMessage?
     #if os(iOS)
+    @Environment(\.colorScheme) private var scheme
     @State private var plus: WorkspacePlusAction?
     @State private var keyboardVisible = false
     #else
@@ -201,6 +208,9 @@ private struct WorkspaceScreen: View {
                     .onChange(of: session.page) { _, _ in dismissMessage() }
                     .sheet(item: $selecting) { item in WorkspaceTextSelection(item: item, session: session) }
                     .task(id: index.agentPortrait) { await session.loadPortrait(using: client) }
+                    .task(id: index.settingsSections.isEmpty) {
+                        if !index.settingsSections.isEmpty { await session.checkAppearance(using: client) }
+                    }
                     .sheet(item: $sheet, onDismiss: finishListReturn) { item in
                         if item == .talk {
                             WorkspaceVoiceView(mode: .talk, session: session)
@@ -238,6 +248,7 @@ private struct WorkspaceScreen: View {
                         WorkspaceSettingsView(client: client, session: session, index: index)
                             .presentationDragIndicator(.visible)
                             .presentationCornerRadius(24)
+                            .preferredColorScheme(session.appearance.map { $0.mode.scheme ?? scheme })
                     }
                     #endif
                     .onChange(of: index.settingsSections.isEmpty) { _, unavailable in
@@ -1723,8 +1734,8 @@ private struct WorkspaceChat: View {
         #endif
         return Image(stop ? "ChatStop" : "ChatSend")
             .frame(width: size, height: size)
-            .foregroundStyle(.white)
-            .background(Theme.workspaceAccent, in: Circle())
+            .foregroundStyle(session.palette.ink)
+            .background(session.palette.fill, in: Circle())
             #if os(iOS)
             .frame(width: 44, height: 44)
             #endif
@@ -1755,8 +1766,8 @@ private struct WorkspaceChat: View {
                 Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))
                     .frame(width: 36, height: 36)
                     #if os(iOS)
-                    .foregroundStyle(Color.white)
-                    .background(enabled ? Theme.workspaceAccent : Theme.secondaryText, in: Circle())
+                    .foregroundStyle(enabled ? session.palette.ink : Color.white)
+                    .background(enabled ? session.palette.fill : Theme.secondaryText, in: Circle())
                     #else
                     .foregroundStyle(enabled ? Color.workspaceBackground : Theme.secondaryText)
                     .background(enabled ? Theme.text : Color.workspaceBackground, in: Circle())

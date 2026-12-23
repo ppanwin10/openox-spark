@@ -321,13 +321,13 @@ struct WorkspaceLibraryView: View {
             } label: {
                 #if os(iOS)
                 TabGlyph(key: "plus").stroke(style: .navigation(22)).frame(width: 22, height: 22)
-                    .foregroundStyle(.white).frame(width: 44, height: 44).background(Theme.workspaceAccent, in: Circle())
+                    .foregroundStyle(session.palette.ink).frame(width: 44, height: 44).background(session.palette.fill, in: Circle())
                 #else
                 HStack(spacing: 8) {
                     TabGlyph(key: "plus").stroke(style: .navigation(18)).frame(width: 18, height: 18).accessibilityHidden(true)
                     Text(String(localized: "Create a space")).font(.system(size: 14))
                 }
-                .foregroundStyle(.white).padding(.horizontal, 12).frame(height: 36).background(Theme.workspaceAccent, in: Capsule())
+                .foregroundStyle(session.palette.ink).padding(.horizontal, 12).frame(height: 36).background(session.palette.fill, in: Capsule())
                 #endif
             }
             .buttonStyle(WorkspacePress()).disabled(session.saving || session.sending || problem != nil)

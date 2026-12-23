@@ -58,6 +58,7 @@ struct WorkspacePress: ButtonStyle {
 
 struct WorkspaceSwitch: ToggleStyle {
     var showsLabel = true
+    var accent: WorkspaceAppearance.Accent = .auto
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     func makeBody(configuration: Configuration) -> some View {
@@ -68,10 +69,11 @@ struct WorkspaceSwitch: ToggleStyle {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Capsule()
-                    .fill(configuration.isOn ? Theme.workspaceAccent : Theme.workspaceSecondary)
+                    .fill(configuration.isOn ? accent.fill : Theme.workspaceSecondary)
                     .frame(width: 40, height: 24)
+                    .overlay { if configuration.isOn && accent == .neutral { Capsule().strokeBorder(Theme.workspaceSecondary) } }
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(.white).frame(width: 20, height: 20).padding(2)
+                        Circle().fill(configuration.isOn ? accent.ink : .white).frame(width: 20, height: 20).padding(2)
                     }
                     .animation(reduced ? nil : .easeOut(duration: 0.16), value: configuration.isOn)
                     .frame(width: 44, height: 44)
