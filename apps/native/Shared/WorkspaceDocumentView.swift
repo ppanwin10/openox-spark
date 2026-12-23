@@ -23,6 +23,9 @@ struct WorkspaceText: View {
     let text: String
     let markdown: Bool
     var highlight: String?
+    var markProse = false
+
+    struct Prose: TextAttribute {}
 
     private static func parsed(_ text: String) -> AttributedString? {
         guard text.utf8.count <= 200 * 1024 else { return nil }
@@ -40,17 +43,24 @@ struct WorkspaceText: View {
     }
 
     private var content: Text {
-        let parsed = markdown ? Self.parsed(text) : nil
+        var value = markdown ? Self.parsed(text) : nil
         if let highlight, !highlight.isEmpty {
-            var value = parsed ?? AttributedString(text)
-            if let range = value.range(of: highlight) {
-                value[range].backgroundColor = Theme.searchMark
-                value[range].foregroundColor = Theme.searchInk
+            var highlighted = value ?? AttributedString(text)
+            if let range = highlighted.range(of: highlight) {
+                highlighted[range].backgroundColor = Theme.searchMark
+                highlighted[range].foregroundColor = Theme.searchInk
             }
-            return Text(value)
+            value = highlighted
         }
-        if let parsed { return Text(parsed) }
-        return Text(verbatim: text)
+        guard let value else { return Text(verbatim: text) }
+        guard markProse, value.runs.prefix(65).count <= 64 else { return Text(value) }
+        var result = Text(verbatim: "")
+        for run in value.runs {
+            let piece = Text(AttributedString(value[run.range]))
+            let words = run.link == nil && run.imageURL == nil ? piece.customAttribute(Prose()) : piece
+            result = Text("\(result)\(words)")
+        }
+        return result
     }
 
     var body: some View {

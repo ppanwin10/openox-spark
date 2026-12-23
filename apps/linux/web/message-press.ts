@@ -4,11 +4,12 @@ import { t } from "./i18n";
 import { haptic } from "./app-shell";
 import { closePressLayer, polished, pressLayer, refocus, typingField } from "./overlay-kit";
 import { react, type MessageActionHost } from "./message-actions";
-import { reactionEmojis } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
+import { reactionEmojis, type MessageTarget } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 
 export interface PressHost extends MessageActionHost {
   /** Whether long-press menus are on (the app shell, decision 0056). */
   on(): boolean;
+  linkPress(): boolean;
   copy(text: string): void;
   select(text: string): void;
   /** Decision 0064 (C9): why actions that need the Host can't be used now, or null while it's reachable. */
@@ -24,7 +25,7 @@ const pressDelay = 480;
 const covered = new Set(["copy-message", "copy-reply", "share-reply"]);
 
 /** The message a pointer is on, and the part that lifts: a user message's bubble, or the text of one of the reply's parts. */
-function messageAt(node: EventTarget | null): Pressed | undefined {
+function messageAt(node: EventTarget | null, scoped = false): Pressed | undefined {
   const target = node as Element | null;
   if (!target?.closest || target.closest("a, button, input, textarea, select, summary, label, img, video, audio, [role=button], [contenteditable]")) return undefined;
   const bubble = target.closest<HTMLElement>(".turn.user .bubble");
@@ -34,7 +35,13 @@ function messageAt(node: EventTarget | null): Pressed | undefined {
   }
   const part = target.closest<HTMLElement>(".message-part"), text = part?.querySelector<HTMLElement>(":scope > .message-text");
   const source = part?.querySelector<HTMLElement>(":scope > [data-message-actions]")?.dataset.messageActions;
-  return text && source && text.contains(target) ? { element: text, source, role: "assistant" } : undefined;
+  if (!text || !source || !text.contains(target)) return;
+  if (scoped && text.querySelector(":scope > :is(.ox-cards, .ox-table, .ox-timeline, .ox-choices)")) {
+    const paragraph = target.closest("p");
+    if (paragraph?.parentElement !== text) return;
+    return { element: paragraph, source, role: "assistant" };
+  }
+  return { element: text, source, role: "assistant" };
 }
 
 export function closePressMenu() { closePressLayer(); }
@@ -43,13 +50,25 @@ export function closePressMenu() { closePressLayer(); }
  * A choice, a tap outside, Escape, scrolling or resizing closes it. Listens on `root` once; does nothing while `host.on()` is false. */
 export function pressMessages(root: Document | HTMLElement, host: PressHost) {
   let timer: ReturnType<typeof setTimeout> | undefined, start: { x: number; y: number } | undefined, holding = false, swallowUntil = 0;
-  const cancel = () => { clearTimeout(timer); timer = undefined; start = undefined; };
+  let unselected: { node: EventTarget | null; target: MessageTarget; revision: number } | undefined;
+  const cancel = () => { clearTimeout(timer); timer = undefined; start = undefined; unselected = undefined; };
   root.addEventListener("pointerdown", event => {
     const pointer = event as PointerEvent;
     cancel();
-    if (pointer.pointerType === "mouse" || !pointer.isPrimary || !host.on()) return;
-    const pressed = messageAt(pointer.target);
-    if (!pressed || !host.current(pressed.source)) return;
+    const mouse = pointer.pointerType === "mouse";
+    if (!pointer.isPrimary || (mouse && pointer.button !== 2) || !host.on()) return;
+    const scoped = host.linkPress();
+    if (mouse && (!scoped || !getSelection()?.isCollapsed)) return;
+    const pressed = messageAt(pointer.target, scoped);
+    if (!pressed) return;
+    const current = host.current(pressed.source);
+    if (!current) return;
+    if (mouse) {
+      if (pressed.role === "assistant" && (pressed.element.matches("p") || pressed.element.querySelector("a[href]"))) {
+        unselected = { node: pointer.target, ...current };
+      }
+      return;
+    }
     start = { x: pointer.clientX, y: pointer.clientY };
     timer = setTimeout(() => { timer = undefined; start = undefined; holding = true; haptic("medium"); open(pressed, host); }, pressDelay);
   });
@@ -75,13 +94,21 @@ export function pressMessages(root: Document | HTMLElement, host: PressHost) {
     open(pressed, host);
   });
   root.addEventListener("contextmenu", event => {
+    const down = unselected;
+    unselected = undefined;
     // A touch's long press also brings the browser's menu on some phones: the one opened already stands.
     if (holding || Date.now() < swallowUntil) { event.preventDefault(); return; }
     if (!host.on()) return;
-    // Text someone selected keeps the browser's own menu (Copy, Look Up).
-    if (getSelection()?.toString()) return;
-    const pressed = messageAt(event.target);
-    if (!pressed || !host.current(pressed.source)) return;
+    const scoped = host.linkPress();
+    const pressed = messageAt(event.target, scoped);
+    if (!pressed) return;
+    const current = host.current(pressed.source);
+    if (!current || (down && (!scoped || down.node !== event.target || down.target !== current.target || down.revision !== current.revision))) return;
+    const selection = getSelection();
+    if (selection?.toString()) {
+      if (!down || selection.rangeCount !== 1 || !pressed.element.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+      selection.removeAllRanges();
+    }
     event.preventDefault();
     open(pressed, host);
   });
@@ -124,7 +151,8 @@ function open(pressed: Pressed, host: PressHost) {
   ];
   const copyOf = element.cloneNode(true) as HTMLElement;
   for (const node of [copyOf, ...copyOf.querySelectorAll<HTMLElement>("[data-testid], [id]")]) { node.removeAttribute("data-testid"); node.removeAttribute("id"); }
-  const lift = h("div", { className: `press-lift ${role}`, "aria-hidden": "true" }, h("div", { className: `turn ${role === "user" ? "user" : "agent"}` }, copyOf));
+  const content = element.matches(".message-text > p") ? h("div", { className: "markdown message-text" }, copyOf) : copyOf;
+  const lift = h("div", { className: `press-lift ${role}`, "aria-hidden": "true" }, h("div", { className: `turn ${role === "user" ? "user" : "agent"}` }, content));
   const reactions = h("div", { className: "press-reactions", role: "toolbar", "aria-label": t("mrReact"), "data-testid": "press-reactions" },
     ...reactionEmojis.map((emoji, index) => h("button", { type: "button", className: `press-emoji${current.target.emoji === emoji ? " selected" : ""}`, disabled: !!away,
       "aria-pressed": String(current.target.emoji === emoji), "aria-label": emoji, "data-testid": `press-reaction-${index}`,

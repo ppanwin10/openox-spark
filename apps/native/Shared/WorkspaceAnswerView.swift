@@ -5,6 +5,9 @@ struct WorkspaceAnswerView: View {
     let block: WorkspaceClient.Block
     let chat: WorkspaceClient.Chat
     let session: WorkspaceSession
+    let item: WorkspacePressedMessage?
+    @Binding var pressed: WorkspacePressedMessage?
+    @Binding var selecting: WorkspacePressedMessage?
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric private var cardWidth: CGFloat = 214
     @ScaledMetric private var columnWidth: CGFloat = 132
@@ -14,31 +17,46 @@ struct WorkspaceAnswerView: View {
 
     var body: some View {
         let highlight = session.sourceWindow?.matches(block) == true ? session.sourceWindow?.match : nil
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: item == nil ? 14 : 16) {
             ForEach(Array(answer.parts.enumerated()), id: \.offset) { index, part in
                 let key = "\(block.id).\(index)"
-                switch part {
-                case .prose(let text):
-                    WorkspaceText(text: text, markdown: true, highlight: highlight).textSelection(.enabled)
-                case .literal(let code):
-                    WorkspaceText(text: code, markdown: false, highlight: highlight).font(.callout.monospaced()).textSelection(.enabled)
-                        .accessibilityIdentifier("workspace.literal.\(key)")
-                case .cards(let cards):
-                    heading(cards.heading)
-                    group(cards, key: key).modifier(WorkspaceLinkReview())
-                case .table(let table):
-                    heading(table.heading)
-                    comparison(table, key: key).modifier(WorkspaceLinkReview())
-                case .timeline(let timeline):
-                    heading(timeline.heading)
-                    events(timeline, key: key).modifier(WorkspaceLinkReview())
-                case .choices(let options):
-                    choices(options, key: key)
+                if let item, let action = answer.proseAction(at: index, for: item) {
+                    WorkspaceReplyProse(session: session, item: action, highlight: highlight, pressed: $pressed, selecting: $selecting)
+                } else if item != nil {
+                    let width: CGFloat? = if case .cards(let cards) = part, cards.layout == .list { 370 } else { nil }
+                    VStack(alignment: .leading, spacing: 8) {
+                        content(part, key: key, highlight: highlight)
+                    }
+                    .padding(8).frame(maxWidth: width, alignment: .leading)
+                    .background(Color(light: 0xE9EAEB, dark: 0x1F1F20), in: RoundedRectangle(cornerRadius: 22))
+                } else {
+                    content(part, key: key, highlight: highlight)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .multilineTextAlignment(.leading)
+    }
+
+    @ViewBuilder private func content(_ part: WorkspaceAnswer.Part, key: String, highlight: String?) -> some View {
+        switch part {
+        case .prose(let text):
+            WorkspaceText(text: text, markdown: true, highlight: highlight).textSelection(.enabled)
+        case .literal(let code):
+            WorkspaceText(text: code, markdown: false, highlight: highlight).font(.callout.monospaced()).textSelection(.enabled)
+                .accessibilityIdentifier("workspace.literal.\(key)")
+        case .cards(let cards):
+            heading(cards.heading)
+            group(cards, key: key).modifier(WorkspaceLinkReview())
+        case .table(let table):
+            heading(table.heading)
+            comparison(table, key: key).modifier(WorkspaceLinkReview())
+        case .timeline(let timeline):
+            heading(timeline.heading)
+            events(timeline, key: key).modifier(WorkspaceLinkReview())
+        case .choices(let options):
+            choices(options, key: key)
+        }
     }
 
     @ViewBuilder private func heading(_ text: String?) -> some View {

@@ -7088,6 +7088,7 @@ function askFullCopy() {
 window.addEventListener("hashchange", () => { closePressMenu(); route(); });
 // Round 5 (decision 0056): a long press on a message (a right-click on a desktop) lifts it, with the reactions above it and its actions below.
 pressMessages(document, { ...messageActionHost, on: () => appShell(), copy: text => void copyMuseMessage(text), select: selectMessageText,
+  linkPress: () => state.settings?.features?.nativeLinkPress === true && !hostAway() && !readOnly(),
   // Decision 0083 (part 2b): a read-only copy keeps Copy and Select; reactions and Reply say why.
   away: () => hostAway() ? (updatingNow() ? t("fastOpenWait") : say("connNeedsHost", connectionEnv())) : readOnly() ? t("readOnlyNow") : null });
 /** "Select" in a message's long-press menu: its text, selectable, with Copy for the selection (or all of it). */

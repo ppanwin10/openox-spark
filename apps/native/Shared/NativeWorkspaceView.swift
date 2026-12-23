@@ -1323,17 +1323,27 @@ private struct WorkspaceChat: View {
     private func standardBubble(_ message: String, block: WorkspaceClient.Block, chat: WorkspaceClient.Chat,
                                 item: WorkspacePressedMessage?, answer: WorkspaceAnswer?, replyText: String) -> some View {
         let target = item?.target ?? chat.target(for: block)
+        let direct = item?.mine == false && session.index?.nativeLinkPress == true &&
+            session.client?.matchesAccessHost(session.host) == true && (answer != nil || block.answer == nil)
+        var prose = direct ? item : nil
+        prose?.requiresLinkPress = true
         let selected = session.sourceWindow?.matches(block) == true
         let background = answer == nil ? Color(light: 0xF4F4F5, dark: 0x1F1F20) : Color(light: 0xE9EAEB, dark: 0x1F1F20)
         let alignment: Alignment = block.fromPerson ? .trailing : .leading
-        return HStack(alignment: .bottom, spacing: 4) {
+        let layout = direct && answer != nil ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) :
+            AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
+        return layout {
             if block.fromPerson {
                 WorkspaceMessageMenu(session: session, chat: chat, block: block, message: message, target: target)
             }
             Group {
                 if let answer {
-                    WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session)
+                    WorkspaceAnswerView(answer: answer, block: block, chat: chat, session: session,
+                                        item: prose, pressed: $pressed, selecting: $selecting)
                         .accessibilityElement(children: .contain)
+                } else if let prose {
+                    WorkspaceReplyProse(session: session, item: prose, highlight: selected ? session.sourceWindow?.match : nil,
+                                        pressed: $pressed, selecting: $selecting)
                 } else {
                     WorkspaceText(text: message, markdown: !block.fromPerson, highlight: selected ? session.sourceWindow?.match : nil).textSelection(.enabled)
                 }
@@ -1345,8 +1355,8 @@ private struct WorkspaceChat: View {
                 #endif
                 .foregroundStyle(block.fromPerson ? Color.white : Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 11).padding(.horizontal, 15)
-                .background(block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
+                .padding(.vertical, direct ? 0 : 11).padding(.horizontal, direct ? 0 : 15)
+                .background(direct ? .clear : block.fromPerson ? Color(light: 0x1568C9, dark: 0x1568C9) : background,
                             in: RoundedRectangle(cornerRadius: 21, style: .continuous))
                 .searchOutline(selected)
                 .accessibilityIdentifier("workspace.message.\(block.id)")

@@ -8,6 +8,7 @@ import SwiftUI
     func current(in session: WorkspaceSession) -> Bool {
         let ref = target.ref
         guard let client = session.client, session.uses(client), session.index?.richPages == true,
+              !requiresLinkPress || session.index?.nativeLinkPress == true && client.matchesAccessHost(session.host),
               session.page == nil, session.chatProblem == nil, session.chatID == ref.conversationId,
               client.connection == ref.profileId, client.epoch == ref.epoch,
               let actions = session.chat?.messageActions else { return false }
@@ -41,6 +42,8 @@ struct WorkspaceMessageText: View {
     let text: String
     let mine: Bool
     var source: WorkspaceClient.SourceWindow?
+    var highlight: String?
+    var markProse = false
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var sentSize: CGFloat = 15
     @ScaledMetric(relativeTo: .body) private var replySize: CGFloat = 16
@@ -53,7 +56,7 @@ struct WorkspaceMessageText: View {
     var shape: RoundedRectangle { RoundedRectangle(cornerRadius: source != nil && mine ? 5 : mine ? 24 : 22) }
 
     var body: some View {
-        WorkspaceText(text: text, markdown: !mine, highlight: source?.match)
+        WorkspaceText(text: text, markdown: !mine, highlight: source?.match ?? highlight, markProse: markProse)
             #if os(iOS)
             .font(.system(size: mine ? sentSize : replySize)).lineSpacing(4).foregroundStyle(Theme.text)
             #else
@@ -70,6 +73,109 @@ struct WorkspaceMessageText: View {
             .background(fill, in: shape)
             .searchOutline(source != nil, radius: mine ? 10 : 27)
             .contentShape(Rectangle())
+    }
+}
+
+struct WorkspaceReplyProse: View {
+    let session: WorkspaceSession
+    let item: WorkspacePressedMessage
+    let highlight: String?
+    @Binding var pressed: WorkspacePressedMessage?
+    @Binding var selecting: WorkspacePressedMessage?
+    #if os(macOS)
+    @State private var words = Path()
+    @State private var overText = false
+    #endif
+
+    private func region(_ layouts: [Text.LayoutKey.AnchoredLayout], in proxy: GeometryProxy) -> Path {
+        guard layouts.count == 1, let text = layouts.first else { return Path() }
+        let origin = proxy[text.origin]
+        let bounds = CGRect(origin: .zero, size: proxy.size)
+        var words = Path()
+        for line in text.layout {
+            for run in line where run[WorkspaceText.Prose.self] != nil {
+                let rect = run.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y).intersection(bounds)
+                if !rect.isEmpty { words.addRect(rect) }
+            }
+        }
+        return words
+    }
+
+    var body: some View {
+        WorkspaceMessageText(text: item.text, mine: false, highlight: highlight, markProse: true)
+            .textSelection(.enabled)
+            #if os(iOS)
+            .opacity(pressed?.id == item.id ? 0 : 1)
+            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { proxy in
+                    let words = region(layouts, in: proxy)
+                    if !words.isEmpty {
+                        Color.clear.contentShape(words)
+                            .gesture(LongPressGesture(minimumDuration: 0.48, maximumDistance: 8).onEnded { _ in
+                                guard pressed == nil, selecting == nil, !session.sending, item.current(in: session) else { return }
+                                var lifted = item
+                                lifted.frame = proxy.frame(in: .named("workspace.press"))
+                                pressed = lifted
+                            })
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            #else
+            .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: region(layouts, in: proxy), initial: true) { _, path in
+                        words = path
+                        overText = false
+                    }
+                }.allowsHitTesting(false)
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point): overText = words.contains(point)
+                case .ended: overText = false
+                }
+            }
+            .contextMenu {
+                if overText, !session.sending, item.current(in: session) {
+                    WorkspaceMessageContext(session: session, item: item, selecting: $selecting)
+                }
+            }
+            #endif
+    }
+}
+
+#if os(macOS)
+private struct WorkspaceMessageContext: View {
+    let session: WorkspaceSession
+    let item: WorkspacePressedMessage
+    @Binding var selecting: WorkspacePressedMessage?
+    var beforeReview: (() -> Void)?
+
+    var body: some View {
+        Button { item.reply(in: session) } label: { Label(String(localized: "Reply"), image: "ChatReply") }
+            .disabled(session.destination == nil)
+            .accessibilityIdentifier("workspace.reply.\(item.id)")
+        Menu(String(localized: "React")) { WorkspaceMessageReactions(session: session, item: item, dismiss: beforeReview) }
+            .disabled(session.sending).accessibilityIdentifier("workspace.reactions.\(item.id)")
+        WorkspaceMessageCommands(session: session, item: item, select: { selecting = item }, beforeReview: beforeReview)
+    }
+}
+#endif
+
+private struct WorkspaceMessageReactions: View {
+    let session: WorkspaceSession
+    let item: WorkspacePressedMessage
+    var dismiss: (() -> Void)?
+
+    var body: some View {
+        ForEach(Array(WorkspaceClient.reactions.enumerated()), id: \.offset) { index, emoji in
+            Button { dismiss?(); item.react(emoji, in: session) } label: {
+                if item.target.emoji == emoji { Label(String(localized: "Remove \(emoji)"), systemImage: "minus.circle") }
+                else { Text(verbatim: emoji) }
+            }
+            .accessibilityIdentifier("workspace.react.\(index)")
+        }
     }
 }
 
@@ -115,13 +221,8 @@ struct WorkspaceMessageRow: View {
         .focusable().focused($focused).focusSection()
         .contextMenu {
             if let item {
-                Button { item.reply(in: session) } label: { Label(String(localized: "Reply"), image: "ChatReply") }
-                    .disabled(session.destination == nil)
-                    .accessibilityIdentifier("workspace.reply.\(item.id)")
-                Menu(String(localized: "React")) { reactions(item) }.disabled(session.sending)
-                    .accessibilityIdentifier("workspace.reactions.\(item.id)")
-            }
-            more
+                WorkspaceMessageContext(session: session, item: item, selecting: $selecting) { revealed = false }
+            } else { more }
         }
         #endif
         .animation(reduced ? nil : .easeOut(duration: 0.12), value: actions)
@@ -182,7 +283,7 @@ struct WorkspaceMessageRow: View {
 
     private func checkedControls(_ item: WorkspacePressedMessage) -> some View {
         HStack(spacing: 2) {
-            Menu { reactions(item) } label: {
+            Menu { WorkspaceMessageReactions(session: session, item: item) { revealed = false } } label: {
                 Group {
                     if let emoji = item.target.emoji {
                         Text(verbatim: emoji).frame(minWidth: 32, minHeight: 28)
@@ -220,16 +321,6 @@ struct WorkspaceMessageRow: View {
         #else
         44
         #endif
-    }
-
-    @ViewBuilder private func reactions(_ item: WorkspacePressedMessage) -> some View {
-        ForEach(Array(WorkspaceClient.reactions.enumerated()), id: \.offset) { index, emoji in
-            Button { revealed = false; item.react(emoji, in: session) } label: {
-                if item.target.emoji == emoji { Label(String(localized: "Remove \(emoji)"), systemImage: "minus.circle") }
-                else { Text(verbatim: emoji) }
-            }
-            .accessibilityIdentifier("workspace.react.\(index)")
-        }
     }
 
     @ViewBuilder private var more: some View {
@@ -393,6 +484,7 @@ struct WorkspaceMessagePress: View {
             reactions.opacity(presented ? 1 : 0)
             let text = WorkspaceMessageText(text: item.text, mine: item.mine)
             let measured = text.frame(width: width, alignment: item.mine ? .trailing : .leading)
+                .allowsHitTesting(!item.requiresLinkPress)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
             if preview < (textHeight ?? item.frame.height) {
                 ScrollView {

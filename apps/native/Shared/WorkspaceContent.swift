@@ -56,6 +56,12 @@ nonisolated struct WorkspaceAnswer: Sendable {
 
     let parts: [Part]
 
+    func proseAction(at index: Int, for item: WorkspacePressedMessage) -> WorkspacePressedMessage? {
+        guard !item.mine, parts.indices.contains(index), case .prose(let text) = parts[index] else { return nil }
+        return WorkspacePressedMessage(id: "\(item.id).\(index)", target: item.target, revision: item.revision, text: text,
+                                       export: item.export, branch: item.branch, rerun: item.rerun, requiresLinkPress: true)
+    }
+
     private static func valid(_ value: String?, _ limit: Int, required: Bool = false) -> Bool {
         guard let value else { return !required }
         return value.utf16.count <= limit && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -8,6 +8,7 @@ nonisolated struct WorkspacePressedMessage: Identifiable, Sendable {
     let text: String
     let export: String
     var branch, rerun: WorkspaceClient.TurnChoice?
+    var requiresLinkPress = false
     var frame = CGRect.zero
 
     var mine: Bool { target.role == "user" }

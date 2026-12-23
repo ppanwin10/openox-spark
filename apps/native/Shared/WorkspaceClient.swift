@@ -279,6 +279,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var nativeSkillSheet = false
         var nativeBrowserTasks = false
         var browserDesktop = false
+        var nativeLinkPress = false
         var nativeReadAloud = false
 
         var agentTabs: [Tab] {
@@ -297,6 +298,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
             let nativeBrowserTasks, browserJobs, multiBrowser: Bool?
+            let nativeLinkPress: Bool?
             var offersBrowsers: Bool {
                 nativeBrowserTasks == true && appShell == true && richPages == true && browserJobs == true && multiBrowser == true
             }
@@ -521,6 +523,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      nativeBrowserTasks: settings.features?.offersBrowsers == true && chatScope != nil &&
                          (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
                      browserDesktop: settings.features?.remoteControl == true,
+                     nativeLinkPress: settings.features?.nativeLinkPress == true && settings.features?.richPages == true && chatScope != nil,
                      nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)
     }
 
