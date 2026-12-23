@@ -1680,6 +1680,8 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .connector-facts { display: grid; grid-template-columns: minmax(100px, 0.38fr) minmax(0, 1fr); gap: 10px 16px; padding: 16px; margin: 16px 0; border-radius: 16px; background: light-dark(#EAEAEA, #414344); font: 400 13px/18px var(--font); }
 .connector-facts dt { color: var(--text-secondary); }
 .connector-facts dd { margin: 0; overflow-wrap: anywhere; }
+.connector-checked .connector-facts { --text-secondary: light-dark(#595959, #CECFD2); }
+:root[data-ui-polish][data-auto-accent] .connector-checked .connector-buttons .button.primary { color: light-dark(#FFF, #181818); }
 .connector-action-list { margin-top: 24px; }
 .connector-action-list h4 { font-size: 14px; font-weight: 500; }
 .connector-action-list > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--outline); font-size: 13px; }

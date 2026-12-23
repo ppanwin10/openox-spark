@@ -53,10 +53,17 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   const opensSetup = (item: Row) => !item.status.connected && (checkedReview
     ? ["unknown", "notConfigured", "notRequired", "disconnected"].includes(item.status.state)
     : !["configured", "authorizationRequired"].includes(item.status.state));
-  const canSetUp = (item: Detail) => item.available && (checkedReview
-    ? (opensSetup(item) || !item.status.connected && item.status.state === "authorizationRequired") &&
-      ["web", "credentials", "verify", "oauth"].includes(item.setup.method)
-    : item.setup.method !== "unsupported");
+  function canSetUp(item: Detail) {
+    if (!item.available || item.setup.method === "unsupported") return false;
+    if (!checkedReview) return true;
+    if (!item.definition || item.status.connected || !opensSetup(item) && item.status.state !== "authorizationRequired") return false;
+    switch (item.kind) {
+      case "web": return item.setup.method === "web" || item.setup.method === "verify";
+      case "api": return item.setup.method === "credentials" || item.setup.method === "verify";
+      case "mcp": return item.setup.method === "oauth";
+      default: return false;
+    }
+  }
   const recoveryKey = `ox.connectors.request.${settings.host.id}.${settings.profile.id}`, self = {};
   if (!owners.has(recoveryKey)) owners.set(recoveryKey, self);
   let disposed = false, mode: "directory" | "detail" | "review" | "credentials" | "flow" | "disconnect" | "result" = "directory", generation = 0, busy = false;
@@ -78,7 +85,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   const frame = (next: typeof mode, ...nodes: Node[]) => {
     if (!active()) return;
     clearTimeout(polling); generation++; mode = next;
-    target.replaceChildren(h("div", { className: `connector-page connector-${next}` }, ...nodes)); target.scrollTop = 0;
+    target.replaceChildren(h("div", { className: `connector-page connector-${next}${checkedReview ? " connector-checked" : ""}` }, ...nodes)); target.scrollTop = 0;
   };
   const privacy = () => note(t("cnPrivacy"), "connector-privacy");
   const advanced = () => button(t("cnAdvanced"), "connector-advanced", () => { clearFields(); void cancel(true); bridge.advanced(); }, "ghost");
@@ -155,7 +162,7 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     void bridge.extra?.().then(node => { if (node && active()) extra.replaceChildren(node); }, () => {});
     draw(); restore();
   }
-  async function openDetail(domain: string, setup = false, previous?: Row) {
+  async function openDetail(domain: string, setup = false, previous?: Row | Detail) {
     if (!active() || busy) return;
     if (checkedReview) detail = undefined;
     clearFields();
@@ -168,7 +175,9 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
       if (!validRow(value) || !Array.isArray(value.actions) || !Array.isArray(value.setup?.verificationActions) || typeof value.definition !== "string" ||
         checkedReview && (value.domain !== domain || previous && value.id !== previous.id)) throw new Error(t("cnResultUnavailable"));
       detail = value;
-      const current = !previous || previous.revision === value.revision && previous.status.state === value.status.state;
+      const current = !previous || previous.revision === value.revision && previous.status.state === value.status.state &&
+        previous.repository === value.repository && previous.kind === value.kind &&
+        (!("definition" in previous) || previous.definition === value.definition && previous.setup.method === value.setup.method);
       if (setup && value.available && (!checkedReview || current && canSetUp(value))) review(); else drawDetail();
     } catch (failure) { if (active() && generation === version) frame("detail", reportError(failure), button(t("museRetry"), "connector-retry", () => void openDetail(domain, checkedReview && setup, previous))); }
   }

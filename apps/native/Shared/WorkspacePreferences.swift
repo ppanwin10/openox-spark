@@ -11,6 +11,10 @@ struct WorkspaceConnectorView: View {
     @State var reviewing = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .headline) private var headingSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .callout) private var controlSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .footnote) private var factSize: CGFloat = 13
     @State private var connector: Connector?
     @State private var reading = true
     @State private var confirming = false
@@ -33,7 +37,7 @@ struct WorkspaceConnectorView: View {
                 if reviewing {
                     reviewing = current.setupPath != nil && current.revision == (connector?.revision ?? item.connector?.revision) &&
                         current.status.state == (connector?.status.state ?? item.connector?.status.state) &&
-                        (connector == nil || connector?.definition == current.definition)
+                        (connector == nil || connector?.definition == current.definition && connector?.setup?.method == current.setup?.method)
                 }
                 connector = current
                 problem = nil
@@ -115,10 +119,11 @@ struct WorkspaceConnectorView: View {
                 WorkspaceAction(title: String(localized: "Back"), icon: "chevron.left", id: "connector.detail-back", size: 44, action: leave)
                 if let listing = item.connector { WorkspaceConnectorMark(item: listing, size: 40) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: connector?.name ?? item.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: connector?.name ?? item.title).font(.system(size: min(titleSize, 30), weight: .semibold))
+                        .tracking(-0.35).lineLimit(2).accessibilityAddTraits(.isHeader)
                     if !reading, problem == nil, let status = connector?.status {
                         Text(["unknown", "notConfigured"].contains(status.state) ? String(localized: "Not connected") : status.label)
-                            .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+                            .font(.system(size: min(factSize, 20))).lineLimit(2).foregroundStyle(Theme.workspaceSecondary)
                     }
                 }
                 if saving { ProgressView().controlSize(.small) }
@@ -140,7 +145,7 @@ struct WorkspaceConnectorView: View {
                         else { details(connector) }
                     }
                 }
-                .font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
+                .font(.system(size: controlSize)).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
             }
             .id(reviewing)
         }
@@ -166,9 +171,9 @@ struct WorkspaceConnectorView: View {
                 Text(title)
                 if external { Image(systemName: "arrow.up.forward").font(.caption).accessibilityHidden(true) }
             }
-            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).frame(minHeight: 44)
-            .foregroundStyle(primary ? Color.black : Theme.text)
-            .background(primary ? Theme.accent : Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
+            .foregroundStyle(primary ? Color.workspaceBackground : Theme.text)
+            .background(primary ? Theme.workspaceAccent : WorkspaceConnectorDirectory.surface, in: RoundedRectangle(cornerRadius: 22))
             .contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.\(id)")
@@ -176,7 +181,7 @@ struct WorkspaceConnectorView: View {
 
     @ViewBuilder private func details(_ value: Connector) -> some View {
         if !value.description.isEmpty { Text(verbatim: value.description).foregroundStyle(Theme.workspaceSecondary) }
-        if value.setup?.method == "unsupported" {
+        if value.setup?.supports(value.kind) != true {
             Text(String(localized: "This Host doesn’t support setup for this connector."))
         }
         buttons {
@@ -195,7 +200,7 @@ struct WorkspaceConnectorView: View {
         }
         if !value.actions.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text(String(localized: "What it can do")).font(.subheadline.weight(.medium))
+                Text(String(localized: "What it can do")).font(.system(size: controlSize, weight: .medium))
                     .accessibilityAddTraits(.isHeader).padding(.vertical, 12)
                 ForEach(value.actions) { action in
                     Divider()
@@ -203,44 +208,59 @@ struct WorkspaceConnectorView: View {
                 }
             }
         }
-        DisclosureGroup(String(localized: "About this connector")) {
+        DisclosureGroup {
             facts(value)
             Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
-                .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+                .font(.system(size: factSize)).foregroundStyle(Theme.workspaceSecondary)
+        } label: {
+            Text(String(localized: "About this connector")).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
         .accessibilityIdentifier("workspace.connector-about")
     }
 
     @ViewBuilder private func preview(_ value: Connector, path: String) -> some View {
-        Text(String(localized: "Review connection")).font(.title3.weight(.medium)).accessibilityAddTraits(.isHeader)
+        Text(String(localized: "Review connection")).font(.system(size: headingSize, weight: .medium)).accessibilityAddTraits(.isHeader)
         facts(value)
-        Text(String(localized: "Confirm setup and sign in if needed in this Host’s full workspace. Opening setup won’t connect your account."))
+        Text(String(localized: "You’ll confirm the connection in the full workspace on this Host. Sign in there if needed."))
         buttons {
             control(String(localized: "Cancel"), id: "connector.cancel") { reviewing = false }
             control(String(localized: "Open setup"), id: "connector.open-setup", primary: true, external: true) { open(path) }
         }
         Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
-            .font(.footnote).foregroundStyle(Theme.workspaceSecondary)
+            .font(.system(size: factSize)).foregroundStyle(Theme.workspaceSecondary)
     }
 
     private func facts(_ value: Connector) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            pair(String(localized: "Destination"), value.destination ?? value.domain)
-            pair(String(localized: "Repository"), value.repositoryName ?? value.repository)
-            if !reviewing { pair(String(localized: "Connection type"), value.kind) }
+        let source = value.repositoryName ?? value.repository
+        return VStack(alignment: .leading, spacing: 10) {
+            pair(String(localized: "Destination"), value.destination ?? value.domain, fact: true)
+            pair(String(localized: "Repository"), reviewing ? source : "\(source) · \(value.provenance)", fact: true)
+            if !reviewing { pair(String(localized: "Connection type"), value.kind, fact: true) }
         }
-        .padding(16).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .padding(16).background(WorkspaceConnectorDirectory.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func pair(_ label: String, _ value: String) -> some View {
-        let stacked = typeSize.isAccessibilitySize
+    private func pair(_ label: String, _ value: String, fact: Bool = false) -> some View {
+        let stacked = typeSize.isAccessibilitySize || fact && typeSize >= .xxLarge
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
         return layout {
-            Text(verbatim: label)
-            if !stacked { Spacer(minLength: 0) }
-            Text(verbatim: value).multilineTextAlignment(stacked ? .leading : .trailing).foregroundStyle(Theme.workspaceSecondary)
+            if fact {
+                let key = Text(verbatim: label).foregroundStyle(WorkspaceConnectorDirectory.secondary)
+                if stacked { key }
+                else {
+                    key.containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                        let ratio = width < 600 ? 0.4 : 0.38
+                        return max(width < 600 ? 90 : 100, (width - 48) * ratio / (1 + ratio))
+                    }
+                }
+                Text(verbatim: value)
+            } else {
+                Text(verbatim: label)
+                if !stacked { Spacer(minLength: 0) }
+                Text(verbatim: value).multilineTextAlignment(stacked ? .leading : .trailing).foregroundStyle(Theme.workspaceSecondary)
+            }
         }
-        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        .font(.system(size: factSize)).fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
 

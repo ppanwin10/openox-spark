@@ -2315,12 +2315,12 @@
         }
       }
     },
-    "Confirm setup and sign in if needed in this Host’s full workspace. Opening setup won’t connect your account.": {
+    "You’ll confirm the connection in the full workspace on this Host. Sign in there if needed.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开后，你可以在这台主机的完整工作区里确认设置，并按需登录。仅打开设置不会连接你的账号。"
+            "value": "接下来会打开这台主机的完整工作区。确认后才会连接，可能需要登录。"
           }
         }
       }

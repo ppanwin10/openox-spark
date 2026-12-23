@@ -229,7 +229,16 @@ extension WorkspaceClient {
                 }
             }
         }
-        struct Setup: Decodable, Sendable { let method: String }
+        struct Setup: Decodable, Sendable {
+            let method: String
+
+            func supports(_ kind: String) -> Bool {
+                switch (kind, method) {
+                case ("web", "web"), ("web", "verify"), ("api", "credentials"), ("api", "verify"), ("mcp", "oauth"): true
+                default: false
+                }
+            }
+        }
         let id, name, domain, definition, description: String
         let kind, repository, provenance: String
         let repositoryName, destination: String?
@@ -245,7 +254,7 @@ extension WorkspaceClient {
         var setupPath: String? {
             guard available, !definition.isEmpty, revision >= 0, !status.connected,
                   status.opensSetup || status.state == "authorizationRequired",
-                  let setup, ["web", "credentials", "verify", "oauth"].contains(setup.method),
+                  setup?.supports(kind) == true,
                   domain.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}\z"#, options: .regularExpression) != nil else { return nil }
             return "settings/services?connector=" + ComputerAPI.segment(domain) + "&review=setup"
         }

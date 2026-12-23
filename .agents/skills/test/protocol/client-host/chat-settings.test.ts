@@ -262,18 +262,21 @@ test("NXW-349a the polished dark review keeps the fact labels and confirmation r
 test("NXW-349b a replaced definition or incompatible setup method cannot carry an earlier Connect forward", async () => {
   await fixture(async f => {
     const path = "/api/connectors/github.com", original = await f.json(path);
-    const page = await f.open(f.mac, 1280, { hash: "#/settings/services?connector=github.com" });
+    const page = await f.open(f.mac, 1280, { hash: "#/connectors" });
     const detail = page.getByTestId("connector-detail"), review = page.getByTestId("connector-review");
     const connect = page.getByTestId("connector-connect");
     try {
-      await detail.waitFor();
+      await page.getByTestId("connector-featured-github.com").click();
+      expect(await detail.innerText()).toContain(original.description);
       const changed = { ...original, definition: original.definition + "-new", description: "Updated integration" };
-      for (const current of [changed, { ...changed, setup: { ...changed.setup, method: "credentials" } }]) {
-        await page.route(`**${path}`, route => route.fulfill({ json: current }), { times: 1 });
-        await connect.click();
-        await detail.or(review).waitFor();
+      let current = changed;
+      await page.route(`**${path}`, route => route.fulfill({ json: current }));
+      for (const next of [changed, { ...changed, description: "Different setup", setup: { ...changed.setup, method: "credentials" } }]) {
+        current = next;
+        await Promise.all([page.waitForResponse(`**${path}`, { timeout: 5_000 }), connect.click()]);
+        await detail.filter({ hasText: next.description }).or(review).waitFor({ timeout: 5_000 });
         expect(await review.count()).toBe(0);
-        expect(await detail.innerText()).toContain(changed.description);
+        expect(await detail.innerText()).toContain(next.description);
       }
       expect(await connect.isDisabled()).toBeTrue();
       expect(f.opened).toEqual([]);

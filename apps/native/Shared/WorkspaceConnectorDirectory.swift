@@ -13,9 +13,9 @@ struct WorkspaceConnectorDirectory: View {
     let review: Bool
     let open: (Row, Bool) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
-    private let surface = Color(light: 0xEAEAEA, dark: 0x414344)
+    static let surface = Color(light: 0xEAEAEA, dark: 0x414344)
     private let action = Color(light: 0x0061AC, dark: 0x89CEFF)
-    private let secondary = Color(light: 0x595959, dark: 0xCECFD2)
+    static let secondary = Color(light: 0x595959, dark: 0xCECFD2)
 
     private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -43,7 +43,7 @@ struct WorkspaceConnectorDirectory: View {
                 segment(String(localized: "Available"), connected: false)
                 segment(String(localized: "Connected"), connected: true)
             }
-            .padding(.horizontal, 4).background(surface, in: Capsule())
+            .padding(.horizontal, 4).background(Self.surface, in: Capsule())
             if items.isEmpty {
                 VStack(spacing: 12) {
                     Text(connected ? String(localized: "Nothing connected yet.") : String(localized: "No matching connectors."))
@@ -129,12 +129,12 @@ struct WorkspaceConnectorDirectory: View {
                 VStack(alignment: .leading, spacing: 4) {
                     WorkspaceConnectorMark(item: item, size: 40).padding(.bottom, 10)
                     Text(verbatim: item.name).font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    Text(verbatim: item.description).font(.footnote).foregroundStyle(secondary)
+                    Text(verbatim: item.description).font(.footnote).foregroundStyle(Self.secondary)
                         .lineLimit(4)
                 }
                 .multilineTextAlignment(.leading).padding(16)
                 .frame(maxWidth: .infinity, minHeight: 168, alignment: .topLeading)
-                .background(surface, in: RoundedRectangle(cornerRadius: 16))
+                .background(Self.surface, in: RoundedRectangle(cornerRadius: 16))
                 .contentShape(RoundedRectangle(cornerRadius: 16))
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.featured.\(item.domain)")
@@ -145,7 +145,7 @@ struct WorkspaceConnectorDirectory: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: item.name)
             if item.available && item.status.state != "unknown" {
-                Text(item.status.label).font(.caption).foregroundStyle(secondary)
+                Text(item.status.label).font(.caption).foregroundStyle(Self.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -166,7 +166,7 @@ struct WorkspaceConnectorDirectory: View {
             }
             .accessibilityIdentifier("workspace.item.\(row.id)")
             Button { open(row, setup) } label: {
-                Text(label).foregroundStyle(item.available ? action : secondary)
+                Text(label).foregroundStyle(item.available ? action : Self.secondary)
                     .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
@@ -191,7 +191,7 @@ struct WorkspaceConnectorDirectory: View {
                 }
             }
         }
-        .background(surface, in: RoundedRectangle(cornerRadius: 16))
+        .background(Self.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func originalRow(_ row: Row, item: WorkspaceClient.Connector.Listing) -> some View {
@@ -205,7 +205,7 @@ struct WorkspaceConnectorDirectory: View {
                     let view = item.status.connected || ["configured", "authorizationRequired"].contains(item.status.state)
                     Text(!item.available ? String(localized: "Unavailable") :
                          view ? String(localized: "View") : String(localized: "Connect"))
-                        .foregroundStyle(item.available ? action : secondary)
+                        .foregroundStyle(item.available ? action : Self.secondary)
                 }
             }
             .multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 8)
