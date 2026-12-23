@@ -441,6 +441,7 @@ export function museAgent(host: MuseHost, tab: AgentTab) {
       "aria-selected": String(item.id === tab), "data-testid": `muse-agent-${item.id}`, onclick: () => host.openAgent(item.id),
       onkeydown: (event: Event) => {
         if (!(event instanceof KeyboardEvent)) return;
+        if (polished() && (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) return;
         const next = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
           : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
         if (next !== null) { event.preventDefault(); host.openAgent(tabs[next]!.id); }

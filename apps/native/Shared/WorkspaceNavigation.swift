@@ -822,6 +822,32 @@ struct TabGlyph: Shape {
                     path.addRoundedRect(in: CGRect(x: x, y: y, width: 6, height: 6), cornerSize: CGSize(width: 1, height: 1))
                 }
             }
+        case "activity":
+            for y in [6, 12, 18] as [CGFloat] {
+                line(.init(x: 8, y: y), .init(x: 20, y: y))
+                line(.init(x: 3, y: y), .init(x: 3.01, y: y))
+            }
+        case "approvals":
+            line(.init(x: 12, y: 3), .init(x: 20, y: 6), .init(x: 20, y: 12))
+            path.addCurve(to: .init(x: 12, y: 21), control1: .init(x: 20, y: 16.4), control2: .init(x: 16.6, y: 20.3))
+            path.addCurve(to: .init(x: 4, y: 12), control1: .init(x: 7.4, y: 20.3), control2: .init(x: 4, y: 16.4))
+            path.addLine(to: .init(x: 4, y: 6))
+            path.closeSubpath()
+            line(.init(x: 8, y: 12), .init(x: 11, y: 15), .init(x: 16, y: 9))
+        case "identity":
+            let angle = acos(7.0 / 8)
+            path.addArc(center: .init(x: 12, y: 7 + sqrt(15)), radius: 8, startAngle: .radians(.pi + angle),
+                        endAngle: .radians(2 * .pi - angle), clockwise: false)
+            path.move(to: .init(x: 3, y: 11))
+            path.addArc(center: .init(x: 12, y: 11), radius: 9, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+            for radius in [6, 3] as [CGFloat] {
+                line(.init(x: 12 - radius, y: radius == 6 ? 13 : 19), .init(x: 12 - radius, y: 11))
+                path.addArc(center: .init(x: 12, y: 11), radius: radius, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+                path.addLine(to: .init(x: 12 + radius, y: radius == 6 ? 14 : 18))
+            }
+            line(.init(x: 12, y: 11), .init(x: 12, y: 21))
+            line(.init(x: 5, y: 17), .init(x: 5, y: 19))
+            line(.init(x: 19, y: 18), .init(x: 19, y: 19))
         case "computer":
             path.addRect(CGRect(x: 3, y: 3, width: 18, height: 13))
             line(.init(x: 12, y: 16), .init(x: 12, y: 21))

@@ -3451,9 +3451,15 @@ function showAgentPanel(tab: AgentTab | null, moveFocus: boolean) {
   if (tab) shell?.setAttribute("data-agent-tab", tab); else shell?.removeAttribute("data-agent-tab");
   if (tab) {
     shell?.append(museAgent(museHost, tab));
-    if (moveFocus) shell?.querySelector<HTMLButtonElement>(wasOpen ? `[data-testid="muse-agent-${tab}"]` : '[data-testid="muse-agent-close"]')?.focus();
+    if (moveFocus) {
+      const focusTab = wasOpen || uiPolish() && matchMedia("(max-width: 599px)").matches;
+      shell?.querySelector<HTMLButtonElement>(focusTab ? `[data-testid="muse-agent-${tab}"]` : '[data-testid="muse-agent-close"]')?.focus();
+    }
   } else {
-    if (returnToAvatar) shell?.querySelector<HTMLButtonElement>(desktopShell() && state.route.name === "chat" ? '[data-testid="agent-presence-avatar"]' : '[data-testid="muse-agent-open"]')?.focus({ preventScroll: true });
+    if (returnToAvatar) {
+      const header = (desktopShell() || uiPolish()) && state.route.name === "chat";
+      shell?.querySelector<HTMLButtonElement>(header ? '[data-testid="agent-presence-avatar"]' : '[data-testid="muse-agent-open"]')?.focus({ preventScroll: true });
+    }
     if (moveFocus && chatAttention()) scheduleView();
   }
 }

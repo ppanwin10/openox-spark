@@ -252,21 +252,52 @@ struct WorkspaceAgentPanel: View {
         index.agentTabs.filter { $0 != .browsers || client.matchesAccessHost(session.host) }
     }
 
+    private func choose(_ tab: WorkspaceClient.Tab) {
+        guard tab != selected, availableTabs.contains(tab) else { return }
+        openingChat = nil
+        unavailableChat = nil
+        page = .loading
+        visibleUpdates = 30
+        withAnimation(reduced ? nil : .smooth(duration: 0.27)) { selected = tab }
+    }
+
+    private func move(_ key: KeyEquivalent, from tab: WorkspaceClient.Tab, modifiers: EventModifiers) -> KeyPress.Result {
+        let choices = availableTabs
+        guard index.polishedIdentity, modifiers.intersection([.shift, .command, .option, .control]).isEmpty,
+              let position = choices.firstIndex(of: tab) else { return .ignored }
+        let next: Int
+        switch key {
+        case .leftArrow: next = (position + choices.count - 1) % choices.count
+        case .rightArrow: next = (position + 1) % choices.count
+        case .home: next = 0
+        case .end: next = choices.count - 1
+        default: return .ignored
+        }
+        choose(choices[next])
+        focus = choices[next]
+        return .handled
+    }
+
+    @ViewBuilder private func tabIcon(_ tab: WorkspaceClient.Tab) -> some View {
+        if index.polishedIdentity {
+            TabGlyph(key: tab == .browsers ? "computer" : tab.rawValue)
+                .stroke(style: .navigation(20)).frame(width: 20, height: 20)
+        } else {
+            Image(systemName: tab.symbol).font(.system(size: 16))
+                .symbolEffect(.pulse, options: .nonRepeating, value: !reduced && selected == tab)
+        }
+    }
+
     private var tabs: some View {
-        HStack(spacing: 0) {
+        let inset = index.polishedIdentity ? (Theme.buttonHeight - 28) / 2 : 4
+        return HStack(spacing: 0) {
             ForEach(availableTabs) { tab in
                 let active = selected == tab
                 let title = tab.title(in: index)
                 Button {
-                    guard !active else { return }
-                    openingChat = nil
-                    unavailableChat = nil
-                    page = .loading
-                    visibleUpdates = 30
-                    withAnimation(reduced ? nil : .smooth(duration: 0.27)) { selected = tab }
+                    choose(tab)
                 } label: {
-                    Image(systemName: tab.symbol).font(.system(size: 16))
-                        .symbolEffect(.pulse, options: .nonRepeating, value: !reduced && active)
+                    tabIcon(tab)
                         .accessibilityHidden(true)
                         .foregroundStyle(active || hovered == tab ? Theme.text : Theme.secondaryText)
                         .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
@@ -275,14 +306,17 @@ struct WorkspaceAgentPanel: View {
                             if active {
                                 Capsule().fill(Color(light: 0xD5D5D5, dark: 0x434445))
                                     .matchedGeometryEffect(id: "selected", in: selector)
-                                    .padding(.vertical, 4)
+                                    .padding(.vertical, inset)
                             } else if hovered == tab {
-                                Capsule().fill(Color.primary.opacity(0.06)).padding(.vertical, 4)
+                                Capsule().fill(Color.primary.opacity(0.06)).padding(.vertical, inset)
                             }
                         }
                 }
                 .buttonStyle(WorkspacePress())
                 .focused($focus, equals: tab)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end]) { key in
+                    move(key.key, from: tab, modifiers: key.modifiers)
+                }
                 .onHover { over in
                     if over { hovered = tab } else if hovered == tab { hovered = nil }
                 }
@@ -293,7 +327,7 @@ struct WorkspaceAgentPanel: View {
             }
         }
         .padding(.horizontal, 4)
-        .background(Theme.surface, in: Capsule())
+        .background { Capsule().fill(Theme.surface).frame(height: index.polishedIdentity ? 36 : nil) }
     }
 
     @ViewBuilder private var content: some View {
