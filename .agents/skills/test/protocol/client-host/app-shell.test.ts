@@ -2901,6 +2901,47 @@ test("App shell AS-33 a long press on a message (a right-click on a desktop) lif
   });
 }, 240_000);
 
+for (const width of [390, 1280]) test(`NXW-340/341: cancelling Share returns the first keystroke to the original control at ${width}`, async () => {
+  await gatesOn(desktopGates, () => fixture(true, async ({ ids, open }) => {
+    const phone = width === 390;
+    const page = await open(width, { hash: `#/c/${ids.sides[0]}`, reducedMotion: !phone });
+    try {
+      const input = page.getByTestId("composer-input"), reply = page.locator(".message-part > .message-text").first();
+      await reply.waitFor();
+      await input.fill("Garden plan");
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "share", { configurable: true, value: ({ text }: ShareData) => {
+          document.body.dataset.shared = text;
+          return new Promise((_, reject) => addEventListener("cancel-share", () => reject(new DOMException("", "AbortError")), { once: true }));
+        } });
+      });
+      const trigger = page.locator(".message-part").first().getByTestId("message-reply");
+      if (phone) {
+        const rect = await reply.boundingBox();
+        if (!rect) throw new Error("Missing reply");
+        await touchAt(page, rect.x + 36, rect.y + 18, 700);
+      } else {
+        await trigger.focus();
+        await page.keyboard.press("Shift+F10");
+      }
+      await page.getByTestId("press-share").click();
+      await page.getByTestId("press-layer").waitFor({ state: "detached" });
+      expect(await page.evaluate(() => document.body.dataset.shared)).toBe(replies["Find a birthday gift for Mia"]);
+      expect(await activeTestID(page)).not.toBe("composer-input");
+      await page.evaluate(() => window.dispatchEvent(new Event("cancel-share")));
+      await page.getByTestId("toast-info").filter({ hasText: "Sharing cancelled." }).waitFor();
+      await shot(page, `share-cancel-${width}`);
+      if (phone) {
+        await page.keyboard.type("9");
+        expect(await input.inputValue()).toBe("Garden plan9");
+      } else {
+        expect(await trigger.evaluate(node => node === document.activeElement)).toBeTrue();
+        expect(await input.inputValue()).toBe("Garden plan");
+      }
+    } finally { await page.context().close(); }
+  }));
+}, 60_000);
+
 test("App shell AS-34 with the keyboard up, a drag past the end of the chat doesn't move the page (no bump); scrolling up still works, and with the keyboard down nothing changes", async () => {
   await fixture(true, async ({ api, open, say }) => {
     const id = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
