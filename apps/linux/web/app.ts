@@ -4561,16 +4561,32 @@ async function rerunFrom(id: number, entry: number, text?: string, checked?: Inp
   if (!museMode() || state.route === origin || shownId() === id) go(`#/c/${created}`, museMode() ? !destinationUsed && !keepSource : true);
 }
 
+function rerunFailed(error: unknown, checked?: InputReview) {
+  const review = checked?.choice.review;
+  const reload = review && error instanceof APIError && error.status === 409 ? () => {
+    const { id, scope } = review;
+    if (!state.paired || shownId() !== id || state.deviceID !== scope.device || state.settings?.profile.id !== scope.connection ||
+        state.settings.contentEpoch !== scope.epoch || state.sending) {
+      toast(t("museMessageChanged"), "error");
+      return;
+    }
+    void loadView();
+  } : undefined;
+  failed(error, t("rerunResultUnknown"), reload);
+}
+
 async function regenerate(id: number, entry: number, source?: string) {
+  let checked: InputReview | undefined;
   try {
     const review = await reviewRerun(id, entry, false, source);
     if (!review) return;
-    if (!review.checked) return await rerunFrom(id, entry);
+    checked = review.checked;
+    if (!checked) return await rerunFrom(id, entry);
     state.sending = true;
     updateComposer();
-    try { await rerunFrom(id, entry, undefined, review.checked); }
+    try { await rerunFrom(id, entry, undefined, checked); }
     finally { state.sending = false; updateComposer(); }
-  } catch (error) { failed(error, t("rerunResultUnknown")); }
+  } catch (error) { rerunFailed(error, checked); }
 }
 
 async function branchFrom(id: number, entry: number) {
@@ -5027,7 +5043,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
     updateComposer();
     try { await rerunFrom(editing.conversation, editing.entry, text, checked); }
     catch (error) {
-      failed(error, t("rerunResultUnknown"));
+      rerunFailed(error, checked);
       if (composerRefs && editingHere() === null && state.route.name === "chat" && state.route.id === editing.conversation) {
         state.editing = editing;
         composerRefs.textarea.value = text;

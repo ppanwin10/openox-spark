@@ -367,17 +367,18 @@ function linger(element: HTMLElement, ms = 1_800) {
   clearTimeout(lingering.get(element));
   lingering.set(element, setTimeout(() => dismissToast(element), ms));
 }
-export const failed = (error: unknown, unverified?: string) => {
+export const failed = (error: unknown, unverified?: string, reload?: () => void) => {
   if (quietError(error, unverified)) return;
-  report(error, unverified);
+  report(error, unverified, reload);
 };
-function report(error: unknown, unverified?: string) {
+function report(error: unknown, unverified?: string, reload?: () => void) {
   const message = error instanceof Error ? error.message : String(error);
   if (unverified && document.documentElement.hasAttribute("data-muse") && (!(error instanceof APIError) || error.status === 408 || error.status >= 500)) toast(unverified, "error", hostText(message));
   else if (document.documentElement.hasAttribute("data-rich-pages")) {
     // Rich pages: a plain title and line, the original under Technical details, and the fix when there is one.
     const explained = explain(error), fix = explained.fix && explained.fix !== "retry" ? explained.fix : undefined;
-    toast(explained.title, "error", explained.detail || undefined, { body: explained.body, ...(fix ? { action: { label: fixLabel(fix), run: () => runFix(fix) } } : {}) });
+    const action = fix ? { label: fixLabel(fix), run: fix === "reload" && reload ? reload : () => runFix(fix) } : undefined;
+    toast(explained.title, "error", explained.detail || undefined, { body: explained.body, action });
   }
   else if (document.documentElement.hasAttribute("data-muse") && /^EACCES: permission denied(?:,|$)/.test(message)) toast(t("hostFileAccessDenied"), "error", message);
   else if (document.documentElement.hasAttribute("data-muse") && message === "Failed to fetch") toast(t("requestResultUnavailable"), "error");

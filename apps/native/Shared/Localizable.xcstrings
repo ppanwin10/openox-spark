@@ -8955,6 +8955,46 @@
         }
       }
     },
+    "This changed somewhere else": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容已在别处更改"
+          }
+        }
+      }
+    },
+    "This skill changed or is unavailable. Check it before trying again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能已更改或不可用。请先确认技能内容，再重试。"
+          }
+        }
+      }
+    },
+    "Review the original request and its attachments again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新核对原消息和附件。"
+          }
+        }
+      }
+    },
+    "Choose the original message and edit only its words.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择原消息，只修改正文。"
+          }
+        }
+      }
+    },
     "This chat changed or has work in progress. Review it again.": {
       "localizations": {
         "zh-Hans": {

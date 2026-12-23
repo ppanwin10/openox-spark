@@ -4,6 +4,16 @@ import UniformTypeIdentifiers
 
 extension ComputerAPI.Failure {
     nonisolated var deliveryUncertain: Bool { status == 0 || status == 408 || status >= 500 }
+
+    nonisolated var rerunMessage: String? {
+        guard status == 409 else { return nil }
+        return switch code {
+        case "rerun_inputs_changed": String(localized: "Review the original request and its attachments again.")
+        case "rerun_skill_unavailable": String(localized: "This skill changed or is unavailable. Check it before trying again.")
+        case "rerun_text_only": String(localized: "Choose the original message and edit only its words.")
+        default: nil
+        }
+    }
 }
 
 nonisolated struct WorkspaceClient: Sendable {

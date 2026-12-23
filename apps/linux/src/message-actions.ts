@@ -11,7 +11,9 @@ import { HTTPError, json, payload } from "./http";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export function messageActionError(error: OxError) {
-  if (error.code === "model_route_changed") return new HTTPError(409, error.message, error.code);
+  if (["model_route_changed", "rerun_inputs_changed", "rerun_skill_unavailable", "rerun_text_only"].includes(error.code)) {
+    return new HTTPError(409, error.message, error.code);
+  }
   const status = error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "invalid_argument" ? 400
     : error.code === "limit_exceeded" ? error.message.includes("source budget") ? 413 : 507 : 503;
   return new HTTPError(status, error.message);

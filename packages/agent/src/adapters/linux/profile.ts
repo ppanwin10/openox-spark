@@ -2465,7 +2465,7 @@ export class LinuxProfile {
 
   private async retainedInput(turn: Awaited<ReturnType<LinuxProfile["turnOf"]>>, owners: number[], origin: RetainedInput["origin"]): Promise<RetainedInput> {
     const { input, record, reply } = turn;
-    const changed = () => new OxError("conflict", "Review the original request and its attachments again.");
+    const changed = () => new OxError("rerun_inputs_changed", "Review the original request and its attachments again.");
     if (Buffer.byteLength(JSON.stringify(record)) > messageActionLimits.sourceBytes || input.files.length > 10 ||
         (record.kind === "ox.user.reply") !== !!reply || reply && (reply.ref.profileId !== this.id || reply.ref.epoch !== this.options.messageActionsEpoch?.())) throw changed();
     const message = record.model?.find(item => item.role === "user");
@@ -2488,7 +2488,7 @@ export class LinuxProfile {
       }
     }
     if (origin && "skill" in origin) {
-      const unavailable = () => new OxError("conflict", "This skill changed or is unavailable. Check it before trying again.");
+      const unavailable = () => new OxError("rerun_skill_unavailable", "This skill changed or is unavailable. Check it before trying again.");
       const instructions = await this.options.functions?.reviewSkill?.(origin.skill).catch((error: unknown) => {
         if (error instanceof OxError && error.code === "not_found") throw unavailable();
         throw error;
@@ -2509,9 +2509,9 @@ export class LinuxProfile {
     if (text !== undefined && !prompt) throw new Error("Write a message");
     let retained: RetainedInput | undefined;
     if (admit) {
-      if (!prompt || prompt.length > 100_000 || note && !skill || turn.record.kind === "ox.user.reply" && !turn.reply ||
-          keepInputs && text !== undefined && splitUserInput(prompt).files.length) {
-        throw new OxError("conflict", "Choose the original message and edit only its words.");
+      const addsFile = keepInputs && text !== undefined && splitUserInput(prompt).files.length > 0;
+      if (!prompt || prompt.length > 100_000 || note && !skill || turn.record.kind === "ox.user.reply" && !turn.reply || addsFile) {
+        throw new OxError(addsFile ? "rerun_text_only" : "conflict", "Choose the original message and edit only its words.");
       }
       if (origin || turn.input.files.length) {
         if (!keepInputs) throw new OxError("conflict", "Choose an ordinary text request.");

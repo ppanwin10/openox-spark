@@ -7,6 +7,7 @@ final class WorkspaceSession {
     enum Selection: Hashable { case main, new, side(Int), discussion(String) }
     enum Delivery { case check(UUID), retry(UUID), checkQueue(UUID) }
     enum ReadProblem { case unavailable, uncertain(WorkspaceClient.ChatRead), unread }
+    enum Feedback { case message(String), refused(WorkspaceClient.SideReview, String) }
     private enum ServiceIssue: Error { case review }
     private struct Draft {
         var text: String
@@ -125,7 +126,16 @@ final class WorkspaceSession {
     var reload = 0
     var problem: String?
     var chatProblem: String?
-    var notice: String?
+    private(set) var feedback: Feedback?
+    var notice: String? {
+        get {
+            switch feedback {
+            case .message(let text), .refused(_, let text): text
+            case nil: nil
+            }
+        }
+        set { feedback = newValue.map(Feedback.message) }
+    }
 
     init(host: HostRecord) { self.host = host }
 
@@ -651,6 +661,28 @@ final class WorkspaceSession {
         return true
     }
 
+    func showRerunFailure(_ failure: ComputerAPI.Failure, review: WorkspaceClient.SideReview) {
+        if let message = failure.rerunMessage {
+            feedback = .refused(review, message)
+        } else {
+            notice = failure.status == 409 ? String(localized: "This chat changed or has work in progress. Review it again.") : failure.localizedDescription
+        }
+    }
+
+    func dismissRefusal(_ review: WorkspaceClient.SideReview, reload: Bool) {
+        guard case .refused(let shown, _) = feedback, shown == review else { return }
+        feedback = nil
+        guard reload else { return }
+        guard let client, uses(client), page == nil, chatID == review.id, !sending, pendingRerun == nil else {
+            notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            return
+        }
+        do {
+            try client.checkScope(review.scope)
+            chatRequest += 1
+        } catch { notice = error.localizedDescription }
+    }
+
     func rerun(_ action: Rerun) async {
         let checking = pendingRerun == action
         guard let client, uses(client), let chat, chatID == action.choice.review.id,
@@ -711,7 +743,7 @@ final class WorkspaceSession {
                 if !resultKnown || error as? WorkspaceClient.Issue != .replaced { accessFailed(error, from: client) }
                 if !checking, !resultKnown, let failure = error as? ComputerAPI.Failure, (400..<500).contains(failure.status), failure.status != 408 {
                     pendingRerun = nil
-                    notice = failure.status == 409 ? String(localized: "This chat changed or has work in progress. Review it again.") : failure.localizedDescription
+                    showRerunFailure(failure, review: action.choice.review)
                 } else if pendingRerun == nil {
                     notice = String(localized: "Couldn’t check this page. Keep using the full workspace.")
                 } else {

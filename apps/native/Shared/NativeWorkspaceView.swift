@@ -1419,7 +1419,12 @@ private struct WorkspaceChat: View {
     private var composer: some View {
         let target = session.messageEdit == nil ? session.chat?.queueTarget : nil
         return VStack(spacing: 8) {
-            if let notice = session.notice, session.delivery != nil {
+            if case let .refused(review, message) = session.feedback, review.id == session.chatID {
+                WorkspaceRerunWarning(message: message) { reload in
+                    session.dismissRefusal(review, reload: reload)
+                }
+                .disabled(chatCovered || session.sending)
+            } else if let notice = session.notice, session.delivery != nil {
                 Text(verbatim: notice).font(.callout).textSelection(.enabled)
                     .multilineTextAlignment(.center)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

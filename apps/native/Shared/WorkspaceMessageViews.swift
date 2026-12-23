@@ -122,6 +122,49 @@ struct WorkspaceWaitingMessage: View {
     }
 }
 
+struct WorkspaceRerunWarning: View {
+    let message: String
+    let dismiss: (Bool) -> Void
+    @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .footnote) private var detailSize: CGFloat = 13
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .circular)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 14)).foregroundStyle(Theme.danger)
+                .frame(width: 16, height: 18).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(localized: "This changed somewhere else"))
+                    .font(.system(size: titleSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(verbatim: message)
+                    .font(.system(size: detailSize, weight: .medium)).lineSpacing(2)
+                    .foregroundStyle(Theme.workspaceSecondary).textSelection(.enabled)
+                    .accessibilityIdentifier("workspace.rerun-reason")
+                Button { dismiss(true) } label: {
+                    Text(String(localized: "Reload"))
+                        .font(.system(size: detailSize, weight: .medium))
+                        .padding(.horizontal, 12).frame(minHeight: 32)
+                        .background(Theme.text.opacity(0.07), in: Capsule())
+                        .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.rerun-reload")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "rerun-dismiss", size: 28, glyph: 12) {
+                dismiss(false)
+            }
+            .padding(.trailing, -6).padding(.top, -4)
+        }
+        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
+        .frame(maxWidth: 560)
+        .background(.regularMaterial, in: shape)
+        .overlay { shape.strokeBorder(Theme.outline).allowsHitTesting(false) }
+        .padding(.horizontal, 2)
+    }
+}
+
 struct WorkspaceRerunText: View {
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
