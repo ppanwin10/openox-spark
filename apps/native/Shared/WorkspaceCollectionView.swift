@@ -27,6 +27,11 @@ struct WorkspaceCollectionView: View {
     @State private var loadID = 0
     @FocusState private var filtering: Bool
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var stackedSkills: Bool {
+        identitySheet && page == .skills && index.polishedIdentity && typeSize.isAccessibilitySize
+    }
 
     private var discovery: Bool {
         AppModel.nativeDiscovery && (page == .feed || page == .ideas) && client.chatScope != nil && client.matchesAccessHost(session.host)
@@ -154,15 +159,19 @@ struct WorkspaceCollectionView: View {
                                             }
                                         }
                                         VStack(alignment: .leading, spacing: 6) {
-                                            Text(verbatim: row.title).font(.headline).lineLimit(2)
+                                            Text(verbatim: row.title).font(.headline).lineLimit(stackedSkills ? nil : 2)
+                                            if stackedSkills {
+                                                HStack {
+                                                    rowStatus(row)
+                                                }
+                                            }
                                             if !row.body.isEmpty {
-                                                Text(verbatim: row.body).font(.body).foregroundStyle(Theme.secondaryText).lineLimit(3)
+                                                Text(verbatim: row.body).font(.body)
+                                                    .foregroundStyle(stackedSkills ? Theme.workspaceSecondary : Theme.secondaryText)
+                                                    .lineLimit(stackedSkills ? nil : 3)
                                             }
                                         }.frame(maxWidth: .infinity, alignment: .leading)
-                                        if let enabled = row.enabled {
-                                            Text(enabled ? String(localized: "On") : String(localized: "Off")).font(.callout)
-                                        }
-                                        Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
+                                        if !stackedSkills { rowStatus(row) }
                                     }
                                     .padding(.vertical, 16).frame(minHeight: 52).contentShape(Rectangle())
                                 }
@@ -211,6 +220,14 @@ struct WorkspaceCollectionView: View {
             }
             .sheet(item: $selected, content: detail)
         }
+    }
+
+    @ViewBuilder private func rowStatus(_ row: Row) -> some View {
+        if let enabled = row.enabled {
+            Text(enabled ? String(localized: "On") : String(localized: "Off")).font(.callout)
+        }
+        Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private func detail(_ row: Row) -> some View {

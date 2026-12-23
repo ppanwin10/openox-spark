@@ -436,6 +436,7 @@ private struct IdentityCard: View {
     let title, caption, preview: String
     let colors: [Color]
     let skills, polished: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var heading: CGFloat = 16
     @ScaledMetric(relativeTo: .caption2) private var captionSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var note: CGFloat = 11
@@ -476,7 +477,9 @@ private struct IdentityCard: View {
             Text(verbatim: caption).font(.system(size: polished ? captionSize : note)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             HStack(alignment: .bottom, spacing: 4) {
-                Text(verbatim: preview).font(.system(size: note)).lineLimit(2).multilineTextAlignment(.leading)
+                Text(verbatim: preview).font(.system(size: note))
+                    .lineLimit(polished && skills && typeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: polished ? .infinity : nil, alignment: .leading)
                 if !polished { Spacer(minLength: 0) }
                 Image(systemName: skills ? "wrench.fill" : "heart.fill")
