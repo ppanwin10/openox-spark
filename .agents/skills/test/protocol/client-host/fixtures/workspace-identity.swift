@@ -161,12 +161,13 @@ struct AgentJourney {
             return
         }
         if input.action == "disabled" {
-            precondition(initial.agentProfile == nil)
+            precondition(initial.agentProfile == nil && !initial.polishedIdentity)
             print(input.action)
             return
         }
         if input.action == "vector" {
-            guard initial.agentProfile == nil, let portrait = initial.agentPortrait, initial.agentName == "Harbor" else {
+            guard initial.agentProfile == nil, initial.polishedIdentity, initial.desktopShell,
+                  let portrait = initial.agentPortrait, initial.agentName == "Harbor" else {
                 throw WorkspaceClient.Issue.incompatible
             }
             do {

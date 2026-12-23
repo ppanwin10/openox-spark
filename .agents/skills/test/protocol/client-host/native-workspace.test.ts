@@ -2075,6 +2075,7 @@ test.if(process.platform === "darwin")("NXW-49/50: the paired Swift editor and b
       await journey("disabled");
       const vector = await setVectorPortrait(f);
       process.env.OPENOX_NATIVE_PORTRAIT_PREVIEW = "1";
+      process.env.OPENOX_UI_POLISH = "1";
       await journey("vector");
       expect((await f.json("/api/identity")).agent).toEqual(vector);
       await f.json("/api/identity", "PATCH", { expectedRevision: vector.revision, name: before.agent.name, avatarPath: null });
@@ -2117,7 +2118,7 @@ test.if(process.platform === "darwin")("NXW-49/50: the paired Swift editor and b
       expect((await f.json("/api/review")).memory).toEqual(memory);
       expect((await f.json("/api/settings")).profile).toEqual(profile);
       expect(f.opened).toEqual([]);
-    }, { ...agentOptions, OPENOX_NATIVE_PORTRAIT_PREVIEW: "0" }, { name: "native-agent" });
+    }, { ...agentOptions, OPENOX_NATIVE_PORTRAIT_PREVIEW: "0", OPENOX_UI_POLISH: "0" }, { name: "native-agent" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
