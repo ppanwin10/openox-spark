@@ -181,6 +181,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
   splitPlan?: () => Promise<void>; fastFields?: boolean; fieldProgress?: boolean; fieldReceipts?: boolean; routed?: boolean; accountUsage?: boolean;
+  windowView?: boolean; visibleTerminal?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
@@ -189,6 +190,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_EVIDENCE_ONLY: options.routed ? "1" : "0", OPENOX_BROWSER_JOBS: "1", OPENOX_BROWSER_TRUST: "1", OPENOX_VERTEX_ADC: "0", OPENOX_MEDIA_URL: "http://local-media.invalid",
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
+    OPENOX_COMPUTER_WINDOW_VIEW: options.windowView ? "1" : "0", OPENOX_COMPUTER_VISIBLE_TERMINAL: options.visibleTerminal ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
     OPENOX_COMPUTER_FAST_FIELDS: options.fastFields ? "1" : "0",
     OPENOX_COMPUTER_FIELD_PROGRESS: options.fieldProgress ? "1" : "0", OPENOX_COMPUTER_FIELD_RECEIPTS: options.fieldReceipts ? "1" : "0",
@@ -333,7 +335,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
           prompts.push(pending);
           if (!chatOptions.answer) throw new Error(`Unexpected card: ${pending.prompt}`);
           const answer = await chatOptions.answer(pending);
-          if (answer !== undefined) expect((await api(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, ...typeof answer === "string" ? { answer } : answer })).status).toBe(200);
+          if (answer !== undefined) expect((await send(`/api/conversations/${id}/respond`, "POST", { promptId: pending.id, ...typeof answer === "string" ? { answer } : answer })).status).toBe(200);
         } else if (!view.busy && !pending) {
           const reply = plain(view.messages.at(-1)?.content);
           if (reply.startsWith(`RESULT ${nonce} `)) return { id, script, results: JSON.parse(reply.slice(`RESULT ${nonce} `.length)) as string[], prompts };
@@ -1084,6 +1086,154 @@ test("Computer use CU-04b an outline-only chat never requests or forwards deskto
     expect(JSON.stringify(requests)).not.toContain(`data:image/jpeg;base64,${screen}`);
     expect(parsed(run.results[0]!)).toMatchObject({ app: notes, screenshot: "not available: outline only" });
     expect(parsed(run.results[1]!)).toMatchObject({ app: notes, changed: true, screenshot: "not available: outline only" });
+  });
+}, 60_000);
+
+const windowGates = { ...planGates, windowView: true, visibleTerminal: true };
+const picture = call("observe", { screenshot: true });
+const sawWindow = (body: unknown) => JSON.stringify(body).includes(`data:image/jpeg;base64,${screen}`);
+function windowDesk() {
+  const desk = desktop();
+  let ticket: string | undefined;
+  return (command: Command): Reply => {
+    if (command.op === "window_image") {
+      if (!ticket || command.windowToken !== ticket || command.pid !== notes.pid) return { ok: false, error: "front_changed" };
+      const used = ticket;
+      ticket = undefined;
+      return { ok: true, data: { app: notes, window: { title: "Groceries" }, windowToken: used, screenshot: screen } };
+    }
+    const reply = desk(command);
+    if (!reply || reply === "close" || command.op !== "observe" || !reply.data || typeof reply.data !== "object") return reply;
+    ticket = command.reviewWindow === true ? crypto.randomUUID() : undefined;
+    return { ok: true, data: { ...reply.data, windowToken: ticket, screenshot: screen } };
+  };
+}
+
+test("WVO-01/02 only an explicit approved direct look sends one transient window, on both message paths", async () => {
+  await fixture(windowGates, async ({ bridge, chat, requests, host, data }) => {
+    const mac = await bridge(planBridge, windowDesk());
+    for (const plain of [true, false]) {
+      const start = requests.length, before = mac.commands.length;
+      const run = await chat([call("observe"), picture, call("act", { action: "type", text: "old", target: { element: "n1" }, observe: true, screenshot: true }), deskLook], {
+        plain, answer: prompt => {
+          expect(prompt.options).toEqual(["Approve once", "Deny"]);
+          expect(prompt.prompt).toContain("QA Notes");
+          expect(prompt.prompt).toContain("Groceries");
+          expect(prompt.prompt).toContain("selected model");
+          expect(mac.commands.slice(before).map(item => item.op)).toEqual(["observe", "observe"]);
+          return "Approve once";
+        },
+      });
+      expect(run.prompts).toHaveLength(1);
+      expect(parsed(run.results[0]!).screenshot).toContain("outline only");
+      expect(parsed(run.results[1]!).screenshot).toContain("attached");
+      expect(parsed(run.results[2]!).screenshot).toContain("outline only");
+      expect(parsed(run.results[3]!).screenshot).toBe("not requested");
+      expect(requests.slice(start).map(sawWindow)).toEqual([false, false, true, false, false]);
+      expect(mac.commands.slice(before).some(item => item.screenshot === true)).toBe(false);
+      expect(mac.commands.slice(before).filter(item => item.op === "window_image")).toHaveLength(1);
+      if (!plain) expect(requests.slice(start).some(offeredPlan)).toBe(false);
+      const later = requests.length;
+      await chat([], { conversation: run.id });
+      expect(requests.slice(later).some(sawWindow)).toBe(false);
+      expect(JSON.stringify(await host.profile.summary(run.id))).not.toContain(screen.slice(100, 140));
+    }
+    await host.logs.flush();
+    expect(await stored(data, screen.slice(500, 530))).toEqual([]);
+  });
+}, 60_000);
+
+test("WVO-03 a picture requires its own current author, not a policy, a peer, a replay or an earlier yes", async () => {
+  await fixture(windowGates, async ({ host, api, local, bridge, chat, requests }) => {
+    const mac = await bridge(planBridge, windowDesk());
+    const id = await host.profile.create(host.defaultModel()!);
+    const path = `/api/conversations/${id}/respond`;
+    let earlier: string | undefined;
+    const run = await chat([picture, picture], { conversation: id, answer: async prompt => {
+      expect((await local(path, "POST", { promptId: prompt.id, answer: "Approve once" })).status).toBe(403);
+      expect((await api(path, "POST", { promptId: prompt.id, answer: ["Approve once"] })).status).toBe(400);
+      expect(() => host.profile.respond(id, prompt.id, "Approve once")).toThrow();
+      if (earlier) {
+        expect((await api(path, "POST", { promptId: earlier, answer: "Approve once" })).ok).toBe(false);
+        return "Deny";
+      }
+      earlier = prompt.id;
+      return "Approve once";
+    } });
+    expect(run.prompts).toHaveLength(2);
+    expect(run.results[1]).toContain("permission_denied");
+    expect(mac.commands.filter(item => item.op === "window_image")).toHaveLength(1);
+    expect(requests.map(sawWindow)).toEqual([false, true, false]);
+  });
+}, 60_000);
+
+test("WVO-03 old bridge, protected fields, self, app block and nonvisual model stop before a picture", async () => {
+  for (const images of [true, false]) await fixture({ ...windowGates, images }, async ({ bridge, requests, chat, local }) => {
+    const earlier = await bridge(ready, windowDesk());
+    const missing = await chat([picture]);
+    expect(missing.results[0]).toContain("outline only");
+    expect(earlier.commands.some(item => item.screenshot || item.reviewWindow || item.op === "window_image")).toBe(false);
+    await earlier.close();
+    const mac = await bridge(planBridge, windowDesk());
+    if (!images) {
+      const result = await chat([picture]);
+      expect(result.results[0]).toContain("doesn't accept images");
+    } else {
+      for (const name of ["QA Vault", "OpenOx"]) {
+        const result = await chat([call("open_app", { app: name }), picture]);
+        expect(result.results[1]).not.toContain("attached");
+        expect(result.results[1]).not.toContain("hunter2-stored");
+      }
+      await chat([call("open_app", { app: "QA Notes" })]);
+      expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { [notes.bundleID]: "block" } })).status).toBe(200);
+      const blocked = await chat([picture]);
+      expect(blocked.results[0]).toContain("permission_denied");
+    }
+    expect(mac.commands.some(item => item.screenshot || item.op === "window_image")).toBe(false);
+    expect(requests.some(sawWindow)).toBe(false);
+  });
+}, 60_000);
+
+test("WVO-04 mismatched window, app rule change and an intervening permission loss discard consent", async () => {
+  for (const change of ["window", "policy", "permission", "input"]) await fixture(windowGates, async ({ bridge, requests, chat, local, host }) => {
+    const desk = windowDesk();
+    const mac = await bridge(planBridge, command => command.op === "window_image"
+      ? { ok: true, data: { app: notes, window: { title: "Different" }, windowToken: command.windowToken, screenshot: screen } } : desk(command));
+    const run = await chat([picture], { answer: async () => {
+      if (change === "policy") expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { [notes.bundleID]: "block" } })).status).toBe(200);
+      if (change === "permission" || change === "input") {
+        const before = host.computer!.personEpoch;
+        mac.send(change === "permission" ? { ...planBridge, type: "status", screen: false } : { type: "local-input" });
+        for (let tries = 0; tries < 80 && host.computer!.desktop.screen && host.computer!.personEpoch === before; tries++) await Bun.sleep(20);
+        expect(host.computer!.desktop.screen && host.computer!.personEpoch === before).toBe(false);
+      }
+      return "Approve once";
+    } });
+    expect(run.prompts).toHaveLength(1);
+    expect(run.results[0]).not.toContain("attached");
+    expect(mac.commands.filter(item => item.op === "window_image")).toHaveLength(change === "window" ? 1 : 0);
+    expect(requests.some(sawWindow)).toBe(false);
+  });
+}, 90_000);
+
+test("WVO-05 Terminal uses the visible sample for both paths; an old or uncertain bridge cannot substitute history", async () => {
+  await fixture(windowGates, async ({ bridge, requests, chat }) => {
+    let current = true;
+    const mac = await bridge(planBridge, command => {
+      const area = { ...apps.Terminal!.elements[0], pid: terminal.pid, ...current && command.visibleTerminal === true
+        ? { value: "Current CLI prompt", terminalText: "visible-tail" } : { value: "OLD SHELL".repeat(54) } };
+      return { ok: true, data: { app: terminal, window: { title: "Shell" }, elements: [area], focused: area, truncated: false } };
+    });
+    for (const supported of [true, false]) {
+      current = supported;
+      const run = await chat([deskLook, call("act", { action: "press", key: "ArrowUp" })]);
+      for (const item of [parsed(run.results[0]!).elements[0], parsed(run.results[1]!).focused]) {
+        expect(item.terminalText).toBe(supported ? "visible-tail" : "unavailable");
+        expect(item.value).toBe(supported ? "Current CLI prompt" : undefined);
+      }
+    }
+    expect(JSON.stringify(requests)).not.toContain("OLD SHELL");
+    expect(mac.commands.some(item => item.screenshot || item.op === "window_image")).toBe(false);
   });
 }, 60_000);
 

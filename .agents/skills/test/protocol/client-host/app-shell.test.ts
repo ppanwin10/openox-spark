@@ -3023,6 +3023,22 @@ test("App shell AS-34 with the keyboard up, a drag past the end of the chat does
     await page.waitForTimeout(400);
     expect((await prevented()).some(Boolean)).toBe(false);
     expect((await scroll()).top).toBeLessThan(bottom);
+    await page.getByTestId("composer-input").focus();
+    await keyboard(true);
+    await page.locator("html[data-keyboard]").waitFor();
+    await page.locator(".chat-stage > .scroller").evaluate(element => { element.scrollTop = 0; });
+    await page.waitForFunction(() => document.querySelector(".chat-stage > .scroller")!.scrollTop <= 1);
+    const settled = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await settled();
+    await prevented();
+    await dragBy(page, 200, 200, 395);
+    await settled();
+    const atStart = await prevented();
+    expect(atStart.length).toBeGreaterThan(0);
+    expect(atStart.every(Boolean)).toBe(true);
+    expect((await scroll()).top).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => [scrollY, Math.round(window.visualViewport!.offsetTop)])).toEqual([0, 0]);
+    expect(await activeTestID(page)).toBe("composer-input");
     // Keyboard down: untouched.
     await keyboard(false);
     await page.getByTestId("composer-input").blur();

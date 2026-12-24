@@ -739,6 +739,14 @@ Use the shared shell fixture, English light and Chinese dark, pointer and touch.
 | Case | Journey | Required outcome |
 | --- | --- | --- |
 | CU-04b | `OPENOX_COMPUTER_OUTLINE_ONLY` with an image-capable model and a synthetic bridge. Inspect a permitted app while another app is blocked. Request an image explicitly and again after typing. Have the bridge return unsolicited pixels. | No picture requested or supplied to the model. The authorized outline and actual field change remain visible. Existing permissions, Stop, takeover and human viewer unchanged. CU-04 is the gate-off control. |
+| WVO-01 | Outline policy, window review off, then on with omitted or disabled screenshot. | Accurate policy guidance. No prompt or unsolicited picture. Ordinary gate-off CU-04 unchanged. |
+| WVO-02 | `OPENOX_COMPUTER_WINDOW_VIEW` with checked plans and trust, explicit direct observation, plain and request-ID sends. | Original paired author approves one named window per picture; only the next selected-model request gets the matching image. No history bytes or broadened input privileges. |
+| WVO-03 | Deny, malformed reply, different device, replay, no image model, missing grants, old bridge, secure, blocked and own app. | Refuse unsafe reads before capture; no implicit, saved, offline or indirect approval. Distinguish self-target and covering notices. |
+| WVO-04 | Interrupt, switch window, route, bridge, permissions or control. Exercise actions, plans, Talk and follow-up looks. | No stale image, display fallback or reuse of consent; original input safeguards remain. |
+| WVO-05 | `OPENOX_COMPUTER_VISIBLE_TERMINAL`, focused Terminal with scrollback, current alternate screen and unsupported ranges. | Bounded visible text and focused summary only, or honest uncertainty; no stale prefix, hidden sessions or secure field values. |
+| WVO-06 | Mac fixture windows with distinct colors, overlap, changes and secure inputs. | Only the current window's own pixels after confirmation, or refusal. No real desktop or provider. |
+| WVO-07 | Original permission card on desktop, phone and native workspace; English/light and Chinese/dark, refusal and recovery. | Scope, sender and one-time choice legible; correct receipt and task continuation. |
+| WVO-08 | Signed Mac with both gates, isolated paired workspace and scripted inference. | Check the exact runtime and existing data owners before any private handoff. Distinguish running version from package. |
 | LAP-01–05 | Compare ordinary actions, combined look and batched actions from a frozen starting state on a test desktop. Include a second chat, an expired target, malformed plan and a near-limit run. | Match the actual effect or refuse without dispatch. Attribute each step and count waiting separately. |
 | LAP-06–10 | Filter for a unique row, edit a disposable note and change a chart. Delay, duplicate and omit readiness signals; swap focus or obscure a target. | Correct result without extra input, no unverified selection or capture, bounded waiting. |
 | LAP-11–16 | Require approval, deny, take over, steer or stop between two inputs. Lose a reply and reconnect. | No later stale effect or bypass; hand back explicitly. Keep the receipt or report uncertainty. |
@@ -5462,6 +5470,7 @@ Behind `OPENOX_MUSE_APP_SHELL`:
   - **Picker fallback:** a picker's 2-second fallback could end a newer picker's request. Each request now has its own token.
   - **No camera:** the app's "no camera" reply arrived as undefined and threw. It now replies null, and the page accepts either.
   - **Coverage:** AS-34 now covers a slow drag in mid-chat and a jitter at the bottom; Chromium drops moves inside its touch slop, so the per-sample case is covered on the iPhone. AS-36 covers an undefined reply, and the mutation that reverts it is caught.
+  - **Boundary checks:** AS-34 also drags beyond the oldest message with the keyboard up and checks focus and viewport. AS-35b streams exactly 1 GiB through the direct Host, checks both digests and attaches by path; AS-35c checks the first excess byte.
   - A second look at the fixes found nothing further.
 - **Regression on `544da85c`:**
   - app shell and uploads: 32 pass, with three capture-only runs skipped;

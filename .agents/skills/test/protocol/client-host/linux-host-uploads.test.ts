@@ -105,7 +105,7 @@ test("Uploads AS-35a with the gate off, attachments keep today's limits, message
   expect(await stored(off, id)).toEqual([]);
 }, 60_000);
 
-test("Uploads AS-35b with the gate on, a 900 MB recording streams to disk with the Host's memory low, is byte-identical, downloads as a stream and is attached by path", async () => {
+test("Uploads AS-35b with the gate on, a recording at exactly 1 GiB streams to disk, downloads byte-identically and is attached by path", async () => {
   const id = await conversation(on);
   expect((await attach(on, id, "Screen Recording.mov", new Uint8Array(40 * MiB))).status).toBe(201);
   for (const host of [off, on]) {
@@ -113,16 +113,16 @@ test("Uploads AS-35b with the gate on, a 900 MB recording streams to disk with t
     expect((await attach(host, chat, "notes.txt", "\uFEFFsmall notes")).status).toBe(201);
     expect(new Uint8Array(await readFile(join(host.files, "conversations", String(chat), "notes.txt")))).toEqual(new TextEncoder().encode("small notes"));
   }
-  const upload = pattern(900_000_000);
+  const upload = pattern(GiB);
   let entry = { path: "", name: "", size: 0 };
   const uploading = await growth(on, async () => {
     const response = await attach(on, id, "recording.mov", upload.body);
     expect(response.status).toBe(201);
     entry = await response.json() as typeof entry;
   });
-  expect(entry).toMatchObject({ path: `conversations/${id}/recording.mov`, name: "recording.mov", size: 900_000_000 });
+  expect(entry).toMatchObject({ path: `conversations/${id}/recording.mov`, name: "recording.mov", size: GiB });
   expect(uploading).toBeLessThan(900_000_000 / 4);
-  expect(await digest(Bun.file(join(on.files, entry.path)).stream())).toEqual({ size: 900_000_000, sha256: upload.digest() });
+  expect(await digest(Bun.file(join(on.files, entry.path)).stream())).toEqual({ size: GiB, sha256: upload.digest() });
   expect(await staged(on)).toEqual([]);
   let downloaded = { size: 0, sha256: "" };
   const downloading = await growth(on, async () => {
@@ -130,7 +130,7 @@ test("Uploads AS-35b with the gate on, a 900 MB recording streams to disk with t
     expect(response.status).toBe(200);
     downloaded = await digest(response.body!);
   });
-  expect(downloaded).toEqual({ size: 900_000_000, sha256: upload.digest() });
+  expect(downloaded).toEqual({ size: GiB, sha256: upload.digest() });
   expect(downloading).toBeLessThan(900_000_000 / 4);
   const asked = prompts.length, marker = `[Attachment: ${entry.path}]`;
   const sending = await growth(on, async () => {
