@@ -181,7 +181,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
   splitPlan?: () => Promise<void>; fastFields?: boolean; fieldProgress?: boolean; fieldReceipts?: boolean; routed?: boolean; accountUsage?: boolean;
-  windowView?: boolean; visibleTerminal?: boolean;
+  windowView?: boolean; visibleTerminal?: boolean; terminalProgress?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
@@ -191,6 +191,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_FOLLOW_THROUGH: options.follow ? "1" : "0", OPENOX_PROACTIVE_AGENT: options.planning ? "1" : "0", OPENOX_MUSE_APP_SHELL: options.shell ? "1" : "0", OPENOX_MAC_UNLOCK: options.unlock ? "1" : "0",
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_COMPUTER_WINDOW_VIEW: options.windowView ? "1" : "0", OPENOX_COMPUTER_VISIBLE_TERMINAL: options.visibleTerminal ? "1" : "0",
+    OPENOX_TERMINAL_PROGRESS: options.terminalProgress ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
     OPENOX_COMPUTER_FAST_FIELDS: options.fastFields ? "1" : "0",
     OPENOX_COMPUTER_FIELD_PROGRESS: options.fieldProgress ? "1" : "0", OPENOX_COMPUTER_FIELD_RECEIPTS: options.fieldReceipts ? "1" : "0",
@@ -1919,7 +1920,8 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
 
 // Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
 type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string }[];
-  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string } } };
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
+    terminalCheck?: { at: number; range: string; status: string; unlockedByHost: boolean } } };
 type View = { busy: boolean; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[]; pendingPrompt?: Prompt | null };
 const encoded = (value: object) => `SCRIPT:${Buffer.from(JSON.stringify(value)).toString("base64")}`;
 const later = (milliseconds: number) => new Date(Date.now() + milliseconds).toISOString();
@@ -2943,6 +2945,179 @@ function lockScreen(mac: () => Bridge) {
   return screen;
 }
 const unlockOps = (bridge: Bridge) => bridge.commands.filter(command => command.op.startsWith("unlock") || command.op === "lock").map(command => command.op);
+const progressGates = { rich: true, follow: true, until: true, planning: true, unlock: true, shell: true, trust: true,
+  visibleTerminal: true, outlineOnly: true, terminalProgress: true };
+const terminalCondition = "The build in Terminal is finished";
+const terminalLook = call("observe", { screenshot: false });
+const terminalReading = (value: string, range: string | undefined = "visible-tail", front = terminal): Reply => ({
+  ok: true, data: { app: front, window: { title: "Finished" }, elements: [{ ...apps.Terminal!.elements[0], value, terminalText: range }], truncated: false },
+});
+async function tick(api: Fixture["api"], id: string) {
+  const count = (await rowOf(api, id)).runs.length;
+  await runNow(api, id);
+  return poll(() => rowOf(api, id), row => row.runs.length > count && row.state !== "running", "a recorded check");
+}
+
+test("FTP-01 the original chat can distinguish unlocking for a check from actually reading Terminal", async () => {
+  await fixture(progressGates, async ({ host, api, local, requests, chat, bridge, scripted }) => {
+    let mac!: Bridge;
+    const screen = lockScreen(() => mac);
+    mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? terminalReading("Building fixture 2/7"));
+    expect((await local("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+    await until(() => host.computer!.desktop.unlockSaved, "fixture unlock choice");
+    scripted.set(terminalCondition, { calls: [terminalLook, call("act", { action: "press", key: "Enter" })], say: "WORKING" });
+    const made = await chat([followThrough({ condition: terminalCondition })]);
+    const id = parsed(made.results[0]!).id;
+    const checked = await tick(api, id);
+    await until(() => screen.locked, "relock after observation");
+    expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
+    expect(checked.followThrough?.terminalCheck).toEqual({ status: "working", range: "visible-tail", unlockedByHost: true, at: expect.any(Number) });
+    expect(mac.commands.find(c => c.op === "observe")).toMatchObject({ visibleTerminal: true, terminalProgress: true, screenshot: false });
+    expect(acts(mac)).toEqual([]);
+    expect(toolResults(requests, terminalCondition)[1]).toContain("only looks");
+    const listed = await chat([scheduleCall("list")], { conversation: made.id });
+    expect(parsed(listed.results[0]!)[0].terminalCheck).toEqual(checked.followThrough?.terminalCheck);
+    expect(listed.results[0]).not.toContain("Building fixture");
+    screen.unlock();
+    await until(() => !host.computer!.desktop.locked, "the person's own unlock");
+    expect((await tick(api, id)).followThrough?.terminalCheck?.unlockedByHost).toBe(false);
+    expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
+    expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual([expect.objectContaining({ kind: "unlocked" })]);
+  });
+}, 60_000);
+
+test("FTP-02/03 a title, missing range, stale app or waiting choice never release an action; notify the correct chat once per episode", async () => {
+  await fixture(progressGates, async ({ api, bridge, chat, scripted, notices }) => {
+    const secret = "PRIVATE FIXTURE ANSWER";
+    let reading = terminalReading(secret, "unavailable");
+    const mac = await bridge(ready, () => reading);
+    const made = await chat([followThrough({ condition: terminalCondition })]);
+    const id = parsed(made.results[0]!).id;
+    const finish = { calls: [terminalLook, scheduleCall("complete")], say: "READY" };
+    scripted.set(terminalCondition, finish);
+    const check = async (status: string) => {
+      const row = await tick(api, id);
+      expect(row.state).toBe("active");
+      expect(row.followThrough?.terminalCheck?.status).toBe(status);
+      expect(JSON.stringify(row)).not.toContain(secret);
+    };
+    const start = notices.length;
+    await check("uncertain");
+    reading = terminalReading(secret, "");
+    await check("uncertain");
+    reading = terminalReading("Ready", "visible", notes);
+    await check("uncertain");
+    reading = terminalReading(`Which layout? ${secret}\n1. List   2. Cards\nEnter to select · Esc to cancel`);
+    await check("decision");
+    await check("decision");
+    reading = terminalReading("Still building", "visible");
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+    await check("working");
+    reading = terminalReading("下一步用哪种布局？", "visible");
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "DECISION" });
+    await check("decision");
+    scripted.set(terminalCondition, { calls: [terminalLook, call("open_app", { app: "QA Notes" }), scheduleCall("complete")], say: "READY" });
+    await check("uncertain");
+    const updates = said(await viewOf(api, made.id)).map(item => item.followThrough);
+    expect(updates).toEqual(["uncertain", "decision", "decision", "uncertain"].map(reason => expect.objectContaining({ kind: "terminal", reason, schedule: id })));
+    expect(JSON.stringify(updates)).not.toContain(secret);
+    const pushed = notices.slice(start);
+    expect(pushed).toHaveLength(4);
+    expect(pushed.every(n => n.url === `/#/c/${made.id}` && !n.body("en").includes(secret))).toBe(true);
+    expect(pushed[1].body("zh-Hans")).toContain("选择");
+    expect(acts(mac)).toEqual([]);
+  });
+}, 90_000);
+
+test("FTP-04 repeated working text is not proof of progress; changed text recovers and a late paused check is ignored", async () => {
+  await fixture(progressGates, async ({ api, bridge, chat, scripted, notices }) => {
+    let progress = 1;
+    const mac = await bridge(ready, () => terminalReading(`Building ${progress}/5`));
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+    const made = await chat([followThrough({ condition: terminalCondition })]);
+    const id = parsed(made.results[0]!).id, start = notices.length;
+    for (const status of ["working", "working", "unchanged", "unchanged"])
+      expect((await tick(api, id)).followThrough?.terminalCheck?.status).toBe(status);
+    progress++;
+    const before = (await tick(api, id)).followThrough?.terminalCheck;
+    expect(before?.status).toBe("working");
+    scripted.set(terminalCondition, { calls: [terminalLook], waits: { 1: 700 }, say: "DECISION" });
+    await runNow(api, id);
+    await until(() => mac.commands.filter(c => c.op === "observe").length === 6, "the observation before pause");
+    expect((await api(`/api/schedules/${id}`, "PUT", { enabled: false })).status).toBe(200);
+    const paused = await poll(() => rowOf(api, id), row => row.runs.length === 6, "the paused run to settle");
+    expect(paused.state).toBe("paused");
+    expect(paused.followThrough?.terminalCheck).toEqual(before);
+    expect(notices.slice(start)).toHaveLength(1);
+    expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual([expect.objectContaining({ reason: "unchanged" })]);
+  });
+}, 60_000);
+
+test("FTP-05 only a current Terminal check and a matching fresh look release the previously asked-for step", async () => {
+  await fixture(progressGates, async ({ api, bridge, chat }) => {
+    let switched = false, looks = 0;
+    const desk = desktop();
+    desk.show("Terminal");
+    const mac = await bridge(ready, command => command.op === "observe"
+      ? terminalReading("Build complete. Ready for input.", "visible", ++looks === 2 && switched ? notes : terminal) : desk(command));
+    const check = encoded({ calls: [terminalLook, scheduleCall("complete")], say: "READY" });
+    const final = encoded({ calls: [terminalLook, call("act", { action: "type", text: askedStep.text }), call("act", { action: "press", key: "Enter" })], say: "Checked." });
+    for (const changed of [false, true]) {
+      switched = changed;
+      looks = 0;
+      const start = acts(mac).length;
+      const made = await chat([followThrough({ condition: `${check} ${terminalCondition}`, prompt: `${final} ${askedPrompt}`, asked: askedStep })]);
+      const row = await tick(api, parsed(made.results[0]!).id);
+      expect(looks).toBe(2);
+      if (changed) {
+        expect(acts(mac).slice(start)).toEqual([]);
+        expect(row.state).not.toBe("completed");
+      } else {
+        expect(row.state).toBe("completed");
+        expect(row.followThrough?.asked).toBeUndefined();
+        expect(acts(mac).slice(start)).toMatchObject([{ action: "type", text: askedStep.text }, { action: "press", key: "Enter" }]);
+      }
+    }
+  });
+}, 60_000);
+
+test("FTP-06 a Terminal decision is a localized non-interactive notice, not an approval card", async () => {
+  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await answered(chromium).launch({ headless: true });
+  try {
+    await fixture(progressGates, async ({ origin, localCookie, api, bridge, chat, scripted }) => {
+      let text = "";
+      await bridge(ready, () => terminalReading(text));
+      const made = await chat([followThrough({ name: "Check the build", condition: terminalCondition })], { task: "Watch this build." });
+      const id = parsed(made.results[0]!).id;
+      scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+      await tick(api, id);
+      text = "Allow this? [Y/n]";
+      await tick(api, id);
+      expect(said(await viewOf(api, made.id))).toHaveLength(2);
+      for (const [width, height, lang, choice, unsure] of [[1280, 840, "en", "choice", "confirm"], [375, 812, "zh-Hans", "选择", "无法确认"]] as const) {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme: width === 375 ? "dark" : "light", serviceWorkers: "block", reducedMotion: "reduce" });
+        const [name, ...value] = localCookie.split("=");
+        await context.addCookies([{ name: name!, value: value.join("="), url: origin }]);
+        const page = await context.newPage();
+        await page.goto(origin);
+        await page.evaluate(language => localStorage.setItem("ox.language", language), lang);
+        await page.goto(`${origin}/#/c/${made.id}`); await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
+        const lines = page.locator('[data-testid="follow-note"][data-kind="terminal"]');
+        await lines.last().filter({ hasText: choice }).waitFor({ timeout: 10_000 });
+        expect(await lines.first().innerText()).toContain(unsure);
+        expect(await lines.last().innerText()).toContain("Check the build");
+        expect(await lines.locator("button,a").count()).toBe(0);
+        expect(await lines.evaluateAll(rows => rows.length === 2 && rows.every(row => row.scrollWidth <= row.clientWidth) && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `terminal-${lang}.png`), animations: "disabled" });
+        await context.close();
+      }
+    });
+  } finally { await browser.close(); }
+}, 90_000);
+
 /** Decision 0059: the unlock cards in a chat, as the chat keeps them. */
 const unlockCards = (view: View) => view.blocks.map(block => block.kind).filter(kind => kind.promptKind === "page" && kind.page === "unlock");
 
