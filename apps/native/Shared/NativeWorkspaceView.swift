@@ -1251,7 +1251,7 @@ private struct WorkspaceChat: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        if let note = block.note, note.kind == "initiative" || note.kind == "finished" {
+        if let note = block.note, note.isUpdate {
             WorkspaceUpdate(note: note, session: session).id(block.id)
                 .anchorPreference(key: WorkspaceChatBounds.self, value: .bounds) { session.chatUpdates?.latest == block.id ? [.result: $0] : [:] }
         } else if let issue = block.modelFailure {

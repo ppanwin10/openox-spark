@@ -2983,6 +2983,8 @@ test("FTP-01 the original chat can distinguish unlocking for a check from actual
     expect((await tick(api, id)).followThrough?.terminalCheck?.unlockedByHost).toBe(false);
     expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
     expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual([expect.objectContaining({ kind: "unlocked" })]);
+    await chat([terminalLook], { conversation: made.id });
+    expect(mac.commands.at(-1)).toMatchObject({ op: "observe", terminalProgress: true, screenshot: false });
   });
 }, 60_000);
 
@@ -3007,10 +3009,14 @@ test("FTP-02/03 a title, missing range, stale app or waiting choice never releas
     await check("uncertain");
     reading = terminalReading("Ready", "visible", notes);
     await check("uncertain");
+    reading = terminalReading("──────────────", "visible-tail");
+    await check("uncertain");
     reading = terminalReading(`Which layout? ${secret}\n1. List   2. Cards\nEnter to select · Esc to cancel`);
     await check("decision");
     await check("decision");
     reading = terminalReading("Still building", "visible");
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "READY" });
+    await check("uncertain");
     scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
     await check("working");
     reading = terminalReading("下一步用哪种布局？", "visible");
@@ -3019,15 +3025,58 @@ test("FTP-02/03 a title, missing range, stale app or waiting choice never releas
     scripted.set(terminalCondition, { calls: [terminalLook, call("open_app", { app: "QA Notes" }), scheduleCall("complete")], say: "READY" });
     await check("uncertain");
     const updates = said(await viewOf(api, made.id)).map(item => item.followThrough);
-    expect(updates).toEqual(["uncertain", "decision", "decision", "uncertain"].map(reason => expect.objectContaining({ kind: "terminal", reason, schedule: id })));
+    expect(updates).toEqual(["uncertain", "decision", "uncertain", "decision", "uncertain"].map(reason => expect.objectContaining({ kind: "terminal", reason, schedule: id })));
     expect(JSON.stringify(updates)).not.toContain(secret);
     const pushed = notices.slice(start);
-    expect(pushed).toHaveLength(4);
+    expect(pushed).toHaveLength(5);
     expect(pushed.every(n => n.url === `/#/c/${made.id}` && !n.body("en").includes(secret))).toBe(true);
     expect(pushed[1].body("zh-Hans")).toContain("选择");
     expect(acts(mac)).toEqual([]);
   });
 }, 90_000);
+
+test("FTP-02b direct and quiet progress respect the gate; unrelated waits retain their original completion", async () => {
+  for (const enabled of [false, true]) await fixture({ ...progressGates, terminalProgress: enabled }, async ({ api, bridge, chat, scripted }) => {
+    const mac = await bridge(ready, () => terminalReading("Cannot read", "unavailable"));
+    const condition = enabled ? "The report is published" : terminalCondition;
+    scripted.set(condition, { calls: [scheduleCall("complete")], say: "Done" });
+    const made = await chat([terminalLook, followThrough({ condition, prompt: "Tell me." })]);
+    const row = await tick(api, parsed(made.results[1]!).id);
+    expect(row.state).toBe("completed");
+    expect(row.followThrough?.terminalCheck).toBeUndefined();
+    if (!enabled) expect(mac.commands.some(c => c.terminalProgress)).toBe(false);
+  });
+}, 60_000);
+
+test("FTP-02c a public terminal arrival does not turn a non-computer wait into a Mac inspection", async () => {
+  await fixture(progressGates, async ({ api, bridge, chat, requests, scripted }) => {
+    const mac = await bridge();
+    const condition = "The public arrivals page lists the flight at Terminal 3";
+    scripted.set(condition, { calls: [scheduleCall("complete")], say: "Arrived" });
+    const made = await chat([followThrough({ condition, prompt: "Tell me the gate number." })]);
+    const row = await tick(api, parsed(made.results[0]!).id);
+    expect(row.state).toBe("completed");
+    expect(row.followThrough?.terminalCheck).toBeUndefined();
+    expect(mac.commands).toEqual([]);
+    expect(JSON.stringify(requests)).not.toContain("Bring Terminal forward");
+  });
+}, 60_000);
+
+test("FTP-04b an edited Terminal wait cannot reuse the original check or one-use step", async () => {
+  await fixture(progressGates, async ({ api, bridge, chat, scripted }) => {
+    await bridge(ready, () => terminalReading("Build in progress"));
+    scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+    const made = await chat([followThrough({ condition: terminalCondition, prompt: askedPrompt, asked: askedStep })]);
+    const id = parsed(made.results[0]!).id;
+    const first = await tick(api, id);
+    expect(first.followThrough).toMatchObject({ terminalCheck: { status: "working" }, asked: askedStep });
+    const edit = { name: "Changed wait", condition: "Next Terminal task", prompt: "Report only", deadline: first.deadline, recurrence: { type: "interval", seconds: 60 } };
+    expect((await api(`/api/schedules/${id}`, "PATCH", edit)).status).toBe(200);
+    const row = await rowOf(api, id);
+    expect(row.followThrough?.terminalCheck).toBeUndefined();
+    expect(row.followThrough?.asked).toBeUndefined();
+  });
+}, 60_000);
 
 test("FTP-04 repeated working text is not proof of progress; changed text recovers and a late paused check is ignored", async () => {
   await fixture(progressGates, async ({ api, bridge, chat, scripted, notices }) => {
@@ -3055,41 +3104,54 @@ test("FTP-04 repeated working text is not proof of progress; changed text recove
 
 test("FTP-05 only a current Terminal check and a matching fresh look release the previously asked-for step", async () => {
   await fixture(progressGates, async ({ api, bridge, chat }) => {
-    let switched = false, looks = 0;
+    let mode = "", looks = 0;
     const desk = desktop();
     desk.show("Terminal");
-    const mac = await bridge(ready, command => command.op === "observe"
-      ? terminalReading("Build complete. Ready for input.", "visible", ++looks === 2 && switched ? notes : terminal) : desk(command));
+    const mac = await bridge(ready, command => {
+      if (command.op === "observe") {
+        ++looks;
+        if (looks === 2 && mode === "question") return terminalReading("Replace file? [Y/n]");
+        if (looks === 2 && mode === "task") return terminalReading("Another task", "visible");
+        return terminalReading("Build complete. Ready for input.", "visible", looks === 2 && mode === "app" ? notes : terminal);
+      }
+      if (command.action === "type" && mode === "ignored") return { ok: true, data: { app: terminal, changed: false } };
+      return desk(command);
+    });
     const check = encoded({ calls: [terminalLook, scheduleCall("complete")], say: "READY" });
     const final = encoded({ calls: [terminalLook, call("act", { action: "type", text: askedStep.text }), call("act", { action: "press", key: "Enter" })], say: "Checked." });
-    for (const changed of [false, true]) {
-      switched = changed;
+    for (mode of ["same", "app", "task", "question", "ignored"]) {
       looks = 0;
       const start = acts(mac).length;
       const made = await chat([followThrough({ condition: `${check} ${terminalCondition}`, prompt: `${final} ${askedPrompt}`, asked: askedStep })]);
       const row = await tick(api, parsed(made.results[0]!).id);
       expect(looks).toBe(2);
-      if (changed) {
-        expect(acts(mac).slice(start)).toEqual([]);
-        expect(row.state).not.toBe("completed");
+      if (mode !== "same") {
+        expect(acts(mac).slice(start).map(action => action.action)).toEqual(mode === "ignored" ? ["type"] : []);
+        expect(row.state).toBe("paused");
+        expect(said(await viewOf(api, made.id)).at(-1)?.followThrough).toMatchObject({ kind: "terminal", reason: "changed" });
       } else {
         expect(row.state).toBe("completed");
         expect(row.followThrough?.asked).toBeUndefined();
-        expect(acts(mac).slice(start)).toMatchObject([{ action: "type", text: askedStep.text }, { action: "press", key: "Enter" }]);
+        expect(acts(mac).slice(start)).toMatchObject([{ action: "type", text: askedStep.text, terminalInput: true }, { action: "press", key: "Enter", terminalInput: true }]);
       }
     }
   });
 }, 60_000);
 
 test("FTP-06 a Terminal decision is a localized non-interactive notice, not an approval card", async () => {
-  const { chromium } = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
-  const browser = await answered(chromium).launch({ headless: true });
+  const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
   try {
-    await fixture(progressGates, async ({ origin, localCookie, api, bridge, chat, scripted }) => {
+    await fixture(progressGates, async ({ origin, localCookie, api, bridge, scripted }) => {
       let text = "";
       await bridge(ready, () => terminalReading(text));
-      const made = await chat([followThrough({ name: "Check the build", condition: terminalCondition })], { task: "Watch this build." });
-      const id = parsed(made.results[0]!).id;
+      const made = await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
+      const request = "Watch this build.";
+      scripted.set(request, { calls: [followThrough({ name: "Check the build", condition: terminalCondition, prompt: "Tell me when it finishes." })], say: "I’ll check and let you know here." });
+      expect((await api(`/api/conversations/${made.id}/messages`, "POST", { text: request })).status).toBe(202);
+      await poll(() => viewOf(api, made.id), v => !v.busy && plain(v.messages.at(-1)?.content).includes("check and let you know"), "the first reply");
+      const [row] = (await (await api("/api/schedules")).json() as { schedules: Row[] }).schedules;
+      const id = row!.id;
       scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
       await tick(api, id);
       text = "Allow this? [Y/n]";

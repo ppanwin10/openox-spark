@@ -13025,6 +13025,46 @@
         }
       }
     },
+    "I can’t confirm progress in Terminal yet. I’ll check again automatically.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认终端里的进度。我会自动再查。"
+          }
+        }
+      }
+    },
+    "I paused because I couldn’t verify the original Terminal or the result. Check before resuming.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我无法确认原来的终端或操作结果，已暂停。请先核对，再恢复任务。"
+          }
+        }
+      }
+    },
+    "Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端可能在等你选择。我没代答，会继续查看。"
+          }
+        }
+      }
+    },
+    "Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连续三次看到的终端内容都一样，还不能确定任务是否卡住了。我会继续查看。"
+          }
+        }
+      }
+    },
     "Update · %@": {
       "localizations": {
         "zh-Hans": {

@@ -140,6 +140,7 @@ export const richAnswersEnabled = () => assistantVoiceEnabled() && process.env.O
 export const richSearchPreviewsEnabled = () => richAnswersEnabled() && process.env.OPENOX_RICH_SEARCH_PREVIEWS === "1";
 /** Decision 0057: a wait-then-act request becomes quiet checks; the step runs in the chat, and a block or an ending is told once. */
 export const followThroughEnabled = () => museParityEnabled() && process.env.OPENOX_FOLLOW_THROUGH === "1";
+export const terminalProgressEnabled = () => followThroughEnabled() && visibleTerminalEnabled() && computerOutlineOnly() && process.env.OPENOX_TERMINAL_PROGRESS === "1";
 /** Decision 0073: a follow-through waits 24 hours when no limit is given, checks less often after its first half hour, can wait again once it lapses, and
  * runs the step the person asked for without the "Run a command" card. */
 export const followThroughUntilDoneEnabled = () => followThroughEnabled() && process.env.OPENOX_FOLLOW_THROUGH_UNTIL_DONE === "1";

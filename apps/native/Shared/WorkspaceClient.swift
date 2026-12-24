@@ -103,8 +103,18 @@ nonisolated struct WorkspaceClient: Sendable {
         struct Kind: Decodable, Equatable, Sendable {
             struct Note: Decodable, Equatable, Sendable {
                 let kind: String
-                let name, summary, url, section, domain, provider, connectionId: String?
+                let name, summary, url, section, domain, provider, connectionId, reason: String?
                 let chat: Int?
+                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" }
+                var updateText: String? {
+                    guard kind == "terminal" else { return summary }
+                    switch reason {
+                    case "decision": return String(localized: "Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.")
+                    case "unchanged": return String(localized: "Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.")
+                    case "changed": return String(localized: "I paused because I couldn’t verify the original Terminal or the result. Check before resuming.")
+                    default: return String(localized: "I can’t confirm progress in Terminal yet. I’ll check again automatically.")
+                    }
+                }
                 var updateSource: URL? {
                     guard kind == "initiative", let url, let source = URL(string: url),
                           HostAddress.origin(of: source) != nil else { return nil }
@@ -181,14 +191,14 @@ nonisolated struct WorkspaceClient: Sendable {
             }
             guard kind.type == "agentContent" else { return nil }
             let text = kind.items?.compactMap { item -> String? in
-                if let note = item.followThrough, ["initiative", "finished"].contains(note.kind) { return note.summary }
+                if let note = item.followThrough, note.isUpdate { return note.updateText }
                 return item.text ?? item.progress
             }.joined(separator: "\n\n")
             return text == "" ? nil : text
         }
         var needsFullView: Bool {
             if fromPerson || learned != nil { return false }
-            if let note, ["scheduled", "generation", "settings", "initiative", "finished"].contains(note.kind) { return false }
+            if let note, note.isUpdate || ["scheduled", "generation", "settings"].contains(note.kind) { return false }
             if kind.type == "agentContent" { return kind.items?.contains { $0.text == nil && $0.progress == nil } == true }
             return kind.schedule == nil && kind.generationRequest == nil && !["thinking", "run"].contains(kind.type)
         }

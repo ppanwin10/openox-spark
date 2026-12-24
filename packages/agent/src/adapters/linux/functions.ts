@@ -12,7 +12,7 @@ import { discoveryContracts } from "./discovery-contracts";
 import { identityContracts } from "./identity-contracts";
 import { networkContracts } from "./network-contracts";
 import { browserJobContracts } from "./browser-job-contracts";
-import { computerUseContracts, fastComputerUseContracts } from "./computer-use-contracts";
+import { computerUseContracts, fastComputerUseContracts, terminalCheckSchema } from "./computer-use-contracts";
 import { fileContracts } from "./file-contracts";
 import { codingContracts } from "./coding-contracts";
 import { recallContracts } from "./recall-contracts";
@@ -114,7 +114,7 @@ export function directToolGuidance(names: readonly string[]) {
 }
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
-const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema };
+const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema };
 const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   ...settingsContracts,
   "ox.schedule.create": { ...scheduleCreate,

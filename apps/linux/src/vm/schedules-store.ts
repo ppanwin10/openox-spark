@@ -1,18 +1,18 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { contentRevision, goalReportSchema, goalTaskSchema, OxError, spaceScheduleSchema, type GoalRunReport, type GoalTaskBinding, type SpaceScheduleBinding } from "@openox/agent/linux";
+import { contentRevision, goalReportSchema, goalTaskSchema, OxError, spaceScheduleSchema, terminalCheckSchema, type GoalRunReport, type GoalTaskBinding, type SpaceScheduleBinding, type TerminalCheck } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from "./schedules-recurrence";
 import { contentState, resetSource, syncContentState } from "./content-state";
-import { sameAskedStep, type AskedStep, type Blocker } from "./follow-through";
+import { askedInTerminal, sameAskedStep, terminalCondition, type AskedStep, type Blocker } from "./follow-through";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
 export type SpaceCommit = { fileId: string; requestId: string; revision: number; fingerprint: string; at: string; submissionId: string };
 export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?: GoalRunReport } | { kind: "cancelled" } | { kind: "failed"; message: string };
 /** Decision 0057: a condition check the user asked for in a chat; checks run quietly and the step runs in that chat. */
 /** `asked`: decision 0073, the final step the person asked for, which runs without the "Run a command" card. */
-export type FollowThrough = { computer: boolean; blocked: Blocker | null; finishing: boolean; asked?: AskedStep };
+export type FollowThrough = { computer: boolean; blocked: Blocker | null; finishing: boolean; asked?: AskedStep; terminalCheck?: TerminalCheck };
 export interface Schedule {
   id: string; name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null;
   recurrence: Recurrence; nextFireAt: number | null; state: ScheduleState; token: string | null; createdAt: number;
@@ -49,6 +49,7 @@ const blockers = ["locked", "bridge", "screen", "accessibility", "off"];
 const followThroughValid = (schedule: Schedule) => schedule.followThrough === undefined || !!schedule.followThrough && typeof schedule.followThrough === "object"
   && typeof schedule.followThrough.computer === "boolean" && typeof schedule.followThrough.finishing === "boolean"
   && (schedule.followThrough.blocked === null || blockers.includes(schedule.followThrough.blocked))
+  && (schedule.followThrough.terminalCheck === undefined || Value.Check(terminalCheckSchema, schedule.followThrough.terminalCheck))
   && (schedule.followThrough.asked === undefined || !!schedule.followThrough.asked && typeof schedule.followThrough.asked === "object"
     && text(schedule.followThrough.asked.app, 200) && text(schedule.followThrough.asked.text, 4_000) && text(schedule.followThrough.asked.key, 100))
   && schedule.condition !== null && schedule.conversationId !== null && schedule.goal === undefined && schedule.space === undefined;
@@ -225,6 +226,11 @@ export class ScheduleStore {
       if (condition !== null && (edit.recurrence.type === "once" || edit.deadline === null)) throw scheduleErrors.conditional();
       const next = nextOccurrence(edit.recurrence, now);
       if (next === undefined || (edit.deadline !== null && edit.deadline <= next)) throw scheduleErrors.future();
+      if (schedule.followThrough && (schedule.followThrough.terminalCheck || terminalCondition(schedule.condition) && askedInTerminal(schedule.followThrough.asked)) &&
+        (condition !== schedule.condition || prompt !== schedule.prompt)) {
+        delete schedule.followThrough.terminalCheck;
+        delete schedule.followThrough.asked;
+      }
       Object.assign(schedule, { name, prompt, condition, deadline: edit.deadline, recurrence: edit.recurrence, nextFireAt: keepNext && schedule.state === "active" && schedule.nextFireAt !== null ? schedule.nextFireAt : next,
         state: schedule.state === "paused" ? "paused" : "active", token: null });
       await this.save(schedules);
@@ -292,12 +298,13 @@ export class ScheduleStore {
   }
 
   /** Follow-through: what keeps it from carrying on (null once it can), and whether it has used the Mac. */
-  followUpdate(id: string, change: { blocked?: Blocker | null; computer?: true }) {
+  followUpdate(id: string, change: { blocked?: Blocker | null; computer?: true; terminalCheck?: TerminalCheck }, token?: string) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
-      if (!schedule?.followThrough) return undefined;
+      if (!schedule?.followThrough || token !== undefined && (schedule.state !== "running" || schedule.token !== token)) return undefined;
       const next = { ...schedule.followThrough, ...change };
-      if (next.blocked === schedule.followThrough.blocked && next.computer === schedule.followThrough.computer) return structuredClone(schedule);
+      if (next.blocked === schedule.followThrough.blocked && next.computer === schedule.followThrough.computer &&
+        next.terminalCheck === schedule.followThrough.terminalCheck) return structuredClone(schedule);
       schedule.followThrough = next;
       await this.save(schedules);
       return structuredClone(schedule);

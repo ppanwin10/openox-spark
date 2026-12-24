@@ -100,7 +100,8 @@ final class DesktopAgent {
         let reviewWindow = checking && message["reviewWindow"] as? Bool == true
         let previous = outline.checkedWindow
         outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e", checked: checking,
-                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow)
+                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow,
+                                      terminalProgress: message["terminalProgress"] as? Bool == true)
         var data = outline.json
         if reviewWindow {
             invalidatePlan()
@@ -223,6 +224,11 @@ final class DesktopAgent {
             point = CGPoint(x: x, y: y)
         }
         if let checked, let aim = action == "scroll" ? point ?? CGPoint(x: 0.5, y: 0.5) : point, let refused = Self.owner(at: aim, checked: checked) { return refused }
+        if message["terminalInput"] as? Bool == true {
+            guard point == nil, action == "press" || action == "type",
+                  outline.currentTerminalFocus(checked, target: target?.element, starting: message["terminalStart"] as? Bool == true),
+                  !stopped() else { return Self.failure("front_changed") }
+        }
         let events = checking && message["waitForChange"] as? Bool == true
         if events, let target, let checked {
             readiness = InputReadiness(pid: checked, item: target, typing: action == "type")

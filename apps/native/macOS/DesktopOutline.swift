@@ -31,7 +31,7 @@ nonisolated struct DesktopOutline {
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
     static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
-                     visibleTerminal: Bool = false, reviewWindow: Bool = false) -> DesktopOutline {
+                     visibleTerminal: Bool = false, reviewWindow: Bool = false, terminalProgress: Bool = false) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -39,7 +39,7 @@ nonisolated struct DesktopOutline {
         let focused = element(root, kAXFocusedWindowAttribute)
         let terminal = visibleTerminal && app.bundleIdentifier == "com.apple.Terminal"
         guard let window = focused ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
-        if checked { outline.checkedWindow = focused }
+        if checked || terminal && terminalProgress { outline.checkedWindow = focused }
         outline.windowTitle = string(window, kAXTitleAttribute)
         let display = CGDisplayBounds(CGMainDisplayID())
         var visits = 0
@@ -54,7 +54,8 @@ nonisolated struct DesktopOutline {
             }
             guard role != kAXApplicationRole else { return }
             visits += 1
-            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked, terminal: terminal) {
+            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked,
+                                    terminal: terminal, terminalProgress: terminalProgress) {
                 guard outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
@@ -65,11 +66,11 @@ nonisolated struct DesktopOutline {
         return outline
     }
 
-    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool) -> Element? {
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool, terminalProgress: Bool) -> Element? {
         guard let role = string(node, kAXRoleAttribute), roles.contains(role) || (checked && role == kAXRowRole),
               let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
         let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
-        let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: 500) : nil
+        let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: 500, compact: terminalProgress) : nil
         let text = secure || sample != nil ? sample?.text : (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
         let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty }
         let label = String((named ?? (role == "AXStaticText" ? text : nil) ?? "").prefix(200))
@@ -143,7 +144,7 @@ nonisolated struct DesktopOutline {
         return summary
     }
 
-    private static func terminalSample(_ node: AXUIElement, limit: Int) -> (text: String?, status: String) {
+    private static func terminalSample(_ node: AXUIElement, limit: Int, compact: Bool = false) -> (text: String?, status: String) {
         func visible() -> CFRange? {
             var pid: pid_t = 0, range = CFRange()
             guard !IsSecureEventInputEnabled(), AXUIElementGetPid(node, &pid) == .success,
@@ -166,9 +167,25 @@ nonisolated struct DesktopOutline {
               AXUIElementCopyParameterizedAttributeValue(node, kAXStringForRangeParameterizedAttribute as CFString, range, &result) == .success,
               let text = result as? String, text.utf16.count == length,
               let last = visible(), first.location == last.location, first.length == last.length else { return unavailable }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let partial = first.length > length || trimmed.utf16.count > limit
+        if compact && partial {
+            trimmed = trimmed.replacingOccurrences(of: #"(?m)^[ \t─━═┄┈╭╮╰╯┌┐└┘│┃\-]{8,}$"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"[ \t]{8,}"#, with: "  ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !trimmed.isEmpty else { return unavailable }
-        return (String(decoding: trimmed.utf16.suffix(limit), as: UTF16.self), first.length > length || trimmed.utf16.count > limit ? "visible-tail" : "visible")
+        return (String(decoding: trimmed.utf16.suffix(limit), as: UTF16.self), partial ? "visible-tail" : "visible")
+    }
+
+    func currentTerminalFocus(_ pid: pid_t?, target: AXUIElement?, starting: Bool) -> Bool {
+        guard let app, app.processIdentifier == pid, app.bundleIdentifier == "com.apple.Terminal", app.isActive,
+              let checkedWindow, Self.element(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) == checkedWindow,
+              let focused = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+              target == nil || target == focused, !IsSecureEventInputEnabled(),
+              let item = elements.first(where: { $0.element == focused && $0.terminalText != nil && !$0.secure }),
+              let current = Self.terminalSample(focused, limit: 500, compact: true).text else { return false }
+        return (!starting || current == item.value) && !Self.focusIsSecure()
     }
 
     /// The focused control's whole value, to tell whether typing or a key changed it (nil for a secure field, or none).

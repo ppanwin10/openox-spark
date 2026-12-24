@@ -1,17 +1,40 @@
+import { contentRevision, type TerminalCheck } from "@openox/agent/linux";
+import { terminalProgressEnabled } from "../config";
+
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
 export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" }
+  | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
   | { kind: "unlocked"; quiet?: 1 } | { kind: "unlockFailed" };
 /** Decision 0073: the final step the person's own message asked for. It runs without the "Run a command" card: in this app, right after exactly this
  * text, this key once. */
 export type AskedStep = { app: string; text: string; key: string };
+export const terminalCondition = (condition: string | null) => terminalProgressEnabled() && /\bTerminal\b|终端/iu.test(condition ?? "");
+export const askedInTerminal = (step?: AskedStep) => !!step && /^(?:Terminal|com\.apple\.Terminal|终端)$/iu.test(step.app);
+export type TerminalView = { range: "visible" | "visible-tail"; target: string; sample: string; decision: boolean; at: number; current(): boolean };
+export type TerminalWatch = { bound?: boolean; unlockedByHost?: boolean; view?: TerminalView; confirmed?: TerminalView;
+  expected?: Pick<TerminalView, "target" | "sample">; sent?: boolean; uncertainInput?: boolean };
+const choice = /(?:\[|\()(?:y\/n|n\/y|yes\/no)(?:\]|\))|\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|accept)\b|\benter to submit\b.*\besc\b|(?:回车|按下回车键)(?:以)?(?:选择|确认|提交)/iu;
+export function terminalView(pid: number, title: string, value: string, range: TerminalView["range"], current: () => boolean): TerminalView | undefined {
+  if (!/[\p{L}\p{N}]/u.test(value)) return;
+  const target = contentRevision(JSON.stringify([pid, title]));
+  return { range, target, sample: contentRevision(target + value), decision: choice.test(value), at: Date.now(), current };
+}
+
+export function terminalStatus(watch: TerminalWatch, reply: string): TerminalCheck["status"] {
+  const verdict = reply.trim().toUpperCase().replace(/[.。]$/u, "");
+  if (!watch.view) return "uncertain";
+  if (watch.view.decision || verdict === "DECISION") return "decision";
+  if (watch.confirmed === watch.view && verdict === "READY") return "ready";
+  return verdict === "WORKING" && !watch.confirmed ? "working" : "uncertain";
+}
 /** `retry`: the Mac was busy with another chat, so try again at the next check; `stopped`: the person pressed Stop at the Mac. `token`: the final step's
  * claim on its follow-through. `typed`: what the final step has typed in the asked-for app (unset until it types there), `into` the input it named for that;
  * `askedDone`: the asked-for step
  * was used, or something else was done in that app, which may have changed what's on its line, so the rest of this step asks as usual. */
 type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
-  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean };
+  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
 const spaces = (text: string) => text.replace(/^ +| +$/g, "");
@@ -103,6 +126,18 @@ export const blockerOf = (error: string): Blocker | undefined =>
 export function noticeBody(notice: FollowNotice, host: string, language: Language) {
   const zh = language === "zh-Hans";
   switch (notice.kind) {
+    case "terminal":
+      switch (notice.reason) {
+        case "decision": return zh ? "终端可能在等你选择。我没代答，会继续查看。"
+          : "Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.";
+        case "uncertain": return zh ? "暂时无法确认终端里的进度。我会自动再查。"
+          : "I can’t confirm progress in Terminal yet. I’ll check again automatically.";
+        case "unchanged": return zh ? "连续三次看到的终端内容都一样，还不能确定任务是否卡住了。我会继续查看。"
+          : "Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.";
+        case "changed": return zh ? "我无法确认原来的终端或操作结果，已暂停。请先核对，再恢复任务。"
+          : "I paused because I couldn’t verify the original Terminal or the result. Check before resuming.";
+      }
+      break;
     case "blocked":
       switch (notice.reason) {
         case "locked": return zh ? `${host} 已锁屏，我暂时没法继续。解锁后我会自己接着做，不用再告诉我。`

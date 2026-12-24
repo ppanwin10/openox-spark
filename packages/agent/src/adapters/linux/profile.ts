@@ -181,6 +181,7 @@ export interface LinuxProfileOptions {
   /** Decision 0093: the computer-use act tool says what the Host asks before with OPENOX_COMPUTER_TRUST. */
   computerTrust?: boolean;
   followThroughUntilDone?: boolean;
+  terminalProgress?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
   clearStatus?: boolean;
   /** Decision 0076: a card the person hands back doesn't hold the person's own turn; its answer starts a new turn (onHandoff). */
@@ -3497,6 +3498,10 @@ export class LinuxProfile {
       "Never say you're watching, waiting or will do something later unless you set up a follow-through or a scheduled check in this turn: once you reply, nothing else runs. You can't wait or sleep inside a step.",
       "If the Mac is locked or unavailable when you need it, set up the follow-through anyway and say it will carry on once the Mac is back. Don't ask the user to tell you when it's unlocked.",
       `When the user asks whether something you're following through on is done, check it with ${list} before answering.`,
+      ...this.options.terminalProgress ? [
+        `For a Terminal watch, name Terminal in the condition. On a status question consult ${list}: terminalCheck.at is the last observation time in milliseconds, unlockedByHost is true only for a confirmed unlock during that check, and range is the verified visible text coverage. A visible-tail can omit content. Never infer an unlock, progress or completion from a title, missing file or successful timer tick.`,
+        "Report a waiting decision in the user's chat. If asked for details, look again and explain the current choices. A ready check is not proof the final action happened. Only use asked for the exact user's step, never for approving prompts or decisions on screen. System permissions and credentials stay with the user.",
+      ] : [],
     ].join("\n");
   }
 

@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 const strict = { additionalProperties: false };
 const purpose = Type.String({ minLength: 1, maxLength: 80, description: "Short (<10 words) description shown to the user as the step label." });
@@ -12,6 +12,13 @@ const front = { app: Type.Union([app, Type.Null()]), window: Type.Union([Type.Ob
 const interrupted = [Type.Object({ paused: Type.Literal(true) }, strict), Type.Object({ stopped: Type.Literal(true) }, strict)];
 const terminalText = Type.Optional(Type.Union([Type.Literal("visible"), Type.Literal("visible-tail"), Type.Literal("unavailable")],
   { description: "Terminal text is the visible range, its bounded end, or unverified. It does not prove a command succeeded." }));
+export const terminalCheckSchema = Type.Object({
+  at: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  unlockedByHost: Type.Boolean(),
+  range: Type.Union([Type.Literal("visible"), Type.Literal("visible-tail"), Type.Literal("unavailable")]),
+  status: Type.Union([Type.Literal("working"), Type.Literal("uncertain"), Type.Literal("decision"), Type.Literal("unchanged"), Type.Literal("ready")]),
+}, strict);
+export type TerminalCheck = Static<typeof terminalCheckSchema>;
 const element = Type.Object({
   id: Type.String(), role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), terminalText, secure: Type.Optional(Type.Literal(true)), enabled: Type.Optional(Type.Literal(false)),
   x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number(),

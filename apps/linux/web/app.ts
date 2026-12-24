@@ -6187,6 +6187,8 @@ function keepGoing(event: Event) {
 function followNoteText(note: FollowNote) {
   const host = note.host ?? "";
   return note.kind === "finished" ? note.summary || t("followFinishedEmpty")
+    : note.kind === "terminal" ? note.reason === "decision" ? t("terminalDecision") : note.reason === "unchanged" ? t("terminalUnchanged")
+      : note.reason === "changed" ? t("terminalChanged") : t("terminalUncertain")
     : note.kind === "limit" ? note.cause === "steps" ? t("limitReachedSteps", { limit: note.limitSteps ?? 0, time: workText(note.workedMs ?? 0) })
       : t("limitReachedTime", { limit: workText(note.limitMs ?? 0), steps: stepsText(note.steps ?? 0) })
     : note.kind === "cutShort" ? t("cutShortText", { at: clockText(note.at ?? 0) })
