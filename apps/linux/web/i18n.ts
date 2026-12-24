@@ -7321,6 +7321,10 @@ const hostZh: Record<string, string> = {
   "Search past chats": "搜索过往对话", "Run a command in a shared folder": "在共享文件夹中运行命令", "Use the internet for a command": "让命令使用网络",
   "Run a command in a shared folder · this chat": "在共享文件夹中运行命令 · 本次对话",
   "Read a folder for this request": "允许读取这个文件夹吗？",
+  "Share one window?": "允许分享这个窗口吗？",
+  "Send one image of this window to the selected model. Deny if it shows sensitive information.": "仅向所选模型发送这个窗口的一张截图。如果窗口里有敏感信息，请拒绝。",
+  "Answer the window request from the original paired workspace.": "请在发起请求的设备上直接连接这台 Mac，再确认是否分享窗口。",
+  "Choose Approve once or Deny on the current window request.": "请在本次窗口分享请求中选择仅允许一次或拒绝。",
   "Check Spaces and updates": "查看空间及更新状态",
   "The selected model can see Space details and the last update check, if available. This does not share the project folder or file contents.":
     "所选模型可以查看空间信息。如果有更新检查记录，也会看到最近一次的结果。不会共享项目文件夹或文件内容。",

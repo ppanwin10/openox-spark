@@ -1,7 +1,8 @@
-import { OxError, type FunctionCall, type PromptAnswer, type PromptRequest } from "@openox/agent/linux";
+import { OxError, windowImageAction, type FunctionCall, type PromptAnswer, type PromptRequest, type TransientImage } from "@openox/agent/linux";
+import { localDeviceID } from "../auth";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled } from "../config";
+import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, visibleTerminalEnabled, windowViewEnabled, windowViewRequested } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -13,11 +14,11 @@ type App = { name: string; bundleID: string; pid: number };
 type Named = { name: string; bundleID?: string };
 type Front = { app: App | null; window: { title: string } | null };
 type Point = { x: number; y: number };
-type Element = Point & { id: string; role: string; label: string; value?: string; secure?: true; enabled?: false; width: number; height: number };
+type Element = Point & { id: string; role: string; label: string; value?: string; terminalText?: string; secure?: true; enabled?: false; width: number; height: number };
 type PlanControl = Element & { controlID: string; focused: boolean; selected?: boolean; visible: boolean };
 type PlanEvidence = { run: ComputerRun; bridge: number; person: number; route: string; windowID: string; controls: PlanControl[] };
 type PlanInput = { computer: Computer; task: AgentTask; result?: undefined; windowID: string; controlID: string; stepID: string; prepare(): Promise<void> };
-type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; screenshot?: string; evidence?: PlanEvidence };
+type Observation = Front & { id: string; conversation: number; elements: Map<string, Element>; screenshot?: string; windowImage?: TransientImage; evidence?: PlanEvidence };
 type Interrupted = { stopped: true } | { paused: true };
 type Category = "delete" | "terminal" | "settings" | "install" | "trash";
 type Verdict = "allow" | "ask" | "block" | "outside" | "unknown";
@@ -33,11 +34,18 @@ const windowOf = (value: unknown) => isObject(value) && typeof value.title === "
 const displayOf = (value: unknown) => isObject(value) && typeof value.width === "number" && typeof value.height === "number" && value.width > 0 && value.height > 0
   && Number.isFinite(value.width) && Number.isFinite(value.height) ? { width: Math.round(value.width), height: Math.round(value.height) } : null;
 /** Decision 0071: the control that has focus after a step, its value only when it isn't secure. */
-const focusedOf = (value: unknown) => {
+const terminalTextOf = (app: App | null, raw: Record<string, unknown>) => {
+  if (!visibleTerminalEnabled() || app?.bundleID !== "com.apple.Terminal" || raw.role !== "AXTextArea") return;
+  return (raw.terminalText === "visible" || raw.terminalText === "visible-tail") && typeof raw.value === "string" && raw.value && !raw.secure
+    ? raw.terminalText : "unavailable";
+};
+const focusedOf = (value: unknown, app: App | null) => {
   if (!isObject(value)) return null;
   const secure = value.secure === true || secretField.test(text(value.label, limits.label));
+  const terminalText = terminalTextOf(app, value);
   return { role: text(value.role, limits.label), label: text(value.label, limits.label),
-    ...!secure && typeof value.value === "string" ? { value: text(value.value, 200) } : {}, ...secure ? { secure: true as const } : {} };
+    ...!secure && terminalText ? { terminalText } : {},
+    ...!secure && terminalText !== "unavailable" && typeof value.value === "string" ? { value: text(value.value, 200) } : {}, ...secure ? { secure: true as const } : {} };
 };
 /** Decision 0071: why the look after a done step failed. The step itself was done, so this never says that nothing was. */
 const lookFailure = (error: unknown) => {
@@ -304,11 +312,12 @@ function stepLine(action: string, subject: Element | undefined, key: string, typ
   }
 }
 
-function elementOf(raw: unknown): Element | undefined {
+function elementOf(raw: unknown, app: App | null): Element | undefined {
   if (!isObject(raw) || typeof raw.id !== "string" || !raw.id || raw.id.length > 128) return undefined;
   const label = text(raw.label, limits.label), secure = raw.secure === true || secretField.test(label);
-  const value = !secure && ["string", "number", "boolean"].includes(typeof raw.value) ? String(raw.value).slice(0, limits.value) : "";
-  return { id: raw.id, role: text(raw.role, 40), label, ...(value ? { value } : {}), ...(raw.secure === true ? { secure: true as const } : {}),
+  const terminalText = !secure && terminalTextOf(app, raw);
+  const value = !secure && terminalText !== "unavailable" && ["string", "number", "boolean"].includes(typeof raw.value) ? String(raw.value).slice(0, limits.value) : "";
+  return { id: raw.id, role: text(raw.role, 40), label, ...(value ? { value } : {}), ...terminalText ? { terminalText } : {}, ...(raw.secure === true ? { secure: true as const } : {}),
     ...(raw.enabled === false ? { enabled: false as const } : {}), x: fraction(raw.x), y: fraction(raw.y), width: fraction(raw.width), height: fraction(raw.height) };
 }
 
@@ -334,6 +343,8 @@ export const computerUseModule: VMFactory = context => {
       case "locked": return new OxError("unavailable", `The Mac is locked, so the assistant can't use ${host} right now. Nothing was done.`,
         macUnlockEnabled() ? "Say in one sentence that it's locked. If the user wants OpenOx to unlock it, call ox.computer.unlock." : "Tell the user to unlock the Mac, then ask again.");
       case "element_gone": return new OxError("invalid_state", "That element is no longer on the screen.", "Call ox.computer.observe again and use an element ID from its result.");
+      case "window_changed": return new OxError("invalid_state", "The approved window changed, is covered or is no longer available. No image was shared.",
+        "Stop. Do not try another window or request another picture unless the user asks.");
       case "not_found": return new OxError("not_found", message || "That wasn't found on the screen.", "Observe the screen, or ask the user which app to use.");
       case "bridge": return message ? new OxError("unavailable", `${message}${op === "act" ? " The step may or may not have happened." : ""}`, "Observe the screen before trying again.")
         : new OxError("unavailable", `OpenOx isn't running on ${host}.`, "Tell the user to open OpenOx on that Mac. Don't use the browser or another computer instead.");
@@ -405,10 +416,12 @@ export const computerUseModule: VMFactory = context => {
     const prompt = call.profile.pendingPrompt(call.conversationId)?.id;
     if (handBack && prompt && prompt !== before) task.waitingCard = { id: prompt, answer: handBack };
     const withdraw = () => { if (prompt && prompt !== before) call.profile.cancelPrompt(call.conversationId, prompt); };
+    const deadline = action === windowImageAction ? setTimeout(withdraw, 60_000) : undefined;
     if (task.stopped.aborted) withdraw();
     else task.stopped.addEventListener("abort", withdraw, { once: true });
     try { return await reply; }
     finally {
+      clearTimeout(deadline);
       if (handBack) task.waitingCard = undefined;
       task.asking--;
       task.quietUntil = Date.now() + quiet;
@@ -631,6 +644,7 @@ export const computerUseModule: VMFactory = context => {
       }));
       holders.set(conversation, call);
       const run = context.computerRun?.(conversation);
+      if (latest?.conversation === conversation) delete latest.windowImage;
       if (latest?.conversation === conversation && call.name !== "ox.computer.plan") delete latest.evidence;
       if (run && unresolved.has(run) && call.name !== "ox.computer.observe" && call.name !== "ox.computer.plan")
         throw new OxError("invalid_state", "A prior input may have happened. Stop and check with the person. Do not repeat it.");
@@ -734,16 +748,69 @@ export const computerUseModule: VMFactory = context => {
   const at = (point: Point, conversation: number) => latest?.conversation !== conversation ? undefined : [...latest.elements.values()]
     .filter(item => point.x >= item.x && point.x <= item.x + item.width && point.y >= item.y && point.y <= item.y + item.height)
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+  const reviewRun = (call: FunctionCall) => {
+    const id = call.conversationId, run = context.windowRun?.(id);
+    return run && windowViewEnabled() && !context.relayOrigin?.(id) && !follows.get(id) && !context.contentBlocked?.() &&
+      run.epoch === context.contentEpoch?.() && !run.correction() && approvals.personalScope(call) &&
+      approvals.requestOf(call) === run.request && context.profile() === call.profile ? run : undefined;
+  };
+  const shareWindow = async (call: FunctionCall, computer: Computer, task: AgentTask, view: Observation,
+    run: ComputerRun, bridge: number, person: number, token: string) => {
+    const { app, window } = view;
+    if (!app?.name || app.pid <= 0 || !app.bundleID || app.bundleID === "com.openox.agent" || isSettings(app) || isInstaller(app) ||
+      !window?.title.trim() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(app.name + app.bundleID + window.title) ||
+      secretField.test(window.title) || [...view.elements.values()].some(secret)) return;
+    const policy = verdict(computer, app);
+    if (policy !== "allow" && policy !== "ask") {
+      await enforce(call, computer, [app]);
+      return;
+    }
+    const route = await run.route(), until = performance.now() + 60_000;
+    const current = () => performance.now() < until && !task.stopped.aborted && task.state.kind === "working" && !task.handedBack &&
+      !task.asking && computer.agentTask === task && owner === task && computer.planEpoch === bridge && computer.personEpoch === person &&
+      reviewRun(call) === run && verdict(computer, app) === policy && approvals.policy(windowImageAction, "ask") !== "block";
+    const verify = async () => {
+      await approvals.guard(call);
+      if (!current() || !await context.ownerActive?.(run.owner) || await run.route() !== route || !await acceptsImages(call, context) || !current())
+        throw new OxError("permission_denied", "The window request is no longer current. No image was shared.", "Stop. Do not retry without the person.");
+    };
+    await verify();
+    const answer = await ask(call, task, { kind: "approval", action: windowImageAction, grants: true, title: "Share one window?",
+      body: `${app.name} (${app.bundleID}) · ${window.title}\nSend one image of this window to the selected model. Deny if it shows sensitive information.`,
+      options: ["Approve once", "Deny"] }, windowImageAction);
+    cardAnswered = false;
+    const approved = answer.kind === "answer" && answer.text === "Approve once" && answer.approvedBy === run.owner && !task.stopped.aborted;
+    await recordApproval(call, windowImageAction, approved ? "approved" : answer.kind === "cancelled" ? "cancelled" : "denied", "once");
+    if (task.stopped.aborted) return "stopped" as const;
+    if (!approved) throw new OxError("permission_denied", "Window sharing was declined or cancelled. No image was shared.", "Stop. Do not retry unless the person asks.");
+    const returning = run.owner === localDeviceID && computer.personEpoch !== person;
+    if (returning) person = computer.personEpoch;
+    await verify();
+    const reply = await send(call, computer, task, "window_image", { windowToken: token, pid: app.pid, ...returning ? { returnFromCard: true } : {} });
+    if (reply === "stopped") return "stopped" as const;
+    if (!reply.ok) throw failure(call, reply.error, "observe");
+    const data = reply.data;
+    if (!isObject(data) || data.windowToken !== token || !sameApp(appOf(data.app), app) || windowOf(data.window)?.title !== window.title ||
+      returning && data.returned !== true || !jpeg(data.screenshot))
+      throw new OxError("invalid_state", "The Mac did not confirm the same window. No image was shared.", "Do not use the earlier view.");
+    await verify();
+    view.windowImage = { marker: view.id, data: data.screenshot, mimeType: "image/jpeg", verify };
+  };
   /** Looks at the screen for a chat's task: the outline, and a screenshot when wanted and the model takes images; it becomes the chat's latest look.
    * `after` a done step, what stops the look doesn't hold a follow-through back (its step mustn't run again). */
   const look = async (call: FunctionCall, computer: Computer, task: AgentTask, wanted: boolean, after = false) => {
     // A look after a step goes without the picture when Screen Recording is off (a plain observe has checked it already).
-    const outlineOnly = computerOutlineOnly();
+    const outlineOnly = computerOutlineOnly() || windowViewRequested();
     const images = wanted && !outlineOnly && (!after || computer.desktop.screen) && await acceptsImages(call, context);
-    const run = eligible(call.conversationId, true), bridge = computer.planEpoch, person = computer.personEpoch;
+    const bridge = computer.planEpoch, person = computer.personEpoch;
+    const request = !after && call.name === "ox.computer.observe" && call.args.screenshot === true && bridge !== undefined ? reviewRun(call) : undefined;
+    const review = request && await acceptsImages(call, context) ? request : undefined;
+    const run = !review ? eligible(call.conversationId, true) : undefined;
     const named = call.name === "ox.computer.fill";
     const frame = !named && run && computer.guideFrame();
     const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements,
+      ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
+      ...review ? { checkedPlan: 1, reviewWindow: true } : {},
       ...run && outlineOnly ? { checkedPlan: 1, ...frame || named ? { checkVisibility: true } : {} } : {} });
     if (result === "stopped") return "stopped" as const;
     if (!result.ok) {
@@ -759,20 +826,32 @@ export const computerUseModule: VMFactory = context => {
       await enforce(call, computer, [observation.app]);
     }
     let truncated = data.truncated === true, size = 0;
-    for (const element of (Array.isArray(data.elements) ? data.elements : []).map(elementOf)) {
+    for (const raw of Array.isArray(data.elements) ? data.elements : []) {
+      const element = elementOf(raw, observation.app);
       if (!element || observation.elements.has(element.id)) continue;
       size += Buffer.byteLength(JSON.stringify(element)) + 80;
       if (observation.elements.size >= limits.elements || size > limits.outline) { truncated = true; break; }
       observation.elements.set(element.id, element);
     }
     const screenshot = images && jpeg(data.screenshot) ? data.screenshot : undefined;
+    if (review) {
+      latest = undefined;
+      if (bridge !== undefined && !truncated && data.truncated === false && Array.isArray(data.elements) && data.elements.length === observation.elements.size &&
+        typeof data.windowToken === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(data.windowToken)) {
+        const state = await shareWindow(call, computer, task, observation, review, bridge, person, data.windowToken).catch(error => {
+          forget(call.conversationId);
+          throw error;
+        });
+        if (state === "stopped") return state;
+      }
+    }
     if (run && bridge !== undefined && !truncated && data.truncated === false && typeof data.windowID === "string" && data.windowID &&
       Array.isArray(data.elements) && data.elements.length === observation.elements.size && data.elements.length <= limits.elements) {
       const controls: PlanControl[] = [];
       for (const raw of data.elements) {
         if (!isObject(raw) || typeof raw.id !== "string") continue;
         const item = observation.elements.get(raw.id);
-        if (!item || !["AXTextField", "AXTextArea", "AXRow"].includes(item.role)) continue;
+        if (!item || item.terminalText || !["AXTextField", "AXTextArea", "AXRow"].includes(item.role)) continue;
         controls.push({ ...item, controlID: typeof raw.controlID === "string" ? raw.controlID : "", focused: raw.focused === true,
           visible: raw.visible === true && typeof raw.x === "number" && typeof raw.y === "number" && typeof raw.width === "number" && typeof raw.height === "number"
             && raw.x >= 0 && raw.y >= 0 && raw.width > 0 && raw.height > 0 && raw.x + raw.width <= 1 && raw.y + raw.height <= 1,
@@ -796,10 +875,12 @@ export const computerUseModule: VMFactory = context => {
     }
     latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
     binned = false;
-    log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${screenshot ? " screenshot" : ""}`);
+    log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${observation.windowImage ? " window-image" : screenshot ? " screenshot" : ""}`);
     computer.recordAgent(call.conversationId, observation.app, "observe");
     return { observation: observation.id, app: observation.app, window: observation.window, display: displayOf(data.display), elements: [...observation.elements.values()], truncated,
-      screenshot: screenshot ? "attached" : !wanted ? "not requested" : outlineOnly ? "not available: outline only" : images ? "not available from the Mac"
+      screenshot: observation.windowImage ? "attached: approved front window only, not display coordinates" : screenshot ? "attached" : !wanted ? "not requested"
+        : review ? "not available: the Mac could not verify an unprotected foreground window" : request ? "not available: this chat's model doesn't accept images"
+        : outlineOnly ? "not available: outline only" : images ? "not available from the Mac"
         : !computer.desktop.screen ? "not available: Screen Recording is off for OpenOx" : "not available: this chat's model doesn't accept images" };
   };
   const handlers: Record<string, (call: FunctionCall, planned?: PlanInput) => Promise<unknown>> = {
@@ -908,6 +989,7 @@ export const computerUseModule: VMFactory = context => {
         return undefined;
       };
       const perform = (trash: boolean) => send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
+        ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
         ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
         ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}), pid: checked.pid, ...cardAnswered ? { activate: true } : {}, ...trash ? { trash: true } : {},
         ...planned ? { checkedPlan: 1, stepID: planned.stepID, windowID: planned.windowID, controlID: planned.controlID,
@@ -971,7 +1053,7 @@ export const computerUseModule: VMFactory = context => {
       if (trusted) {
         if (isTerminal(checked)) remember(computer, checked, action, key, typed, action === "type" && !!(element || point));
         if (trashed && checked.bundleID === "com.apple.finder") binned = true;
-        const now = isObject(data.focused) && data.focused.pid === next?.pid && next ? focusedOf(data.focused) : null;
+        const now = isObject(data.focused) && data.focused.pid === next?.pid && next ? focusedOf(data.focused, next) : null;
         real = now && next ? { pid: next.pid, epoch: computer.personEpoch, task, at: Date.now(), element: { id: "", x: 0, y: 0, width: 0, height: 0, role: now.role,
           label: now.label, ...now.secure ? { secure: true as const } : {} } } : undefined;
       }
@@ -989,7 +1071,7 @@ export const computerUseModule: VMFactory = context => {
       // Decision 0071: what the step did (the focused control; for typing and keys, whether its value changed), and a look in the same call when asked.
       // Only a control of the app in front, and only when the assistant may use that app.
       const shown = isObject(data.focused) && data.focused.pid === next?.pid && ["allow", "ask"].includes(verdict(computer, next));
-      const after = { ...front, ...data.focused !== undefined ? { focused: shown ? focusedOf(data.focused) : null } : {},
+      const after = { ...front, ...data.focused !== undefined ? { focused: shown ? focusedOf(data.focused, next) : null } : {},
         ...shown && ["type", "press"].includes(action) && typeof data.changed === "boolean" ? { changed: data.changed } : {} };
       if (call.args.observe !== true) return after;
       // The step is done: a look that fails doesn't make it look undone (the agent mustn't repeat it).
@@ -1181,7 +1263,14 @@ export const computerUseModule: VMFactory = context => {
       if (!computerFastFieldsEnabled() || latest?.evidence?.run === run) return ["ox.computer.fill"];
       return ["ox.computer.plan"];
     },
-    transientImages: id => !computerOutlineOnly() && latest?.screenshot && latest.conversation === id ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [],
+    transientImages: id => {
+      if (!latest || latest.conversation !== id) return [];
+      const image = latest.windowImage;
+      delete latest.windowImage;
+      if (image) return [image];
+      return !computerOutlineOnly() && !windowViewRequested() && latest.screenshot ? [{ marker: latest.id, data: latest.screenshot, mimeType: "image/jpeg" }] : [];
+    },
     conversationRemoved: async id => { forget(id); },
+    requestSettled: async id => { if (latest?.conversation === id) delete latest.windowImage; },
   };
 };

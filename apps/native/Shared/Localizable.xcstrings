@@ -8310,6 +8310,16 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许读取这个文件夹吗？" } }
       }
     },
+    "Share one window?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许分享这个窗口吗？" } }
+      }
+    },
+    "Send one image of this window to the selected model. Deny if it shows sensitive information.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅向所选模型发送这个窗口的一张截图。如果窗口里有敏感信息，请拒绝。" } }
+      }
+    },
     "Check Spaces and updates": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看空间及更新状态" } }

@@ -39,7 +39,7 @@ export type RetainedInput = {
   images: ImageContent[];
   origin?: { reply: NonNullable<ReturnType<typeof originalReply>> } | { skill: string; argument: string };
 };
-export type MessageSubmission = { owner: string; epoch: number; reply?: MessageRef; afterMessage?: MessageRef;
+export type MessageSubmission = { owner: string; epoch: number; reply?: MessageRef; afterMessage?: MessageRef; windowReview?: true;
   retained?: RetainedInput;
   verifyModel?(model: { provider: string; modelId: string } | undefined, thinkingLevel?: string): void;
   begin?(): void | Promise<void>;

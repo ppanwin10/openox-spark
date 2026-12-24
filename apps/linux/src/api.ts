@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
-import { fileRemovalLimits, folderRequestAction, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, type ProactiveConversation } from "@openox/agent/linux";
+import { fileRemovalLimits, folderRequestAction, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, windowImageAction, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host, SideChange, SideReview, TurnChoice } from "./host";
 import { queueID } from "./message-queue";
 import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
@@ -519,7 +519,9 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   let relayedAnswer: { promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown } | undefined;
   if (relayed && method === "POST" && action === "respond") {
     relayedAnswer = await payload<{ promptId?: unknown; answer?: unknown; values?: unknown; cancel?: unknown }>(request);
-    if (host.profile.waitingCard(id, String(relayedAnswer?.promptId ?? ""))?.action === folderRequestAction)
+    const action = host.profile.waitingCard(id, String(relayedAnswer?.promptId ?? ""))?.action;
+    if (action === windowImageAction) throw new HTTPError(403, "Answer the window request from the original paired workspace.");
+    if (action === folderRequestAction)
       throw new HTTPError(403, "Answer the folder request from a direct paired workspace.");
     const answer = answerText(relayedAnswer?.answer);
     if (answer === alwaysApproveAnswer || chatApprovalEnabled() && answer === chatApprovalAnswer) throw new HTTPError(403, `${answer} can't be given from this connection. Answer at home or at the computer.`);
@@ -718,7 +720,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     if (!relayed) host.relayChats.delete(id);
     // Its name is kept only from here: a request that failed before this point can be made again with the same name.
     if (queueing) host.queue.remember(queueing);
-    const run = (computerPlansEnabled() || voiceSteerEnabled()) && !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner)
+    const run = (computerPlansEnabled() || voiceSteerEnabled()) && !relayed && !queueing && !origin ? host.submitDirect(id, content, attachments, timeZone, owner,
+      sameOrigin(request) && encryptedTransport(request))
       : host.submit(id, content, attachments, origin, undefined, undefined, undefined, timeZone);
     run.then(result => {
       if (result.outcome === "failed") host.logs.warning("conversation", `run failed conversation=${id}: ${result.error}`);
@@ -793,12 +796,17 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
     const values = body.values && typeof body.values === "object" && !Array.isArray(body.values)
       ? Object.fromEntries(Object.entries(body.values as Record<string, unknown>).map(([key, value]) => [key, String(value ?? "")])) : undefined;
     const promptId = String(body.promptId ?? "");
-    const folder = host.profile.waitingCard(id, promptId)?.action === folderRequestAction;
+    const requested = host.profile.waitingCard(id, promptId)?.action;
+    const folder = requested === folderRequestAction, windowImage = requested === windowImageAction;
+    if (windowImage && (relayed || !sameOrigin(request) || !encryptedTransport(request) || request.signal.aborted || host.windowRun(id)?.owner !== owner))
+      throw new HTTPError(403, "Answer the window request from the original paired workspace.");
+    if (windowImage && (typeof body.promptId !== "string" || typeof body.answer !== "string" || !["Approve once", "Deny"].includes(body.answer)
+      || body.values !== undefined || body.cancel !== undefined)) throw new HTTPError(400, "Choose Approve once or Deny on the current window request.");
     if (folder && (relayed || !sameOrigin(request) || !encryptedTransport(request) || request.signal.aborted))
       throw new HTTPError(403, "Answer the folder request from a direct, secure connection to the computer.");
     if (folder && (typeof body.promptId !== "string" || typeof body.answer !== "string" || !["Approve", "Deny"].includes(body.answer) ||
       body.values !== undefined || body.cancel !== undefined)) throw new HTTPError(400, "Choose Approve or Deny on the current folder request.");
-    host.answerCard(request, id, promptId, body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer), folder ? owner : undefined);
+    host.answerCard(request, id, promptId, body.cancel === true ? { cancel: true } : values ? { values } : answerText(body.answer), folder || windowImage ? owner : undefined);
     return json({ answered: true });
   }
   if (method === "POST" && action === "skill-undo" && skillsFromHistoryEnabled()) {

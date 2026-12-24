@@ -528,7 +528,7 @@ struct WorkspaceMessageMenu: View {
 
 extension WorkspaceClient.Block {
     var scopedRead: Bool {
-        kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates")
+        kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates" || kind.title == "Share one window?")
     }
 
     func permissionText(_ text: String) -> String {

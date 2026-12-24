@@ -60,6 +60,9 @@ export const computerTrustEnabled = () => computerUseEnabled() && process.env.OP
 export const fastComputerUseEnabled = () => computerUseEnabled() && process.env.OPENOX_FAST_COMPUTER_USE === "1";
 export const computerPlansEnabled = () => fastComputerUseEnabled() && computerOutlineOnly() && steerRunEnabled() && runLimitsEnabled()
   && modelRoutePinEnabled() && process.env.OPENOX_COMPUTER_PLANS === "1";
+export const visibleTerminalEnabled = () => computerUseEnabled() && !phoneHostEnabled() && process.env.OPENOX_COMPUTER_VISIBLE_TERMINAL === "1";
+export const windowViewRequested = () => process.env.OPENOX_COMPUTER_WINDOW_VIEW === "1";
+export const windowViewEnabled = () => windowViewRequested() && computerPlansEnabled() && computerTrustEnabled() && !phoneHostEnabled();
 export const computerEventsEnabled = () => computerPlansEnabled() && process.env.OPENOX_COMPUTER_EVENTS === "1";
 export const computerFastFieldsEnabled = () => computerPlansEnabled() && computerTrustEnabled() && !phoneHostEnabled()
   && process.env.OPENOX_COMPUTER_FAST_FIELDS === "1";

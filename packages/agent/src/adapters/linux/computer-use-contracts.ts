@@ -10,8 +10,10 @@ const turns = "Steps in a chat run one at a time; a call made while another is s
 const app = Type.Object({ name: Type.String(), bundleID: Type.String(), pid: Type.Integer() }, strict);
 const front = { app: Type.Union([app, Type.Null()]), window: Type.Union([Type.Object({ title: Type.String() }, strict), Type.Null()]) };
 const interrupted = [Type.Object({ paused: Type.Literal(true) }, strict), Type.Object({ stopped: Type.Literal(true) }, strict)];
+const terminalText = Type.Optional(Type.Union([Type.Literal("visible"), Type.Literal("visible-tail"), Type.Literal("unavailable")],
+  { description: "Terminal text is the visible range, its bounded end, or unverified. It does not prove a command succeeded." }));
 const element = Type.Object({
-  id: Type.String(), role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), secure: Type.Optional(Type.Literal(true)), enabled: Type.Optional(Type.Literal(false)),
+  id: Type.String(), role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), terminalText, secure: Type.Optional(Type.Literal(true)), enabled: Type.Optional(Type.Literal(false)),
   x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number(),
 }, strict);
 const planResult = Type.Object({ state: Type.Union([Type.Literal("verified"), Type.Literal("review"), Type.Literal("uncertain"), Type.Literal("interrupted")]),
@@ -41,10 +43,11 @@ export const computerUseContracts = {
   },
   "ox.computer.observe": {
     description: "See this computer's screen: the app in front, its focused window and an outline of its controls, each with an element ID, role, label, value "
-      + "and frame (x, y, width and height as 0–1 fractions of the main display). With screenshot (the default), an image of the screen comes with the result when this chat's model accepts images. "
+      + "and frame (x, y, width and height as 0–1 fractions of the main display). Images depend on Host policy as well as the model. Outline only is a Host restriction, not evidence of a missing OS permission or model capability. "
+      + "When pixels are needed use a standalone observe with screenshot: true. Where supported this asks for one front-window image. Never use window pixels as display coordinates. "
       + `${scope} Element IDs last until the next observe. Secure fields are marked secure and never show their value; truncated means the outline was cut short. `
       + `The Mac's owner may block some apps or allow only some; the Host refuses those. ${turns}`,
-    inputSchema: Type.Object({ purpose, screenshot: Type.Optional(Type.Boolean({ description: "Include an image of the screen (default true)." })) }, strict),
+    inputSchema: Type.Object({ purpose, screenshot: Type.Optional(Type.Boolean({ description: "Request an image if permitted. A reviewed window requires explicit true; false asks only for the outline." })) }, strict),
     outputSchema: Type.Union([Type.Object({ observation: Type.String(), ...front, display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]),
       elements: Type.Array(element), truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }) }, strict), ...interrupted]),
   },
@@ -101,7 +104,7 @@ export const standaloneFieldInput = Type.Object({
 /** Decision 0071 (OPENOX_FAST_COMPUTER_USE): an action says what it did (the focused control, whether its value changed) and can look in the same call;
  * each tool points to the computer-use section of the system prompt. */
 const playbook = " The computer_use section of the system prompt says how to finish in few steps.";
-const focusedControl = Type.Object({ role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), secure: Type.Optional(Type.Literal(true)) }, strict);
+const focusedControl = Type.Object({ role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), terminalText, secure: Type.Optional(Type.Literal(true)) }, strict);
 const look = {
   observation: Type.String(), display: Type.Union([Type.Object({ width: Type.Integer(), height: Type.Integer() }, strict), Type.Null()]), elements: Type.Array(element),
   truncated: Type.Boolean(), screenshot: Type.String({ description: "attached, or why there is no image." }),
@@ -119,7 +122,7 @@ export const fastComputerUseContracts = {
     inputSchema: Type.Object({
       ...act.inputSchema.properties,
       observe: Type.Optional(Type.Boolean({ description: "Also look at the screen after the step, in the same call (default false)." })),
-      screenshot: Type.Optional(Type.Boolean({ description: "With observe: include an image of the screen (default true)." })),
+      screenshot: Type.Optional(Type.Boolean({ description: "With observe: include an image only where Host policy allows automatic images. Never requests a reviewed window." })),
     }, strict),
     outputSchema: Type.Union([Type.Object({ ...front, ...after, ...Object.fromEntries(Object.entries(look).map(([key, value]) => [key, Type.Optional(value)])) }, strict),
       Type.Object({ handedOff: Type.Literal(true), ...front }, strict), ...interrupted]),

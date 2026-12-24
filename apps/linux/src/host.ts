@@ -8,7 +8,7 @@ import { Providers, customProviderID, failureState, httpState, isLocalProvider, 
 import { connectionConflict, connectionRef, connectionUnavailable } from "./model-connections";
 import { SignIns } from "./sign-in";
 import { findLocalServers, normalAddress } from "./local-servers";
-import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled } from "./config";
+import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled, windowViewEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { chatLinkReportPath, computerFieldReceiptsEnabled } from "./config";
 import { personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
@@ -188,7 +188,7 @@ export class Host {
   /** How many times a waiting message's start was refused for a reason other than a busy chat. */
   private readonly attempts = new Map<string, number>();
   /** Decision 0120: the run a message the person typed has started in a chat, while it works: what a steer is sent to, and whether the run began as relay work (the chat was the relay's when it started). */
-  private readonly ownRuns = new Map<number, { request: string; relay: boolean; direct?: true; computer?: ComputerRun; fieldReceipt?: true }>();
+  private readonly ownRuns = new Map<number, { request: string; relay: boolean; direct?: true; computer?: ComputerRun; window?: ComputerRun; fieldReceipt?: true }>();
   readonly talk = new TalkTurns(this);
   private queueSweep?: ReturnType<typeof setInterval>;
   /** Looks for the Tailscale address again when none is configured, after the owner may have just set Tailscale up. */
@@ -353,6 +353,7 @@ export class Host {
       goalTask: id => host.vm!.goalTask(id),
       computer: () => host.computer, relayOrigin: id => host.relayChats.has(id),
       computerRun: id => host.ownRuns.get(id)?.computer,
+      windowRun: id => host.windowRun(id),
       relayWork: (request, id) => { if (id !== null && requestChannels.has(request)) host.relayChats.add(id); },
       answerCard: (request, id, promptId, response) => host.answerCard(request, id, promptId, response),
       applyChatChange: (id, key, at, change) => host.applyChatChange(id, key, at, change),
@@ -1113,6 +1114,7 @@ export class Host {
 
   /** Decision 0120: the request of the run of a message the person typed, while it works in this chat. */
   ownRun(chat: number) { return this.ownRuns.get(chat)?.request; }
+  windowRun(chat: number) { return this.ownRuns.get(chat)?.window; }
   queueTarget(chat: number) {
     const run = this.ownRuns.get(chat), started = this.profile.runStartedAt(chat);
     if (!run || run.relay || started === undefined || this.relayChats.has(chat) || this.profile.pendingPrompt(chat) || !this.steerRun(chat, false)) return;
@@ -1343,8 +1345,8 @@ export class Host {
   }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }
   submit(...args: Parameters<VMContext["submit"]>) { return this.submitTask(true, ...args); }
-  submitDirect(id: number, text: string, attachments: string[], timeZone: string | undefined, owner: string) {
-    return this.submitTask(true, id, text, attachments, undefined, undefined, undefined, undefined, timeZone, undefined, owner);
+  submitDirect(id: number, text: string, attachments: string[], timeZone: string | undefined, owner: string, windowReview = false) {
+    return this.submitTask(true, id, text, attachments, undefined, undefined, undefined, undefined, timeZone, undefined, owner, windowReview);
   }
   /** Decision 0114: the approval to run commands "for this task" of the request whose review card was answered with Request changes goes to the follow-up (`into`, the request id it will be sent with), if the gate is on and it applies. */
   carryApprovals(chat: number, from: string, into: string) { return Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).carry(chat, from, into); }
@@ -1383,7 +1385,7 @@ export class Host {
   private readonly routineTitles = new Map<string, (language: "en" | "zh-Hans") => string>();
   private submitTask(foreground: boolean, id: number, text: string, attachments: string[] = [], origin?: Parameters<LinuxProfile["send"]>[3], requestID: string = crypto.randomUUID(),
     schedule?: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } }, submission?: Parameters<LinuxProfile["send"]>[5], timeZone?: string,
-    follow?: { trusted: true; title: string }, directOwner?: string) {
+    follow?: { trusted: true; title: string }, directOwner?: string, windowReview = false) {
     const approvals = Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state"));
     // Decision 0099: a follow-through's own final step is a scheduled run that tells of its own failure; the turn an answer to a waiting card starts is the person's.
     const theirs = !schedule && (foreground || !!follow?.trusted && !!origin && "handoff" in origin);
@@ -1406,11 +1408,14 @@ export class Host {
         if (limit) this.runs.begin(id, requestID, Date.now());
         if (steerable) {
           const relay = this.relayChats.has(id);
-          const computer = !relay && directOwner && (computerPlansEnabled() || talkGuideEnabled()) ? {
-            request: requestID, owner: directOwner, epoch: this.contentEpoch, receipt: join(this.paths.data, "computer-plan.json"),
+          const author = directOwner ?? (submission?.windowReview ? submission.owner : undefined);
+          const binding = !relay && author && (computerPlansEnabled() || talkGuideEnabled()) ? {
+            request: requestID, owner: author, epoch: this.contentEpoch, receipt: join(this.paths.data, "computer-plan.json"),
             route: () => this.queueRoute(id), correction: () => this.queue.steers(id, requestID).length > 0,
           } : undefined;
+          const computer = directOwner ? binding : undefined;
           this.ownRuns.set(id, { request: requestID, relay, computer, ...directOwner && !relay ? { direct: true as const } : {},
+            ...windowViewEnabled() && (windowReview || submission?.windowReview) ? { window: binding } : {},
             ...ordinary && computer && computerFieldReceiptsEnabled() ? { fieldReceipt: true as const } : {} });
         }
       };

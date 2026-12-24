@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { folderRequestAction, OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllowed } from "@openox/agent/linux";
+import { folderRequestAction, windowImageAction, OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllowed } from "@openox/agent/linux";
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
@@ -71,6 +71,7 @@ const builtIn = new Set([
 ]);
 const labels: Record<string, string> = {
   [folderRequestAction]: "Read a folder for this request",
+  [windowImageAction]: "Share one window?",
   "ox.secret.list": "List secrets", "ox.secret.add": "Add a secret", "ox.secret.delete": "Delete a secret", "ox.web.search": "Search the web",
   "ox.service.list": "Services", "ox.service.listAttached": "List attached services", "ox.service.inspect": "Inspect a service",
   "ox.service.checkAccess": "Inspect a service", "ox.service.validate": "Validate a service", "ox.service.create": "Create a service",

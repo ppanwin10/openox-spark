@@ -199,7 +199,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
       confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
     icon("info", 18)) : null;
   const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
-  const scopedRead = kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates";
+  const scopedRead = kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates" || kind.title === "Share one window?";
   const card = h("div", { className: `request-card${watch ? " watch-approval" : scopedRead ? " roomy scoped-read" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },

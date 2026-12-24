@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 
 /// Decision 0049, agent computer use: a bounded accessibility outline of the app in front, with element IDs a model can act on.
@@ -11,6 +12,7 @@ nonisolated struct DesktopOutline {
         let role: String
         let label: String
         let value: String?
+        let terminalText: String?
         let secure: Bool
         let enabled: Bool
         let frame: CGRect
@@ -21,18 +23,21 @@ nonisolated struct DesktopOutline {
     var windowTitle: String?
     var elements: [Element] = []
     var truncated = false
+    var protectedContent = false
 
     private static let roles: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXTextField", "AXTextArea",
                                              "AXComboBox", "AXSlider", "AXLink", "AXStaticText", "AXMenuItem", "AXCell", "AXImage", "AXIncrementor", "AXDisclosureTriangle"]
 
     /// Walks the focused window of `app`: at most `limit` elements and a bounded number of visits, so a huge window can't stall the bridge.
     /// IDs carry `prefix`, unique per observation, so the Host can tell an ID from an older observation.
-    static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false) -> DesktopOutline {
+    static func read(_ app: NSRunningApplication?, limit: Int, prefix: String = "e", checked: Bool = false,
+                     visibleTerminal: Bool = false, reviewWindow: Bool = false) -> DesktopOutline {
         var outline = DesktopOutline(app: app)
         guard let app else { return outline }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1)
         let focused = element(root, kAXFocusedWindowAttribute)
+        let terminal = visibleTerminal && app.bundleIdentifier == "com.apple.Terminal"
         guard let window = focused ?? (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first else { return outline }
         if checked { outline.checkedWindow = focused }
         outline.windowTitle = string(window, kAXTitleAttribute)
@@ -41,9 +46,15 @@ nonisolated struct DesktopOutline {
         // Some apps report an element among its own descendants (even the application itself), so each element is visited once.
         var seen = Set<AXUIElement>()
         func walk(_ node: AXUIElement, depth: Int) {
-            guard depth < 40, visits < 4000, !outline.truncated, seen.insert(node).inserted, string(node, kAXRoleAttribute) != kAXApplicationRole else { return }
+            guard depth < 40, visits < 4000 else { if reviewWindow { outline.truncated = true }; return }
+            guard !outline.truncated, seen.insert(node).inserted else { return }
+            let role = string(node, kAXRoleAttribute)
+            if reviewWindow && (role == nil || role == kAXSheetRole || role == "AXSecureTextField" || string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole) {
+                outline.protectedContent = true
+            }
+            guard role != kAXApplicationRole else { return }
             visits += 1
-            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked) {
+            if let entry = describe(node, display: display, id: "\(prefix)\(outline.elements.count + 1)", checked: checked, terminal: terminal) {
                 guard outline.elements.count < limit else { outline.truncated = true; return }
                 outline.elements.append(entry)
             }
@@ -54,16 +65,17 @@ nonisolated struct DesktopOutline {
         return outline
     }
 
-    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool) -> Element? {
+    private static func describe(_ node: AXUIElement, display: CGRect, id: String, checked: Bool, terminal: Bool) -> Element? {
         guard let role = string(node, kAXRoleAttribute), roles.contains(role) || (checked && role == kAXRowRole),
               let frame = frame(of: node), frame.width > 1, frame.height > 1 else { return nil }
         let secure = string(node, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
-        let text = (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
+        let sample = terminal && role == kAXTextAreaRole && !secure ? terminalSample(node, limit: 500) : nil
+        let text = secure || sample != nil ? sample?.text : (attribute(node, kAXValueAttribute) as? String).map { String($0.prefix(500)) }
         let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].lazy.compactMap { string(node, $0) }.first { !$0.isEmpty }
         let label = String((named ?? (role == "AXStaticText" ? text : nil) ?? "").prefix(200))
         let editable = role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
         if label.isEmpty, !editable, role != "AXCell" { return nil }
-        return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, secure: secure,
+        return Element(id: id, element: node, role: role, label: label, value: secure || !editable ? nil : text, terminalText: sample?.status, secure: secure,
                        enabled: (attribute(node, kAXEnabledAttribute) as? Bool) ?? !checked,
                        frame: CGRect(x: (frame.minX - display.minX) / display.width, y: (frame.minY - display.minY) / display.height,
                                      width: frame.width / display.width, height: frame.height / display.height))
@@ -79,6 +91,7 @@ nonisolated struct DesktopOutline {
                 var entry: [String: Any] = ["id": item.id, "role": item.role, "label": item.label, "enabled": item.enabled,
                                             "x": round(item.frame.minX), "y": round(item.frame.minY), "width": round(item.frame.width), "height": round(item.frame.height)]
                 if item.secure { entry["secure"] = true } else if let value = item.value { entry["value"] = value }
+                if let status = item.terminalText { entry["terminalText"] = status }
                 return entry
             },
             "truncated": truncated,
@@ -112,7 +125,7 @@ nonisolated struct DesktopOutline {
 
     /// Decision 0071: the control that has focus (role, label and, unless it's secure, the start of its value), for what a step did, with the process
     /// it belongs to (the Host shows it only for the app in front, when the assistant may use that app).
-    static func focusedSummary() -> [String: Any]? {
+    static func focusedSummary(visibleTerminal: Bool = false) -> [String: Any]? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 1)
         guard let focused = element(system, kAXFocusedUIElementAttribute), let role = string(focused, kAXRoleAttribute) else { return nil }
@@ -121,15 +134,51 @@ nonisolated struct DesktopOutline {
         var pid: pid_t = 0
         if AXUIElementGetPid(focused, &pid) == .success { summary["pid"] = Int(pid) }
         if string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { summary["secure"] = true }
+        else if visibleTerminal, role == kAXTextAreaRole, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.Terminal" {
+            let sample = terminalSample(focused, limit: 200)
+            summary["terminalText"] = sample.status
+            summary["value"] = sample.text
+        }
         else if let value = attribute(focused, kAXValueAttribute) as? String { summary["value"] = String(value.prefix(200)) }
         return summary
     }
 
+    private static func terminalSample(_ node: AXUIElement, limit: Int) -> (text: String?, status: String) {
+        func visible() -> CFRange? {
+            var pid: pid_t = 0, range = CFRange()
+            guard !IsSecureEventInputEnabled(), AXUIElementGetPid(node, &pid) == .success,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let window = element(node, kAXWindowAttribute),
+                  element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) == window,
+                  element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == node,
+                  let value = attribute(node, kAXVisibleCharacterRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID(),
+                  AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length > 0,
+                  let count = attribute(node, kAXNumberOfCharactersAttribute) as? Int, count >= range.length,
+                  range.location <= count - range.length else { return nil }
+            return range
+        }
+        let unavailable: (String?, String) = (nil, "unavailable")
+        guard let first = visible() else { return unavailable }
+        let length = min(first.length, 4_096)
+        var part = CFRange(location: first.location + first.length - length, length: length)
+        var result: CFTypeRef?
+        guard let range = AXValueCreate(.cfRange, &part),
+              AXUIElementCopyParameterizedAttributeValue(node, kAXStringForRangeParameterizedAttribute as CFString, range, &result) == .success,
+              let text = result as? String, text.utf16.count == length,
+              let last = visible(), first.location == last.location, first.length == last.length else { return unavailable }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return unavailable }
+        return (String(decoding: trimmed.utf16.suffix(limit), as: UTF16.self), first.length > length || trimmed.utf16.count > limit ? "visible-tail" : "visible")
+    }
+
     /// The focused control's whole value, to tell whether typing or a key changed it (nil for a secure field, or none).
-    static func focusedValue() -> String? {
+    static func focusedValue(visibleTerminal: Bool = false) -> String? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 1)
         guard let focused = element(system, kAXFocusedUIElementAttribute), string(focused, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return nil }
+        var pid: pid_t = 0
+        if visibleTerminal, string(focused, kAXRoleAttribute) == kAXTextAreaRole, AXUIElementGetPid(focused, &pid) == .success,
+           NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.Terminal" { return terminalSample(focused, limit: 500).text }
         return attribute(focused, kAXValueAttribute) as? String
     }
 

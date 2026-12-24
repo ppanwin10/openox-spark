@@ -21,10 +21,11 @@ export type PromptRequest =
 export type PromptAnswer = { kind: "answer"; text: string; approvedBy?: string } | { kind: "values"; values: Record<string, string> } | { kind: "cancelled" };
 export type PromptResponse = string | { values: Record<string, string> } | { cancel: true };
 export const approvalOptions = ["Approve", "Always approve", "Deny"] as const;
+export const windowImageAction = "ox.computer.windowImage";
 
 export interface Attachment { name: string; mimeType: string; bytes: number; data?: string; text?: string }
 /** An image the model sees with the tool result whose text contains `marker`, in the run that made it; it is never stored. */
-export interface TransientImage { marker: string; data: string; mimeType: string }
+export interface TransientImage { marker: string; data: string; mimeType: string; verify?(): Promise<void> }
 export interface ExecutionBudget { fetches: number; attachments: Attachment[] }
 export type AttachedService = TurnState["attachedServices"][number];
 export type ServiceKind = NonNullable<TurnState["hostContext"]>["hosts"][number]["serviceKinds"][number];

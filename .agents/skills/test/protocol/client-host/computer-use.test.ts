@@ -1194,12 +1194,14 @@ test("WVO-03 old bridge, protected fields, self, app block and nonvisual model s
   });
 }, 60_000);
 
-test("WVO-04 mismatched window, app rule change and an intervening permission loss discard consent", async () => {
-  for (const change of ["window", "policy", "permission", "input"]) await fixture(windowGates, async ({ bridge, requests, chat, local, host }) => {
+test("WVO-04 changed window, policy, route, permission, control or Stop discard consent", async () => {
+  for (const change of ["window", "policy", "permission", "input", "route", "stop"]) await fixture(windowGates, async ({ bridge, requests, chat, local, host }) => {
     const desk = windowDesk();
     const mac = await bridge(planBridge, command => command.op === "window_image"
       ? { ok: true, data: { app: notes, window: { title: "Different" }, windowToken: command.windowToken, screenshot: screen } } : desk(command));
     const run = await chat([picture], { answer: async () => {
+      if (change === "stop") { mac.send({ type: "agent-stop" }); return undefined; }
+      if (change === "route") host.queueRoute = async () => "another selected connection";
       if (change === "policy") expect((await local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { [notes.bundleID]: "block" } })).status).toBe(200);
       if (change === "permission" || change === "input") {
         const before = host.computer!.personEpoch;
@@ -1210,11 +1212,35 @@ test("WVO-04 mismatched window, app rule change and an intervening permission lo
       return "Approve once";
     } });
     expect(run.prompts).toHaveLength(1);
+    if (change === "stop") expect(parsed(run.results[0]!).stopped).toBe(true);
     expect(run.results[0]).not.toContain("attached");
     expect(mac.commands.filter(item => item.op === "window_image")).toHaveLength(change === "window" ? 1 : 0);
     expect(requests.some(sawWindow)).toBe(false);
   });
 }, 90_000);
+
+test("WVO-04b local input during approval requires a verified return from the Mac card", async () => {
+  await fixture(windowGates, async ({ bridge, requests, chat, host }) => {
+    const desk = windowDesk();
+    let returned = false;
+    const mac = await bridge(planBridge, command => {
+      if (command.op !== "window_image") return desk(command);
+      return { ok: true, data: { app: notes, window: { title: "Groceries" }, windowToken: command.windowToken, screenshot: screen, returned } };
+    });
+    for (returned of [false, true]) {
+      const run = await chat([picture], { plain: true, answer: async () => {
+        const before = host.computer!.personEpoch;
+        mac.send({ type: "local-input" });
+        for (let tries = 0; tries < 80 && host.computer!.personEpoch === before; tries++) await Bun.sleep(20);
+        expect(host.computer!.personEpoch).toBeGreaterThan(before);
+        return "Approve once";
+      } });
+      expect(run.prompts).toHaveLength(1);
+      expect(mac.commands.at(-1)).toMatchObject({ op: "window_image", returnFromCard: true });
+      expect(sawWindow(requests.at(-1))).toBe(returned);
+    }
+  });
+}, 60_000);
 
 test("WVO-05 Terminal uses the visible sample for both paths; an old or uncertain bridge cannot substitute history", async () => {
   await fixture(windowGates, async ({ bridge, requests, chat }) => {

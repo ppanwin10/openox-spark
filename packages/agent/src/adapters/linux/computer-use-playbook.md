@@ -5,13 +5,14 @@ Every tool call costs a model turn, and turns are most of the time. Plan the ste
 ## Start
 
 1. `open_app` the app you need (a request usually arrives while OpenOx is in front), then `observe` once.
-2. Work from the outline: element IDs, roles, labels and `value`s. A screenshot helps only when the outline is thin (Terminal, pictures, canvases); pass `screenshot: false` otherwise.
+2. Work from the outline: element IDs, roles, labels and `value`s. Pass `screenshot: false` when text is enough. In Terminal, `visible-tail` is only the end of the visible area. Missing or unverified text is not evidence of the current prompt or command delivery.
+3. If the job needs pixels, use a standalone `observe` with `screenshot: true`. A reviewed Host can ask the person for one image of the front window. Never infer display coordinates from that image. `outline only` is Host policy, not a reason to change models or macOS permissions. If no image arrived, don't claim to see it, loop, or work around a refusal.
 
 ## Act in few turns
 
 - Run a fixed sequence in one `execute` script: for example click the field, type, press Enter, save. Check the last result in the script and return only what matters.
 - Or use `act` with `observe: true` to act and look in one call.
-- Read each `act` result: `focused` is the control that has focus afterwards, and `changed` says whether typing or a key changed its value. If `changed` is false, the text didn't land: click inside the text first (a point inside it), then type again.
+- Read each `act` result: `focused` is the control that has focus afterwards, and `changed` says whether typing or a key changed its value. Check the intended field before retrying. Never repeat a Terminal command just because the visible text did not change.
 - Don't look again after every step. Look again only after something you can't predict (a dialog, a new window, a page change) or when a result says to.
 - Shortcuts are faster than menus: ControlOrMeta+n, +s, +f, +w, +z; ControlOrMeta+a selects all.
 
@@ -20,7 +21,7 @@ Every tool call costs a model turn, and turns are most of the time. Plan the ste
 | Result | Do |
 | --- | --- |
 | `front_changed` | Observe, then go on in the app that's in front, or `open_app` the one you need. |
-| `own_app` | OpenOx is in the way: its notice or one of its windows covers that point, or OpenOx itself is in front. Do what the error says: a point the app shows, typing into the focused control with no target, or `open_app` for the app you were using. Never repeat the same target. |
+| `own_app` | Never click OpenOx or answer its own permissions. Use supported settings tools for the requested task. If a notice covers another app, use a visible point or the focused control there. If a window covers it, bring the intended app back with `open_app`. Never repeat the same target. |
 | `other_app` | That point is in another app's window. Choose a point in the app in front, or `open_app` the other one. |
 | `paused` or `handedOff` | The person used the Mac or did a step: observe before going on. |
 | `stopped` or `cancelled` | Stop and tell the person. Don't try again unless they ask. |

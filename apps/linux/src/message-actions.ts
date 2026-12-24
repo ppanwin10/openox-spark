@@ -5,7 +5,7 @@ import { messageRefSchema, type MessageSubmission } from "../../../packages/agen
 import { messageActionLimits as limits, type MessageRef, type SubmissionProof } from "../../../packages/agent/src/adapters/linux/message-actions-contract";
 import type { Host } from "./host";
 import { encryptedTransport, requestChannels, sameOrigin } from "./auth";
-import { deviceContinuityEnabled, museParityEnabled, nativeReplyChoicesEnabled, runSignalsEnabled, steerRunEnabled } from "./config";
+import { deviceContinuityEnabled, museParityEnabled, nativeReplyChoicesEnabled, runSignalsEnabled, steerRunEnabled, windowViewEnabled } from "./config";
 import { queueID, queueRouteKey } from "./message-queue";
 import { HTTPError, json, payload } from "./http";
 
@@ -136,6 +136,7 @@ export async function messageSubmission(host: Host, request: Request, id: number
   const proof = await new Promise<SubmissionProof>((resolve, reject) => {
     let confirmed = false;
     host.submit(id, content, files, retained?.origin, requestId, undefined, { owner, epoch: host.contentEpoch, reply, afterMessage, verifyModel, retained,
+      ...windowViewEnabled() && !checkTarget && !retained && !afterMessage && !requestChannels.has(request) && encryptedTransport(request) ? { windowReview: true as const } : {},
       admitted: value => { confirmed = true; if (value.inputApplied) onAdmitted?.(); resolve(value); }, refused: reject }, timeZone).then(outcome => {
       if (!confirmed) reject(new HTTPError(503, "Original submission admission is unconfirmed. Read its receipt before another send."));
       if (outcome.outcome === "failed") host.logs.warning("conversation", `message run failed conversation=${id} request=${requestId}`);

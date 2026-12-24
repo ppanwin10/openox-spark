@@ -71,6 +71,7 @@ export interface VMContext {
   goalTask?(conversationId: number): GoalTaskBinding | undefined;
   computer?(): Computer | null;
   computerRun?(id: number): ComputerRun | undefined;
+  windowRun?(id: number): ComputerRun | undefined;
   /** Decision 0084: whether the chat's work came through the relay, where the agent may not use the computer unless the screen gate is on. */
   relayOrigin?(conversationId: number): boolean;
   /** Decision 0084: a change to a chat's own work (a follow-through of it) that arrives through the relay makes the chat relay work. */

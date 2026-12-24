@@ -37,7 +37,7 @@ import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, di
 import { evaluateScript, runScript, type ExecutionClock, type ScriptCall } from "./execute";
 import { assistantError, assistantSeed, cardIDs, combineCardKind, combineCardOf, displayed, followNoticeKind, isPublicReadOrDownload, phoneCardKind, phoneCardOf, reviewCardKind, reviewCardOf, skillNoteKind, skillNoteOf, splitUserInput, stepsOf, stopMarkKind, handoffAnswerKind, transcript, userInput, visibleMessageParts, type FollowIntent, type LivePrompt, type PromptDetails, type PhoneCard, type ReviewAnswer, type ReviewCard, type ReviewKept, type SkillNote, type Step } from "./transcript";
 import { attachedPrompt, historyLimits, HistorySkills, learningReceipts, metaOf, type AttachedSkill, type LearningReceipt } from "./history-skills";
-import { approvalOptions, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
+import { approvalOptions, windowImageAction, type AppFileRequest, type Attachment, type ExecutionBudget, type FunctionCall, type HostFunctions, type PromptAnswer, type PromptRequest, type PromptResponse, type TransientImage } from "./vm";
 import { folderRequestAction } from "./settings-contracts";
 import { InboxStore } from "./inbox";
 import { TodoStore } from "./todos";
@@ -1305,7 +1305,11 @@ export class LinuxProfile {
         return { output: [{ type: "text", text: `Reacted ${args.emoji} to the user's message.` }] };
       } })] : [];
     const transient = this.options.functions?.transientImages, hidden = this.options.functions?.hiddenFunctions || this.options.personalLearning;
-    const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: (request, api) => withTransientImages(request.messages, transient(api.conversationId)) })] : [],
+    const requestHooks = [...transient ? [hook(GenerationTask, { beforeRequest: async (request, api) => {
+      const images = transient(api.conversationId);
+      for (const image of images) if (image.verify) await image.verify();
+      return withTransientImages(request.messages, images);
+    } })] : [],
       ...hidden ? [hook(GenerationTask, { beforeRequest: (request, api) => withoutTools(request.messages, this.hiddenFunctions(api.conversationId)) })] : [],
       // Decision 0120: once every tool of a round has finished, and before the core places what waits, the Host hands the run its steers, so that the next request reads them. A round whose every tool is an answer
       // that ends the run has no next step: the core would place a steer at the run's last boundary and start a run of its own for it, which the Host does not follow, so what waits goes next as a message.
@@ -1559,7 +1563,8 @@ export class LinuxProfile {
       ...(request.detail ? { detail: request.detail } : {}), ...(request.persistentScope ? { persistentScope: request.persistentScope } : {}),
       // Decision 0105 (step 3, 3c): with the gate, the action it approves and whether approving writes a permission, kept with its step, so the Host decides
       // again whether a device may answer it once it no longer waits.
-      ...(this.options.offlineCards || request.action === folderRequestAction ? { ...request.grants ? { grants: true } : {}, ...request.action ? { action: request.action } : {} } : {}) }
+      ...(this.options.offlineCards || request.action === folderRequestAction || request.action === windowImageAction
+        ? { ...request.grants ? { grants: true } : {}, ...request.action ? { action: request.action } : {} } : {}) }
       : request.kind === "form" ? { kind: "form" as const, title: request.title, fields: request.fields.map(field => ({ ...field })), ...(request.submit ? { submit: request.submit } : {}),
         ...(request.secure ? { secure: true } : {}) }
       : { kind: "page" as const, title: request.title, page: request.page, done: request.done, ...(request.login ? { login: true } : {}), ...(request.saveLogin ? { saveLogin: true } : {}) };
@@ -3321,7 +3326,10 @@ export class LinuxProfile {
     if (prompt.kind !== "choice" && !prompt.options.includes(text) && !(prompt.kind === "page" && text === prompt.done)) {
       throw new Error(`Answer with one of: ${[...prompt.options, ...(prompt.kind === "page" && prompt.done ? [prompt.done] : [])].join(", ")}`);
     }
-    if (prompt.action === folderRequestAction && text === "Approve") {
+    if (prompt.action === windowImageAction && text === "Approve once") {
+      if (!approvedBy) throw new OxError("permission_denied", "Approve this window from the original paired workspace.");
+      prompt.resolve({ kind: "answer", text, approvedBy });
+    } else if (prompt.action === folderRequestAction && text === "Approve") {
       if (!approvedBy) throw new OxError("permission_denied", "Approve this folder from a direct paired workspace.");
       prompt.resolve({ kind: "answer", text, approvedBy });
     } else prompt.resolve({ kind: "answer", text });

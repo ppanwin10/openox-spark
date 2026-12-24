@@ -52,13 +52,15 @@ final class DesktopAgent {
     static let checkedPlans = (Bundle.main.object(forInfoDictionaryKey: "OXComputerPlans") as? String)?.uppercased() == "YES"
     private var input = DesktopInput()
     private var outline = DesktopOutline()
+    private var reviewed: ReviewedWindow?
     private var observations = 0
     private var windowID: String?
     private var controlIDs: [AXUIElement: String] = [:]
     private var usedStep: String?
     private var readiness: InputReadiness?
 
-    func invalidatePlan() {
+    func invalidatePlan(localInput: Bool = false) {
+        if !localInput { reviewed = nil }
         readiness?.stop()
         readiness = nil
         windowID = nil
@@ -66,8 +68,16 @@ final class DesktopAgent {
     }
 
     func run(_ message: [String: Any], locked: Bool, stopped: () -> Bool) async -> [String: Any] {
+        let pending = reviewed
+        reviewed = nil
         if locked { return Self.failure("locked") }
         if stopped() { return Self.failure("stopped") }
+        if message["op"] as? String == "window_image" {
+            invalidatePlan()
+            guard Self.checkedPlans, message["checkedPlan"] == nil, message["screenshot"] == nil, let pending,
+                  let image = await pending.capture(message, stopped: stopped) else { return Self.failure("window_changed") }
+            return ["ok": true, "data": image]
+        }
         if message["checkedPlan"] != nil {
             guard Self.checkedPlans, message["checkedPlan"] as? Int == 1, message["screenshot"] as? Bool != true,
                   CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return Self.failure("unavailable") }
@@ -87,10 +97,16 @@ final class DesktopAgent {
         let limit = min(max((message["maxElements"] as? NSNumber)?.intValue ?? 200, 1), 500)
         observations += 1
         let checking = message["checkedPlan"] != nil
+        let reviewWindow = checking && message["reviewWindow"] as? Bool == true
         let previous = outline.checkedWindow
-        outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e", checked: checking)
+        outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e", checked: checking,
+                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow)
         var data = outline.json
-        if checking, let window = outline.checkedWindow, !outline.truncated, var entries = data["elements"] as? [[String: Any]] {
+        if reviewWindow {
+            invalidatePlan()
+            reviewed = ReviewedWindow(outline)
+            data["windowToken"] = reviewed?.token
+        } else if checking, let window = outline.checkedWindow, !outline.truncated, var entries = data["elements"] as? [[String: Any]] {
             if previous != window || windowID == nil {
                 invalidatePlan()
                 windowID = UUID().uuidString
@@ -183,6 +199,7 @@ final class DesktopAgent {
 
     private func act(_ message: [String: Any], stopped: () -> Bool) async -> [String: Any] {
         guard AXIsProcessTrusted() else { return Self.failure("no_accessibility") }
+        let visibleTerminal = message["visibleTerminal"] as? Bool == true
         let checking = message["checkedPlan"] != nil
         if checking && message["activate"] != nil { return Self.failure("front_changed") }
         let action = message["action"] as? String ?? ""
@@ -226,7 +243,7 @@ final class DesktopAgent {
             }
             if stopped() { return Self.failure("stopped") }
             if DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
-            before = .some(DesktopOutline.focusedValue())
+            before = .some(DesktopOutline.focusedValue(visibleTerminal: visibleTerminal))
             if checking {
                 guard let target, !stopped(), windowID != nil,
                       DesktopOutline.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) == target.element,
@@ -236,7 +253,7 @@ final class DesktopAgent {
         case "press":
             guard let key = message["key"] as? String, !key.isEmpty else { return Self.failure("failed", "Say which key to press.") }
             if Self.typesText(key), DesktopOutline.focusIsSecure() { return Self.failure("secure_field") }
-            before = .some(DesktopOutline.focusedValue())
+            before = .some(DesktopOutline.focusedValue(visibleTerminal: visibleTerminal))
             input.handle(["type": "key", "key": key])
         case "scroll":
             let at = point ?? CGPoint(x: 0.5, y: 0.5)
@@ -280,12 +297,12 @@ final class DesktopAgent {
             return DesktopOutline.element(root, kAXFocusedWindowAttribute).flatMap { DesktopOutline.string($0, kAXTitleAttribute) }
         }
         var data: [String: Any] = ["app": front.map(DesktopOutline.describe) as Any? ?? NSNull(), "window": window.map { ["title": $0] } as Any? ?? NSNull()]
-        data["focused"] = DesktopOutline.focusedSummary() as Any? ?? NSNull()
+        data["focused"] = DesktopOutline.focusedSummary(visibleTerminal: visibleTerminal) as Any? ?? NSNull()
         if checking, let windowID, let front, DesktopOutline.element(AXUIElementCreateApplication(front.processIdentifier), kAXFocusedWindowAttribute) == outline.checkedWindow {
             data["windowID"] = windowID
         }
         if case .some(let value) = before {
-            let now = DesktopOutline.focusedValue()
+            let now = DesktopOutline.focusedValue(visibleTerminal: visibleTerminal)
             if value != nil || now != nil { data["changed"] = value != now }
         }
         return ["ok": true, "data": data]

@@ -221,7 +221,7 @@ final class ComputerBridge {
 
     /// The person's own mouse or keys: they pause the agent's work, and after OpenOx unlocked the Mac, the Mac is theirs (decision 0058: no relock).
     private func sendLocalInput() {
-        agent.invalidatePlan()
+        agent.invalidatePlan(localInput: true)
         MacUnlock.sawLocalInput()
         watchInput()
         guard agentChat != nil || MacUnlock.touched else { return }
@@ -380,7 +380,7 @@ final class ComputerBridge {
                 var reply = await agent.run(message, locked: locked) { [weak self] in
                     guard let self else { return true }
                     return agentStops != stops || cancelledCommands.contains(id)
-                        || (message["checkedPlan"] != nil && (agentChat == nil || !controllers.isEmpty || locked))
+                        || ((message["checkedPlan"] != nil || message["op"] as? String == "window_image") && (agentChat == nil || !controllers.isEmpty || locked))
                 }
                 runningCommands.remove(id)
                 cancelledCommands.remove(id)
