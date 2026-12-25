@@ -4,6 +4,8 @@ import { lstat, readdir, rename, rm } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import type { FunctionCall, FunctionHandler } from "@openox/agent/linux";
+import { encryptedTransport, requestChannels, sameOrigin } from "../../auth";
+import { setupSettingsEnabled } from "../../config";
 import { HTTPError, json, payload } from "../../http";
 import type { VMContext, VMRoute } from "../context";
 import { allowsURL, isPublicAddress, isTestURL, resolvesPublic } from "../net";
@@ -316,8 +318,31 @@ export function repositoryFunctions(services: Services, repositories: Repositori
 }
 
 export function repositoryRoute(services: Services, repositories: Repositories): VMRoute {
-  return async (request, _url, parts) => {
+  return async (request, url, parts, owner) => {
     const [id, action] = parts;
+    if (url.searchParams.has("review")) {
+      if (!setupSettingsEnabled() || parts.length || url.search !== "?review=1") throw new HTTPError(404, "Not found");
+      if (request.method !== "GET") throw new HTTPError(405, "Use GET.");
+      if (!owner || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request))
+        throw new HTTPError(403, "Use the direct paired workspace.");
+      const { context } = services;
+      const scope = { device: owner, connection: context.profile().id, epoch: context.contentEpoch?.() };
+      const { entries } = await services.catalog.repositories().catch(error => {
+        context.logs.warning("repositories", describe(error));
+        throw new HTTPError(503, "Could not load the repository list.");
+      });
+      if (!await context.ownerActive?.(owner) || request.signal.aborted || !setupSettingsEnabled() || context.contentBlocked?.() ||
+          scope.epoch === undefined || scope.epoch !== context.contentEpoch?.() || scope.connection !== context.profile().id) {
+        throw new HTTPError(409, "Reopen the original workspace.");
+      }
+      if (entries.length > 500 || new Set(entries.map(entry => entry.id)).size !== entries.length ||
+          !entries.every(entry => /^[a-z0-9-]{1,80}$/.test(entry.id) && !!entry.name && entry.name.length <= 256))
+        throw new HTTPError(503, "Could not load the complete repository list.");
+      return json({ scope, repositories: entries.map(entry => {
+        const { id, name, kind, enabled, syncedAt, services, skills } = repositoryRow(entry);
+        return { id, name, kind, enabled, syncedAt, services, skills, failed: entry.state === "failed" || entry.error !== null };
+      }) });
+    }
     if (!id && request.method === "GET") return json({ repositories: (await services.catalog.repositories()).entries.map(repositoryRow) });
     if (!id && request.method === "POST") {
       const body = await payload<{ url?: unknown }>(request);

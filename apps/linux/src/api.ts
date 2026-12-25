@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, storeSettingsEnabled } from "./config";
+import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, setupSettingsEnabled, storeSettingsEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -361,6 +361,8 @@ function workspaceSettings(host: Host) {
       ...(storeSettingsEnabled() ? { storeSettings: true } : {}),
       ...(accessPanelsEnabled() ? { accessPanels: true } : {}),
       ...(dataSettingsEnabled() && !host.readOnly ? { dataSettings: true } : {}),
+      ...(setupSettingsEnabled() && !host.readOnly ? { setupSettings: true,
+        ...host.usage && nativeModelSettingsEnabled() && connections ? { setupUsage: true } : {} } : {}),
       ...(nativeSkillSheetEnabled() ? { nativeSkillSheet: true } : {}),
       ...(nativeBrowserTasksEnabled() ? { nativeBrowserTasks: true } : {}),
       ...(nativeLinkPressEnabled() ? { nativeLinkPress: true } : {}),
@@ -1058,8 +1060,48 @@ async function updateModelConnection(host: Host, request: Request, id: string, o
   return json({ ...await settings(host), nativeModels: modelScope(host, request, owner) });
 }
 
+const workspaceNames = new WeakMap<Host["settings"]["profile"], string>();
+
+async function workspaceSetup(host: Host, request: Request, owner: string) {
+  if (!setupSettingsEnabled() || host.readOnly || new URL(request.url).search) throw new HTTPError(404, "Not found");
+  if (!sameOrigin(request) || requestChannels.has(request) || !encryptedTransport(request)) throw new HTTPError(403, "Use the direct paired workspace.");
+  const scope = { device: owner, connection: host.profile.id, epoch: host.contentEpoch };
+  const conflict = () => new HTTPError(409, "The Workspace name changed. Check the current name.");
+  const current = async () => {
+    const device = await host.devices.authenticate(requestToken(request, host.browserCookieName));
+    const profile = host.settings.profile;
+    if (device?.id !== owner || request.signal.aborted || !setupSettingsEnabled() || profile.id !== scope.connection ||
+        host.contentEpoch !== scope.epoch || host.profile.id !== scope.connection) throw conflict();
+    let revision = workspaceNames.get(profile);
+    if (!revision) { revision = crypto.randomUUID(); workspaceNames.set(profile, revision); }
+    return { review: { scope, name: profile.name, revision }, host: { name: host.hostID, version: host.version },
+      local: !!host.localConnection, outside: !!host.settings.connections?.outside };
+  };
+  if (request.method === "GET") return json(await current());
+  if (request.method !== "PATCH") throw new HTTPError(405, "Use GET or PATCH.");
+  const input = await payload<unknown>(request, 2048);
+  if (!isObject(input) || Object.keys(input).length !== 2 || typeof input.name !== "string" || !input.name.isWellFormed() ||
+      !input.name.trim() || input.name.trim().length > 60 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.name) ||
+      !isObject(input.review) || Object.keys(input.review).length !== 3 || typeof input.review.name !== "string" ||
+      typeof input.review.revision !== "string" || !isObject(input.review.scope) || Object.keys(input.review.scope).length !== 3) {
+    throw new HTTPError(400, "Enter a Profile name");
+  }
+  const name = input.name.trim(), reviewed = input.review, expected = input.review.scope;
+  const verify = async () => {
+    const { review } = await current();
+    if (expected.device !== scope.device || expected.connection !== scope.connection || expected.epoch !== scope.epoch ||
+        reviewed.name !== review.name || reviewed.revision !== review.revision) throw conflict();
+  };
+  if (name === reviewed.name) await verify();
+  else await host.updateSettings({ profile: { ...host.settings.profile, name } }, verify);
+  const result = await current();
+  if (result.review.name !== name) throw conflict();
+  return json(result);
+}
+
 async function settingsRoute(host: Host, request: Request, parts: string[], owner: string) {
   const method = request.method;
+  if (parts[0] === "setup" && parts.length === 1) return workspaceSetup(host, request, owner);
   if (modelAction(parts, method)) return updateModelConnection(host, request, parts[1]!, owner);
   if (parts.length === 0 && method === "GET") return json(await settings(host));
   if (providerSignInEnabled()) {
@@ -1427,7 +1469,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       || chatService || group === "skills" && nativeSkillSheetEnabled()
       || (group === "web-search" || group === "shopping") && url.searchParams.has("review") && browserSettingsEnabled()
       || group === "folders" && url.searchParams.has("review") && connectorSettingsEnabled()
-      || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
+      || group === "settings" && (rest[0] === "quiet-discovery" || rest[0] === "setup" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
     if (group === "talk" && voiceSteerEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");
       try { return await host.talk.route(request, rest, device, clientTimeZone(request)); }

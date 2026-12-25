@@ -6798,6 +6798,8 @@ function settingsLocation() {
     const review = extra === undefined ? query : "";
     if (state.settings?.features?.storeSettings && path === "settings/secrets") return { tab: "secrets" as const, review };
     if (state.settings?.features?.dataSettings && path === "settings/data") return { tab: "data" as const, review };
+    if (state.settings?.features?.setupSettings && (tab === "about" || tab === "repositories" || tab === "profile" || tab === "connections")
+      && path === "settings/" + tab) return { tab, review } as const;
     if (state.settings?.features?.accessPanels && (tab === "security" || tab === "permissions") && path === "settings/"+tab)
       return { tab, review } as const;
     if (state.settings?.features?.connectorSettings && path === "settings/services" && extra === undefined && query === "review=advanced")

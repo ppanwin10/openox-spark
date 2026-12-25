@@ -135,6 +135,69 @@ extension WorkspaceClient {
         return result
     }
 
+    nonisolated struct LocalSetup: Decodable, Sendable {
+        struct Review: Codable, Equatable {
+            let scope: NativeScope
+            let name, revision: String
+        }
+        struct Host: Decodable { let name, version: String }
+        let review: Review
+        let host: Host
+        let local, outside: Bool
+
+        static func name(_ value: String) -> String? {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.utf16.count <= 60,
+                  !value.unicodeScalars.contains(where: { [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) })
+            else { return nil }
+            return trimmed
+        }
+    }
+
+    nonisolated func localSetup() async throws -> LocalSetup {
+        let result: LocalSetup = try await get("settings/setup")
+        try checkScope(result.review.scope)
+        guard UUID(uuidString: result.review.revision) != nil, !result.review.name.isEmpty, result.review.name.utf16.count <= 512,
+              !result.host.name.isEmpty, result.host.name.utf16.count <= 512, !result.host.version.isEmpty, result.host.version.utf16.count <= 256
+        else { throw Issue.incompatible }
+        return result
+    }
+
+    nonisolated func renameWorkspace(_ value: String, reviewed original: LocalSetup) async throws -> LocalSetup {
+        struct Rename: Encodable { let review: LocalSetup.Review; let name: String }
+        try checkScope(original.review.scope)
+        guard let name = LocalSetup.name(value), !name.utf8.elementsEqual(original.review.name.utf8) else { throw Issue.incompatible }
+        let saved: LocalSetup = try await write("PATCH", "settings/setup", Rename(review: original.review, name: name))
+        try checkScope(saved.review.scope)
+        guard saved.review.name.utf8.elementsEqual(name.utf8), saved.review.revision != original.review.revision,
+              UUID(uuidString: saved.review.revision) != nil else { throw Issue.unconfirmed }
+        return saved
+    }
+
+    nonisolated struct RepositorySource: Identifiable, Decodable, Sendable {
+        enum Kind: String, Decodable { case bundled, local, git }
+        let id, name: String
+        let kind: Kind
+        let services, skills: Int
+        let enabled, failed: Bool
+        let syncedAt: Double?
+    }
+
+    nonisolated func repositorySources() async throws -> [RepositorySource] {
+        struct List: Decodable { let scope: NativeScope; let repositories: [RepositorySource] }
+        let list: List = try await get("repositories?review=1")
+        try checkScope(list.scope)
+        let rows = list.repositories
+        guard (2...500).contains(rows.count), rows[0].kind == .bundled, rows[1].kind == .local,
+              Set(rows.map(\.id)).count == rows.count, rows.allSatisfy({ row in
+                  (row.kind == .bundled) == (row.id == "bundled") && (row.kind == .local) == (row.id == "local") &&
+                  !row.id.isEmpty && row.id.utf8.count <= 80 && row.id.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 } &&
+                  !row.name.isEmpty && row.name.utf16.count <= 256 && row.services >= 0 && row.skills >= 0 &&
+                  (row.syncedAt == nil || (row.syncedAt ?? -1) >= 0)
+              }) else { throw Issue.incompatible }
+        return rows
+    }
+
     nonisolated struct DataOverview: Decodable, Sendable {
         struct Collector: Decodable { let available, sending: Bool }
         let caller: NativeScope

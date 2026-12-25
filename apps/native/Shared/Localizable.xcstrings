@@ -2448,6 +2448,93 @@
     "Chat unarchived": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已取消归档" } } }
     },
+    "Connection": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "连接" } } }
+    },
+    "Address": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "地址" } } }
+    },
+    "Test": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "测试" } } }
+    },
+    "Connected · checked just now": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已连接 · 刚刚检查过" } } }
+    },
+    "Couldn’t confirm this connection.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认当前连接。" } } }
+    },
+    "Couldn’t load these settings.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法读取这些设置。" } } }
+    },
+    "Couldn’t load this document. Try again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法打开这份文档，请重试。" } } }
+    },
+    "Other devices": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "其他设备" } } }
+    },
+    "Home network": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "家庭网络" } } }
+    },
+    "Access from outside": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "外网访问" } } }
+    },
+    "A saved address doesn’t mean this computer is reachable from outside.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "保存了地址，不代表从外网就能连上这台电脑。" } } }
+    },
+    "Each computer has its own chats and files.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每台电脑都有自己的对话和文件。" } } }
+    },
+    "Memory, files and skills belong to the shared workspace on %@. Changes apply to all paired devices.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "记忆、文件和技能属于「%@」上的共享工作区。更改会同步到所有配对设备。" } } }
+    },
+    "Workspace name": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作区名称" } } }
+    },
+    "This changes the Workspace name for all paired devices, not the agent’s name.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作区名称会在所有配对设备上更新。助手的名字不会改变。" } } }
+    },
+    "Enter a Workspace name of up to 60 characters.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入工作区名称，最多 60 个字符。" } } }
+    },
+    "Import a conversation": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "导入对话" } } }
+    },
+    "Host software version": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "主机软件版本" } } }
+    },
+    "Storage": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "存储位置" } } }
+    },
+    "Copy the folder path in the full workspace.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请在完整工作区复制文件夹路径。" } } }
+    },
+    "What’s New": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新内容" } } }
+    },
+    "Services and skills come from these sources. Use the full workspace to add, sync or remove a repository.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务和技能来自以下仓库。请在完整工作区添加、同步或移除仓库。" } } }
+    },
+    "Services: %@ · Skills: %@": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 项服务 · %@ 项技能" } } }
+    },
+    "Disabled": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已停用" } } }
+    },
+    "Check this source in the full workspace.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此仓库出现问题，请在完整工作区查看。" } } }
+    },
+    "Last synced %@": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上次同步：%@" } } }
+    },
+    "Never synced": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚未同步" } } }
+    },
+    "Connect a repository": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "连接仓库" } } }
+    },
+    "Manage repositories": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理仓库" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

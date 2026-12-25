@@ -148,11 +148,12 @@ struct WorkspaceSettingsView: View {
         case access(WorkspaceAccessView.Page)
         case browser(WorkspaceBrowserSettings.Page)
         case data(WorkspaceDataSettings.Page)
+        case setup(WorkspaceSetupSettings.Page)
         case reference(Section, URL)
 
         var section: Section {
             switch self {
-            case .general, .language: .general
+            case .general, .language, .setup: .general
             case .browser: .browser
             case .services: .services
             case .store: .secrets
@@ -166,7 +167,7 @@ struct WorkspaceSettingsView: View {
 
         var parent: Pane? {
             switch self {
-            case .language: .general
+            case .language, .setup: .general
             case .browser(.search), .browser(.shopping): .browser(.overview)
             case .data(.privacy), .data(.archived): .data(.overview)
             case .input, .reading: .voice
@@ -184,6 +185,7 @@ struct WorkspaceSettingsView: View {
             case .store: ui("Secure credentials store")
             case .data(.privacy): ui("How your content is used")
             case .data(.archived): ui("Archived chats")
+            case .setup(let page): page.title(ui)
             case .general, .browser(.overview), .services, .access, .data(.overview), .voice, .reference: section.title(ui)
             }
         }
@@ -312,6 +314,8 @@ struct WorkspaceSettingsView: View {
                                 } else if case .data(let child) = page {
                                     WorkspaceDataSettings(page: child, client: client, session: session, saving: $saving,
                                                           show: { pane = .data($0) }, full: full)
+                                } else if case .setup(let child) = page {
+                                    WorkspaceSetupSettings(page: child, client: client, session: session, full: full)
                                 } else if page == .language { language }
                                 else if page == .voice { voice }
                                 else if page == .reading {
@@ -486,18 +490,21 @@ struct WorkspaceSettingsView: View {
                                      value: index.defaultModel?.modelId, external: !index.modelChoice) {
                     if index.modelChoice { choosingModel = true } else { full("settings/models") }
                 }
-                setupLink(ui("Host and connections"), "connections", session.host.name)
-                setupLink(ui("Workspace"), "profile")
-                setupLink(ui("Repositories"), "repositories")
-                setupLink(ui("About"), "about")
+                if index.setupUsage { setupLink(.usage) }
+                setupLink(.connections, session.host.name)
+                setupLink(.profile)
+                setupLink(.repositories)
+                setupLink(.about)
             }
         }
     }
 
-    @ViewBuilder private func setupLink(_ title: String, _ key: String, _ value: String? = nil) -> some View {
+    @ViewBuilder private func setupLink(_ page: WorkspaceSetupSettings.Page, _ value: String? = nil) -> some View {
+        let key = page.rawValue
         Theme.settingsDivider
-        WorkspaceSettingLink(title: title, id: "destination.settings/\(key)", value: value, external: true) {
-            full("settings/" + key)
+        WorkspaceSettingLink(title: page.title(ui), id: "destination.settings/\(key)", value: value, external: !index.setupSettings) {
+            if index.setupSettings { pane = .setup(page) }
+            else { full("settings/" + key) }
         }
     }
 

@@ -60,7 +60,8 @@ function reportedBlock(report: Report, name: string, refresh: () => void) {
 }
 
 export async function usagePage(options: { settings: Settings; live: () => boolean; rerender: () => void }): Promise<Node[] | null> {
-  if (options.settings.modelChoice && !reportsAsked) { reportsAsked = true; await askReports(options.settings); }
+  const manual = options.settings.features?.setupSettings;
+  if (options.settings.modelChoice && !manual && !reportsAsked) { reportsAsked = true; await askReports(options.settings); }
   const usage = await api<Usage>(`/api/settings/usage?period=${period}`);
   // An empty period reads differently from nothing counted at all.
   const counted = usage.connections.length || period === "all" ? usage.connections.length : (await api<Usage>("/api/settings/usage?period=all")).connections.length;
@@ -90,6 +91,18 @@ export async function usagePage(options: { settings: Settings; live: () => boole
       h("button", { type: "button", className: `button small ${id === period ? "primary" : "secondary"}`, "aria-pressed": String(id === period), "data-testid": `usage-period-${id}`,
         onclick: () => { if (id !== period) { period = id; options.rerender(); } } }, t(key))))];
   if (!usage.connections.length) nodes.push(h("p", { className: "settings-footnote", role: "status", "data-testid": "usage-empty" }, t(counted ? "usageEmptyPeriod" : "usageEmpty")));
+  if (manual && options.settings.modelChoice) for (const provider of options.settings.providers) {
+    if (!provider.reports || !provider.configured || (options.settings.modelConnections && !provider.connectionId)) continue;
+    const key = connectionKey(provider);
+    if (usage.reported.some(row => row.id === key)) continue;
+    const check = h("button", { type: "button", className: "button secondary", "data-testid": `usage-check-connection-${slug(key)}`, onclick: async () => {
+      if (!options.live() || check.disabled) return;
+      check.disabled = true;
+      try { await refresh(key); }
+      finally { check.disabled = false; }
+    } }, t("usageCheckReport", { name: connectionName(options.settings, provider) }));
+    nodes.push(check);
+  }
   for (const entry of entries) {
     const provider = source(entry), connection = known.get(entry.id);
     const name = nameOf(entry), key = slug(provider?.id ?? entry.id);

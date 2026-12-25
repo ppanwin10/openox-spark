@@ -13,82 +13,102 @@ struct ModelUsageView: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     let connections: [WorkspaceClient.ModelConnection]
+    var inSettings = false
     @State private var request = Request()
     @State private var content = Content.loading
 
     var body: some View {
-        Form {
-            Section {
-                Menu {
-                    ForEach(Period.allCases, id: \.self) { period in
-                        Button {
-                            content = .loading
-                            request = Request(period: period, retry: request.retry + 1)
-                        } label: {
-                            if period == request.period { Label(title(period), systemImage: "checkmark") }
-                            else { Text(title(period)) }
-                        }
-                        .accessibilityIdentifier("workspace.usage-\(period.rawValue)")
-                    }
-                } label: {
-                    HStack {
-                        Text(ui("Period"))
-                        Spacer(minLength: 8)
-                        Text(title(request.period)).multilineTextAlignment(.trailing)
-                        Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
-                    }
-                    .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50)
-                    .padding(.horizontal, 16).padding(.vertical, 4).contentShape(Rectangle())
-                    .accessibilityElement(children: .combine)
+        Group {
+            if inSettings {
+                VStack(alignment: .leading, spacing: 20) {
+                    WorkspaceSettingsCard { periodMenu }
+                    periodNote.font(.callout).foregroundStyle(Theme.workspaceSecondary)
+                    results
                 }
-                .workspaceValueMenu()
-                .listRowInsets(EdgeInsets())
-                .accessibilityIdentifier("workspace.usage-period")
-            } footer: {
-                if case .report(let report) = content {
-                    let start = Date(timeIntervalSince1970: report.since / 1000).formatted(date: .abbreviated, time: .omitted)
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let from = report.from { Text(verbatim: from == report.to ? from : "\(from) – \(report.to)") }
-                        Text(ui("Counted by \(session.host.name) since \(start). Only reported tokens are included."))
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+            } else {
+                Form {
+                    Section { periodMenu } footer: { periodNote }
+                    results
+                }.formStyle(.grouped)
             }
-            switch content {
-            case .loading:
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text(ui("Loading usage…"))
+        }
+        .task(id: request) { await read(request) }
+    }
+
+    private var periodMenu: some View {
+        Menu {
+            ForEach(Period.allCases, id: \.self) { period in
+                Button {
+                    content = .loading
+                    request = Request(period: period, retry: request.retry + 1)
+                } label: {
+                    if period == request.period { Label(title(period), systemImage: "checkmark") }
+                    else { Text(title(period)) }
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("workspace.usage-loading")
-            case .failed(let message):
-                Text(verbatim: message)
-                Button { request.retry += 1 } label: {
-                    Text(ui("Try Again")).frame(minHeight: 50)
-                }
-                .accessibilityIdentifier("workspace.usage-retry")
-            case .report(let report):
-                if report.connections.isEmpty {
-                    Text(ui("No replies counted in this period."))
-                }
-                ForEach(ordered(report)) { entry in
-                    Section {
-                        if entry.models.count > 1 {
-                            Text(verbatim: totals(entry.tokens, entry.replies)).font(.body.weight(.semibold))
-                        }
-                        ForEach(entry.models) { model in
-                            breakdown(model)
-                        }
-                    } header: {
+                .accessibilityIdentifier("workspace.usage-\(period.rawValue)")
+            }
+        } label: {
+            HStack {
+                Text(ui("Period"))
+                Spacer(minLength: 8)
+                Text(title(request.period)).multilineTextAlignment(.trailing)
+                Image(systemName: inSettings ? "chevron.down" : "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
+            }
+            .fixedSize(horizontal: false, vertical: true).frame(minHeight: 50)
+            .padding(.horizontal, inSettings ? 18 : 16).padding(.vertical, 4).contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+        .workspaceValueMenu()
+        .listRowInsets(EdgeInsets())
+        .accessibilityIdentifier("workspace.usage-period")
+    }
+
+    @ViewBuilder private var periodNote: some View {
+        if case .report(let report) = content {
+            let start = Date(timeIntervalSince1970: report.since / 1000).formatted(date: .abbreviated, time: .omitted)
+            VStack(alignment: .leading, spacing: 6) {
+                if let from = report.from { Text(verbatim: from == report.to ? from : "\(from) – \(report.to)") }
+                Text(ui("Counted by \(session.host.name) since \(start). Only reported tokens are included."))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var results: some View {
+        switch content {
+        case .loading:
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(ui("Loading usage…"))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("workspace.usage-loading")
+        case .failed(let message):
+            Text(verbatim: message)
+            Button { request.retry += 1 } label: {
+                Text(ui("Try Again")).frame(minHeight: 50)
+            }
+            .accessibilityIdentifier("workspace.usage-retry")
+        case .report(let report):
+            if report.connections.isEmpty { Text(ui("No replies counted in this period.")) }
+            ForEach(ordered(report)) { entry in
+                if inSettings {
+                    WorkspaceBrowserGroup(title: name(entry), titleInset: 0) {
+                        details(entry).padding(.horizontal, 18).padding(.vertical, 8)
+                    }
+                } else {
+                    Section { details(entry) } header: {
                         Text(verbatim: name(entry)).textCase(nil).font(.headline).foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .task(id: request) { await read(request) }
+    }
+
+    @ViewBuilder private func details(_ entry: Report.Entry) -> some View {
+        if entry.models.count > 1 { Text(verbatim: totals(entry.tokens, entry.replies)).font(.body.weight(.semibold)) }
+        ForEach(entry.models) { model in breakdown(model) }
     }
 
     private func title(_ period: Period) -> String {
@@ -137,7 +157,7 @@ struct ModelUsageView: View {
             }
             if model.unreported > 0 {
                 Text(ui("Replies without token counts: \(model.unreported.formatted())"))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(inSettings ? Theme.workspaceSecondary : Theme.secondaryText)
             }
         }
         .font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)

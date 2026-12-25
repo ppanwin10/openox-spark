@@ -73,6 +73,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     storeSettings?: boolean;
     accessPanels?: boolean;
     dataSettings?: boolean;
+    setupSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -225,6 +226,7 @@ let passwordRecovery: PasswordIntent | undefined;
 let passwordRecoveryKey: string | undefined;
 let dataPage: ReturnType<typeof mountDataControls> | undefined;
 let dataRequest: string | undefined;
+let setupFocus: string | undefined;
 let connectorPage: ReturnType<typeof mountConnectors> | undefined;
 let pendingConnector: ConnectorTarget | undefined, pendingAdvanced = false;
 /** Decision 0056: the next Settings › Connectors opens this connector's page. */
@@ -353,13 +355,27 @@ function storeDestination(query: string): StoreRequest | undefined {
   if (match && secretID(match[1]) && Number.isSafeInteger(Number(match[2]))) return { id: match[1], revision: Number(match[2]) };
 }
 
+function setupInput() {
+  if (!host?.settings()?.features?.setupSettings) return false;
+  return !!body?.hasAttribute("data-name-edit") || !!body?.querySelector<HTMLInputElement>('[data-testid="repository-url"]')?.value;
+}
+
+function focusSetup() {
+  if (!setupFocus || !dialog?.open || !body || !host.currentDevice()) return;
+  const entry = body.querySelector<HTMLElement>(`[data-testid="${setupFocus}"]`);
+  if (!entry) return;
+  setupFocus = undefined;
+  if (entry.tagName === "LABEL") entry.tabIndex = -1;
+  entry.focus();
+}
+
 export function openSettings(context: SettingsHost, tab: SettingsTab | null, review?: string) {
   storeRequest = undefined;
   let request: string | undefined;
-  if (review !== undefined && (tab === "secrets" || tab === "security" || tab === "permissions" || tab === "data")) {
+  if (review !== undefined && tab) {
     const settings = context.settings();
     const verifying = settings && pendingSettingsVerification(settings);
-    if (passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() || dataPage?.pending() ||
+    if (setupInput() || passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() || dataPage?.pending() ||
         body?.querySelector(".device-revoke[aria-busy=true]") || document.querySelector("dialog[open]:not(.settings-dialog)") ||
         dialog?.open && verifying && current !== tab) {
       history.replaceState(null, "", current ? "#/settings/" + current : "#/settings");
@@ -368,7 +384,8 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, rev
     history.replaceState(null, "", "#/settings/"+tab);
     if (settings && privateConnection() && !verifying) {
       if (tab === "secrets" && settings.features?.storeSettings) storeRequest = storeDestination(review);
-      if (tab === "data" ? settings.features?.dataSettings : settings.features?.accessPanels) request = review;
+      if (tab === "data" ? settings.features?.dataSettings : tab === "security" || tab === "permissions" ?
+          settings.features?.accessPanels : settings.features?.setupSettings) request = review;
     }
   }
   if ((pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) && connectorPage?.pending()) {
@@ -394,6 +411,13 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, rev
   deviceView = peer === "local-host" || secretID(peer) ? peer : null;
   locatePairing = tab === "security" && request === "review=pair";
   dataRequest = tab === "data" ? request : undefined;
+  setupFocus = tab === "about" && request === "review=storage" ? "about-storage-copy" :
+    tab === "about" && request === "review=new" ? "whats-new-row" :
+    tab === "profile" && request === "review=import" ? "import-conversation" :
+    tab === "profile" && request === "review=skills" ? "skill-upload" :
+    tab === "connections" && request === "review=pair" ? "connection-pair" :
+    tab === "connections" && request === "review=outside" ? "outside-configure" :
+    tab === "repositories" && request === "review=add" ? "repository-url" : undefined;
   usageFrom = null;
   void loadSummaries();
   if (!dialog) {
@@ -413,6 +437,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, rev
   // Rich pages: Settings opens with focus on the dialog (no ring on load); Tab moves into the page list from there.
   [richSettings() ? null : dialog.querySelector<HTMLElement>(current ? `[data-testid="settings-tab-${current}"]` : ".settings-tab"),
     richSettings() ? null : dialog.querySelector<HTMLElement>('[data-testid="settings-back"]'), dialog].find(element => element?.getClientRects().length)?.focus({ preventScroll: true });
+  focusSetup();
 }
 
 export function closeSettings(animate = true) {
@@ -454,7 +479,7 @@ export function refreshSettings(tab?: SettingsTab) {
     entry.href = personal ? "#/activity" : "#/schedules";
     entry.querySelector("span")!.textContent = t(personal ? "personalActivity" : "schedules");
   }
-  if (!dialog?.open || !current || (tab && tab !== current) || dialog.querySelector(".menu")) return;
+  if (!dialog?.open || !current || (tab && tab !== current) || dialog.querySelector(".menu") || setupInput()) return;
   if (museSettings() && current === "services" && body?.getAttribute("aria-busy") === "true") return;
   if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
   if (current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]'))) return;
@@ -479,6 +504,8 @@ function render() {
   dialog.classList.toggle("muse-settings", muse);
   dialog.toggleAttribute("data-access-panels", (current === "security" || current === "permissions" || current === "browser") &&
     !!host.settings()?.features?.accessPanels && privateConnection());
+  dialog.toggleAttribute("data-setup", !!current && ["about", "models", "profile", "repositories", "connections"].includes(current) &&
+    !!host.settings()?.features?.setupSettings && privateConnection());
   dialog.toggleAttribute("data-sub", muse && advanced(current));
   const nav = h("nav", { className: "settings-nav", "aria-label": t("settings") },
     h("div", { className: "settings-nav-head" },
@@ -542,8 +569,9 @@ function renderBody() {
     websearch: richSettings() && host.settings()?.features?.webSearch ? museWebSearch : profile,
     shopping: richSettings() && host.settings()?.features?.shopping ? museShopping : profile,
     voiceinput: richSettings() && host.settings()?.features?.voiceInput ? museVoiceInput : profile }[current];
-  return Promise.resolve(run(target, settings, live)).catch(error => {
+  return Promise.resolve(run(target, settings, live)).then(() => { if (live()) focusSetup(); }).catch(error => {
     if (!live()) return;
+    setupFocus = undefined;
     const message = richDescribe(error, error => museSettings() && error instanceof TypeError && (error.message === "Failed to fetch" || error.message === "Load failed")
       ? t("museReadFailed") : hostText(error instanceof Error ? error.message : String(error)));
     if (museSettings()) swap(target, h("p", { className: "form-error", role: "alert", "data-testid": "muse-settings-error" }, message),
@@ -639,7 +667,7 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings" | "dataSettings") {
+function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings" | "dataSettings" | "setupSettings") {
   const original = host.settings();
   if (!original?.features?.[feature]) return;
   const device = host.currentDevice();
@@ -1347,6 +1375,13 @@ function museConnections(target: HTMLElement, settings: Settings, live: () => bo
   const status = h("span", {}, t("connConnected"));
   const test = button(t("connTest"), "connection-test", () => {
     test.disabled = true;
+    const current = privateConnection() ? settingsScope("setupSettings") : undefined;
+    if (current) {
+      status.textContent = t("personalLoading");
+      void setupReview(current).then(() => { if (valid()) status.textContent = t("connCheckedNow"); },
+        () => { if (valid()) status.textContent = t("connUnconfirmed"); }).finally(() => { test.disabled = false; });
+      return;
+    }
     void api<{ paired: boolean }>("/api/session").then(session => { status.textContent = t(session.paired ? "connCheckedNow" : "connectionUnpaired"); },
       error => { status.textContent = explain(error).title; }).finally(() => { test.disabled = false; });
   }) as HTMLButtonElement;
@@ -1839,15 +1874,68 @@ async function models(target: HTMLElement, settings: Settings, live: () => boole
     group(t(rich ? "localFeaturesShort" : "localFeatures"), ...featureRows), rich ? providersRich() : providers, usageGroup));
 }
 
+type WorkspaceReview = { scope: RoutineScope; revision: string; name: string };
+async function setupReview(current: (scope: RoutineScope) => boolean, edit?: { review: WorkspaceReview; name: string }) {
+  const result = await api<{ review: WorkspaceReview }>("/api/settings/setup", {
+    live: true, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000), ...edit ? { method: "PATCH", json: edit } : {},
+  });
+  const review = result?.review;
+  if (!review?.scope || !current(review.scope) || !secretID(review.revision) || typeof review.name !== "string" || !review.name.trim() ||
+      edit && (edit.name !== review.name || edit.review.revision === review.revision)) throw new Error(t("museReadFailed"));
+  return review;
+}
+
+async function editWorkspace(target: HTMLElement, original: WorkspaceReview, current: (scope: RoutineScope) => boolean, live: () => boolean) {
+  if (!live() || target.hasAttribute("data-name-edit")) return;
+  target.setAttribute("data-name-edit", "");
+  const field = h("input", { type: "text", className: "field", value: original.name, autocomplete: "off", maxLength: 60,
+    "aria-label": t("profileName"), "data-testid": "profile-name" });
+  let uncertain = false;
+  try {
+    const applied = await formDialog({ title: t("profileName"), testID: "profile-dialog", protectDraft: true, restoreFocus: live,
+      content: h("label", { className: "stack" }, h("span", { className: "label" }, t("profileName")), field,
+        h("small", {}, t("profileNameShared"))), confirm: () => t(uncertain ? "feedCheckRun" : "save"),
+      submit: async () => {
+        if (!live() || !current(original.scope)) throw new Error(t("settingsCallerChanged"));
+        const name = field.value.trim();
+        if (!name || name.length > 60 || !name.isWellFormed() || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(field.value)) throw new Error(t("profileNameInvalid"));
+        if (uncertain) {
+          const latest = await setupReview(current);
+          if (latest.name !== name) throw new Error(t("profileNameChanged"));
+          return;
+        }
+        if (name === original.name) return;
+        try {
+          const reply = await setupReview(current, { name, review: original });
+          const latest = await setupReview(current);
+          if (reply.revision !== latest.revision || latest.name !== name) throw new Error(t("profileNameChanged"));
+        } catch (error) {
+          if (error instanceof APIError && error.status === 409) throw new Error(t("profileNameChanged"));
+          if (error instanceof APIError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+          uncertain = true;
+          field.readOnly = true;
+          throw new Error(t("pfDefaultSaveUnknown"));
+        }
+      } });
+    if (live() && applied && current(original.scope)) toast(t("saved"));
+  } finally {
+    target.removeAttribute("data-name-edit");
+    if (live()) void renderBody();
+  }
+}
+
 async function profile(target: HTMLElement, settings: Settings, live: () => boolean) {
-  const [memory, skills] = await Promise.all([api<{ text: string }>("/api/settings/memory"),
-    skillsContent({ live, refresh: () => refreshSettings("profile"), group: (title, rows) => group(title, ...rows) })]);
+  const current = privateConnection() ? settingsScope("setupSettings") : undefined;
+  const [memory, skills, reviewed] = await Promise.all([api<{ text: string }>("/api/settings/memory"),
+    skillsContent({ live, refresh: () => refreshSettings("profile"), group: (title, rows) => group(title, ...rows) }),
+    current ? setupReview(current) : undefined]);
   if (!skills || !live()) return;
   const preview = memory.text.trim().replace(/\s+/g, " ");
   const [actions, ...lists] = skills;
   swap(target, h("p", { className: "settings-intro", "data-testid": "workspace-scope" }, t("workspaceSettingsBody", { host: settings.host.id })), group(null,
-    row({ title: t("profileName"), description: settings.profile.name, testID: "profile-name-row",
-      control: button(t("edit"), "profile-edit", () => void formDialog({ title: t("profileName"), testID: "profile-dialog",
+    row({ title: t("profileName"), description: reviewed?.name ?? settings.profile.name, testID: "profile-name-row",
+      control: button(t("edit"), "profile-edit", () => reviewed && current ? void editWorkspace(target, reviewed, current, live) :
+        void formDialog({ title: t("profileName"), testID: "profile-dialog",
         fields: [{ name: "name", label: t("profileName"), value: settings.profile.name, testID: "profile-name", maxLength: 60 }],
         submit: async values => { await saved(api("/api/settings/profile", { method: "PUT", json: { name: values.name } })); toast(t("saved")); } })) }),
     row({ title: t("memory"), description: preview ? (preview.length > 140 ? `${preview.slice(0, 140)}…` : preview) : t("memoryEmpty"), testID: "memory-row",

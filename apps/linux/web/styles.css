@@ -1612,6 +1612,8 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .muse-settings .setting-title { font-size: 14px; line-height: 20px; }
 .muse-settings .setting-description { font-size: 12px; line-height: 17px; }
 .muse-settings .setting-control { max-width: 72%; }
+.muse-settings[data-setup] .settings-body :is(.button, .repository-row .icon-button) { min-width: 44px; min-height: 44px; }
+.muse-settings[data-setup] .settings-body :is(button, label, input):focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .muse-settings .voice-input-issue { display: grid; justify-items: start; gap: 12px; padding: 16px 18px; border-radius: 16px; background: light-dark(#EAEAEA, #424345); }
 .muse-settings .voice-input-issue p { margin: 0; font-size: 14px; line-height: 20px; }
 .muse-settings .voice-input-issue .button { min-height: 44px; }
