@@ -5510,6 +5510,158 @@ test("NXW-75c: browser, earlier shell, local entry, linked invitation and Host o
   }, { ...settings, OPENOX_NATIVE_APPS: enabled ? "1" : "0" }, { name: "pair-switch-control" });
 }, 45_000);
 
+const exitFlags = { ...settings, OPENOX_UI_POLISH: "1", OPENOX_SIGN_OUT_REVIEW: "1" };
+const signOutPath = "/api/settings/sign-out";
+
+test("NXW-558/567 sign-out review never applies to another scope or an older Host", () => fixture(async f => {
+  const initial = await f.json("/api/settings");
+  const { current, devices } = await f.json("/api/devices");
+  const scope = { device: current, connection: initial.profile.id, epoch: initial.contentEpoch };
+  const signOut = (body: object) => f.api(signOutPath, "POST", body);
+  expect(initial.features.signOutReview).toBeTrue();
+  for (const change of [{ device: "local-host" }, { connection: "new workspace" }, { epoch: scope.epoch + 1 }]) {
+    expect((await signOut({ scope: { ...scope, ...change }, confirm: true })).status).toBe(409);
+  }
+  for (const body of [{ scope }, { scope, confirm: false }, { scope, confirm: true, other: true }]) {
+    expect((await signOut(body)).status).toBe(400);
+  }
+  expect((await f.api(signOutPath + "?extra=1", "POST", { scope, confirm: true })).ok).toBeFalse();
+  process.env.OPENOX_SIGN_OUT_REVIEW = "0";
+  expect((await signOut({ scope, confirm: true })).status).toBe(404);
+  expect((await f.json("/api/settings")).features.signOutReview).toBeUndefined();
+  expect((await f.json("/api/session")).paired).toBeTrue();
+  expect((await f.json("/api/devices")).devices.map((d: { id: string }) => d.id)).toEqual(devices.map((d: { id: string }) => d.id));
+}, exitFlags, { browser: false }), 30_000);
+
+const exitShell = (platform: "ios" | "macos") => {
+  const answers = { clear: true, calls: 0 };
+  Reflect.set(window, "exitFixture", answers);
+  Reflect.set(window, "openoxNative", { platform, hostSwitch: true, showHosts() {}, previewWorkspace() {},
+    async signOutReady(...args: unknown[]) {
+      if (args.length) throw new Error("Unexpected information in the sign-out check");
+      answers.calls++;
+      return answers.clear;
+    } });
+};
+
+for (const phone of [false, true]) test(`NXW-559–562 only an idle original workspace can sign out on ${phone ? "paired iPhone" : "this Mac"}`, () =>
+  fixture(async f => {
+    const model = await useModel(f), main = await f.json("/api/conversations/main", "POST", {});
+    const deviceIds = async () => (await f.host.devices.list()).map(row => row.id);
+    const ids = await deviceIds(), mobile = (await f.host.devices.list()).find(row => row.name === "QA phone")!;
+    if (phone) f.host.localWorkspaceOrigin = null;
+    const page = await f.open(phone ? f.phone : f.mac, phone ? 375 : 1280, { touch: phone, dark: phone, language: phone ? "zh" : "en" });
+    page.setDefaultTimeout(6000);
+    const id = (key: string) => page.getByTestId(key), entry = id("muse-settings-logout"), form = id("dialog");
+    const writes: string[] = [];
+    const open = async () => {
+      await page.evaluate(() => { location.hash = "#/settings?review=logout"; });
+      await entry.waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "muse-settings-logout");
+      expect(new URL(page.url()).hash).not.toContain("review");
+      expect(await form.count()).toBe(0);
+    };
+    const ready = (on: boolean) => page.evaluate(value => { Reflect.get(window, "exitFixture").clear = value; }, on);
+    try {
+      await page.addInitScript(exitShell, phone ? "ios" as const : "macos" as const);
+      await page.reload();
+      await id("composer-input").fill("Unsent visitor note");
+      page.on("request", req => {
+        if (req.method() !== "GET" && /\/api\/(settings\/sign-out|logout|devices|pair)/.test(req.url())) writes.push(new URL(req.url()).pathname);
+      });
+      await open();
+      expect(await entry.evaluate(n => Math.min(n.clientHeight, n.clientWidth))).toBeGreaterThanOrEqual(44);
+      await entry.click();
+      await id("signout-held").waitFor();
+      expect(await form.count()).toBe(0);
+      await shot(page, "signout-held-" + phone);
+      await id(phone ? "muse-settings-list-close" : "settings-close").click();
+      await id("settings").waitFor({ state: "detached" });
+      expect(await id("composer-input").inputValue()).toBe("Unsent visitor note");
+      await id("composer-input").fill("");
+      await open();
+      await entry.click();
+      await form.waitFor();
+      expect(await form.innerText()).toContain("Models fixture");
+      await shot(page, "signout-confirm-" + phone);
+      await form.getByTestId("dialog-cancel").click();
+      expect(writes).toEqual([]);
+      await entry.click();
+      await form.waitFor();
+      await ready(false);
+      await form.getByTestId("dialog-confirm").click();
+      await id("signout-held").waitFor();
+      expect(writes).toEqual([]);
+      expect(await deviceIds()).toEqual(ids);
+      await ready(true);
+      await entry.click();
+      await form.getByTestId("dialog-confirm").click();
+      await id(phone ? "pair-hosts" : "pair-local-open").waitFor();
+      expect(await id("settings").count()).toBe(0);
+      expect(await id("composer-input").count()).toBe(0);
+      expect(await page.evaluate(() => Reflect.get(window, "exitFixture").calls)).toBeGreaterThanOrEqual(5);
+      expect(writes).toEqual([signOutPath]);
+      expect(await deviceIds()).toEqual(phone ? ids.filter(id => id !== mobile.id) : ids);
+      expect((await f.json("/api/conversations/main")).id).toBe(main.id);
+      expect(model.requests).toEqual([]);
+      expect(f.opened).toEqual([]);
+      await shot(page, "signout-return-" + phone);
+    } finally { await page.context().close(); }
+  }, exitFlags), 55_000);
+
+test("NXW-559/560 prior checks and a protected form survive sign-out navigation", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280, { hash: "#/settings/profile" });
+  const id = (key: string) => page.getByTestId(key);
+  try {
+    page.setDefaultTimeout(5000);
+    await id("profile-edit").click();
+    await id("profile-name").fill("Kept name");
+    await page.evaluate(() => { location.hash = "#/settings?review=logout"; });
+    await page.waitForFunction(() => !location.hash.includes("?"));
+    expect(await id("profile-name").inputValue()).toBe("Kept name");
+    await id("dialog-cancel").click();
+    const settings = await f.json("/api/settings");
+    await page.evaluate(key => {
+      sessionStorage.setItem(key, JSON.stringify({ requestId: crypto.randomUUID(), expectedRevision: 1 }));
+      location.hash = "#/settings?review=logout&confirm=1";
+    }, `ox.permissions.request.${settings.host.id}.${settings.profile.id}`);
+    await page.waitForFunction(() => !location.hash.includes("?"));
+    expect(await id("muse-settings-logout").evaluate(n => n === document.activeElement)).toBeFalse();
+    await id("muse-settings-logout").click();
+    await id("signout-held").waitFor();
+    expect(await id("dialog").count()).toBe(0);
+    expect(await id("profile-name-row").isVisible()).toBeTrue();
+    expect(await f.host.devices.list()).toHaveLength(3);
+  } finally { await page.context().close(); }
+}, exitFlags), 30_000);
+
+test("NXW-563 unknown sign-out checks the current session without submitting a second time", () => fixture(async f => {
+  const page = await f.open(f.phone, 375, { touch: true, hash: "#/settings" });
+  const id = (key: string) => page.getByTestId(key);
+  let before = 0, signOuts = 0;
+  try {
+    page.setDefaultTimeout(5500);
+    await id("muse-settings-logout").waitFor();
+    await page.route(f.origin + signOutPath, async route => {
+      signOuts++;
+      await route.fulfill({ status: 503, json: { error: "No receipt" } });
+    });
+    await page.route(f.origin + "/api/session", async route => {
+      if (signOuts && !before++) await route.fulfill({ status: 503, json: { error: "Check interrupted" } });
+      else await route.continue();
+    });
+    await id("muse-settings-logout").click();
+    await id("dialog-confirm").click();
+    await id("signout-check").waitFor();
+    await id("signout-check").click();
+    await id("signout-still-paired").waitFor();
+    expect(signOuts).toBe(1);
+    expect(await id("pair-code").count()).toBe(0);
+    expect(await id("muse-settings-logout").isEnabled()).toBeTrue();
+    expect(await f.host.devices.list()).toHaveLength(3);
+  } finally { await page.context().close(); }
+}, exitFlags), 35_000);
+
 test("NXW-75d: after sign-out a short phone can scroll to both pairing actions above the keyboard", async () => {
   await fixture(async f => {
     f.host.localWorkspaceOrigin = null;
