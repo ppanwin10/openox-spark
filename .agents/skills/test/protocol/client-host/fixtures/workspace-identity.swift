@@ -18,6 +18,11 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "settings-references" {
+            let links = WorkspaceClient.SettingsSection.allCases.compactMap { initial.reference(for: $0)?.absoluteString }
+            print(String(decoding: try JSONEncoder().encode(links), as: UTF8.self))
+            return
+        }
         if input.action == "language" {
             guard let general = initial.settingsSections.first, let voice = initial.settingsSections.first(where: { $0 == .voice }),
                   let approval = WorkspaceClient.Chat.Approval(rawValue: "Approve once") else { throw WorkspaceClient.Issue.incompatible }

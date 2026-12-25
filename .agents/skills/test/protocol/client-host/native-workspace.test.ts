@@ -1246,6 +1246,88 @@ test("NXW-449/450 a language change waits for a safe original page and never rep
   } finally { await page.context().close(); }
 }, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
 
+for (const touch of [false, true]) test(`NXW-458/459 Help and Legal return to the same ${touch ? "phone" : "desktop"} draft without a report`, () => fixture(async f => {
+  const model = await useModel(f), before = await f.json("/api/permissions");
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1280, { touch, language: touch ? "zh" : "en", dark: !touch });
+  try {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const editor = page.getByTestId("composer-input"), panel = page.getByTestId("settings");
+    const draft = "Unsent · draft";
+    await editor.fill(draft);
+    const writes: string[] = [];
+    page.on("request", req => {
+      if (req.method() !== "GET" && !req.url().endsWith("/read")) writes.push(new URL(req.url()).pathname);
+    });
+    await page.context().route("https://github.com/**", route => route.fulfill({ contentType: "text/html", body: "<title>Local destination</title>" }));
+    const follow = async (id: string, target: string) => {
+      const opened = page.context().waitForEvent("page", { timeout: 5_000 });
+      await panel.getByTestId(id).click();
+      const destination = await opened;
+      try {
+        await destination.waitForLoadState();
+        expect(destination.url()).toBe(target);
+        expect(await destination.evaluate(() => [document.referrer, window.opener === null])).toEqual(["", true]);
+      } finally { await destination.close(); }
+    };
+    await page.evaluate(() => { location.hash = "#/settings/help"; });
+    await panel.getByTestId("muse-help-center").waitFor();
+    await shot(page, `support-${touch ? "compact" : "wide"}`);
+    await panel.getByTestId("muse-report").click();
+    const report = page.getByTestId("muse-report-unavailable");
+    await report.waitFor();
+    expect(await report.innerText()).toContain(touch ? "不会发送任何报告" : "Nothing will be sent.");
+    expect(await report.locator("textarea, input:not([type=hidden])").count()).toBe(0);
+    await report.getByTestId("dialog-confirm").click();
+    await report.waitFor({ state: "hidden" });
+    const keys = panel.getByTestId("muse-shortcuts");
+    expect(await keys.count()).toBe(touch ? 0 : 1);
+    if (!touch) {
+      await keys.click();
+      const shortcuts = page.getByTestId("muse-shortcuts-dialog");
+      await shortcuts.waitFor();
+      expect(await shortcuts.locator("kbd").allTextContents()).toEqual(["Cmd / Ctrl + K", "Cmd / Ctrl + ,", "Cmd / Ctrl + /", "Esc"]);
+      await page.keyboard.press("Escape");
+      await shortcuts.waitFor({ state: "hidden" });
+    }
+    expect(page.context().pages()).toHaveLength(1);
+    await follow("muse-help-center", "https://github.com/ppanwin10/openox-spark#readme");
+    if (touch) await panel.getByTestId("settings-back").click();
+    await panel.getByTestId("settings-tab-legal").click();
+    await panel.getByTestId("muse-license").waitFor();
+    expect(await panel.getByTestId("settings-body").innerText()).toContain(touch ? "请核实重要信息" : "Check important information");
+    await shot(page, `legal-${touch ? "compact" : "wide"}`);
+    await follow("muse-license", "https://github.com/ppanwin10/openox-spark/blob/main/LICENSE");
+    await panel.getByTestId("settings-close").click();
+    await panel.waitFor({ state: "detached" });
+    expect(await editor.inputValue()).toBe(draft);
+    expect(writes).toEqual([]);
+    expect(model.requests).toHaveLength(0);
+    expect(await f.json("/api/permissions")).toEqual(before);
+  } finally { await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" }), 40_000);
+
+test.if(process.platform === "darwin")("NXW-457/462 only the paired Settings offer exposes the same references as the browser", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    for (const polish of [false, true]) await fixture(async f => {
+      const model = await useModel(f);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "settings-references" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      const page = await f.open(f.mac, 1280, { hash: "#/settings/help" });
+      try {
+        const help = await page.getByTestId("muse-help-center").getAttribute("href");
+        await page.getByTestId("settings-tab-legal").click();
+        const license = await page.getByTestId("muse-license").getAttribute("href");
+        expect(JSON.parse(result)).toEqual(polish ? [help, license] : []);
+        expect(model.requests).toHaveLength(0);
+      } finally { await page.context().close(); }
+    }, { ...settings, OPENOX_UI_POLISH: polish ? "1" : "0" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 test.if(process.platform === "darwin")("NXW-451 two presentations of the paired index keep independent language and action identity", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
