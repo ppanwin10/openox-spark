@@ -2,10 +2,12 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import { OxError, type FunctionCall } from "@openox/agent/linux";
-import { searchEnginesEnabled, shoppingEnabled, visibleResearchEnabled } from "../config";
+import { browserSettingsEnabled, searchEnginesEnabled, shoppingEnabled, visibleResearchEnabled } from "../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { HTTPError, json, payload } from "../http";
-import type { VMContext, VMFactory } from "./context";
+import type { VMContext, VMFactory, VMRoute } from "./context";
 import { Approvals } from "./approvals";
+import { isObject, same, Serial, sha256, writeJSONFile, type JSONObject } from "./services/support";
 
 interface Grounding {
   webSearchQueries?: string[];
@@ -146,6 +148,85 @@ interface SearchSettings { engine?: EngineID | "auto" | "browser"; brave?: strin
 interface ShoppingSettings { postcode?: string; sources: { bestbuy?: { enabled: boolean; key?: string }; ebay?: { enabled: boolean; clientId?: string; clientSecret?: string } } }
 export interface RetailerOffer { name: string; price: number; currency: string; retailer: string; url: string; availability?: string; regularPrice?: number; checked: "retailer" }
 
+const knownEngine = (id: unknown): id is NonNullable<SearchSettings["engine"]> =>
+  typeof id === "string" && (id === "auto" || id === "browser" || Object.hasOwn(engineNames, id));
+const validZIP = (value: unknown): value is string => typeof value === "string" && (value === "" || /^[0-9]{5}$/.test(value));
+const validSearch = (value: JSONObject) => (value.engine === undefined || knownEngine(value.engine)) &&
+  keyEngines.every(id => value[id] === undefined || typeof value[id] === "string");
+const validShopping = (value: JSONObject) => (value.postcode === undefined || validZIP(value.postcode)) && isObject(value.sources) &&
+  Object.values(value.sources).every(row => isObject(row) && typeof row.enabled === "boolean" &&
+    ["key", "clientId", "clientSecret"].every(field => row[field] === undefined || typeof row[field] === "string"));
+const changed = () => new HTTPError(409, "Check the current browser settings before making a change.");
+
+function preferenceStore<T extends object>(context: VMContext, name: string, empty: T, valid: (value: JSONObject) => boolean) {
+  const file = join(context.paths.state, name), queue = new Serial();
+  let version = crypto.randomUUID();
+  const load = async (): Promise<T> => {
+    let value: T;
+    try { value = JSON.parse(await readFile(file, "utf8")); }
+    catch (error) {
+      if (!browserSettingsEnabled() || isObject(error) && error.code === "ENOENT") return structuredClone(empty);
+      throw new HTTPError(503, "Could not read the browser settings.");
+    }
+    if (browserSettingsEnabled() && (!isObject(value) || !valid(value))) throw new HTTPError(503, "Check the saved browser settings.");
+    return value;
+  };
+  const save = async (value: T, verify?: () => Promise<void>) => {
+    if (verify || browserSettingsEnabled()) {
+      await writeJSONFile(file, value, verify);
+      version = crypto.randomUUID();
+      context.emit({ type: "settings" });
+    } else {
+      await writeFile(file, JSON.stringify(value), { mode: 0o600 });
+      await chmod(file, 0o600);
+    }
+  };
+  const update = (change: (value: T) => void) => {
+    const work = async () => {
+      const value = await load();
+      change(value);
+      await save(value);
+      return value;
+    };
+    return browserSettingsEnabled() ? queue.run(work) : work();
+  };
+  function reviewed<V extends object>(project: (value: T) => V | Promise<V>,
+    apply: (value: T, view: V, fields: JSONObject) => T, available: () => boolean): VMRoute {
+    return async (request, url, parts, owner) => {
+      if (parts.length || url.search !== "?review=1" || !["GET", "PATCH"].includes(request.method)) throw new HTTPError(404, "Not found");
+      const scope = { connection: context.profile().id, device: owner, epoch: context.contentEpoch?.() };
+      const authorize = async () => {
+        if (!browserSettingsEnabled() || !available()) throw new HTTPError(404, "Not found");
+        if (!owner || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request) ||
+            !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use the direct paired workspace for browser settings.");
+        if (request.signal.aborted || context.contentBlocked?.() || scope.epoch === undefined ||
+            scope.epoch !== context.contentEpoch?.() || scope.connection !== context.profile().id) throw changed();
+      };
+      await authorize();
+      const input = request.method === "PATCH" ? await payload<unknown>(request, 2048) : undefined;
+      const inspect = async (value: T) => {
+        const view = await project(value);
+        await authorize();
+        return { ...view, review: { scope, revision: sha256(JSON.stringify([name, version, scope, view])) } };
+      };
+      return queue.run(async () => {
+        const original = await load(), view = await inspect(original);
+        if (request.method === "GET") return json(view);
+        if (!isObject(input) || !isObject(input.review)) throw new HTTPError(400, "Review the current browser settings.");
+        const { review, ...fields } = input;
+        if (!same(view.review, review)) throw changed();
+        const next = apply(original, view, fields);
+        await save(next, async () => {
+          const current = await load();
+          if (!same(current, original) || !same((await inspect(current)).review, review)) throw changed();
+        });
+        return json(await inspect(next));
+      });
+    };
+  }
+  return { load, update, reviewed };
+}
+
 const today = () => new Date().toISOString().slice(0, 10);
 export const webSearchModule: VMFactory = (context: VMContext) => {
   if (!searchEnginesEnabled()) return {};
@@ -154,23 +235,18 @@ export const webSearchModule: VMFactory = (context: VMContext) => {
     void context.browser.showReadingContent(call.conversationId, `${result.query} - ${result.engine.name}`, searchPage(result))
       .catch(error => context.logs.warning("browser", `search view failed: ${error instanceof Error ? error.message : String(error)}`));
   };
-  const store = <T>(name: string, empty: T) => {
-    const file = join(context.paths.state, name);
-    return { load: async (): Promise<T> => { try { return JSON.parse(await readFile(file, "utf8")) as T; } catch { return structuredClone(empty); } },
-      save: async (value: T) => { await writeFile(file, JSON.stringify(value), { mode: 0o600 }); await chmod(file, 0o600); } };
-  };
-  const searchStore = store<SearchSettings>("search.json", {}), shopStore = store<ShoppingSettings>("shopping.json", { sources: {} });
+  const searchStore = preferenceStore<SearchSettings>(context, "search.json", {}, validSearch);
+  const shopStore = preferenceStore<ShoppingSettings>(context, "shopping.json", { sources: {} }, validShopping);
   const status = new Map<string, string>();
 
   // Which engines can run now. Provider engines use the key the owner already gave that provider.
-  const readiness = async (): Promise<Record<EngineID, boolean>> => {
-    const settings = await searchStore.load();
+  const readiness = async (settings: SearchSettings): Promise<Record<EngineID, boolean>> => {
     return { gemini: await googleSearchBackend.available(context), openai: !!await context.providers.apiKey("openai"), anthropic: !!await context.providers.apiKey("anthropic"),
       brave: !!settings.brave, tavily: !!settings.tavily, searxng: !!settings.searxng };
   };
   // Automatic: the chat model's own provider (it already sees the chat), else a search key the owner added; never another AI provider unasked.
   const choose = async (call: FunctionCall): Promise<{ id: EngineID; model?: string } | undefined> => {
-    const settings = await searchStore.load(), ready = await readiness();
+    const settings = await searchStore.load(), ready = await readiness(settings);
     const choice = await call.profile.modelChoice(call.conversationId).catch(() => undefined) ?? context.defaultModel();
     const own = choice ? providerEngines[choice.provider] : undefined;
     const model = (id: EngineID) => own === id && choice ? choice.modelId : id === "openai" ? process.env.OPENOX_SEARCH_OPENAI_MODEL || "gpt-5.4-mini" : id === "anthropic" ? process.env.OPENOX_SEARCH_ANTHROPIC_MODEL || "claude-haiku-5-5" : undefined;
@@ -225,6 +301,41 @@ export const webSearchModule: VMFactory = (context: VMContext) => {
       price: Number(i.price!.value), currency: i.price!.currency ?? "USD", retailer: "eBay", url: i.itemWebUrl!, checked: "retailer" as const }));
   };
   const secretText = (value: unknown) => typeof value === "string" && value.trim() ? value.trim().slice(0, 500) : undefined;
+  const engines = async (settings: SearchSettings) => {
+    const ready = await readiness(settings);
+    return (Object.keys(engineNames) as EngineID[]).map(id => ({ id, name: engineNames[id], ready: ready[id],
+      kind: id === "gemini" || id === "openai" || id === "anthropic" ? "provider" : "key" }));
+  };
+  const problem = (id: string) => !!status.get(id) && status.get(id) !== "ready";
+  const searchChoice = searchStore.reviewed(async value => ({
+    engine: value.engine ?? "auto",
+    engines: (await engines(value)).map(row => ({ ...row, problem: problem(row.id) })),
+  }), (value, view, fields) => {
+    const { engine } = fields;
+    if (Object.keys(fields).length !== 1 || !knownEngine(engine)) throw new HTTPError(400, "Choose one search engine.");
+    if (engine === view.engine || engine !== "auto" && engine !== "browser" && !view.engines.some(row => row.id === engine && row.ready)) throw changed();
+    return { ...value, engine };
+  }, searchEnginesEnabled);
+  const sources = ({ sources }: ShoppingSettings) => ({
+    bestbuy: { enabled: !!sources.bestbuy?.enabled, keySaved: !!sources.bestbuy?.key },
+    ebay: { enabled: !!sources.ebay?.enabled, keySaved: !!(sources.ebay?.clientId && sources.ebay?.clientSecret) },
+  });
+  const storeChoice = shopStore.reviewed(value => {
+    const { bestbuy, ebay } = sources(value);
+    return { postcode: value.postcode ?? "", sources: {
+      bestbuy: { ...bestbuy, problem: problem("Best Buy") }, ebay: { ...ebay, problem: problem("eBay") },
+    } };
+  }, (value, view, fields) => {
+    const { store, enabled, postcode } = fields;
+    if (Object.keys(fields).length === 1 && validZIP(postcode)) {
+      if (view.postcode === postcode) throw changed();
+      return { ...value, postcode: postcode || undefined };
+    }
+    if (Object.keys(fields).length !== 2 || store !== "bestbuy" && store !== "ebay" || typeof enabled !== "boolean")
+      throw new HTTPError(400, "Choose one store or enter a 5-digit US ZIP code.");
+    if (!view.sources[store].keySaved || view.sources[store].enabled === enabled) throw changed();
+    return { ...value, sources: { ...value.sources, [store]: { ...value.sources[store], enabled } } };
+  }, shoppingEnabled);
 
   return {
     handlers: {
@@ -256,47 +367,46 @@ export const webSearchModule: VMFactory = (context: VMContext) => {
       } } : {}),
     },
     routes: {
-      "web-search": async request => {
-        const view = async () => {
-          const settings = await searchStore.load(), ready = await readiness();
-          return { engine: settings.engine ?? "auto", searxng: settings.searxng ?? "", keys: { brave: !!settings.brave, tavily: !!settings.tavily },
-            engines: (Object.keys(engineNames) as EngineID[]).map(id => ({ id, name: engineNames[id], ready: ready[id], kind: id in { gemini: 1, openai: 1, anthropic: 1 } ? "provider" : "key",
-              ...(status.get(id) && status.get(id) !== "ready" ? { problem: status.get(id) } : {}) })) };
-        };
-        if (request.method === "GET") return json(await view());
+      "web-search": async (request, url, parts, owner) => {
+        if (url.searchParams.has("review")) return searchChoice(request, url, parts, owner);
+        const view = async (settings: SearchSettings) => ({ engine: settings.engine ?? "auto", searxng: settings.searxng ?? "",
+          keys: { brave: !!settings.brave, tavily: !!settings.tavily },
+          engines: (await engines(settings)).map(row => ({ ...row, ...(problem(row.id) ? { problem: status.get(row.id) } : {}) })) });
+        if (request.method === "GET") return json(await view(await searchStore.load()));
         if (request.method !== "PUT") throw new HTTPError(405, "Use GET or PUT");
-        const body = await payload<{ engine?: unknown; brave?: unknown; tavily?: unknown; searxng?: unknown }>(request), current = await searchStore.load();
-        if (body.engine !== undefined) {
-          if (typeof body.engine !== "string" || !(body.engine === "auto" || body.engine === "browser" || body.engine in engineNames)) throw new HTTPError(400, "Unknown search engine");
-          current.engine = body.engine as SearchSettings["engine"];
-        }
-        for (const key of ["brave", "tavily"] as const) if (body[key] !== undefined) { current[key] = body[key] === null ? undefined : secretText(body[key]); status.delete(key); }
-        if (body.searxng !== undefined) {
-          const url = body.searxng === null || body.searxng === "" ? undefined : web(String(body.searxng));
-          if (body.searxng && !url) throw new HTTPError(400, "SearXNG address must start with http:// or https://");
-          current.searxng = url?.href; status.delete("searxng");
-        }
-        await searchStore.save(current);
-        return json(await view());
+        const body = await payload<{ engine?: unknown; brave?: unknown; tavily?: unknown; searxng?: unknown }>(request);
+        const saved = await searchStore.update(current => {
+          if (body.engine !== undefined) {
+            if (!knownEngine(body.engine)) throw new HTTPError(400, "Unknown search engine");
+            current.engine = body.engine;
+          }
+          for (const key of ["brave", "tavily"] as const) if (body[key] !== undefined) { current[key] = body[key] === null ? undefined : secretText(body[key]); status.delete(key); }
+          if (body.searxng !== undefined) {
+            const address = body.searxng === null || body.searxng === "" ? undefined : web(String(body.searxng));
+            if (body.searxng && !address) throw new HTTPError(400, "SearXNG address must start with http:// or https://");
+            current.searxng = address?.href; status.delete("searxng");
+          }
+        });
+        return json(await view(saved));
       },
-      ...(shoppingEnabled() ? { shopping: async (request: Request) => {
-        const view = (value: ShoppingSettings) => ({ postcode: value.postcode ?? "",
-          sources: { bestbuy: { enabled: !!value.sources.bestbuy?.enabled, keySaved: !!value.sources.bestbuy?.key },
-            ebay: { enabled: !!value.sources.ebay?.enabled, keySaved: !!(value.sources.ebay?.clientId && value.sources.ebay?.clientSecret) } }, status: Object.fromEntries(status) });
+      ...(shoppingEnabled() ? { shopping: async (request: Request, url: URL, parts: string[], owner?: string) => {
+        if (url.searchParams.has("review")) return storeChoice(request, url, parts, owner);
+        const view = (value: ShoppingSettings) => ({ postcode: value.postcode ?? "", sources: sources(value), status: Object.fromEntries(status) });
         if (request.method === "GET") return json(view(await shopStore.load()));
         if (request.method !== "PUT") throw new HTTPError(405, "Use GET or PUT");
-        const body = await payload<{ postcode?: unknown; sources?: Record<string, Record<string, unknown> | undefined> }>(request), current = await shopStore.load();
-        if (body.postcode !== undefined) {
-          if (typeof body.postcode !== "string" || !/^(\d{5})?$/.test(body.postcode.trim())) throw new HTTPError(400, "Postcode must be a 5-digit US ZIP code");
-          current.postcode = body.postcode.trim() || undefined;
-        }
-        const bb = body.sources?.bestbuy, eb = body.sources?.ebay;
-        if (bb) current.sources.bestbuy = { enabled: bb.enabled === undefined ? !!current.sources.bestbuy?.enabled : !!bb.enabled, key: bb.key === null ? undefined : secretText(bb.key) ?? current.sources.bestbuy?.key };
-        if (eb) current.sources.ebay = { enabled: eb.enabled === undefined ? !!current.sources.ebay?.enabled : !!eb.enabled,
-          clientId: eb.clientId === null ? undefined : secretText(eb.clientId) ?? current.sources.ebay?.clientId, clientSecret: eb.clientSecret === null ? undefined : secretText(eb.clientSecret) ?? current.sources.ebay?.clientSecret };
-        if (bb) status.delete("Best Buy"); if (eb) { status.delete("eBay"); ebayToken = undefined; }
-        await shopStore.save(current);
-        return json(view(current));
+        const body = await payload<{ postcode?: unknown; sources?: Record<string, Record<string, unknown> | undefined> }>(request);
+        const saved = await shopStore.update(current => {
+          if (body.postcode !== undefined) {
+            if (typeof body.postcode !== "string" || !validZIP(body.postcode.trim())) throw new HTTPError(400, "Postcode must be a 5-digit US ZIP code");
+            current.postcode = body.postcode.trim() || undefined;
+          }
+          const bb = body.sources?.bestbuy, eb = body.sources?.ebay;
+          if (bb) current.sources.bestbuy = { enabled: bb.enabled === undefined ? !!current.sources.bestbuy?.enabled : !!bb.enabled, key: bb.key === null ? undefined : secretText(bb.key) ?? current.sources.bestbuy?.key };
+          if (eb) current.sources.ebay = { enabled: eb.enabled === undefined ? !!current.sources.ebay?.enabled : !!eb.enabled,
+            clientId: eb.clientId === null ? undefined : secretText(eb.clientId) ?? current.sources.ebay?.clientId, clientSecret: eb.clientSecret === null ? undefined : secretText(eb.clientSecret) ?? current.sources.ebay?.clientSecret };
+          if (bb) status.delete("Best Buy"); if (eb) { status.delete("eBay"); ebayToken = undefined; }
+        });
+        return json(view(saved));
       } } : {}),
     },
   };

@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { chatSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled } from "./config";
+import { browserSettingsEnabled, chatSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -351,6 +351,7 @@ function workspaceSettings(host: Host) {
       ...(readingVoicesEnabled() ? { readingVoices: true } : {}),
       ...(notificationSettingsEnabled() ? { notificationSettings: true } : {}),
       ...(routineSettingsEnabled() ? { routineSettings: true } : {}),
+      ...(browserSettingsEnabled() ? { browserSettings: true } : {}),
       ...(nativeChatServicesEnabled() ? { nativeChatServices: true } : {}),
       ...(nativeConnectorReviewEnabled() ? { nativeConnectorReview: true } : {}),
       ...(nativeSkillSheetEnabled() ? { nativeSkillSheet: true } : {}),
@@ -1381,6 +1382,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     return await host.withContentRequest(request, request.method !== "GET" && !reading && (["conversations", "files", "canvas", "pages", "todos", "notifications", "schedules", "routines",
       "review", "watches", "goals", "library", "spaces", "feed", "ideas", "identity", "connectors", "permissions", "approvals", "talk"].includes(group ?? "")
       || chatService || group === "skills" && nativeSkillSheetEnabled()
+      || (group === "web-search" || group === "shopping") && url.searchParams.has("review") && browserSettingsEnabled()
       || group === "settings" && (rest[0] === "quiet-discovery" || modelAction(rest, request.method)) || group === "changes" && offlineEditsEnabled()), async () => {
     if (group === "talk" && voiceSteerEnabled()) {
       if (requestChannels.has(request) || !sameOrigin(request)) throw new HTTPError(403, "Talk requires a direct workspace connection.");

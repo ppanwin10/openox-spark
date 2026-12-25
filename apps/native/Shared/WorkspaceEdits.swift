@@ -349,6 +349,105 @@ extension WorkspaceClient {
         return latest
     }
 
+    nonisolated struct WebSearch: Decodable, Equatable, Sendable {
+        enum Engine: String, Codable, CaseIterable, Sendable {
+            case auto, gemini, openai, anthropic, brave, tavily, searxng, browser
+        }
+        struct Option: Decodable, Equatable, Sendable {
+            let id: Engine
+            let ready, problem: Bool
+        }
+        let engine: Engine
+        let engines: [Option]
+        let review: PreferenceReview
+
+        func available(_ id: Engine) -> Bool {
+            id == .auto || id == .browser || engines.contains { $0.id == id && $0.ready }
+        }
+    }
+
+    nonisolated func webSearch() async throws -> WebSearch {
+        let value: WebSearch = try await get("web-search?review=1")
+        try checkScope(value.review.scope)
+        guard Artwork.validDigest(value.review.revision),
+              value.engines.map(\.id) == WebSearch.Engine.allCases.filter({ $0 != .auto && $0 != .browser })
+        else { throw Issue.incompatible }
+        return value
+    }
+
+    nonisolated func chooseSearch(_ engine: WebSearch.Engine, in original: WebSearch) async throws -> WebSearch {
+        struct Change: Encodable { let review: PreferenceReview; let engine: WebSearch.Engine }
+        try checkScope(original.review.scope)
+        guard engine != original.engine, original.available(engine) else { throw Issue.incompatible }
+        let receipt: WebSearch = try await write("PATCH", "web-search?review=1", Change(review: original.review, engine: engine))
+        guard receipt.review.scope == original.review.scope, receipt.engine == engine, receipt.available(engine),
+              receipt.review.revision != original.review.revision else { throw Issue.unconfirmed }
+        let latest = try await webSearch()
+        guard receipt == latest else { throw Issue.unconfirmed }
+        return latest
+    }
+
+    nonisolated struct Shopping: Decodable, Equatable, Sendable {
+        enum Store: String, Codable, CaseIterable, Sendable { case bestbuy, ebay }
+        struct Source: Decodable, Equatable, Sendable {
+            let enabled, keySaved, problem: Bool
+        }
+        struct Sources: Decodable, Equatable, Sendable {
+            let bestbuy, ebay: Source
+            subscript(store: Store) -> Source { store == .bestbuy ? bestbuy : ebay }
+        }
+        enum Change: Sendable {
+            case postcode(String)
+            case store(Store, Bool)
+        }
+        let review: PreferenceReview
+        let postcode: String
+        let sources: Sources
+
+        static func validZIP(_ value: String) -> Bool {
+            value.isEmpty || value.utf8.count == 5 && value.utf8.allSatisfy { (48...57).contains($0) }
+        }
+    }
+
+    nonisolated func shopping() async throws -> Shopping {
+        let value: Shopping = try await get("shopping?review=1")
+        try checkScope(value.review.scope)
+        guard Artwork.validDigest(value.review.revision), Shopping.validZIP(value.postcode) else { throw Issue.incompatible }
+        return value
+    }
+
+    nonisolated func changeShopping(_ change: Shopping.Change, in original: Shopping) async throws -> Shopping {
+        struct Input: Encodable {
+            let review: PreferenceReview
+            var store: Shopping.Store?
+            var enabled: Bool?
+            var postcode: String?
+        }
+        try checkScope(original.review.scope)
+        var input = Input(review: original.review)
+        switch change {
+        case .postcode(let code):
+            guard Shopping.validZIP(code), code != original.postcode else { throw Issue.incompatible }
+            input.postcode = code
+        case .store(let store, let enabled):
+            let source = original.sources[store]
+            guard source.keySaved, source.enabled != enabled else { throw Issue.incompatible }
+            input.store = store
+            input.enabled = enabled
+        }
+        let receipt: Shopping = try await write("PATCH", "shopping?review=1", input)
+        guard receipt.review.scope == original.review.scope, receipt.review.revision != original.review.revision,
+              receipt.postcode == (input.postcode ?? original.postcode) else { throw Issue.unconfirmed }
+        for store in Shopping.Store.allCases {
+            let source = original.sources[store], updated = receipt.sources[store]
+            guard source.keySaved == updated.keySaved, updated.enabled == (input.store == store ? input.enabled : source.enabled)
+            else { throw Issue.unconfirmed }
+        }
+        let latest = try await shopping()
+        guard latest == receipt else { throw Issue.unconfirmed }
+        return latest
+    }
+
     nonisolated struct ReminderPreference: Codable, Equatable, Sendable {
         let scope: NativeScope
         let time: String?

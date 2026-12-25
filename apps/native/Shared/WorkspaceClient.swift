@@ -298,6 +298,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var readingVoices = false
         var notificationSettings = false
         var routineSettings = false
+        var browserSettings = false
+        var shoppingSettings = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -320,6 +322,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let permissions: Bool?
             let approvalHistory: Bool?
             let proactiveAgent, notificationSettings, routineSettings: Bool?
+            let browserSettings, webSearch, shopping: Bool?
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
@@ -410,6 +413,11 @@ nonisolated struct WorkspaceClient: Sendable {
     struct NativeScope: Codable, Hashable, Sendable {
         let connection, device: String
         let epoch: Int
+    }
+
+    nonisolated struct PreferenceReview: Codable, Equatable, Sendable {
+        let scope: NativeScope
+        let revision: String
     }
 
     private let api: ComputerAPI
@@ -525,6 +533,9 @@ nonisolated struct WorkspaceClient: Sendable {
         let (id, items, details) = try await (main.id, list, identity)
         let agent = try agentIdentity(from: details)
         let polished = settings.features?.richPages == true && settings.features?.uiPolish == true
+        let directSettings = polished && chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin))
+        let browser = directSettings && settings.features?.permissions == true && settings.features?.webSearch == true &&
+            settings.features?.browserSettings == true
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
@@ -555,12 +566,10 @@ nonisolated struct WorkspaceClient: Sendable {
                      browserDesktop: settings.features?.remoteControl == true,
                      nativeLinkPress: settings.features?.nativeLinkPress == true && settings.features?.richPages == true && chatScope != nil,
                      nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil,
-                     readingVoices: polished && settings.features?.readingVoices == true && settings.features?.nativeReadAloud == true &&
-                         chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
-                     notificationSettings: polished && settings.features?.notificationSettings == true &&
-                         chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
-                     routineSettings: polished && settings.features?.routineSettings == true && settings.proactiveMessages == true &&
-                         chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)))
+                     readingVoices: directSettings && settings.features?.readingVoices == true && settings.features?.nativeReadAloud == true,
+                     notificationSettings: directSettings && settings.features?.notificationSettings == true,
+                     routineSettings: directSettings && settings.features?.routineSettings == true && settings.proactiveMessages == true,
+                     browserSettings: browser, shoppingSettings: browser && settings.features?.shopping == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
@@ -633,10 +642,7 @@ nonisolated struct WorkspaceClient: Sendable {
     }
 
     struct ReadingVoices: Decodable, Sendable {
-        struct Review: Codable, Sendable {
-            let scope: NativeScope
-            let revision: String
-        }
+        typealias Review = PreferenceReview
         struct Choice: Encodable {
             let voice: String
             let review: Review
