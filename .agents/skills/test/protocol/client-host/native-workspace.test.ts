@@ -4453,8 +4453,18 @@ for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer
     const draft=id("composer-input");
     await draft.fill("Draft behind Devices");
     page.on("request",r=>{ if (r.method()!=="GET" && r.url().includes("/api/devices")) writes.push(r.method()+" "+new URL(r.url()).pathname); });
-    await open("pair");
-    await id("pair-device").waitFor({timeout:4500});
+    const release = Promise.withResolvers<void>();
+    await page.route(f.origin + "/api/devices", async route => {
+      const response = await route.fetch();
+      f.host.emit({ type: "devices" });
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      await open("pair");
+      await id("pair-device").waitFor({timeout:4500});
+    } finally { release.resolve(); }
+    await id("settings").evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)).then(() => {}));
     expect(await id("pair-device").evaluate(node => node===document.activeElement)).toBeTrue();
     expect(await id("current-device").getByTestId("muse-device-"+current.id).count()).toBe(1);
     expect(await id("other-devices").getByTestId("muse-device-"+current.id).count()).toBe(0);
