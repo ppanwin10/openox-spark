@@ -11,7 +11,7 @@ import { findLocalServers, normalAddress } from "./local-servers";
 import { computerPlansEnabled, computerTrustEnabled, connectionCheckMs, modelChoiceEnabled, modelConnectionsEnabled, modelRoutePinEnabled, modelUsageEnabled, personalLearningEnabled, providerSignInEnabled, talkGuideEnabled, windowViewEnabled } from "./config";
 import { UsageLedger } from "./model-usage";
 import { chatLinkReportPath, computerFieldReceiptsEnabled } from "./config";
-import { personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
+import { dataSettingsEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, reviewCardEnabled } from "./config";
 import { routineKindOf, routineTitle } from "./vm/routines";
 import { hostTimeZone } from "./vm/schedules-recurrence";
 import { MediaClient } from "./media";
@@ -69,7 +69,7 @@ const describe = (error: unknown) => error instanceof Error ? error.stack ?? err
 
 /** Decision 0062 (and 0105, step 3, 3d): a chat's title, pin, archive and recall, as the chat menus change them. */
 export type ChatChange = { title?: string; favorite?: boolean; archived?: boolean; recall?: boolean };
-export type SideChange = { title: string } | { favorite: boolean } | { archived: true } | { deleted: true };
+export type SideChange = { title: string } | { favorite: boolean } | { archived: boolean } | { deleted: true };
 export type { SideReview, TurnChoice };
 type BranchReceipt = { requestId: string; branch: TurnChoice; id: number };
 const sideConflict = () => new HTTPError(409, "This chat changed or has work in progress. Review it again.");
@@ -571,6 +571,7 @@ export class Host {
       });
     }
     await this.profile.setArchived(id, archived);
+    if (dataSettingsEnabled()) this.chatVersions.set(id, crypto.randomUUID());
     this.logs.info("conversation", `${archived ? "archive" : "unarchive"} conversation=${id}`);
   }
   /** Decision 0105 (step 3, 3d): changes to a chat's title, pin, archive and recall go one at a time (the chat menus', and those a device made without the
@@ -605,13 +606,13 @@ export class Host {
     }
   }
 
-  sideReview(row: ConversationSummary, device: string): SideReview | undefined {
-    if (!row.mainChat) return this.chatReview(row, device);
+  sideReview(row: ConversationSummary, device: string, archived = false): SideReview | undefined {
+    if (!row.mainChat) return this.chatReview(row, device, archived);
   }
 
-  private chatReview(row: ConversationSummary, device: string): SideReview | undefined {
+  private chatReview(row: ConversationSummary, device: string, archived = false): SideReview | undefined {
     const { id } = row;
-    if (row.temporary || row.archived || row.background || row.busy || row.review || this.queue.damaged ||
+    if (row.temporary || !!row.archived !== archived || row.background || row.busy || row.review || this.queue.damaged ||
       this.draining.has(id) || this.queue.list(id).length || this.profile.pendingPrompt(id) || this.profile.waitingOnPerson(id)) return;
     const scope = { device, connection: this.profile.id, epoch: this.contentEpoch };
     const revision = createHash("sha256").update(JSON.stringify([this.fileVersion, this.chatVersions.get(id), scope,
@@ -768,13 +769,14 @@ export class Host {
     });
   }
 
-  changeSideChat(id: number, review: SideReview, change: SideChange, verifyCaller: () => Promise<void>) {
+  changeSideChat(id: number, review: SideReview, change: SideChange, verifyCaller: () => Promise<void>, fromArchive = false) {
     return this.editChat(id, async () => {
       const admit = async () => {
         if (await this.profile.workingChildren(id).then(children => children.length)) throw sideConflict();
         const row = await this.profile.summary(id);
         await verifyCaller();
-        const current = this.sideReview({ ...row, busy: false }, review.scope.device);
+        if (fromArchive && !dataSettingsEnabled()) throw sideConflict();
+        const current = this.sideReview({ ...row, busy: false }, review.scope.device, fromArchive);
         if (!current || current.id !== review.id || current.revision !== review.revision) throw sideConflict();
       };
       if ("deleted" in change) await this.deleteChat(id, admit);
@@ -785,7 +787,7 @@ export class Host {
         });
         if (!result) throw sideConflict();
         const saved = result.value;
-        if ("title" in change ? saved.title !== change.title : "favorite" in change ? saved.favorite !== change.favorite : !saved.archived) {
+        if ("title" in change ? saved.title !== change.title : "favorite" in change ? saved.favorite !== change.favorite : !!saved.archived !== change.archived) {
           throw new HTTPError(503, "Check the original chat to confirm this change.");
         }
       }

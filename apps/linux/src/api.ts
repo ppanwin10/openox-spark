@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, storeSettingsEnabled } from "./config";
+import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, storeSettingsEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -360,6 +360,7 @@ function workspaceSettings(host: Host) {
       ...(connectorSettingsEnabled() ? { connectorSettings: true } : {}),
       ...(storeSettingsEnabled() ? { storeSettings: true } : {}),
       ...(accessPanelsEnabled() ? { accessPanels: true } : {}),
+      ...(dataSettingsEnabled() && !host.readOnly ? { dataSettings: true } : {}),
       ...(nativeSkillSheetEnabled() ? { nativeSkillSheet: true } : {}),
       ...(nativeBrowserTasksEnabled() ? { nativeBrowserTasks: true } : {}),
       ...(nativeLinkPressEnabled() ? { nativeLinkPress: true } : {}),
@@ -442,8 +443,38 @@ async function turnAction(host: Host, request: Request, url: URL, parts: string[
   return json(result, { status });
 }
 
-async function changeSideChat(host: Host, request: Request, url: URL, id: number, owner: string) {
+async function archivedChats(host: Host, request: Request, url: URL, owner: string, id?: number) {
+  if (!dataSettingsEnabled() || request.method !== "GET") throw new HTTPError(404, "Not found");
+  if (url.search || id !== undefined && !Number.isSafeInteger(id)) throw new HTTPError(400, "Choose an archived chat.");
+  if (!directSideChats(request)) throw new HTTPError(403, "Use the direct paired workspace.");
+  const scope = { device: owner, connection: host.profile.id, epoch: host.contentEpoch };
+  if (id !== undefined) {
+    const row = await host.profile.summary(id);
+    await checkChatCaller(host, request, owner, scope);
+    if (row.mainChat || row.temporary || row.background || !dataSettingsEnabled()) throw new HTTPError(404, "Chat unavailable.");
+    return json({ id, scope, archived: row.archived === true });
+  }
+  const items = [];
+  let cursor, pages = 0;
+  do {
+    if (++pages > 100 || request.signal.aborted) throw new HTTPError(503, "Could not read the complete archive.");
+    const page = await host.profile.list(100, cursor);
+    for (const row of page.items) {
+      if (!row.archived || row.mainChat || row.temporary || row.background) continue;
+      if (items.length >= 500 || row.title.length > 4096) throw new HTTPError(413, "The complete archive exceeds the review limit.");
+      items.push({ id: row.id, title: row.title, createdAt: row.createdAt, lastActivity: row.lastActivity, review: host.sideReview(row, owner, true) });
+    }
+    cursor = page.next;
+  } while (cursor);
+  await checkChatCaller(host, request, owner, scope);
+  if (!dataSettingsEnabled() || new Set(items.map(row => row.id)).size !== items.length) throw new HTTPError(409, "Review the archive again.");
+  items.sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt) || b.id - a.id);
+  return json({ scope, items });
+}
+
+async function changeSideChat(host: Host, request: Request, url: URL, id: number, owner: string, fromArchive = false) {
   if (!nativeSideChatsEnabled() || !["PATCH", "DELETE"].includes(request.method)) throw new HTTPError(404, "Not found");
+  if (fromArchive && !dataSettingsEnabled()) throw new HTTPError(404, "Not found");
   if (!directSideChats(request)) throw new HTTPError(403, "Use a direct paired workspace to edit a Side chat.");
   const invalid = () => new HTTPError(400, "Choose one change to the reviewed Side chat.");
   const body = await payload<{ review?: SideReview; title?: unknown; favorite?: unknown; archived?: unknown; confirm?: unknown }>(request, 4096);
@@ -453,16 +484,20 @@ async function changeSideChat(host: Host, request: Request, url: URL, id: number
   if (request.method === "DELETE") {
     if (body.confirm !== true) throw invalid();
     change = { deleted: true };
+  } else if (fromArchive) {
+    if (body.archived !== false) throw invalid();
+    change = { archived: false };
   } else if (typeof body.title === "string" && body.title.trim() && body.title.length <= 200 && body.title.isWellFormed()) {
     change = { title: body.title.trim() };
   } else if (typeof body.favorite === "boolean") change = { favorite: body.favorite };
   else if (body.archived === true) change = { archived: true };
   else throw invalid();
-  return json(await host.changeSideChat(id, review, change, () => checkChatCaller(host, request, owner, review.scope)));
+  return json(await host.changeSideChat(id, review, change, () => checkChatCaller(host, request, owner, review.scope), fromArchive));
 }
 
 async function conversations(host: Host, request: Request, url: URL, parts: string[], owner: string) {
   const method = request.method;
+  if (parts.length === 1 && parts[0] === "archived") return archivedChats(host, request, url, owner);
   if (parts.length === 1 && parts[0] === "main" && museParityEnabled()) {
     try {
       if (method === "GET") return json({ id: (await host.profile.mainConversation()).id });
@@ -521,6 +556,8 @@ async function conversations(host: Host, request: Request, url: URL, parts: stri
   }
   const id = conversationID(parts[0]!);
   const action = parts[1];
+  if (action === "archived" && parts.length === 2) return method === "GET" ? archivedChats(host, request, url, owner, id)
+    : changeSideChat(host, request, url, id, owner, true);
   if (action === "side" && parts.length === 2) return changeSideChat(host, request, url, id, owner);
   if (action === "branches" || action === "reruns") return turnAction(host, request, url, parts, id, owner);
   const relayed = requestChannels.has(request);
@@ -1399,7 +1436,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
     if (group === "conversations") {
       try {
         const run = () => conversations(host, request, url, rest, device.id);
-        if (nativeSideChatsEnabled() && request.method !== "GET" && !["side", "branches", "reruns", "read"].includes(rest[1] ?? "") && /^\d+$/.test(rest[0] ?? "")) {
+        if (nativeSideChatsEnabled() && request.method !== "GET" && !["side", "archived", "branches", "reruns", "read"].includes(rest[1] ?? "") && /^\d+$/.test(rest[0] ?? "")) {
           return await host.withChatWrite(conversationID(rest[0]!), rest[1] === "attachments", run);
         }
         return await run();

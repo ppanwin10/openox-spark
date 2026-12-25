@@ -5,8 +5,8 @@ import { LinuxProfile, OxError } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { Host, HostContentSnapshot } from "./host";
-import { museParityEnabled } from "./config";
-import { sameOrigin } from "./auth";
+import { dataSettingsEnabled, museParityEnabled } from "./config";
+import { encryptedTransport, requestChannels, requestToken, sameOrigin } from "./auth";
 import { bodyBytes, HTTPError, json, payload } from "./http";
 import { memoryFileName, memoryImportLimits, readMemoryImport, type MemoryPreview } from "./memory-import";
 import { contentHash } from "./vm/content-state";
@@ -343,10 +343,23 @@ export class DataControls {
     if (!museParityEnabled()) throw new HTTPError(404, "Not found");
     if (!sameOrigin(request)) throw new HTTPError(403, "Use this Host's paired workspace origin.");
     try {
+      const reviewed = url.searchParams.has("review");
+      if (reviewed) {
+        if (parts.length || !dataSettingsEnabled()) throw new HTTPError(404, "Not found");
+        if (request.method !== "GET") throw new HTTPError(405, "Use GET");
+        if (url.search !== "?review=1") throw new HTTPError(400, "Review Data controls again.");
+        if (requestChannels.has(request) || !encryptedTransport(request)) throw new HTTPError(403, "Use the direct paired workspace.");
+      }
       if (!parts.length && request.method === "GET") {
+        const caller = { device: deviceId, connection: this.host.settings.profile.id, epoch: this.epoch };
         await this.load();
+        if (reviewed) {
+          const device = await this.host.devices.authenticate(requestToken(request, this.host.browserCookieName));
+          if (!dataSettingsEnabled() || request.signal.aborted || device?.id !== deviceId || caller.epoch !== this.epoch ||
+              caller.connection !== this.host.settings.profile.id) throw new HTTPError(409, "Reopen the original workspace.");
+        }
         return json({ version: 1, profileId: this.host.settings.profile.id, epoch: this.epoch, collector: { available: false, sending: false }, scope, limits,
-          importLimits: memoryImportLimits, resetPending: this.pending, restoreSupported: false });
+          importLimits: memoryImportLimits, resetPending: this.pending, restoreSupported: false, ...reviewed ? { caller } : {} });
       }
       if (parts[0] === "imports") {
         if (parts[1] === "requests" && parts.length === 3 && request.method === "GET") {

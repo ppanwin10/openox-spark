@@ -6797,6 +6797,7 @@ function settingsLocation() {
     const params = new URLSearchParams(query);
     const review = extra === undefined ? query : "";
     if (state.settings?.features?.storeSettings && path === "settings/secrets") return { tab: "secrets" as const, review };
+    if (state.settings?.features?.dataSettings && path === "settings/data") return { tab: "data" as const, review };
     if (state.settings?.features?.accessPanels && (tab === "security" || tab === "permissions") && path === "settings/"+tab)
       return { tab, review } as const;
     if (state.settings?.features?.connectorSettings && path === "settings/services" && extra === undefined && query === "review=advanced")
@@ -6865,12 +6866,17 @@ const settingsHost: SettingsHost = {
   // Decision 0062 (N16): archived chats, newest activity first.
   archivedChats: () => appShell() ? {
     list: async () => (await api<{ items: Summary[] }>("/api/conversations")).items.filter(item => item.archived)
+      .map(({ id, title, createdAt, lastActivity }) => ({ id, title, createdAt, lastActivity }))
       .sort((a, b) => (b.lastActivity ?? b.createdAt) - (a.lastActivity ?? a.createdAt)),
     open: id => leaveSettings(() => go(`#/c/${id}`)),
-    unarchive: async id => { await api(`/api/conversations/${id}`, { method: "PATCH", json: { archived: false } }); toast(t("appUnarchived")); scheduleList(); },
-    remove: async id => {
+    unarchive: async (id, checked) => {
+      if (checked) await checked();
+      else await api(`/api/conversations/${id}`, { method: "PATCH", json: { archived: false } });
+      toast(t("appUnarchived")); scheduleList();
+    },
+    remove: async (id, checked) => {
       if (!await formDialog({ title: t("appDeleteSideTitle"), message: t("appDeleteSideBody"), confirm: t("delete"), destructive: true, testID: "dialog",
-        submit: async () => { await api(`/api/conversations/${id}`, { method: "DELETE" }); } })) return false;
+        submit: checked ?? (async () => { await api(`/api/conversations/${id}`, { method: "DELETE" }); }) })) return false;
       viewCache.delete(id);
       leftChat(id);
       toast(t("appDeleted"));

@@ -305,6 +305,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var storeSettings = false
         var storeExtensions = false
         var accessPanels = false
+        var dataSettings = false
+        var combinedData = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -331,6 +333,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let connectorSettings, folders: Bool?
             let storeSettings, secureStore: Bool?
             let accessPanels: Bool?
+            let dataSettings, dataControls, combine: Bool?
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
@@ -549,6 +552,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let connectors = directSettings && connectorReview && settings.features?.permissions == true && settings.features?.connectorSettings == true
         let store = directSettings && settings.features?.permissions == true && settings.features?.secureStore == true &&
             settings.features?.storeSettings == true
+        let data = directSettings && nativeSideChats && settings.features?.dataControls == true && settings.features?.dataSettings == true
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
@@ -584,7 +588,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      browserSettings: browser, shoppingSettings: browser && settings.features?.shopping == true,
                      connectorSettings: connectors, folderSettings: connectors && settings.features?.folders == true,
                      storeSettings: store, storeExtensions: store && settings.features?.browserJobs == true,
-                     accessPanels: directSettings && settings.features?.permissions == true && settings.features?.accessPanels == true)
+                     accessPanels: directSettings && settings.features?.permissions == true && settings.features?.accessPanels == true,
+                     dataSettings: data, combinedData: data && settings.features?.combine == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {

@@ -2361,6 +2361,93 @@
     "Couldn’t load devices. Check the connection and try again.": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法查看设备，请检查连接后重试。" } } }
     },
+    "How your content is used": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "内容如何使用" } } }
+    },
+    "Archived chats": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已归档的对话" } } }
+    },
+    "Couldn’t load archived chats.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法查看已归档的对话。" } } }
+    },
+    "Couldn’t load Data controls.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法打开数据管理。" } } }
+    },
+    "Couldn’t confirm whether “%@” returned to Side chats. Checking won’t send the change again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认「%@」是否已回到分支对话列表。查看结果不会重复提交。" } } }
+    },
+    "Your privacy is important": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "你的隐私很重要" } } }
+    },
+    "See what stays on this computer and what your AI service receives.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "看看哪些内容留在这台电脑上，哪些会交给你选的 AI 服务。" } } }
+    },
+    "Learn more": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "了解更多" } } }
+    },
+    "Help improve AI models": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "帮助改进 AI 模型" } } }
+    },
+    "This app doesn’t collect your content for training.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "本应用不会收集你的内容用于训练。" } } }
+    },
+    "Changes are paused until the reset is complete. Check its status in Data controls.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置尚未完成，暂时无法更改数据。请在数据管理中查看进度。" } } }
+    },
+    "Combined from other devices": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "从其他设备合并的内容" } } }
+    },
+    "Export your information": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "导出数据" } } }
+    },
+    "This device’s copy": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台设备上的副本" } } }
+    },
+    "Check what’s saved on this device in the full workspace.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在完整工作区查看这台设备上保存的内容。" } } }
+    },
+    "Review reset": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看重置选项" } } }
+    },
+    "Reset permanently deletes chats, files and tasks. Passwords, settings and devices stay.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "重置会永久删除对话、文件和任务。密码、设置和已配对的设备会保留。" } } }
+    },
+    "Stays on this computer": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "留在这台电脑上" } } }
+    },
+    "Chats, files, memory and tasks are saved on %@. Your paired devices can see them.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "对话、文件、记忆和任务都保存在「%@」上，已配对的设备可以看到。" } } }
+    },
+    "Sent to your AI service": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "发送给你的 AI 服务" } } }
+    },
+    "When you chat, your messages, the files you add and tool results go to the AI service you choose. Its own privacy policy applies.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "聊天时，你的消息、添加的文件和工具结果会发送给你选择的 AI 服务，并受其隐私政策约束。" } } }
+    },
+    "Model training": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型训练" } } }
+    },
+    "Website passwords and service keys are kept in private files on this computer, not in an encrypted vault.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "网站密码和服务密钥保存在这台电脑的私有文件中，而不是加密保险库中。" } } }
+    },
+    "No archived chats": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有已归档的对话" } } }
+    },
+    "Open this chat to check for unfinished work.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开这条对话，查看是否还有待处理的任务。" } } }
+    },
+    "Unarchive": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消归档" } } }
+    },
+    "Unarchive: %@": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消归档：%@" } } }
+    },
+    "The chat is still archived.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "这条对话仍在归档中。" } } }
+    },
+    "Chat unarchived": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已取消归档" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

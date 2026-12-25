@@ -135,6 +135,72 @@ extension WorkspaceClient {
         return result
     }
 
+    nonisolated struct DataOverview: Decodable, Sendable {
+        struct Collector: Decodable { let available, sending: Bool }
+        let caller: NativeScope
+        let profileId: String
+        let version, epoch: Int
+        let resetPending, restoreSupported: Bool
+        let collector: Collector
+    }
+
+    nonisolated func dataOverview() async throws -> DataOverview {
+        let state: DataOverview = try await get("data-controls?review=1")
+        try checkScope(state.caller)
+        guard state.version == 1, state.profileId == connection, state.epoch == epoch, !state.restoreSupported,
+              !state.collector.available, !state.collector.sending else { throw Issue.incompatible }
+        return state
+    }
+
+    nonisolated struct ArchivedChat: Decodable, Identifiable, Sendable {
+        let id, createdAt: Int
+        let lastActivity: Int?
+        let title: String
+        let review: SideReview?
+
+        var activity: Int { lastActivity ?? createdAt }
+        var settingsPath: String {
+            guard let review else { return "settings/data?review=archived" }
+            return "settings/data?review=archived&id=\(id)&revision=\(review.revision)"
+        }
+    }
+
+    nonisolated func archivedChats() async throws -> [ArchivedChat] {
+        struct List: Decodable { let scope: NativeScope; let items: [ArchivedChat] }
+        let list: List = try await get("conversations/archived")
+        try checkScope(list.scope)
+        guard list.items.count <= 500, Set(list.items.map(\.id)).count == list.items.count else { throw Issue.incompatible }
+        for row in list.items {
+            guard row.id > 0, row.id <= 9_007_199_254_740_991, row.title.utf16.count <= 4096,
+                  row.createdAt >= 0, (0...8_640_000_000_000_000).contains(row.activity) else { throw Issue.incompatible }
+            if let review = row.review {
+                try checkScope(review.scope)
+                guard review.id == row.id, review.revision.utf8.count == 64, review.revision.allSatisfy(\.isHexDigit) else {
+                    throw Issue.incompatible
+                }
+            }
+        }
+        return list.items
+    }
+
+    nonisolated func unarchive(_ chat: ArchivedChat) async throws {
+        struct Edit: Codable { let review: SideReview; let archived: Bool }
+        guard nativeSideChats, let review = chat.review, review.id == chat.id else { throw Issue.incompatible }
+        try checkScope(review.scope)
+        let receipt: Edit = try await write("PATCH", "conversations/\(chat.id)/archived", Edit(review: review, archived: false))
+        guard receipt.review == review, !receipt.archived else { throw Issue.unconfirmed }
+    }
+
+    nonisolated func isUnarchived(_ chat: ArchivedChat) async throws -> Bool {
+        struct State: Decodable { let id: Int; let scope: NativeScope; let archived: Bool }
+        guard let review = chat.review, review.id == chat.id else { throw Issue.incompatible }
+        try checkScope(review.scope)
+        let state: State = try await get("conversations/\(chat.id)/archived")
+        try checkScope(state.scope)
+        guard state.id == chat.id else { throw Issue.unconfirmed }
+        return !state.archived
+    }
+
     nonisolated struct DeviceList: Decodable, Sendable {
         struct Device: Decodable, Identifiable, Sendable {
             enum Kind: String, Decodable { case browser, cli, local }

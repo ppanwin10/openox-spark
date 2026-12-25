@@ -6,6 +6,7 @@ import { h, icon, loader } from "./dom";
 import { fileSize, hostText, spacedLatin, t, type StringKey } from "./i18n";
 import { polished } from "./overlay-kit";
 import type { Settings } from "./settings";
+import type { RoutineScope } from "./routines";
 import { memoryHash } from "./review";
 import { combinedList, type CombineHost } from "./combine";
 import type { ReviewCandidate } from "@openox/agent/linux";
@@ -24,8 +25,28 @@ const labels: Record<string, StringKey> = { conversations: "dcChats", tasks: "dc
 
 const plainLabels: Record<string, StringKey> = { conversations: "dcChatsPlain", tasks: "dcTasksPlain" };
 /** Decision 0062 (N16): with the app shell, Data controls lists the archived chats, to open, unarchive or delete. */
-export type ArchivedChat = { id: number; title: string; createdAt: number; lastActivity: number | null };
-export interface ArchivedChats { list(): Promise<ArchivedChat[]>; open(id: number): void; unarchive(id: number): Promise<void>; remove(id: number): Promise<boolean> }
+type ArchiveReview = { id: number; scope: RoutineScope; revision: string };
+type DataReview = { current(scope: RoutineScope): boolean; request?: string };
+export type ArchivedChat = { id: number; title: string; createdAt: number; lastActivity: number | null; review?: ArchiveReview };
+export interface ArchivedChats {
+  list(): Promise<ArchivedChat[]>;
+  open(id: number): void;
+  unarchive(id: number, checked?: () => Promise<void>): Promise<void>;
+  remove(id: number, checked?: () => Promise<void>): Promise<boolean>;
+}
+
+const direct = { live: true, redirect: "error", cache: "no-store" } as const;
+async function reviewedArchive(review: DataReview, signal: AbortSignal) {
+  const list = await api<{ scope: RoutineScope; items: ArchivedChat[] }>("/api/conversations/archived", { ...direct, signal });
+  if (!list?.scope || !review.current(list.scope) || !Array.isArray(list.items) || list.items.length > 500 ||
+      list.items.some(row => !Number.isSafeInteger(row?.id) || row.id <= 0 || typeof row.title !== "string" || row.title.length > 4096 ||
+        !Number.isSafeInteger(row.createdAt) || row.createdAt < 0 || row.lastActivity !== null && (!Number.isSafeInteger(row.lastActivity) || row.lastActivity < 0) ||
+        row.review !== undefined && (row.review?.id !== row.id || !row.review.scope || !review.current(row.review.scope) ||
+          !/^[a-f0-9]{64}$/.test(row.review.revision))) || new Set(list.items.map(row => row.id)).size !== list.items.length) {
+    throw new Error(t("personalDataInvalid"));
+  }
+  return list.items;
+}
 
 const machineOf = (settings: Settings) => t(settings.host.platform === "darwin" ? "connMachineMac" : "connMachineComputer");
 const sizeText = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -71,10 +92,12 @@ async function deleteEverything() {
   if (answer === "confirm") nativeShell()?.deleteEverything?.();
 }
 
-export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void }, chats?: ArchivedChats) {
+export function mountDataControls(target: HTMLElement, settings: Settings, live: () => boolean, nav?: { title(text: string | null): void },
+                                  chats?: ArchivedChats, review?: DataReview) {
   const recoveryKey = `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`;
   let intent: Intent | undefined, mode: "root" | "use" | "import" | "export" | "reset" | "proof" | "archived" | "combined" = "root", disposed = false, busy = false, view = 0;
   let stageId: string | undefined;
+  let destination = review?.request, checkingArchive = false;
   const controllers = new Set<AbortController>();
   const active = () => !disposed && live() && target.isConnected;
   const controller = () => { const value = new AbortController(); controllers.add(value); return value; };
@@ -102,8 +125,9 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   const frame = (kind: typeof mode, ...nodes: Node[]) => {
     if (!active()) return;
     mode = kind; view++;
+    checkingArchive = false;
     if (kind === "root") nav?.title(null);
-    target.replaceChildren(h("div", { className: `muse-data-page data-${kind}` }, ...nodes));
+    target.replaceChildren(h("div", { className: `muse-data-page data-${kind}${review ? " reviewed-data" : ""}` }, ...nodes));
     target.scrollTop = 0;
   };
   // With Settings navigation (rich pages), a sub-page's title and back arrow are the Settings header's; otherwise it has its own.
@@ -166,10 +190,24 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
     frame("root", h("div", { className: "data-loading", "data-testid": "data-loading", role: "status" }, loader(20), t("personalLoading")));
     const version = view, abort = controller();
     try {
-      const state = await api<{ version: number; profileId: string; collector: { available: boolean; sending: boolean }; resetPending: boolean }>("/api/data-controls", { signal: abort.signal });
+      const state = await api<{ version: number; profileId: string; epoch: number; caller?: RoutineScope; restoreSupported: boolean;
+        collector: { available: boolean; sending: boolean }; resetPending: boolean }>(review ? "/api/data-controls?review=1" : "/api/data-controls",
+          { ...review ? direct : {}, signal: abort.signal });
       if (!active() || view !== version) return;
       if (state.version !== 1 || state.profileId !== settings.profile.id || state.collector?.available !== false || state.collector.sending !== false) throw new Error(t("personalDataInvalid"));
+      if (review && (!state.caller || !review.current(state.caller) || state.epoch !== state.caller.epoch ||
+        typeof state.resetPending !== "boolean" || state.restoreSupported !== false)) throw new Error(t("personalDataInvalid"));
+      const request = destination;
+      destination = undefined;
       if (intent && showProof) { await proof(intent); return; }
+      if (request && !intent && !state.resetPending) {
+        if (request === "review=import") return importView();
+        if (request === "review=export") return exportView();
+        if (request === "review=combined" && settings.features?.combine) return combined();
+        if (request === "review=archived" && chats) return archived();
+        const row = /^review=archived&id=([1-9]\d*)&revision=([a-f0-9]{64})$/.exec(request);
+        if (row && chats && Number.isSafeInteger(Number(row[1]))) return archived({ id: Number(row[1]), revision: row[2]! });
+      }
       const privacy = h("section", { className: "settings-card data-privacy", "data-testid": "muse-data-privacy" },
         icon("shield", 24), h("div", { className: "setting-text" }, h("div", { className: "setting-title" }, t("dcPrivacy")),
           h("div", { className: "setting-description" }, settings.features?.phone ? t("dcPrivacyBodyPhone") : k("dcPrivacyBody", "dcPrivacyBodyPlain")), h("button", { type: "button", className: "data-learn-more", "data-testid": "muse-data-learn-more", onclick: use }, t("dcLearnMore"))));
@@ -177,7 +215,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
         "data-testid": "muse-data-training", title: k("dcTrainingBody", "dcTrainingPlain") });
       const action = (title: string, id: string, run: () => void) => h("button", { type: "button", className: "setting-row link-row", "data-testid": id,
         disabled: state.resetPending, onclick: run }, h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, title)), icon("chevron", 16));
-      frame("root", privacy,
+      frame("root", ...review && state.resetPending ? [h("p", { role: "status", "data-testid": "data-reset-pending" }, t("dcResetPending"))] : [], privacy,
         h("section", { className: "data-training" }, h("div", { className: "settings-card setting-row", "data-testid": "data-training-card" },
           h("span", { className: "setting-title" }, t("dcTraining")), training), h("p", { className: "data-root-note" }, k("dcTrainingBody", "dcTrainingPlain"))),
         h("div", { className: "settings-card data-actions", "data-testid": "data-actions-card" },
@@ -192,43 +230,99 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
           : h("section", { className: "data-danger" }, h("button", { type: "button", className: "settings-card setting-row data-reset", "data-testid": "muse-data-reset",
             disabled: state.resetPending, onclick: () => void resetView() }, t("dcReset")), h("p", { className: "data-root-note" }, k("dcResetBody", "dcResetBodyPlain"))));
       if (intent) target.querySelector(".muse-data-page")!.append(button(t("dcVerify"), "data-verify-pending", () => void proof(intent!)));
+      if (!intent && !state.resetPending) {
+        if (request === "review=reset") target.querySelector<HTMLButtonElement>(".data-reset")?.focus();
+        if (request === "review=copy") {
+          const copy = target.querySelector<HTMLElement>(".data-device-copy");
+          if (copy) { copy.tabIndex = -1; copy.focus(); }
+        }
+      }
     } catch (failure) {
       if (!active() || view !== version) return;
+      destination = undefined;
       const message = error(); showError(message, failure);
       // Decision 0081: this device's copy is this device's own, so it can be seen and cleared while the Host can't be reached.
       frame("root", message, button(t("museRetry"), "data-retry", () => void root()), ...settings.features?.offlineCopy === true ? deviceCopy(settings.host.id, settings.features.fullCopy === true, machineOf(settings)) : []);
     } finally { controllers.delete(abort); }
   }
 
-  async function archived() {
+  async function archived(focus?: { id: number; revision: string }) {
     if (!chats) return;
     frame("archived", subhead(t("appArchivedChats")), h("div", { className: "data-loading", role: "status" }, loader(20), t("personalLoading")));
-    const version = view, message = error();
+    const version = view, message = error(), abort = controller();
     let shown = -1;
-    // A change redraws the list, unless the page has moved on since it was drawn.
-    const done = (work: Promise<unknown>) => void work.then(() => { if (active() && view === shown) void archived(); }, failure => { if (active()) showError(message, failure); });
+    const current = () => active() && view === shown;
+    const change = async (item: ArchivedChat, remove: boolean) => {
+      if (!current() || busy || checkingArchive) return;
+      const original = item.review;
+      if (review && (!original || !review.current(original.scope))) { showError(message, new Error(t("settingsCallerChanged"))); return; }
+      const path = `/api/conversations/${item.id}/archived`;
+      const submit = review && original ? async () => {
+        if (!current() || !review.current(original.scope)) throw new Error(t("settingsCallerChanged"));
+        const result = await api<{ review: ArchiveReview; deleted?: boolean; archived?: boolean }>(path, {
+          ...direct, method: remove ? "DELETE" : "PATCH", json: { review: original, ...remove ? { confirm: true } : { archived: false } },
+        });
+        if (!current() || !result?.review?.scope || !review.current(result.review.scope) || result.review.id !== item.id ||
+            result.review.revision !== original.revision || (remove ? result.deleted !== true : result.archived !== false)) {
+          throw new Error(t("dcUnverified"));
+        }
+      } : undefined;
+      if (review) busy = true;
+      try {
+        if (remove) await chats.remove(item.id, submit);
+        else await chats.unarchive(item.id, submit);
+        if (current()) void archived();
+      } catch (failure) {
+        if (!current()) return;
+        if (!review || remove) { showError(message, failure); return; }
+        checkingArchive = true;
+        target.querySelectorAll<HTMLButtonElement>(".archived-row button").forEach(node => { node.disabled = true; });
+        const check = button(t("feedCheckRun"), "data-archive-check", async () => {
+          if (!current() || busy) return;
+          busy = true; check.disabled = true;
+          try {
+            const state = await api<{ scope: RoutineScope; id: number; archived: boolean }>(path, direct);
+            if (!current()) return;
+            if (!state?.scope || !review.current(state.scope) || state.id !== item.id || typeof state.archived !== "boolean") throw new Error(t("personalDataInvalid"));
+            toast(t(state.archived ? "dcStillArchived" : "appUnarchived"));
+            void archived();
+          } catch (error) { if (current()) showError(message, error); }
+          finally { busy = false; check.disabled = false; }
+        });
+        showError(message, new Error(t("dcArchiveUnconfirmed")));
+        message.after(check);
+        check.focus();
+      } finally { if (review) busy = false; }
+    };
     try {
-      const items = await chats.list();
+      const items = review ? await reviewedArchive(review, abort.signal) : await chats.list();
       if (!active() || view !== version) return;
       frame("archived", subhead(t("appArchivedChats")), message, items.length ? h("div", { className: "settings-card archived-list", "data-testid": "archived-list" },
         ...items.map(item => {
           const title = item.title || t("untitled");
+          const disabled = !!review && !item.review;
           return h("div", { className: "setting-row archived-row", "data-testid": `archived-${item.id}` },
             h("button", { type: "button", className: "archived-open", "data-testid": `archived-open-${item.id}`, onclick: () => chats.open(item.id),
               "aria-label": `${title}. ${t("appArchivedOn", { date: relativeTime(item.lastActivity ?? item.createdAt) })}` },
             h("span", { className: "setting-text" }, h("span", { className: "setting-title" }, title),
-              h("span", { className: "setting-description" }, relativeTime(item.lastActivity ?? item.createdAt)))),
+              h("span", { className: "setting-description" }, relativeTime(item.lastActivity ?? item.createdAt)),
+              disabled ? h("span", { className: "setting-description" }, t("dcArchiveReadOnly")) : null)),
             h("button", { type: "button", className: "icon-button", title: t("appUnarchive"), "aria-label": `${t("appUnarchive")}: ${title}`, "data-testid": `archived-unarchive-${item.id}`,
-              onclick: () => done(chats.unarchive(item.id)) }, icon("unarchive", 20)),
+              disabled, onclick: () => void change(item, false) }, icon("unarchive", 20)),
             h("button", { type: "button", className: "icon-button danger", title: t("delete"), "aria-label": `${t("delete")}: ${title}`, "data-testid": `archived-delete-${item.id}`,
-              onclick: () => done(chats.remove(item.id)) }, icon("trash", 20)));
+              disabled, onclick: () => void change(item, true) }, icon("trash", 20)));
         })) : h("p", { className: "data-note archived-empty", "data-testid": "archived-empty" }, t("appNoArchived")));
       shown = view;
+      if (focus) {
+        if (items.some(item => item.id === focus.id && item.review?.revision === focus.revision))
+          target.querySelector<HTMLButtonElement>(`[data-testid="archived-open-${focus.id}"]`)?.focus();
+        else message.after(h("p", { role: "status", "data-testid": "data-archive-missing" }, t("dcArchiveChanged")));
+      }
     } catch (failure) {
       if (!active() || view !== version) return;
       showError(message, failure);
       frame("archived", subhead(t("appArchivedChats")), message, button(t("museRetry"), "data-retry", () => void archived()));
-    }
+    } finally { controllers.delete(abort); }
   }
 
   async function combined() {
@@ -414,6 +508,7 @@ export function mountDataControls(target: HTMLElement, settings: Settings, live:
   }
 
   void root();
-  return { target, refresh: () => { if (mode === "root" && !busy) void root(); }, back: () => { if (mode === "root") return false; void root(false); return true; },
+  return { target, pending: () => !!review && (busy || !!intent || checkingArchive || mode === "import" || mode === "reset"),
+    refresh: () => { if (mode === "root" && !busy) void root(); }, back: () => { if (mode === "root") return false; if (!review || !busy) void root(false); return true; },
     dispose: () => { disposed = true; for (const abort of controllers) abort.abort(); controllers.clear(); cancelStage(); target.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.value = ""; }); } };
 }

@@ -1787,6 +1787,10 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .data-privacy > .setting-text::before { display: none; }
 .data-learn-more { position: relative; justify-self: start; padding: 0; border: 0; background: transparent; color: var(--accent); font: 400 12px/17px var(--font); cursor: pointer; }
 .data-learn-more::before { content: ""; position: absolute; inset: -13px 0; }
+.reviewed-data .data-learn-more { min-width: 44px; min-height: 44px; margin-bottom: -13px; text-align: start; }
+.reviewed-data .data-learn-more::before { display: none; }
+.reviewed-data .data-actions + .data-device-copy { margin-top: 24px; }
+.reviewed-data .data-device-copy:focus, .reviewed-data .data-reset:focus, .reviewed-data .archived-open:focus { outline: 2px solid var(--focus); outline-offset: -3px; }
 .data-training { margin-top: 24px; }
 .data-training [data-testid="data-training-card"] { min-height: 64px; justify-content: space-between; }
 .data-root-note { margin: 8px 12px 0; color: var(--text-secondary); font-size: 12px; line-height: 17px; }
@@ -4117,6 +4121,9 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 :root[data-app-shell] .archived-open { flex: 1; min-width: 0; padding: 10px 0 10px 16px; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 :root[data-app-shell] .archived-open .setting-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-app-shell] .archived-row .icon-button.danger { color: var(--danger); }
+:root[data-app-shell] .reviewed-data .archived-row { padding: 4px 8px 4px 0; }
+:root[data-app-shell] .reviewed-data .archived-row .icon-button { width: 44px; height: 44px; flex: none; }
+:root[data-app-shell] .reviewed-data .archived-open .setting-title { white-space: normal; overflow-wrap: anywhere; }
 :root[data-app-shell] .feed-image-viewer.feed-image-full { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
   border-radius: 0; background: #000; }
 :root[data-app-shell] .feed-image-viewer.feed-image-full::backdrop { background: #000; }

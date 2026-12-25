@@ -147,6 +147,7 @@ struct WorkspaceSettingsView: View {
         case general, language, voice, input, reading, services, store
         case access(WorkspaceAccessView.Page)
         case browser(WorkspaceBrowserSettings.Page)
+        case data(WorkspaceDataSettings.Page)
         case reference(Section, URL)
 
         var section: Section {
@@ -157,6 +158,7 @@ struct WorkspaceSettingsView: View {
             case .store: .secrets
             case .access(.permissions): .permissions
             case .access(.devices): .security
+            case .data: .data
             case .voice, .input, .reading: .voice
             case .reference(let section, _): section
             }
@@ -166,8 +168,9 @@ struct WorkspaceSettingsView: View {
             switch self {
             case .language: .general
             case .browser(.search), .browser(.shopping): .browser(.overview)
+            case .data(.privacy), .data(.archived): .data(.overview)
             case .input, .reading: .voice
-            case .general, .browser(.overview), .services, .store, .access, .voice, .reference: nil
+            case .general, .browser(.overview), .services, .store, .access, .data(.overview), .voice, .reference: nil
             }
         }
 
@@ -179,7 +182,9 @@ struct WorkspaceSettingsView: View {
             case .browser(.search): ui("Search")
             case .browser(.shopping): ui("Shopping stores")
             case .store: ui("Secure credentials store")
-            case .general, .browser(.overview), .services, .access, .voice, .reference: section.title(ui)
+            case .data(.privacy): ui("How your content is used")
+            case .data(.archived): ui("Archived chats")
+            case .general, .browser(.overview), .services, .access, .data(.overview), .voice, .reference: section.title(ui)
             }
         }
     }
@@ -304,6 +309,9 @@ struct WorkspaceSettingsView: View {
                                                              show: { pane = .browser($0) }, full: full)
                                 } else if page == .store {
                                     WorkspaceStoreSettings(client: client, session: session, full: full)
+                                } else if case .data(let child) = page {
+                                    WorkspaceDataSettings(page: child, client: client, session: session, saving: $saving,
+                                                          show: { pane = .data($0) }, full: full)
                                 } else if page == .language { language }
                                 else if page == .voice { voice }
                                 else if page == .reading {
@@ -340,6 +348,7 @@ struct WorkspaceSettingsView: View {
         case .browser where index.browserSettings: return .browser(.overview)
         case .services where index.connectorSettings: return .services
         case .secrets where index.storeSettings: return .store
+        case .data where index.dataSettings: return .data(.overview)
         case .voice where index.voiceInput || index.readingVoices: return .voice
         default:
             guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }

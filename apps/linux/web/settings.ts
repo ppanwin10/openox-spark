@@ -72,6 +72,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     connectorSettings?: boolean;
     storeSettings?: boolean;
     accessPanels?: boolean;
+    dataSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -223,6 +224,7 @@ let passwordAdvanced = false;
 let passwordRecovery: PasswordIntent | undefined;
 let passwordRecoveryKey: string | undefined;
 let dataPage: ReturnType<typeof mountDataControls> | undefined;
+let dataRequest: string | undefined;
 let connectorPage: ReturnType<typeof mountConnectors> | undefined;
 let pendingConnector: ConnectorTarget | undefined, pendingAdvanced = false;
 /** Decision 0056: the next Settings › Connectors opens this connector's page. */
@@ -354,10 +356,10 @@ function storeDestination(query: string): StoreRequest | undefined {
 export function openSettings(context: SettingsHost, tab: SettingsTab | null, review?: string) {
   storeRequest = undefined;
   let request: string | undefined;
-  if (review !== undefined && (tab === "secrets" || tab === "security" || tab === "permissions")) {
+  if (review !== undefined && (tab === "secrets" || tab === "security" || tab === "permissions" || tab === "data")) {
     const settings = context.settings();
     const verifying = settings && pendingSettingsVerification(settings);
-    if (passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() ||
+    if (passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() || dataPage?.pending() ||
         body?.querySelector(".device-revoke[aria-busy=true]") || document.querySelector("dialog[open]:not(.settings-dialog)") ||
         dialog?.open && verifying && current !== tab) {
       history.replaceState(null, "", current ? "#/settings/" + current : "#/settings");
@@ -366,7 +368,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, rev
     history.replaceState(null, "", "#/settings/"+tab);
     if (settings && privateConnection() && !verifying) {
       if (tab === "secrets" && settings.features?.storeSettings) storeRequest = storeDestination(review);
-      if (settings.features?.accessPanels) request = review;
+      if (tab === "data" ? settings.features?.dataSettings : settings.features?.accessPanels) request = review;
     }
   }
   if ((pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) && connectorPage?.pending()) {
@@ -391,6 +393,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, rev
   const peer = tab === "security" && request?.startsWith("review=device&id=") ? request.slice("review=device&id=".length) : null;
   deviceView = peer === "local-host" || secretID(peer) ? peer : null;
   locatePairing = tab === "security" && request === "review=pair";
+  dataRequest = tab === "data" ? request : undefined;
   usageFrom = null;
   void loadSummaries();
   if (!dialog) {
@@ -636,7 +639,7 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings") {
+function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings" | "dataSettings") {
   const original = host.settings();
   if (!original?.features?.[feature]) return;
   const device = host.currentDevice();
@@ -1072,7 +1075,10 @@ function museExternal(target: HTMLElement) {
 
 function museData(target: HTMLElement, settings: Settings, live: () => boolean) {
   if (settings.features?.dataControls === true) {
-    dataPage = mountDataControls(target, settings, live, richSettings() ? { title: text => heading(text ?? tabLabel("data"), !!text) } : undefined, host.archivedChats?.() ?? undefined);
+    const current = privateConnection() ? settingsScope("dataSettings") : undefined;
+    dataPage = mountDataControls(target, settings, live, richSettings() ? { title: text => heading(text ?? tabLabel("data"), !!text) } : undefined,
+      host.archivedChats?.() ?? undefined, current ? { current, request: dataRequest } : undefined);
+    dataRequest = undefined;
     return;
   }
   swap(target, group(null, row({ title: t("museDataOwner"), description: t("museDataOwnerBody") })),
