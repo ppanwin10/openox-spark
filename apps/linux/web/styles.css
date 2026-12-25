@@ -2629,6 +2629,27 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .voice-choice { appearance: none; -webkit-appearance: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .voice-choice-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .voice-choice-text .setting-description { overflow-wrap: anywhere; }
+.reading-voices .connector-search { height: 40px; padding-inline: 14px; gap: 8px; }
+.reading-voices .connector-search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.reading-voices .connector-search .field { font-size: 14px; }
+.reading-voices [role="radiogroup"] { margin-top: 20px; }
+.muse-settings .reading-voices .voice-row { gap: 2px; padding: 0 18px 0 12px; min-height: 55px; }
+.reading-voices .voice-choice { min-height: 55px; padding-block: 8px; }
+.reading-voices .voice-choice-text { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.reading-voices .voice-choice > svg, .reading-voices .permission-check-space { flex: none; }
+.reading-voices .icon-button { flex: 0 0 44px; height: 44px; color: inherit; }
+.reading-voices .icon-button svg { fill: currentColor; }
+.reading-voices .voice-choice:active { opacity: 0.7; }
+@media (hover: hover) {
+  .reading-voices .voice-row:has(.voice-choice:hover) { background: color-mix(in srgb, var(--text) 5%, transparent); }
+}
+.voice-settings [data-testid="voice-row"] .setting-value { white-space: normal; overflow-wrap: anywhere; text-align: right; }
+.reading-voices .form-error:not([hidden]) { margin-top: 12px; }
+.reading-voices .voice-choice:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 8px; }
+.voice-settings [data-testid="voice-retry"] { min-height: 44px; }
+@media (pointer: coarse) {
+  .reading-voices .connector-search, .reading-voices .connector-search .field { height: 44px; font-size: 16px; }
+}
 
 /* Touch screens: a long press on a button shouldn't select its label or open the text loupe (found on the iPhone Simulator) */
 @media (hover: none) { button, [role="button"], [role="tab"], [role="menuitem"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } }

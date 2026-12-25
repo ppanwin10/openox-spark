@@ -38,6 +38,7 @@ export function cancelDictation() {
 export const dictating = () => !!active || starting || transcribing;
 let reviewingSpeech = false;
 function interruptDictation() {
+  stopVoicePreview();
   if (localSpeech() && !reviewingSpeech) cancelDictation();
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) interruptDictation(); });
@@ -110,6 +111,7 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
 
   async function record(mode: RecordMode) {
     if (dictating() || !row.isConnected) return;
+    stopVoicePreview();
     starting = true;
     const key = options.key(), query = chat();
     const attempt = preparation = new AbortController();
@@ -374,7 +376,46 @@ export function dictationButton(row: HTMLElement, textarea: HTMLTextAreaElement,
   return button;
 }
 
-let playing: { button: HTMLButtonElement; stop(): void } | null = null;
+let playing: { button: HTMLButtonElement; stop(): void; preview?: true } | null = null;
+
+export function stopVoicePreview() {
+  if (playing?.preview) playing.stop();
+}
+
+export function previewVoice(button: HTMLButtonElement, load: (signal: AbortSignal) => Promise<Blob>,
+  update: (state: "loading" | "playing" | "idle") => void, failed: () => void) {
+  if (playing?.button === button) { playing.stop(); return; }
+  if (dictating() || reviewingSpeech) { toast(t("talkPlaybackWait")); return; }
+  if (document.hidden || !button.isConnected) return;
+  playing?.stop();
+  const controller = new AbortController(), player = new Audio();
+  let url: string | undefined;
+  const stop = () => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    player.onended = player.onerror = player.onpause = null;
+    player.pause();
+    player.removeAttribute("src");
+    if (url) URL.revokeObjectURL(url);
+    if (playing?.stop === stop) playing = null;
+    update("idle");
+  };
+  const fail = () => {
+    if (controller.signal.aborted) return;
+    stop();
+    failed();
+  };
+  playing = { button, stop, preview: true };
+  update("loading");
+  void load(controller.signal).then(async blob => {
+    if (controller.signal.aborted || document.hidden || !button.isConnected) { stop(); return; }
+    player.onended = player.onpause = stop;
+    player.onerror = fail;
+    player.src = url = URL.createObjectURL(blob);
+    await player.play();
+    if (!controller.signal.aborted) update("playing");
+  }).catch(fail);
+}
 
 export function readAloudButton(text: () => string) {
   const button = h("button", { type: "button", className: "icon-button action", "aria-label": t("readAloud"), title: t("readAloud"), "data-testid": "read-aloud" }, icon("speaker", 18));

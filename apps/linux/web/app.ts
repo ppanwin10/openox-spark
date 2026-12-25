@@ -73,7 +73,7 @@ async function openForLivePage() {
     if (pages.some(page => page.conversationId === id && page.owner.startsWith(`browser:${id}`))) showAgentPanel("activity", false);
   } finally { livePageCheck = false; }
 }
-import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, loadMedia, readAloudButton } from "./voice";
+import { cancelDictation, canDictate, canSpeak, dictating, dictationButton, loadMedia, readAloudButton, stopVoicePreview } from "./voice";
 import { closeTalk, interruptTalk, openTalk, talkAvailable } from "./talk";
 import { closeNoticeDetails, closePersonalView, loadNotices, loadPersonalSummary, openNoticeDetails, personalTimeline, refreshNoticeDetails, renderPersonal, validNotice, type PersonalSummary } from "./personal-agent";
 import { closeReviewView, loadReviewSummary, memoryHash, renderReview, type MemoryTab, type ReviewSummary } from "./review";
@@ -1642,7 +1642,7 @@ function drawAwaySlot() {
 }
 function drawConnection(snapshot = monitor.snapshot()) {
   const root = document.documentElement;
-  if (readOnly() && appShell() && state.paired) { connectionPill?.remove(); connectionPill = null; drawReadOnly(readOnly()); return; }
+  if (readOnly() && appShell() && state.paired) { stopVoicePreview(); connectionPill?.remove(); connectionPill = null; drawReadOnly(readOnly()); return; }
   if (!appShell() || !state.paired) {
     connectionPill?.remove(); connectionPill = null;
     root.removeAttribute("data-conn-pill");
@@ -1656,7 +1656,7 @@ function drawConnection(snapshot = monitor.snapshot()) {
   // Pages make room for the pill under the header, so it covers none of their titles (the chat's list scrolls under it, as under the header).
   // Decision 0081: "2" when it has a second line (the copy's time, or decision 0105 (3a)'s count of the changes waiting), which needs more room.
   if (connectionPill) root.setAttribute("data-conn-pill", connectionPill.querySelector(".connection-pill-lines") ? "2" : "1"); else root.removeAttribute("data-conn-pill");
-  if (away) { root.dataset.hostAway = env.machine; interruptTalk(); } else delete root.dataset.hostAway;
+  if (away) { root.dataset.hostAway = env.machine; interruptTalk(); stopVoicePreview(); } else delete root.dataset.hostAway;
   root.style.setProperty("--conn-answer-later", JSON.stringify(updating ? t("fastOpenWait") : say("connAnswerLater", env)));
   root.style.setProperty("--conn-answer-kept", JSON.stringify(updating ? t("fastOpenWait") : say("editCardWaits", env)));
   // Decision 0107 (2c): what a file or a page says while it waits for the Host follows (in a moment while updating, then when it's back).
@@ -6813,6 +6813,7 @@ function settingsLocation() {
 }
 
 const settingsHost: SettingsHost = {
+  readingDevice: () => state.paired && !offlineStart() && !hostAway() && !readOnly() ? state.deviceID : undefined,
   changeLanguage: value => {
     const settings = state.settings;
     if (!settings || !state.deviceID || settings.contentEpoch === undefined) return false;

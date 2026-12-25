@@ -1,6 +1,6 @@
 import { awayAvailable, awayChooseModel, awayNow, awayState, onAwayChange, setAway, type AwaySpace } from "./away";
 import { awayLine, richDescribe, explain, sentence } from "./explain";
-import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, sheet, toast, type MenuItem, placeToasts } from "./client";
+import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, hostConsole, menu, nativeShell, openHostConsole, readOnly, relativeTime, returnFocus, sheet, toast, type MenuItem, placeToasts, privateConnection, voiceSample, type VoiceReview } from "./client";
 import { h, icon, pagePreview, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { polished } from "./overlay-kit";
@@ -12,6 +12,8 @@ import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./
 import { connectionKey, connectionName, matches, selectable, unavailableName } from "./model-selection";
 import { modelLabel } from "./model-picker";
 import { automaticSpeech } from "./local-speech";
+import { previewVoice, stopVoicePreview } from "./voice";
+import { voiceExample } from "../src/speech-text";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
 import { webSearchSettings } from "./web-search";
@@ -63,6 +65,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     nativeConnectorReview?: boolean;
     nativeBrowserTasks?: boolean;
     nativeLinkPress?: boolean;
+    readingVoices?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -94,6 +97,7 @@ type Served = { machines: ServedMachine[]; media: { reachable: boolean; memAvail
 type Approval = { action: string; policy: string; kind: string; label: string; target: string | null };
 
 export interface SettingsHost {
+  readingDevice(): string | undefined;
   changeLanguage?(value: string): boolean;
   reviewAvailable?(): boolean;
   automationsAvailable?(): boolean;
@@ -330,6 +334,8 @@ export function focusModelConnection(id?: string, provider?: string) { requested
 
 export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
   if (pendingConnector?.setup && connectorPage?.pending()) { pendingConnector = undefined; return; }
+  stopVoicePreview();
+  voiceList = false;
   disposePermissionPage();
   permissionAdvanced = false;
   disposeConnectorPage();
@@ -364,6 +370,8 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
 }
 
 export function closeSettings(animate = true) {
+  stopVoicePreview();
+  voiceList = false;
   requestedProvider = requestedConnection = pendingConnector = undefined;
   disposePermissionPage();
   permissionAdvanced = false;
@@ -403,6 +411,7 @@ export function refreshSettings(tab?: SettingsTab) {
   if (!dialog?.open || !current || (tab && tab !== current) || dialog.querySelector(".menu")) return;
   if (museSettings() && current === "services" && body?.getAttribute("aria-busy") === "true") return;
   if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
+  if (current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]'))) return;
   if (current === "secrets" && passwordPage && passwordPage.target === body) { passwordPage.refresh(); return; }
   if (current === "data" && dataPage && dataPage.target === body) { dataPage.refresh(); return; }
   if (current === "services" && connectorPage && connectorPage.target === body) { connectorPage.refresh(); return; }
@@ -469,6 +478,7 @@ function tabButton(id: SettingsTab) {
 function renderBody() {
   const settings = host.settings();
   if (!body || !current || !settings) return;
+  stopVoicePreview();
   disposePasswordPage();
   disposeDataPage();
   disposeConnectorPage();
@@ -716,9 +726,9 @@ async function museDevices(target: HTMLElement, settings: Settings, live: () => 
 }
 
 type Voice = { id: string; language: string; description: string; default: boolean };
-let voiceList = false, voicePlayer: HTMLAudioElement | undefined;
-const voiceName = (id: string) => id.split(/[_.-]+/).filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(" ");
-const voiceSamples: Record<string, string> = { en: "Hi, this is how I sound when I read to you.", zh: "你好，我给你朗读时就是这个声音。", ja: "こんにちは、読み上げるときはこの声です。", ko: "안녕하세요, 읽어 드릴 때 이런 목소리예요." };
+type VoiceCatalog = { voices: Voice[]; selected: string | null; review?: VoiceReview };
+let voiceList = false, readingSave: Promise<void> | undefined;
+const voiceName = (id: string) => id.split(/[_.-]+/).filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(" ") || id;
 const languageName = (code: string) => { try { return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code; } catch { return code; } };
 
 /** Rich pages: Muse's Voice and avatar, using the Host's real speech voices; Preview and the choice are separate actions. */
@@ -803,53 +813,160 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
     h("p", { className: "settings-intro" }, t(hint)), h("section", { className: "permission-page permission-section skills-section" }, group)));
 }
 
-async function museVoice(target: HTMLElement, _settings: Settings, live: () => boolean) {
-  let data: { voices: Voice[]; selected: string | null };
-  try { data = await api<{ voices: Voice[]; selected: string | null }>("/api/media/voices"); }
+function currentVoiceReview(review: VoiceReview) {
+  const settings = host.settings(), scope = review?.scope;
+  return settings?.features?.readingVoices === true && !!scope?.device && scope.device === host.readingDevice() &&
+    scope.connection === settings.profile.id && Number.isSafeInteger(scope.epoch) && scope.epoch === settings.contentEpoch &&
+    typeof review.revision === "string" && /^[a-f0-9]{64}$/.test(review.revision);
+}
+
+async function reviewedVoices() {
+  const data = await api<VoiceCatalog>("/api/media/voices?review=1", { live: true, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000) });
+  const id = (value: string) => typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value);
+  if (!data?.review || !currentVoiceReview(data.review) || data.selected !== null && !id(data.selected) ||
+    !Array.isArray(data.voices) || data.voices.length > 200 ||
+    !data.voices.every(v => id(v?.id) && typeof v.language === "string" && v.language.length <= 16 &&
+      typeof v.description === "string" && v.description.length <= 200 && typeof v.default === "boolean") ||
+    new Set(data.voices.map(v => v.id)).size !== data.voices.length) throw new Error(t("voiceListFailed"));
+  return data;
+}
+
+async function museVoice(target: HTMLElement, settings: Settings, live: () => boolean) {
+  const checked = settings.features?.readingVoices === true && privateConnection();
+  const title = () => heading(t(voiceList ? "voiceVoice" : "museVoiceAvatar"), voiceList);
+  const progress = () => h("p", { className: "settings-footnote", role: "status" }, t("mrSaving"));
+  if (readingSave) {
+    swap(target, progress());
+    await readingSave;
+    if (!live()) return;
+  }
+  const previous = target.querySelector<HTMLInputElement>('[data-testid="voice-search"]')?.value ?? "";
+  let data: VoiceCatalog;
+  try { data = checked ? await reviewedVoices() : await api<VoiceCatalog>("/api/media/voices"); }
   catch (error) {
     if (!live()) return;
-    heading(t("museVoiceAvatar"), false);
+    if (!checked) voiceList = false;
+    title();
     // Clear errors: one status row that says what's affected, with Try again in the row (a lost connection says so instead).
     const explained = explain(error), cause = explained.cause === "offline" || explained.cause === "restarting" ? explained : null;
-    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, voiceInputRow(),
-      group(null, row({ title: cause ? cause.title : t("errSpeechTitle"), description: cause ? cause.body : t("errSpeechBody"), testID: "voice-status",
+    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-unavailable" }, voiceList ? null : voiceInputRow(),
+      group(null, row({ title: cause ? cause.title : t(checked ? "voiceListFailed" : "errSpeechTitle"), description: cause ? cause.body : checked ? null : t("errSpeechBody"), testID: "voice-status",
         control: button(t("museRetry"), "voice-retry", renderBody) }))));
     return;
   }
   if (!live()) return;
+  title();
+  const review = checked ? data.review : undefined;
   const reader = locale.startsWith("zh") ? "zh" : "en";
   const fallback = data.voices.find(voice => voice.default && voice.language === reader) ?? data.voices.find(voice => voice.default) ?? data.voices[0];
   const chosen = data.selected ? data.voices.find(voice => voice.id === data.selected) : fallback;
+  if (review && !data.voices.length) {
+    swap(target, h("div", { className: "voice-settings", "data-testid": "voice-empty" }, voiceList ? null : voiceInputRow(),
+      group(null, row({ title: t("voiceNone"), control: button(t("museRetry"), "voice-retry", renderBody) }))));
+    return;
+  }
   if (!voiceList) {
-    heading(t("museVoiceAvatar"), false);
+    const value = chosen ? [voiceName(chosen.id), review && !data.selected ? t("voiceDefault") : ""].filter(Boolean).join(" · ") : t("voiceUnavailable");
     swap(target, h("div", { className: "voice-settings", "data-testid": "voice-settings" },
       voiceInputRow(),
-      group(null, drill(t("voiceVoice"), chosen ? voiceName(chosen.id) : t("voiceUnavailable"), () => { voiceList = true; renderBody(); }, "voice-row")),
+      group(null, drill(t(review ? "readAloud" : "voiceVoice"), value, () => { voiceList = true; renderBody(); }, "voice-row")),
       data.voices.length ? null : h("p", { className: "settings-intro" }, t("voiceNone"))));
     return;
   }
-  heading(t("voiceVoice"), true);
-  const preview = (voice: Voice, button: HTMLButtonElement) => {
-    voicePlayer?.pause(); button.disabled = true;
-    void fetch("/api/media/speech", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ text: voiceSamples[voice.language] ?? voiceSamples.en, voice: voice.id }) })
-      .then(async response => { if (!response.ok) throw new Error(t("voicePreviewFailed")); return URL.createObjectURL(await response.blob()); })
-      .then(url => { if (!live()) return URL.revokeObjectURL(url); voicePlayer = new Audio(url); voicePlayer.onended = () => URL.revokeObjectURL(url); return voicePlayer.play().catch(() => {}); })
-      .catch(failed).finally(() => { button.disabled = false; });
+  const issue = h("div", { role: "alert", className: "form-error", "data-testid": "voice-sample-error", hidden: true });
+  const list = h("div", { className: `voice-list${review ? " reading-voices" : ""}`, "data-testid": "voice-list" });
+  const choose = (voice: Voice, review: VoiceReview | undefined) => {
+    if (!live() || readingSave || voice.id === data.selected) return;
+    stopVoicePreview();
+    if (!review) {
+      void api("/api/media/voice", { method: "PUT", json: { voice: voice.id } }).then(() => { if (live()) renderBody(); }, failed);
+      return;
+    }
+    if (!currentVoiceReview(review)) { void renderBody(); return; }
+    list.setAttribute("aria-busy", "true");
+    list.prepend(progress());
+    list.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach(item => { item.disabled = true; });
+    readingSave = api<{ selected: string }>("/api/media/voices/selection", {
+      method: "PUT", json: { voice: voice.id, review }, redirect: "error", signal: AbortSignal.timeout(12_000),
+    }).then(async receipt => {
+      if (!live()) return;
+      if (receipt?.selected !== voice.id || !currentVoiceReview(review)) throw new Error(t("voiceChoiceUnknown"));
+      const updated = await reviewedVoices();
+      if (!live()) return;
+      if (updated.selected !== voice.id || !updated.voices.some(v => v.id === voice.id)) throw new Error(t("voiceChoiceUnknown"));
+      show(updated);
+    }).catch(() => {
+      if (!live()) return;
+      const check = button(t("feedCheckRun"), "voice-choice-check", renderBody);
+      swap(target, h("div", { className: "voice-input-issue" }, h("p", { role: "alert" }, t("voiceChoiceUnknown")), check));
+      check.focus({ preventScroll: true });
+    }).finally(() => { readingSave = undefined; });
   };
-  const choose = (voice: Voice) => void api("/api/media/voice", { method: "PUT", json: { voice: voice.id } }).then(() => { if (live()) renderBody(); }, failed);
-  swap(target, h("div", { className: "voice-list", "data-testid": "voice-list", role: "radiogroup", "aria-label": t("voiceVoice") },
-    data.selected && !chosen ? h("p", { className: "form-error", role: "alert" }, t("voiceGone")) : null,
-    group(null, ...data.voices.map(voice => {
-      const play: HTMLButtonElement = h("button", { type: "button", className: "icon-button", "aria-label": t("voicePreview", { name: voiceName(voice.id) }), title: t("voicePreview", { name: voiceName(voice.id) }),
-        "data-testid": `voice-preview-${voice.id}`, onclick: (event: Event) => { event.stopPropagation(); preview(voice, play); } }, icon("speaker", 18));
-      const selected = chosen?.id === voice.id;
-      const pick = h("button", { type: "button", className: "voice-choice", role: "radio", "aria-checked": String(selected), "data-testid": `voice-choose-${voice.id}`, onclick: () => { if (!selected) choose(voice); } },
-        h("span", { className: "voice-choice-text" }, h("span", { className: "setting-title" }, voiceName(voice.id)),
-          h("span", { className: "setting-description" }, [voice.description, languageName(voice.language)].filter(Boolean).join(" · "))),
-        selected ? icon("check", 20) : h("span", { className: "permission-check-space" }));
-      return h("div", { className: "setting-row voice-row" }, pick, play);
-    }))));
+  const search = h("input", { type: "search", className: "field", name: "voice-search", "data-testid": "voice-search", value: previous,
+    placeholder: t("voiceSearch"), "aria-label": t("voiceSearch"), autocomplete: "off" });
+  const results = h("div", { role: "radiogroup", "aria-label": t("voiceVoice") });
+  const show = (value: VoiceCatalog) => {
+    data = value;
+    const active = value.selected ? value.voices.find(v => v.id === value.selected) : chosen;
+    const proof = checked ? value.review : undefined;
+    const rows = value.voices.map(voice => {
+      const name = voiceName(voice.id), language = languageName(voice.language), selected = active?.id === voice.id;
+      const load = async (signal: AbortSignal) => {
+        if (proof) {
+          if (!currentVoiceReview(proof)) throw new Error(t("voiceListFailed"));
+          const sample = await voiceSample(voice.id, proof, signal);
+          if (!currentVoiceReview(proof)) throw new Error(t("voiceListFailed"));
+          return sample;
+        }
+        const response = await fetch("/api/media/speech", { method: "POST", credentials: "same-origin", signal, headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: voiceExample(voice.language), voice: voice.id }) });
+        if (!response.ok) throw new Error(t("voicePreviewFailed"));
+        return response.blob();
+      };
+      const play = h("button", { type: "button", className: "icon-button", "data-testid": `voice-preview-${voice.id}` });
+      const update = (state: "loading" | "playing" | "idle") => {
+        const idle = state === "idle";
+        play.disabled = !proof && state === "loading";
+        play.dataset.state = state;
+        play.title = t(idle ? "voicePreview" : "voiceStop", { name });
+        play.setAttribute("aria-label", play.title);
+        play.replaceChildren(state === "loading" ? h("span", { className: "spinner small", "aria-hidden": "true" }) :
+          icon(!idle ? "stop" : proof ? "play" : "speaker", 18));
+      };
+      update("idle");
+      play.onclick = () => {
+        if (!live() || readingSave) return;
+        issue.hidden = true;
+        previewVoice(play, load, update, () => {
+          issue.textContent = t("voicePreviewFailed");
+          issue.hidden = false;
+        });
+      };
+      const detail = [voice.description, language, proof && !value.selected && selected ? t("voiceDefault") : ""].filter(Boolean).join(" · ");
+      const pick = h("button", { type: "button", className: "voice-choice", role: "radio", "aria-checked": String(selected), "data-testid": `voice-choose-${voice.id}`,
+        onclick: () => { if (!selected || proof && !value.selected) choose(voice, proof); } },
+        h("span", { className: "voice-choice-text" }, h("span", { className: "setting-title" }, name),
+          h("span", { className: "setting-description" }, detail)), selected ? icon("check", 20) : h("span", { className: "permission-check-space" }));
+      return { text: [name, voice.description, language].join(" ").toLocaleLowerCase(locale),
+        element: h("div", { className: "setting-row voice-row" }, ...(proof ? [play, pick] : [pick, play])) };
+    });
+    const filter = () => {
+      stopVoicePreview();
+      issue.hidden = true;
+      const query = search.value.trim().toLocaleLowerCase(locale);
+      const matches = rows.filter(row => row.text.includes(query));
+      results.replaceChildren(matches.length ? group(null, ...matches.map(row => row.element)) :
+        h("p", { role: "status", className: "settings-intro", "data-testid": "voice-no-matches" }, t("voiceNoMatches")));
+    };
+    search.oninput = filter;
+    filter();
+    list.removeAttribute("aria-busy");
+    search.disabled = false;
+    list.replaceChildren(...(proof ? [h("label", { className: "connector-search" }, icon("search", 18), search)] : []),
+      ...(value.selected && !active ? [h("p", { className: "form-error", role: "alert" }, t("voiceGone"))] : []), issue, results);
+    swap(target, list);
+  };
+  show(data);
 }
 
 function museExternal(target: HTMLElement) {

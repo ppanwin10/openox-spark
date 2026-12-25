@@ -2037,7 +2037,8 @@ async function silentPlayer(page: Page) {
     Reflect.set(window, "__samples", state);
     Reflect.set(window, "Audio", class extends EventTarget {
       paused = true;
-      constructor(public src = "") { super(); }
+      src: string;
+      constructor(src = "") { super(); this.src = src; }
       async play() {
         if (!urls.has(this.src) || state.fail) throw new Error("Unavailable audio");
         this.paused = false;
@@ -2047,7 +2048,7 @@ async function silentPlayer(page: Page) {
       removeAttribute() { this.src = ""; }
     });
     const fetch = window.fetch.bind(window);
-    window.fetch = async (path, init) => {
+    Reflect.set(window, "fetch", async (path: RequestInfo | URL, init?: RequestInit) => {
       const response = await fetch(path, init);
       if (state.hold && response.url.endsWith("/voices/preview")) {
         state.hold = false;
@@ -2058,7 +2059,7 @@ async function silentPlayer(page: Page) {
         return new Response(bytes, { headers: response.headers, status: response.status });
       }
       return response;
-    };
+    });
   });
   return () => page.evaluate(() => {
     const s = Reflect.get(window, "__samples");

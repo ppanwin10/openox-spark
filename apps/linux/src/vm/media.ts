@@ -133,6 +133,7 @@ async function readingVoices(context: VMContext, media: MediaClient, request: Re
         scope.connection !== context.profile().id) throw readingChanged();
   };
   const current = async () => {
+    if (!canRead(await media.health())) throw new HTTPError(503, "The speech service isn’t available.", "speech_unavailable");
     const voices = await media.voices(request.signal);
     await verify();
     if (new Set(voices.map(row => row.id)).size !== voices.length) throw new HTTPError(502, "The speech service returned duplicate voices.");
@@ -152,9 +153,6 @@ async function readingVoices(context: VMContext, media: MediaClient, request: Re
   const chosen = list.voices.find(row => row.id === voice);
   if (!chosen || review.revision !== list.review.revision) throw readingChanged();
   if (action === "preview") {
-    if (!canRead(await media.health())) throw new HTTPError(503, "The speech service isn’t available.", "speech_unavailable");
-    await verify();
-    if ((context.settings().speechVoice ?? null) !== list.selected) throw readingChanged();
     const bytes = await media.speech(voiceExample(chosen.language), voice, request.signal, 32 * 1024 * 1024);
     if ((await current()).review.revision !== list.review.revision) throw readingChanged();
     if (bytes.length < 44 || String.fromCharCode(...bytes.subarray(0, 4), ...bytes.subarray(8, 12)) !== "RIFFWAVE")
@@ -163,8 +161,7 @@ async function readingVoices(context: VMContext, media: MediaClient, request: Re
   }
   if (voice !== list.selected) {
     await context.updateSettings({ speechVoice: voice }, async () => {
-      await verify();
-      if ((context.settings().speechVoice ?? null) !== list.selected) throw readingChanged();
+      if ((await current()).review.revision !== list.review.revision) throw readingChanged();
     });
     context.logs.info("media", "reading voice changed");
   }

@@ -3,6 +3,7 @@ import { hostText, region, t } from "./i18n";
 import { awayLine, explain, fixLabel, runFix } from "./explain";
 import { appShellOn, haptic, kitSheet, moveMenuFocus, phoneKit, polished, refocus, retireSheet, typingField, type SheetGroup, type SheetRow } from "./overlay-kit";
 import { HostAwayError, isNetworkError, NotCopiedError, type ProbeKind } from "./connection";
+import { bodyBytes } from "../src/http";
 
 let unauthorized = () => {};
 export function onUnauthorized(handler: () => void) { unauthorized = handler; }
@@ -385,6 +386,28 @@ function report(error: unknown, unverified?: string, reload?: ScopedReload) {
   else if (document.documentElement.hasAttribute("data-muse") && message === "Failed to fetch") toast(t("requestResultUnavailable"), "error");
   else if (document.documentElement.hasAttribute("data-muse") && message === "Files are limited to 32 MiB") toast(t("attachmentLimit"), "error");
   else toast(hostText(message), "error");
+}
+
+export type VoiceReview = { scope: { connection: string; device: string; epoch: number }; revision: string };
+
+export async function voiceSample(voice: string, review: VoiceReview, signal: AbortSignal) {
+  const epoch = review.scope.epoch, unavailable = () => new Error(t("voicePreviewFailed"));
+  const current = () => epoch === contentEpoch && !copy?.offline() && !copy?.previewing() && !readOnlyNow && !hostAway();
+  if (!current()) throw new HostAwayError();
+  const response = await fetch("/api/media/voices/preview", {
+    method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+    headers: { "x-openox-content-epoch": String(epoch), "content-type": "application/json" },
+    body: JSON.stringify({ voice, review }),
+  });
+  if (response.status === 401) unauthorized();
+  if (response.status !== 200 || response.headers.get("x-openox-voice") !== `${voice}:${review.revision}` ||
+    response.headers.get("content-type")?.split(";")[0] !== "audio/wav") {
+    await response.body?.cancel();
+    throw unavailable();
+  }
+  const bytes = await bodyBytes(response, 32 * 1024 * 1024, t("voicePreviewFailed"));
+  if (!current() || bytes.length < 44 || String.fromCharCode(...bytes.subarray(0, 4), ...bytes.subarray(8, 12)) !== "RIFFWAVE") throw unavailable();
+  return new Blob([bytes], { type: "audio/wav" });
 }
 
 export async function feedPicture(post: string, slot: string, ref: string, signal: AbortSignal) {
