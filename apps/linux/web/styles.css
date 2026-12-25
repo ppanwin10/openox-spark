@@ -3094,6 +3094,18 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .connector-folders .permission-section h3 { display: none; }
 .browser-web .link-row { width: 100%; text-align: left; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
 .browser-web .setting-value { color: var(--text-secondary); font-size: 14px; margin-left: auto; }
+[data-checked-browser] .setting-value { color: var(--text-secondary); max-width: 40%; overflow-wrap: anywhere; text-align: end; font-size: 14px; line-height: 20px; }
+[data-checked-browser] .permission-row > svg { flex: none; }
+[data-checked-browser] .search-choice.disabled { opacity: 1; color: var(--text-secondary); }
+[data-checked-browser] .search-choice:has(:focus-visible) { outline: 2px solid var(--primary-bg); outline-offset: -3px; border-radius: 12px; }
+[data-checked-browser] :is(.icon-button, .button), [data-testid="shop-postcode-editor"] :is(.button, .field) { min-width: 44px; min-height: 44px; }
+:root[data-rich-pages] [data-checked-browser] .management-switch .switch { margin: 0; }
+.browser-choice-status { display: flex; gap: 12px; align-items: center; padding: 12px 18px; margin-block: 0 16px; background: var(--surface-secondary); border-radius: 16px; }
+.browser-choice-status > button { flex: none; }
+@media (max-width: 460px) {
+  [data-checked-browser] .shop-row { gap: 6px; padding-inline: 12px; }
+  .browser-choice-status { flex-wrap: wrap; }
+}
 
 /* Skills sheet (from Identity): same readable secondary text as Settings cards */
 :root[data-rich-pages] .skills-sheet :is(.settings-card, .permission-card) { --text-secondary: light-dark(#5C5C5C, #B4B6B9); --text-tertiary: var(--text-secondary); }

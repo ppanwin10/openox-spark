@@ -32,6 +32,7 @@ struct WorkspaceAccessView: View {
     let page: Page
     let client: WorkspaceClient
     let session: WorkspaceSession
+    var browserSaving: Binding<Bool>?
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -41,7 +42,10 @@ struct WorkspaceAccessView: View {
     @State private var retry = 0
     @State private var confirmation: Confirmation?
     @State private var status = RuleStatus.idle
-    private let insets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+    private var insets: EdgeInsets {
+        browserSaving == nil ? EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16) :
+            EdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 18)
+    }
 
     private var working: Bool {
         if case .waiting = status { return true }
@@ -53,7 +57,7 @@ struct WorkspaceAccessView: View {
         return app.store.selected?.permissionCheck
     }
 
-    var body: some View {
+    private var navigation: some View {
         VStack(spacing: 0) {
             #if os(iOS)
             HStack(spacing: 8) {
@@ -82,9 +86,18 @@ struct WorkspaceAccessView: View {
         }
         #if os(iOS)
         .background(Color(uiColor: .systemGroupedBackground))
+        #else
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 520)
         #endif
-        .disabled(working)
         .interactiveDismissDisabled(working)
+    }
+
+    var body: some View {
+        Group {
+            if browserSaving != nil { browserRules }
+            else { navigation }
+        }
+        .disabled(working)
         .alert(confirmationTitle, isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                presenting: confirmation) { prompt in
             Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.rule-cancel")
@@ -104,9 +117,25 @@ struct WorkspaceAccessView: View {
             }
         }
         .task(id: "\(session.reload):\(retry)") { await load() }
-        #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 520)
-        #endif
+    }
+
+    @ViewBuilder private var browserRules: some View {
+        if session.uses(client) {
+            permissionStatus
+            switch content {
+            case .loading:
+                ProgressView(ui("Checking…")).frame(minHeight: 44)
+            case .failed(let reason):
+                WorkspaceSettingsCard {
+                    WorkspaceSettingLink(title: ui("Try Again"), id: "browser-access-retry", detail: reason) { retry += 1 }
+                }
+            case .permissions(let rules):
+                if let browser = rules.objects["connectors"]?.first(where: { $0.id == "@browser" }) {
+                    actions(browser, in: rules, category: .connectors)
+                } else { missing }
+            case .devices: missing
+            }
+        }
     }
 
     private func load() async {
@@ -195,10 +224,14 @@ struct WorkspaceAccessView: View {
     }
 
     private func submit(_ request: Request) {
-        guard !working, session.uses(client) else { return }
+        guard !working, session.uses(client), browserSaving?.wrappedValue != true else { return }
+        browserSaving?.wrappedValue = true
         status = .waiting(request)
         Task {
-            defer { if working { status = .idle } }
+            defer {
+                browserSaving?.wrappedValue = false
+                if working { status = .idle }
+            }
             do {
                 guard session.uses(client) else { return }
                 let result: WorkspaceClient.PermissionResult
@@ -307,11 +340,14 @@ struct WorkspaceAccessView: View {
         return layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: title)
-                if let note { Text(verbatim: note).font(.callout).foregroundStyle(Theme.secondaryText) }
+                if let note {
+                    Text(verbatim: note).font(.callout)
+                        .foregroundStyle(browserSaving == nil ? Theme.secondaryText : Theme.workspaceSecondary)
+                }
             }
             if let value {
                 if !stacked { Spacer(minLength: 0) }
-                Text(verbatim: value).foregroundStyle(Theme.secondaryText)
+                Text(verbatim: value).foregroundStyle(browserSaving == nil ? Theme.secondaryText : Theme.text)
                     .multilineTextAlignment(stacked ? .leading : .trailing)
             }
         }
@@ -417,13 +453,17 @@ struct WorkspaceAccessView: View {
             } label: {
                 HStack(spacing: 8) {
                     label().multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
+                    Image(systemName: browserSaving == nil ? "chevron.up.chevron.down" : "chevron.down")
+                        .font(browserSaving == nil ? .caption : .system(size: 12))
+                        .foregroundStyle(browserSaving == nil ? Theme.secondaryText : Theme.workspaceSecondary).accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44).padding(insets)
                 .contentShape(Rectangle()).foregroundStyle(Theme.text)
             }
             .workspaceValueMenu()
             .accessibilityIdentifier(id).listRowInsets(EdgeInsets())
+        } else if browserSaving != nil {
+            label().padding(insets).accessibilityIdentifier(id)
         } else { label().accessibilityIdentifier(id) }
     }
 
@@ -446,26 +486,37 @@ struct WorkspaceAccessView: View {
             ForEach(Rules.Action.Kind.allCases, id: \.self) { kind in
                 let rows = actions.filter { $0.group == kind }
                 if !rows.isEmpty {
-                    Section(kind.title(ui)) {
-                        ForEach(rows) { action in
-                            let offered = action.available && action.scope != "restriction" && rules.nativeEdit?.actions.contains(action.id) == true
-                            ruleMenu(offered, id: "workspace.permission.\(action.id)") {
-                                ForEach(Rules.Action.Policy.allCases, id: \.self) { value in
-                                    Button {
-                                        let name = category == .coding || category == .conversations ? category.title(ui) : item.title(in: category, ui: ui)
-                                        confirmation = .change(.action(action.id, value), rules, name + " · " + action.title(ui) + ": " + value.title(ui))
-                                    } label: {
-                                        if value == action.policy { Label(value.title(ui), systemImage: "checkmark") }
-                                        else { Text(value.title(ui)) }
-                                    }
-                                    .disabled(value == action.policy).accessibilityIdentifier("workspace.rule-option.\(value.rawValue)")
-                                }
-                            } label: { row(action.title(ui), value: action.status(ui), note: action.note(ui)) }
+                    if browserSaving != nil {
+                        WorkspaceBrowserGroup(title: kind.title(ui)) {
+                            ForEach(rows) { action in
+                                if action.id != rows.first?.id { Theme.settingsDivider }
+                                actionRule(action, item: item, rules: rules, category: category)
+                            }
+                        }
+                    } else {
+                        Section(kind.title(ui)) {
+                            ForEach(rows) { action in actionRule(action, item: item, rules: rules, category: category) }
                         }
                     }
                 }
             }
         } else { Text(ui("This item is unavailable.")) }
+    }
+
+    private func actionRule(_ action: Rules.Action, item: Rules.Item, rules: Rules, category: Rules.Category) -> some View {
+        let offered = action.available && action.scope != "restriction" && rules.nativeEdit?.actions.contains(action.id) == true
+        return ruleMenu(offered, id: "workspace.permission.\(action.id)") {
+            ForEach(Rules.Action.Policy.allCases, id: \.self) { value in
+                Button {
+                    let name = category == .coding || category == .conversations ? category.title(ui) : item.title(in: category, ui: ui)
+                    confirmation = .change(.action(action.id, value), rules, name + " · " + action.title(ui) + ": " + value.title(ui))
+                } label: {
+                    if value == action.policy { Label(value.title(ui), systemImage: "checkmark") }
+                    else { Text(value.title(ui)) }
+                }
+                .disabled(value == action.policy).accessibilityIdentifier("workspace.rule-option.\(value.rawValue)")
+            }
+        } label: { row(action.title(ui), value: action.status(ui), note: action.note(ui)) }
     }
 }
 

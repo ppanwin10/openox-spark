@@ -1,9 +1,10 @@
 import { api, ask, failed, menu, sheet, toast } from "./client";
+import { browserPreference, saveBrowserChoice, type BrowserOptions, type BrowserReview } from "./browser-settings";
 import { h, icon } from "./dom";
 import { hostText, t } from "./i18n";
 
-type Engine = { id: string; name: string; ready: boolean; kind: "provider" | "key"; problem?: string };
-type WebSearch = { engine: string; searxng: string; keys: { brave: boolean; tavily: boolean }; engines: Engine[] };
+type Engine = { id: string; name: string; ready: boolean; kind: "provider" | "key"; problem?: string | boolean };
+type WebSearch = { engine: string; searxng?: string; keys?: { brave: boolean; tavily: boolean }; engines: Engine[]; review?: BrowserReview };
 const keys = [
   { id: "brave", name: "Brave Search", link: "https://brave.com/search/api/", field: "key" },
   { id: "tavily", name: "Tavily", link: "https://tavily.com/", field: "key" },
@@ -13,19 +14,43 @@ const keys = [
 /** Rich pages, search engines gate: Settings → Search, how the agent searches the web. Keys stay on this Host and are only shown as saved. */
 // The AI providers' search engines read in the app's language; product names (Brave, Tavily, SearXNG) stay as they are.
 const engineName = (engine: Engine) => engine.id === "gemini" ? t("searchEngineGemini") : engine.id === "openai" ? t("searchEngineOpenAI") : engine.id === "anthropic" ? t("searchEngineClaude") : engine.name;
-export async function webSearchSettings(options: { live(): boolean; refresh(): void }) {
-  const settings = await api<WebSearch>("/api/web-search");
+const choices = (options: BrowserOptions) => browserPreference<WebSearch>("/api/web-search", options, value => {
+  const ids = ["gemini", "openai", "anthropic", ...keys.map(key => key.id)];
+  return ["auto", "browser", ...ids].includes(value.engine) && Array.isArray(value.engines) && value.engines.length === ids.length &&
+    value.engines.every((row, i) => row?.id === ids[i] && row.kind === (i < 3 ? "provider" : "key") &&
+      typeof row.name === "string" && !!row.name.trim() && typeof row.ready === "boolean" && typeof row.problem === "boolean");
+});
+
+export async function searchSummary(options: BrowserOptions) {
+  const view = await choices(options).read();
+  if (view.engine === "auto") return t("searchAuto");
+  if (view.engine === "browser") return t("searchBrowser");
+  const selected = view.engines.find(row => row.id === view.engine);
+  if (!selected) throw new Error(t("museReadFailed"));
+  return options.current ? engineName(selected) : selected.name;
+}
+
+export async function webSearchSettings(options: BrowserOptions) {
+  const preference = choices(options);
+  const settings = await preference.read();
   if (!options.live()) return null;
   const put = (json: object) => api("/api/web-search", { method: "PUT", json }).then(() => { toast(t("saved")); options.refresh(); });
   const save = (json: object) => put(json).catch(failed);
-  const hint = (engine: Engine) => engine.problem ? engine.problem
+  const select = (engine: string) => {
+    if (!options.current) return void save({ engine });
+    for (const input of page.querySelectorAll<HTMLInputElement>('input[name="search-engine"]')) input.checked = input.value === settings.engine;
+    void saveBrowserChoice(page, options, () => preference.change(settings, { engine }, row => row.engine === engine));
+  };
+  const hint = (engine: Engine) => engine.problem === true && engine.ready ? t("browserSourceFailed") : typeof engine.problem === "string" && engine.problem ? engine.problem
     : engine.kind === "provider" ? t(engine.ready ? "searchProviderReady" : "searchProviderMissing", { name: engine.id === "gemini" ? "Gemini" : engine.id === "openai" ? "OpenAI" : "Anthropic" })
     : t(engine.id === "searxng" ? engine.ready ? "searchServerReady" : "searchKeyMissing" : engine.ready ? "searchKeyReady" : "searchKeyMissing");
   const choice = (id: string, title: string, detail: string, enabled = true) => h("label", { className: `permission-row search-choice${enabled ? "" : " disabled"}`, "data-testid": `search-choice-${id}` },
-    h("input", { type: "radio", name: "search-engine", value: id, checked: settings.engine === id, disabled: !enabled, onchange: () => void save({ engine: id }) }),
+    h("input", { type: "radio", name: "search-engine", value: id, "data-testid": `search-engine-${id}`, checked: settings.engine === id,
+      disabled: !enabled, onchange: () => select(id) }),
     h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, title), h("small", {}, detail)));
   const keyRow = (item: typeof keys[number]) => {
-    const saved = item.id === "searxng" ? !!settings.searxng : settings.keys[item.id];
+    const saved = options.current ? settings.engines.some(row => row.id === item.id && row.ready)
+      : item.id === "searxng" ? !!settings.searxng : settings.keys?.[item.id];
     const more = h("button", { type: "button", className: "icon-button", "aria-label": `${t("moreOptions")}: ${item.name}`, title: t("moreOptions"), "data-testid": `search-key-menu-${item.id}`,
       onclick: () => menu(more, [
         { label: item.field === "address" ? t(saved ? "searchChangeAddress" : "searchAddAddress") : t(saved ? "shopChangeKey" : "shopAddKey"), testID: "search-key-edit", run: () => keySheet(item, put) },
@@ -35,17 +60,19 @@ export async function webSearchSettings(options: { live(): boolean; refresh(): v
         } }] : []]) }, icon("more", 18));
     return h("div", { className: "permission-row", "data-testid": `search-key-${item.id}` }, icon(item.field === "address" ? "host" : "key", 18),
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, item.name),
-        h("small", {}, item.id === "searxng" ? settings.searxng || t("searxngBody") : saved ? t("shopKeySaved") : t(`${item.id}Body` as "braveBody"))), more);
+        h("small", {}, item.id === "searxng" ? options.current && saved ? t("browserAddressSaved") : settings.searxng || t("searxngBody") :
+          saved ? t("shopKeySaved") : t(item.id === "brave" ? "braveBody" : "tavilyBody"))), more);
   };
-  return h("div", { className: "skills-settings web-search-settings", "data-testid": "web-search-settings" },
+  const page = h("div", { className: "skills-settings web-search-settings", "data-testid": "web-search-settings", "data-checked-browser": !!options.current },
     h("p", { className: "settings-intro" }, t("searchBody")),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("searchWith")),
       h("div", { className: "permission-card", role: "radiogroup", "aria-label": t("searchWith") },
         choice("auto", t("searchAuto"), t("searchAutoBody")),
-        ...settings.engines.map(engine => choice(engine.id, engineName(engine), hint(engine), engine.ready || settings.engine === engine.id)),
+        ...settings.engines.map(engine => choice(engine.id, engineName(engine), hint(engine), engine.ready || !options.current && settings.engine === engine.id)),
         choice("browser", t("searchBrowser"), t("searchBrowserBody")))),
     h("section", { className: "permission-page permission-section skills-section" }, h("h3", {}, t("searchKeys")),
       h("div", { className: "permission-card" }, ...keys.map(keyRow)), h("p", { className: "settings-note" }, t("searchCostNote"))));
+  return page;
 }
 
 function keySheet(item: typeof keys[number], save: (json: object) => Promise<unknown>) {

@@ -16,7 +16,7 @@ import { previewVoice, stopVoicePreview } from "./voice";
 import { voiceExample } from "../src/speech-text";
 import { foldersSettings } from "./folders";
 import { shoppingSettings } from "./shopping";
-import { webSearchSettings } from "./web-search";
+import { searchSummary, webSearchSettings } from "./web-search";
 import { avatar, connectRepositoryForm, importServiceFile, keepFocus, openSkillsSheet, repositoryRow, serviceRow, skillsContent, type RepositoryRow, type SecretRow, type ServiceRow } from "./capabilities";
 import { qrCode } from "./qr";
 import { openTailscaleGuide, pairQR, phoneGuide, phoneRoute, type PhoneSetup } from "./phone-guide";
@@ -68,6 +68,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     readingVoices?: boolean;
     notificationSettings?: boolean;
     routineSettings?: boolean;
+    browserSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -415,6 +416,7 @@ export function refreshSettings(tab?: SettingsTab) {
   if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
   if (current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]'))) return;
   if (current === "general" && body?.querySelector("[data-routine-hold]")) return;
+  if ((current === "websearch" || current === "shopping") && body?.querySelector("[data-browser-hold]")) return;
   if (current === "secrets" && passwordPage && passwordPage.target === body) { passwordPage.refresh(); return; }
   if (current === "data" && dataPage && dataPage.target === body) { dataPage.refresh(); return; }
   if (current === "services" && connectorPage && connectorPage.target === body) { connectorPage.refresh(); return; }
@@ -591,7 +593,7 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function settingsScope(feature: "notificationSettings" | "routineSettings") {
+function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings") {
   const original = host.settings();
   if (!original?.features?.[feature]) return;
   const device = host.currentDevice();
@@ -1894,15 +1896,20 @@ function heading(title: string, sub: boolean) {
 // Folders now sit in Connectors; an old Settings → Folders link lands there.
 async function museFolders() { host.show("services"); }
 
+function browserOptions(tab: "browser" | "websearch" | "shopping", live: () => boolean) {
+  const current = privateConnection() ? settingsScope("browserSettings") : undefined;
+  return { live, refresh: () => refreshSettings(tab), current };
+}
+
 async function museWebSearch(target: HTMLElement, _settings: Settings, live: () => boolean) {
   heading(t("webSearch"), true);
-  const page = await webSearchSettings({ live, refresh: () => refreshSettings("websearch") });
+  const page = await webSearchSettings(browserOptions("websearch", live));
   if (page && live()) swap(target, page);
 }
 
 async function museShopping(target: HTMLElement, _settings: Settings, live: () => boolean) {
   heading(t("shopStores"), true);
-  const page = await shoppingSettings({ live, refresh: () => refreshSettings("shopping") });
+  const page = await shoppingSettings(browserOptions("shopping", live));
   if (page && live()) swap(target, page);
 }
 
@@ -1925,9 +1932,15 @@ async function museBrowser(target: HTMLElement, settings: Settings, live: () => 
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("webSearch")), h("small", {}, t("browserSearchBody"))), engine, icon("chevron", 14)),
     features.shopping ? h("button", { type: "button", className: "permission-row link-row", "data-testid": "browser-shopping", onclick: () => host.show("shopping") }, icon("dollar", 18),
       h("span", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("shopStores")), h("small", {}, t("browserShoppingBody"))), icon("chevron", 14)) : null)) : null;
-  if (web) void api<{ engine: string; engines: { id: string; name: string }[] }>("/api/web-search").then(view => {
-    if (live()) engine.textContent = view.engine === "auto" ? t("searchAuto") : view.engine === "browser" ? t("searchBrowser") : view.engines.find(item => item.id === view.engine)?.name ?? "";
-  }, () => {});
+  if (web) {
+    const options = browserOptions("browser", live);
+    if (options.current) {
+      web.setAttribute("data-checked-browser", "");
+      engine.textContent = t("previewLoading");
+    }
+    void searchSummary(options).then(name => { if (live()) engine.textContent = name; },
+      () => { if (live() && options.current) engine.textContent = t("browserChoiceUnavailable"); });
+  }
   swap(target, h("div", { className: "browser-settings", "data-testid": "browser-settings" }, web, rules,
     h("section", { className: "permission-page permission-section browser-cookies" }, h("h3", {}, t("browserCookies")), h("div", { className: "permission-card" },
       h("div", { className: "permission-row" }, h("div", { className: "permission-row-text" }, h("span", { className: "permission-row-title" }, t("browserClearCookies")),

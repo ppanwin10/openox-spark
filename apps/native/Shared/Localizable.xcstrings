@@ -2115,6 +2115,108 @@
         }
       }
     },
+    "Web": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "网页" } } }
+    },
+    "How your agent searches the web": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置助手怎么上网搜索" } } }
+    },
+    "Shopping stores": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "购物商家" } } }
+    },
+    "Stores and ZIP code for deals": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置查优惠时使用的商家和邮编" } } }
+    },
+    "Browser permissions": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "浏览器权限" } } }
+    },
+    "Cookies": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "Cookie" } } }
+    },
+    "Manage browser cookies": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理浏览器 Cookie" } } }
+    },
+    "Clearing all sites may sign you out. You’ll confirm in the full workspace.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "清除所有网站的 Cookie 后，可能需要重新登录。清除前要在完整工作区确认。" } } }
+    },
+    "Couldn’t load browser settings. Check the connection and try again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法加载浏览器设置，请检查连接后重试。" } } }
+    },
+    "Search with": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索方式" } } }
+    },
+    "Google Search (Gemini)": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "谷歌搜索（Gemini）" } } }
+    },
+    "OpenAI web search": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "OpenAI 联网搜索" } } }
+    },
+    "Claude web search": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "Claude 联网搜索" } } }
+    },
+    "DuckDuckGo and Brave": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "DuckDuckGo 和 Brave" } } }
+    },
+    "Use your chat model’s search if available, then a configured search service, then the browser.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "优先用聊天模型自带的搜索，其次用已配置的搜索服务，都不可用时再用浏览器。" } } }
+    },
+    "No account needed. Some sites may block searches in the browser.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无需账号。部分网站可能会拦截浏览器搜索。" } } }
+    },
+    "Uses your %@ connection.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用你已接入的 %@" } } }
+    },
+    "Connect %@ in Models to use this.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "需先在「模型」中接入 %@" } } }
+    },
+    "Set up in the full workspace.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先在完整工作区设置" } } }
+    },
+    "Address saved": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已保存地址" } } }
+    },
+    "Key saved": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已保存密钥" } } }
+    },
+    "The last search failed. Check the setup.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上次搜索失败，请检查设置。" } } }
+    },
+    "Your provider may charge for searches.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商可能会收取搜索费用。" } } }
+    },
+    "Manage search keys and server": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理搜索密钥和服务器" } } }
+    },
+    "Stores with your own key": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用你自己密钥的商家" } } }
+    },
+    "Keys stay on your computer. Changing a store won’t place an order.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥只保存在你的电脑上。更改商家设置不会下单。" } } }
+    },
+    "Not set up": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "未设置" } } }
+    },
+    "Set up": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置" } } }
+    },
+    "Location": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "所在地" } } }
+    },
+    "ZIP code": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "美国邮编" } } }
+    },
+    "For local prices and delivery. Optional.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "用于查询本地价格和配送，可不填。" } } }
+    },
+    "Manage store keys": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理商家密钥" } } }
+    },
+    "Use a 5-digit US ZIP code for local prices and delivery. Leave it blank to remove it.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入 5 位美国邮编，方便查询当地价格和配送信息。留空即可移除。" } } }
+    },
+    "Enter a 5-digit ZIP code.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入 5 位美国邮编。" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

@@ -30,14 +30,28 @@ private struct WorkspaceSettingLabel: View {
     var value: String?
     let symbol: String
     var symbolSize: CGFloat = 12
+    var leadingIcon: String?
+    var detail: String?
+    @ScaledMetric(relativeTo: .caption) private var caption: CGFloat = 12
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
+            if let leadingIcon, !typeSize.isAccessibilitySize {
+                Image(systemName: leadingIcon).font(.system(size: 16)).frame(width: 18)
+                    .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+            }
             let stacked = typeSize >= .xxLarge
             let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
-                Text(verbatim: title).layoutPriority(1)
+                if let detail {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: detail).font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                } else { Text(verbatim: title).layoutPriority(1) }
                 if !stacked { Spacer(minLength: 0) }
                 if let value, !value.isEmpty { Text(verbatim: value).foregroundStyle(Theme.workspaceSecondary) }
             }
@@ -56,11 +70,14 @@ struct WorkspaceSettingLink: View {
     let id: String
     var value: String?
     var external = false
+    var leadingIcon: String?
+    var detail: String?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            WorkspaceSettingLabel(title: title, value: value, symbol: external ? "arrow.up.forward" : "chevron.right")
+            WorkspaceSettingLabel(title: title, value: value, symbol: external ? "arrow.up.forward" : "chevron.right",
+                                  leadingIcon: leadingIcon, detail: detail)
         }
         .buttonStyle(WorkspacePress())
         .accessibilityHint(external ? ui("Open full workspace") : "")
@@ -128,11 +145,13 @@ struct WorkspaceSettingsView: View {
     private typealias Section = WorkspaceClient.SettingsSection
     private enum Pane: Hashable {
         case general, language, voice, input, reading
+        case browser(WorkspaceBrowserSettings.Page)
         case reference(Section, URL)
 
         var section: Section {
             switch self {
             case .general, .language: .general
+            case .browser: .browser
             case .voice, .input, .reading: .voice
             case .reference(let section, _): section
             }
@@ -141,8 +160,9 @@ struct WorkspaceSettingsView: View {
         var parent: Pane? {
             switch self {
             case .language: .general
+            case .browser(.search), .browser(.shopping): .browser(.overview)
             case .input, .reading: .voice
-            case .general, .voice, .reference: nil
+            case .general, .browser(.overview), .voice, .reference: nil
             }
         }
 
@@ -151,7 +171,9 @@ struct WorkspaceSettingsView: View {
             case .input: ui("Voice input")
             case .reading: ui("Voice")
             case .language: ui("Language")
-            case .general, .voice, .reference: section.title(ui)
+            case .browser(.search): ui("Search")
+            case .browser(.shopping): ui("Shopping stores")
+            case .general, .browser(.overview), .voice, .reference: section.title(ui)
             }
         }
     }
@@ -258,6 +280,9 @@ struct WorkspaceSettingsView: View {
                             VStack(alignment: .leading, spacing: page == .voice ? 24 : 20) {
                                 if case .reference(let section, let url) = page {
                                     reference(section, url: url, shortcuts: shortcuts)
+                                } else if case .browser(let child) = page {
+                                    WorkspaceBrowserSettings(page: child, client: client, session: session, saving: $saving,
+                                                             show: { pane = .browser($0) }, full: full)
                                 } else if page == .language { language }
                                 else if page == .voice { voice }
                                 else if page == .reading {
@@ -290,6 +315,7 @@ struct WorkspaceSettingsView: View {
     private func detail(_ section: Section) -> Pane? {
         switch section {
         case .general: return .general
+        case .browser where index.browserSettings: return .browser(.overview)
         case .voice where index.voiceInput || index.readingVoices: return .voice
         default:
             guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }
