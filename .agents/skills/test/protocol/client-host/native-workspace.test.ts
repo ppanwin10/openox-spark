@@ -4459,7 +4459,8 @@ for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer
     expect(await id("current-device").getByTestId("muse-device-"+current.id).count()).toBe(1);
     expect(await id("other-devices").getByTestId("muse-device-"+current.id).count()).toBe(0);
     expect(await id("other-devices").getByTestId("muse-device-"+peer.id).count()).toBe(1);
-    expect(await id("muse-device-"+peer.id).innerText()).not.toEqual(await id("muse-device-"+mobile.id).innerText());
+    const name = (key: string) => id("muse-device-"+key).locator(".setting-title").innerText();
+    expect(await name(peer.id)).not.toEqual(await name(mobile.id));
     await shot(page,`access-devices-${phone}`);
     expect(await noSideScroll(page)).toBeTrue();
     await id("muse-device-"+local.id).click();
@@ -4470,8 +4471,10 @@ for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer
     await id(phone ? "muse-device-os" : "device-host-status").waitFor();
     expect(await id("device-revoke").count()).toBe(0);
     await back.click();
+    const reviewedName = await name(peer.id);
     await open("device&id="+peer.id);
     await id("device-revoke").waitFor();
+    expect(await page.locator(".muse-device-details").innerText()).toContain(reviewedName);
     await shot(page,`access-peer-${phone}`);
     expect(await id("device-revoke").evaluate(node => Math.min(node.clientHeight,node.clientWidth))).toBeGreaterThanOrEqual(44);
     await id("device-revoke").click();
@@ -4512,6 +4515,49 @@ for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer
   } finally { await page.context().close(); }
 },accessOptions),55_000);
 
+test("NXW-522/528 a device handoff leaves a lost permission reply in place until checked", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280, { hash: "#/settings/permissions" });
+  const id = (key: string) => page.getByTestId(key);
+  let writes = 0;
+  try {
+    await page.route(f.origin + permissions, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      writes++;
+      expect((await route.fetch()).ok()).toBeTrue();
+      await route.fulfill({ status: 503, json: { error: "Missing confirmation" } });
+    });
+    await id("permission-default-web-ask").click();
+    await id("permission-verify").waitFor();
+    await page.evaluate(() => { location.hash = "#/settings/security?review=pair"; });
+    await page.waitForFunction(() => !location.hash.includes("?"));
+    expect(await id("permission-verify").isVisible()).toBeTrue();
+    expect(new URL(page.url()).hash).toBe("#/settings/permissions");
+    await id("permission-verify").click();
+    await id("permission-proof").waitFor();
+    expect(writes).toBe(1);
+    expect((await f.json(permissions)).defaults.web).toBe("ask");
+  } finally { await page.context().close(); }
+}, accessOptions), 30_000);
+
+test("NXW-529 long device labels and active policy targets fit the touch sheet", () => fixture(async f => {
+  const { device } = await f.host.devices.add("Workstation-With-A-Long-Name-For-Testing-Where-Device-Labels-Wrap", "browser");
+  const page = await f.open(f.phone, 375, { touch: true, hash: "#/settings/security?review=device&id=" + device.id });
+  const id = (key: string) => page.getByTestId(key);
+  try {
+    await id("device-revoke").waitFor();
+    const label = page.locator(".muse-device-details .setting-value").first();
+    expect(await label.innerText()).toBe(device.name);
+    await shot(page, "access-device-long");
+    expect(await label.evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1)).toBeTrue();
+    expect(await noSideScroll(page)).toBeTrue();
+    await page.evaluate(() => { location.hash = "#/settings/permissions?review=connectors"; });
+    await id("permission-object-@browser").click();
+    const visit = id("permission-policy-ox.web.browser.visit");
+    expect(await visit.isEnabled()).toBeTrue();
+    expect(await visit.evaluate(node => Math.min(node.clientWidth, node.clientHeight))).toBeGreaterThanOrEqual(44);
+  } finally { await page.context().close(); }
+}, accessOptions), 30_000);
+
 test("NXW-522/525/530 permission handoffs land in the checked group or advanced list without changing policy", async () => {
   for (const enabled of [true,false]) await fixture(async f => {
     const before = await f.json(permissions);
@@ -4542,6 +4588,7 @@ test("NXW-522/525/530 permission handoffs land in the checked group or advanced 
       await id("permission-group-connectors").click();
       await id("permission-object-@browser").click();
       expect(await id("permission-policy-ox.web.browser.credentials").isDisabled()).toBeTrue();
+      expect(await id("permission-policy-ox.web.browser.visit").evaluate(node => Math.min(node.clientHeight, node.clientWidth))).toBeGreaterThanOrEqual(44);
       expect(await f.json(permissions)).toEqual(before);
       expect(writes).toEqual([]);
     } finally { await page.context().close(); }
