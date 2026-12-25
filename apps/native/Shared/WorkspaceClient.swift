@@ -310,6 +310,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var setupSettings = false
         var setupUsage = false
         var signOutReview = false
+        var liveTalk = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -360,7 +361,11 @@ nonisolated struct WorkspaceClient: Sendable {
             let remoteControl: Bool?
             let connectors: Bool?
             let library, spaces: Bool?
-            let personalInitiative, voiceInput, localSpeech, voiceSteer, checkedTalk, chatSettings, runLimits: Bool?
+            let personalInitiative, voiceInput, localSpeech, voiceSteer, checkedTalk, liveTalk, chatSettings, runLimits: Bool?
+            var offersLiveTalk: Bool {
+                liveTalk == true && checkedTalk == true && localSpeech == true && voiceSteer == true &&
+                    voiceInput == true && runSignals == true && deviceContinuity == true
+            }
             var pages: [String] {
                 var keys: [String] = []
                 if feed == true { keys.append("feed") }
@@ -597,7 +602,14 @@ nonisolated struct WorkspaceClient: Sendable {
                      accessPanels: directSettings && settings.features?.permissions == true && settings.features?.accessPanels == true,
                      dataSettings: data, combinedData: data && settings.features?.combine == true,
                      setupSettings: setup, setupUsage: setup && settings.features?.setupUsage == true,
-                     signOutReview: directSettings && settings.features?.signOutReview == true)
+                     signOutReview: directSettings && settings.features?.signOutReview == true,
+                     liveTalk: chatScope != nil && settings.features?.offersLiveTalk == true &&
+                        (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)))
+    }
+
+    func verifyLiveTalk() async throws {
+        guard chatScope != nil, api.origin.scheme == "https" || HostAddress.isLoopback(api.origin),
+              try await currentSettings().features?.offersLiveTalk == true else { throw Issue.incompatible }
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {

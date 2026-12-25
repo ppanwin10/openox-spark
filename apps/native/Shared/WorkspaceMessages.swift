@@ -144,13 +144,47 @@ extension WorkspaceClient {
         let target: Target
         let checkedFor: String?
         let watched: Bool?
+        let live: Bool?
         let engine: String
         var path: String { "talk/" + id.uuidString.lowercased() }
 
         func verify(_ result: TalkTurn) throws -> TalkTurn {
             guard result.id == id, result.chat == chat, result.target == target, result.engine == engine,
-                  result.checkedFor == checkedFor, result.watched == watched else { throw Issue.unconfirmed }
+                  result.checkedFor == checkedFor, result.watched == watched, result.live == live else { throw Issue.unconfirmed }
+            if live == true {
+                guard result.state != .sent || target == .chat,
+                      result.state != .read && result.state != .waiting || target == .task else { throw Issue.unconfirmed }
+            }
             return result
+        }
+    }
+
+    nonisolated struct LivePhrase: Encodable, Sendable {
+        enum Assessment: Sendable { case silence, review, clear(LivePhrase) }
+        private let version = 2
+        private let quality = "clear"
+        private let final = true
+        let text: String
+
+        private init(_ text: String) { self.text = text }
+
+        static func assess(_ text: String, final: Bool, confidence: Double, overlap: Bool, echo: String?) -> Assessment {
+            let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !words.isEmpty else { return .silence }
+            guard final, !overlap, (0.9...1).contains(confidence), words.utf16.count <= 4000 else { return .review }
+            let phrase = words.precomposedStringWithCompatibilityMapping.lowercased()
+            guard !phrase.hasPrefix("/"), phrase.rangeOfCharacter(from: .controlCharacters) == nil,
+                  phrase.range(of: #"^(?:yes|no|ok(?:ay)?|sure|go ahead|do it|continue|confirm|accept|deny|allow|approve|agree|unlock|hand back)\b|^(?:是|好|行|确认|继续|允许|批准|同意|拒绝|解锁|交还|接管)"#, options: .regularExpression) == nil,
+                  phrase.range(of: #"password|passcode|passkey|verification code|security code|card number|\botp\b|\bcvv\b|密码|验证码|安全码|银行卡|通行密钥|\d{4}"#, options: .regularExpression) == nil
+            else { return .review }
+            let key = phrase.filter { !$0.isWhitespace && !$0.isPunctuation }
+            guard !key.isEmpty else { return .review }
+            if let echo {
+                let recent = echo.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+                if recent == key { return .silence }
+                if !recent.isEmpty && (recent.contains(key) || key.contains(recent)) { return .review }
+            }
+            return .clear(LivePhrase(words))
         }
     }
 
@@ -162,7 +196,7 @@ extension WorkspaceClient {
         return value
     }
 
-    nonisolated func startTalk(in chat: Int, model: Model, task: String?, activity: Int?, viewer: String? = nil) async throws -> TalkTurn {
+    nonisolated func startTalk(in chat: Int, model: Model, task: String?, activity: Int?, viewer: String? = nil, live: Bool = false) async throws -> TalkTurn {
         struct Start: Encodable {
             let version, chat: Int
             let expectedModel: Model
@@ -183,10 +217,16 @@ extension WorkspaceClient {
         if let viewer {
             guard UUID(uuidString: viewer) != nil, task != nil, activity == nil else { throw Issue.route }
         }
-        let start = Start(version: viewer == nil ? 3 : 4, chat: chat, expectedModel: model, task: task, activity: activity)
+        if live {
+            guard chat > 0, task == nil || activity == nil else { throw Issue.route }
+            try await verifyLiveTalk()
+        }
+        let version = live ? (viewer == nil ? 5 : 6) : (viewer == nil ? 3 : 4)
+        let start = Start(version: version, chat: chat, expectedModel: model, task: task, activity: activity)
         let turn: TalkTurn = try await write("POST", "talk", start, viewer: viewer)
         guard turn.state == .ready, turn.engine == "auto", turn.chat == chat, turn.checkedFor == task,
-              (turn.watched == true) == (viewer != nil), turn.target == (task == nil ? .chat : .task) else { throw Issue.replaced }
+              (turn.live == true) == live, (turn.watched == true) == (viewer != nil),
+              turn.target == (task == nil ? .chat : .task) else { throw Issue.replaced }
         return turn
     }
 
@@ -200,9 +240,22 @@ extension WorkspaceClient {
 
     nonisolated func sendTalk(_ text: String, turn: TalkTurn) async throws -> TalkTurn {
         struct Phrase: Encodable { let version = 1; let text: String }
-        guard turn.state == .ready, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard turn.live != true, turn.state == .ready, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= 4_000 else { throw Issue.incompatible }
         return try turn.verify(await write("POST", turn.path, Phrase(text: text)))
+    }
+
+    nonisolated func sendLiveTalk(_ phrase: LivePhrase, turn: TalkTurn) async throws -> TalkTurn {
+        guard turn.live == true, turn.state == .ready, turn.engine == "auto" else { throw Issue.incompatible }
+        return try turn.verify(await write("POST", turn.path, phrase))
+    }
+
+    nonisolated func stopLiveTalk(_ turn: TalkTurn) async throws {
+        struct Result: Decodable { let stopped: Bool }
+        guard turn.live == true, turn.target == .task, turn.watched != true, turn.checkedFor != nil,
+              [.ready, .waiting, .sending].contains(turn.state) else { throw Issue.incompatible }
+        let result: Result = try await write("POST", turn.path + "/stop", ["version": 1])
+        guard result.stopped else { throw Issue.unconfirmed }
     }
 
     nonisolated func enqueue(_ text: String, files: [Attachment], target: String, in id: Int,
