@@ -1909,6 +1909,119 @@ function reader(f: Fixture) {
   return state;
 }
 
+const voiceTrial = { ...readingSettings, OPENOX_READING_VOICES: "1" };
+const samples = [
+  { id: "river", language: "en", description: "Clear", default: true },
+  { id: "bay", language: "zh", description: "温和", default: true },
+  { id: "park", language: "en", description: "Quiet", default: false },
+];
+const catalogPath = "/api/media/voices?review=1", samplePath = "/api/media/voices/preview", selectPath = "/api/media/voices/selection";
+type VoiceReview = { scope: { connection: string; device: string; epoch: number }; revision: string };
+type VoiceList = { voices: typeof samples; selected: string | null; review: VoiceReview };
+
+test("NXW-463–465/471 only the reviewed voice can be sampled or selected once, without changing speech input", () => fixture(async f => {
+  const media = reader(f), model = await useModel(f), input = await f.json("/api/voice-input");
+  let voices = samples;
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: voices }));
+  const earlier = { voices, selected: null };
+  expect(await f.json("/api/media/voices")).toEqual(earlier);
+  const initial = await f.json<VoiceList>(catalogPath);
+  expect(initial.review?.scope).toMatchObject({ connection: f.host.profile.id, epoch: f.host.contentEpoch });
+  expect(initial.voices).toEqual(samples);
+  const review = initial.review, choice = { review, voice: "bay" };
+  const status = async (body: unknown, preview = false) => (await f.api(preview ? samplePath : selectPath, preview ? "POST" : "PUT", body)).status;
+  for (const wrong of [{ device: "another" }, { connection: "another" }, { epoch: review.scope.epoch + 1 }]) {
+    const body = { ...choice, review: { ...review, scope: { ...review.scope, ...wrong } } };
+    expect(await status(body)).toBe(409);
+    expect(await status(body, true)).toBe(409);
+  }
+  expect(await status({ ...choice, text: "Private draft" }, true)).toBe(400);
+  expect(await status({ ...choice, voice: "missing" }, true)).toBe(409);
+  expect(await status({ ...choice, voice: "missing" })).toBe(409);
+  expect(media.spoken).toHaveLength(0);
+  const sample = await f.api(samplePath, "POST", choice);
+  expect(sample.status).toBe(200);
+  expect(sample.headers.get("cache-control")).toContain("no-store");
+  expect(sample.headers.get("x-openox-voice")).toBe(`bay:${review.revision}`);
+  expect(Buffer.from(await sample.arrayBuffer())).toEqual(media.wav);
+  expect(media.spoken).toEqual([{ input: "你好，我给你朗读时就是这个声音。", response_format: "wav", voice: "bay" }]);
+  expect(await f.json(catalogPath)).toEqual(initial);
+  voices = samples.slice(0, 2);
+  expect(await status(choice)).toBe(409);
+  voices = [samples[0]!, samples[0]!];
+  expect((await f.api(catalogPath)).status).toBe(502);
+  voices = samples;
+  const results = await Promise.all([status(choice), status({ ...choice, voice: "park" })]);
+  expect(results.slice().sort()).toEqual([200, 409]);
+  const selected = results[0] === 200 ? "bay" : "park";
+  expect(await f.json("/api/media/voices")).toEqual({ voices, selected });
+  expect((await f.json("/api/media?native=1")).nativeReading.voice).toBe(selected);
+  expect(await status(choice, true)).toBe(409);
+  expect((await f.json<VoiceList>(catalogPath)).review.revision).not.toBe(review.revision);
+  process.env.OPENOX_READING_VOICES = "0";
+  expect((await f.json("/api/settings")).features.readingVoices).toBeUndefined();
+  expect((await f.json(catalogPath)).review).toBeUndefined();
+  expect(await status(choice)).toBe(404);
+  expect(await status(choice, true)).toBe(404);
+  expect(await f.json("/api/voice-input")).toEqual(input);
+  expect(media.spoken).toHaveLength(1);
+  expect(model.requests).toHaveLength(0);
+}, voiceTrial, { browser: false, name: "voice-review" }), 35_000);
+
+test("NXW-465 a voice preview that finishes after a peer choice is discarded", () => fixture(async f => {
+  const media = reader(f), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+  const { review } = await f.json<VoiceList>(catalogPath);
+  f.on("https://reader.invalid/v1/audio/speech", async hit => {
+    expect(JSON.parse(hit.body).input).toBe("Hi, this is how I sound when I read to you.");
+    entered.resolve();
+    await release.promise;
+    return new Response(media.wav, { headers: { "content-type": "audio/wav" } });
+  });
+  const pending = f.api(samplePath, "POST", { review, voice: "park" });
+  try {
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Sample never reached the controlled service"); })]);
+    await f.json("/api/media/voice", "PUT", { voice: "river" });
+  } finally { release.resolve(); }
+  expect((await pending).status).toBe(409);
+  expect((await f.json(catalogPath)).selected).toBe("river");
+}, voiceTrial, { browser: false, name: "voice-preview-late" }), 30_000);
+
+test.if(process.platform === "darwin")("NXW-466 paired Apple voice selection verifies samples and rejects a stale save", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-reading-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-reading");
+    await fixture(async f => {
+      const media = reader(f), model = await useModel(f);
+      f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+      const route = f.host.route.bind(f.host);
+      let previews = 0;
+      f.host.route = group => {
+        const original = route(group);
+        if (group !== "media" || !original) return original;
+        return async (...args) => {
+          const response = await original(...args);
+          if (args[1].pathname !== samplePath) return response;
+          if (++previews === 2) response.headers.set("x-openox-voice", "other");
+          if (previews === 3) return new Response(new Uint8Array(80), { headers: response.headers });
+          if (previews === 4) return new Response(new Uint8Array(32 * 1024 * 1024 + 1), { headers: response.headers });
+          return response;
+        };
+      };
+      const input = { origin: f.origin, cookie: f.phone, connection: f.host.profile.id, chat: 0, catalog: true };
+      const process = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+      const result = await new Response(process.stdout).text();
+      expect(await process.exited).toBe(0);
+      expect(result.trim()).toBe("Checked voice selection");
+      expect(previews).toBe(4);
+      expect(media.spoken.map(s => s.voice)).toEqual(Array(4).fill("bay"));
+      expect((await f.json("/api/media/voices")).selected).toBe("bay");
+      expect((await f.json("/api/voice-input")).engine).toBe("auto");
+      expect(model.requests).toHaveLength(0);
+    }, voiceTrial, { browser: false, name: "voice-choice-client" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 test("NXW-241/242: the original web and native reader use only the selected answer and voice", () => fixture(async f => {
   const media = reader(f), model = await useModel(f), id = await newChat(f);
   const first = "Meet at the garden entrance, then walk to the riverside.", second = "Follow the marked trail across the bridge to the museum. ".repeat(3).trim();

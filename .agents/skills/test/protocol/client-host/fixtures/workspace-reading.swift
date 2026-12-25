@@ -6,6 +6,7 @@ import Foundation
         let origin: URL
         let cookie, connection: String
         let chat: Int
+        let catalog: Bool?
     }
 
     static func main() async throws {
@@ -16,6 +17,31 @@ import Foundation
         else { throw HostProbeError.wrongHost }
         let client = try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil),
                                                        expectedConnection: input.connection)
+        if input.catalog == true {
+            let index = try await client.index(), list = try await client.readingVoices()
+            guard index.readingVoices, list.selected == nil, list.current(language: "zh")?.id == "bay",
+                  list.current(language: "en")?.id == "river", let bay = list.voices.first(where: { $0.id == "bay" }),
+                  let park = list.voices.last else { throw WorkspaceClient.Issue.incompatible }
+            let audio = try await client.voiceSample(bay, in: list)
+            precondition(!audio.video && abs(audio.duration - 3) < 0.01)
+            for index in 2...4 {
+                do {
+                    _ = try await client.voiceSample(bay, in: list)
+                    preconditionFailure("Accepted an invalid preview")
+                } catch WorkspaceClient.Issue.preview where index < 4 {
+                } catch let error as URLError where index == 4 && error.code == .dataLengthExceedsMaximum {}
+            }
+            let changed = try await client.selectVoice(bay, in: list)
+            guard changed.selected == bay.id, changed.current(language: "en") == bay else { throw WorkspaceClient.Issue.unconfirmed }
+            do {
+                _ = try await client.selectVoice(park, in: list)
+                preconditionFailure("Applied a stale selection")
+            } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+            let offer = try await client.readingOffer()
+            precondition(offer?.voice == bay.id)
+            print("Checked voice selection")
+            return
+        }
         let chat = try await client.chat(input.chat)
         guard let offer = try await client.readingOffer(), offer.voice == "river",
               let request = chat.requests.first, let first = request.body.first,
