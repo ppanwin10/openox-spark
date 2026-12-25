@@ -23,6 +23,192 @@ const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX
   OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 
 const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
+const liveGates = { ...automatic, OPENOX_NATIVE_APPS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_LIVE_TALK: "1" };
+
+async function duplex(page: Page, echo = true) {
+  page.setDefaultTimeout(9_000);
+  await page.evaluate(protectedTrack => {
+    const audio = { openings: 0, active: 0, starts: 0, aborts: 0, cuts: 0, spoken: [] as string[], playing: false,
+      begin: () => {}, words: (_text: string, _final: boolean, _confidence: number) => {}, finish: () => {}, late: () => {} };
+    Reflect.set(window, "__duplex", audio);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+      getSupportedConstraints: () => ({ echoCancellation: true, noiseSuppression: true }),
+      async getUserMedia() {
+        audio.openings++; audio.active++;
+        const track = { readyState: "live", enabled: true, kind: "audio",
+          getSettings: () => ({ echoCancellation: protectedTrack, noiseSuppression: true }),
+          stop() { if (track.readyState === "live") audio.active--; track.readyState = "ended"; } };
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
+    } });
+    class LocalRecognition {
+      declare processLocally: boolean;
+      continuous = false;
+      onstart?: () => void;
+      onspeechstart() {}
+      onspeechend() {}
+      onresult?: (value: object) => void;
+      static async available({ processLocally }: { processLocally: boolean }) { return processLocally ? "available" : "unavailable"; }
+      start(track: MediaStreamTrack) {
+        if (!this.processLocally || !this.continuous || !track?.getSettings().echoCancellation) throw new Error("Unqualified capture");
+        audio.starts++;
+        const sink = this.onresult;
+        const result = (transcript: string, isFinal: boolean, confidence: number) =>
+          ({ resultIndex: 0, results: [Object.assign([{ transcript, confidence }], { isFinal })] });
+        audio.begin = () => this.onspeechstart?.();
+        audio.words = (text, final, confidence) => this.onresult?.(result(text, final, confidence));
+        audio.finish = () => this.onspeechend?.();
+        audio.late = () => sink?.(result("A discarded final.", true, 1));
+        this.onstart?.();
+      }
+      abort() { audio.aborts++; }
+    }
+    LocalRecognition.prototype.processLocally = false;
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: LocalRecognition });
+    Object.defineProperty(window, "SpeechSynthesisUtterance", { configurable: true, value: class { constructor(readonly text: string) {} } });
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
+      getVoices: () => ["en-US", "zh-CN"].map(lang => ({ lang, localService: true })),
+      speak(line: SpeechSynthesisUtterance) {
+        if (!line.voice?.localService) throw new Error("Non-local playback");
+        audio.playing = true; audio.spoken.push(line.text);
+      },
+      cancel() { if (audio.playing) audio.cuts++; audio.playing = false; },
+    } });
+  }, echo);
+}
+const hear = (page: Page, text: string, final = true, confidence = 0.98) => page.evaluate(({ text, final, confidence }) => {
+  const audio = Reflect.get(window, "__duplex");
+  audio.begin(); audio.words(text, final, confidence);
+  if (final) audio.finish();
+}, { text, final, confidence });
+const tracks = (page: Page) => page.evaluate(() => Reflect.get(window, "__duplex").active);
+const openLive = async (page: Page) => {
+  await page.getByTestId("dictate").click();
+  await page.getByTestId("voice-talk").click();
+  await page.getByTestId("talk-start").waitFor();
+  expect(await page.getByTestId("talk-handsfree").count()).toBe(1);
+  expect(await tracks(page)).toBe(0);
+};
+
+test("VT-16b/17b one explicit Start, two foreground phrases, echo suppression, interrupted output and a separate review", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const phone of [false, true]) {
+      const id = await newChat(f);
+      const page = await open(f, phone ? f.phone : f.mac, phone ? 375 : 1280, id, { language: phone ? "zh" : "en", touch: phone, dark: phone });
+      const before = model.requests.length, attempts: string[] = [];
+      page.on("request", r => { if (r.method() === "POST" && /\/api\/(?:talk\/[^/]+|media\/(?:speech|transcriptions))$/.test(r.url())) attempts.push(r.url()); });
+      try {
+        await duplex(page);
+        await box(page).fill("Separate typed draft");
+        await openLive(page);
+        const strip = page.getByTestId("talk-strip");
+        expect(await strip.innerText()).toMatch(phone ? /自动发送/ : /automatically/);
+        const name = phone ? "compact" : "desktop";
+        await shot(page, "vt16-ready-" + name);
+        await page.getByTestId("talk-handsfree").click();
+        await page.getByTestId("talk-mute").waitFor();
+        expect(await tracks(page)).toBe(1);
+        await hear(page, "Make a", false);
+        await strip.filter({ hasText: "Make a" }).waitFor();
+        expect(model.requests.length).toBe(before);
+        await page.evaluate(() => { const a = Reflect.get(window, "__duplex"); a.words("Make a list.", true, 0.98); a.finish(); });
+        await page.waitForFunction(() => Reflect.get(window, "__duplex").playing);
+        expect(lastUser(model.requests.at(-1)!)).toBe("Make a list.");
+        const echo = await page.evaluate(() => Reflect.get(window, "__duplex").spoken.at(-1));
+        expect(echo).toContain("Answer");
+        await hear(page, echo);
+        expect(await page.evaluate(() => Reflect.get(window, "__duplex").cuts)).toBe(1);
+        await page.waitForFunction(() => Reflect.get(window, "__duplex").starts >= 3);
+        expect(attempts).toHaveLength(1);
+        await shot(page, "vt17-active-" + name);
+        await hear(page, "Add a raincoat.");
+        await page.waitForFunction(() => Reflect.get(window, "__duplex").spoken.length === 2);
+        expect(model.requests.length).toBe(before + 2);
+        expect(lastUser(model.requests.at(-1)!)).toBe("Add a raincoat.");
+        await hear(page, "Unclear destination", true, 0.4);
+        await page.getByTestId("talk-words").waitFor();
+        expect(await page.getByTestId("talk-words").inputValue()).toBe("Unclear destination");
+        expect(await tracks(page)).toBe(0);
+        expect(attempts).toHaveLength(2);
+        expect(await box(page).inputValue()).toBe("Separate typed draft");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await shot(page, "vt17-review-" + name);
+        await page.getByTestId("talk-close").click();
+        expect(await said(page)).toEqual(["Make a list.", "Add a raincoat."]);
+      } finally { await page.context().close(); }
+    }
+  }, liveGates);
+}, 100_000);
+
+test("VT-18b/19b a working call mutes on typing, End preserves accepted work, Stop is explicit and leaving releases audio", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    oneStep(model);
+    const id = await working(f, model, "Hold the current task");
+    const page = await open(f, f.mac, 1280, id);
+    try {
+      await duplex(page);
+      await openLive(page);
+      await page.getByTestId("talk-handsfree").click();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "Discard", false);
+      await box(page).fill("From the keyboard");
+      await page.getByTestId("talk-unmute").waitFor();
+      expect(await tracks(page)).toBe(0);
+      await page.evaluate(() => Reflect.get(window, "__duplex").late());
+      expect(f.host.queue.list(id)).toEqual([]);
+      await page.getByTestId("talk-unmute").click();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "Use blue instead.");
+      await page.getByTestId("talk-withdraw").waitFor();
+      expect(f.host.queue.list(id).map(item => item.text)).toEqual(["Use blue instead."]);
+      await page.getByTestId("talk-end").click();
+      expect(await tracks(page)).toBe(0);
+      expect(f.host.profile.busy(id)).toBe(true);
+      expect(f.host.queue.list(id)).toHaveLength(1);
+      model.release();
+      const done = await f.until(() => view(f, id), v => !v.busy);
+      expect(done.busy).toBe(false);
+      expect(JSON.stringify(model.requests.at(-1))).toContain("Use blue instead.");
+      expect(await box(page).inputValue()).toBe("From the keyboard");
+      await openLive(page);
+      await page.getByTestId("talk-handsfree").click();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "Not after leaving");
+      await page.evaluate(() => window.dispatchEvent(new Event("openox-background")));
+      await page.getByTestId("talk-strip").waitFor({ state: "detached" });
+      await page.evaluate(() => { Reflect.get(window, "__duplex").late(); window.dispatchEvent(new Event("pageshow")); });
+      expect(await tracks(page)).toBe(0);
+      model.hold();
+      await f.json(messages(id), "POST", { text: "Stop only this task" });
+      await button(page, "stop").waitFor();
+      await openLive(page);
+      await page.getByTestId("talk-handsfree").click();
+      await page.getByTestId("talk-mute").waitFor();
+      await page.getByTestId("talk-stop-task").click();
+      expect((await f.until(() => view(f, id), v => !v.busy)).busy).toBe(false);
+      expect(await tracks(page)).toBe(0);
+      expect(await said(page)).not.toContain("Not after leaving");
+    } finally { model.release(); await page.context().close(); }
+  }, liveGates);
+}, 90_000);
+
+test("VT-20b no unverified audio track can start or fall back to service speech", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    const id = await newChat(f);
+    const page = await open(f, f.mac, 1280, id);
+    try {
+      await duplex(page, false);
+      await openLive(page);
+      await page.getByTestId("talk-handsfree").click();
+      await page.locator('.talk-strip[data-state="unavailable"]').waitFor();
+      expect(await page.evaluate(() => { const a = Reflect.get(window, "__duplex"); return [a.openings, a.active, a.starts]; })).toEqual([1, 0, 0]);
+      expect(model.requests).toHaveLength(0);
+    } finally { await page.context().close(); }
+  }, liveGates);
+}, 60_000);
 
 test("NXW-12d a covered paired page cannot take a checked correction away from the visible editor", async () => {
   await fixture(async f => {
