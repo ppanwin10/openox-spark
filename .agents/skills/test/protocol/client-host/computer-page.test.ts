@@ -1258,6 +1258,8 @@ const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHIL
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 const watchGates = { ...talkGates, OPENOX_LOCAL_SPEECH: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_NATIVE_WATCH_TALK: "1" };
 const webCallGates = { ...watchGates, OPENOX_LIVE_TALK: "1", OPENOX_WEB_WATCH_TALK: "1" };
+const screenStreams = (page: Page) => page.evaluate(() =>
+  (Reflect.get(window, "streams") as EventSource[]).filter(s => s.url.includes("/screen/stream")).length);
 
 test("VT-19g a speech-only watch follows neither a replacement stream nor a changed display", async () => {
   await fixture(true, async ({ host, api, as, phone, open, hold, chat, inputs, send }) => {
@@ -1272,6 +1274,9 @@ test("VT-19g a speech-only watch follows neither a replacement stream nor a chan
     try {
       await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(id), "running chart");
       const { summary, queueTarget } = await (await as(phone.cookie, `/api/conversations/${id}`)).json() as { summary: { model: object }; queueTarget: string };
+      process.env.OPENOX_WEB_WATCH_TALK = "0";
+      expect((await watch()).watchTalk).toBeUndefined();
+      process.env.OPENOX_WEB_WATCH_TALK = "1";
       const original = await watch();
       expect(original.viewer).toBeUndefined();
       expect(original.watchTalk).toMatchObject({ chat: id, task: queueTarget });
@@ -1395,7 +1400,6 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
     const run = chat(id, [look, look], async () => { throw Error("Unexpected card"); });
     const page = await open(phone.cookie, compact ? 390 : 1280, { hash: compact ? `#/c/${id}` : "#/computer", touch: compact, streams: true });
     const name = compact ? "same" : "desktop", calls: number[] = [];
-    const screens = () => page.evaluate(() => (Reflect.get(window, "streams") as EventSource[]).filter(s => s.url.includes("/screen/stream")).length);
     let loseWatch = false;
     try {
       await duplex(page);
@@ -1425,10 +1429,10 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
       };
       await enter();
       await page.getByTestId("talk-mute").waitFor();
-      const count = await screens();
+      const count = await screenStreams(page);
       await hear(page, "Leave the chart alone.", true, .4);
       await until(async () => await tracks(page) === 0, "audio released for review");
-      expect(await screens()).toBe(count);
+      expect(await screenStreams(page)).toBe(count);
       await page.getByTestId("talk-send").waitFor();
       expect(calls).toEqual([4, 6, 4]);
       expect(host.queue.list(id)).toEqual([]);
@@ -1450,6 +1454,14 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
       await enter();
       await page.getByTestId("talk-mute").waitFor();
       await shot(page, `watch-live-${name}`);
+      const contrast = await page.getByTestId("talk-end").evaluate(button => {
+        const style = getComputedStyle(button);
+        const luminance = (color: string) => color.match(/\d+/g)!.slice(0, 3).map(Number).reduce((sum, value, i) =>
+          sum + [.2126, .7152, .0722][i]! * (value <= 10 ? value / 3294.6 : ((value / 255 + .055) / 1.055) ** 2.4), 0);
+        const text = luminance(style.color), background = luminance(style.backgroundColor);
+        return (Math.max(text, background) + .05) / (Math.min(text, background) + .05);
+      });
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
       await hear(page, "One unfinished", false);
       if (compact) await endControl(page);
       else await page.getByTestId("control-agent-action").click();
@@ -1466,6 +1478,55 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
     }
   }, true, webCallGates);
 }, 100_000);
+
+test("VT-20h a short watch shows both choices, never opens the mic on a missing route and releases on resize", async () => {
+  await fixture(true, async ({ host, api, phone, open, hold, chat, inputs }) => {
+    const id = await titled(api, "Plan the week"), release = hold("observe");
+    const run = chat(id, [look, look], async () => { throw Error("Unexpected card"); });
+    const page = await open(phone.cookie, 844, { hash: "#/computer", touch: true, dark: true, native: "ios", streams: true });
+    try {
+      await page.setViewportSize({ width: 844, height: 375 });
+      await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(id), "working");
+      await live(page);
+      await page.getByTestId("desktop-stage").tap();
+      await simulatedSpeech(page);
+      await page.getByTestId("viewer-talk").tap();
+      await page.getByTestId("talk-use-task").tap();
+      await page.locator('.talk-strip[data-state="unavailable"]').waitFor();
+      expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+      expect(await page.getByTestId("talk-service").count()).toBe(0);
+      await shot(page, "watch-unavailable-wide");
+      const cancelled = page.waitForResponse(res => res.request().method() === "DELETE" && res.url().includes("/api/talk/"));
+      await page.getByTestId("talk-close").tap();
+      expect((await cancelled).ok()).toBeTrue();
+      await duplex(page);
+      await page.getByTestId("viewer-talk").tap();
+      await page.getByTestId("talk-use-task").tap();
+      await page.getByTestId("talk-handsfree").waitFor();
+      await shot(page, "watch-ready-wide");
+      const inView = (id: string) => page.getByTestId(id).evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.height >= 44 && rect.width >= 44 && [rect.top + 4, rect.bottom - 4].every(y =>
+          button.contains(document.elementFromPoint(rect.left + rect.width / 2, y)));
+      });
+      for (const id of ["talk-start", "talk-handsfree", "talk-close", "control-agent-action"]) expect([id, await inView(id)]).toEqual([id, true]);
+      await page.getByTestId("talk-handsfree").tap();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "Keep watching the same chart.", false);
+      await shot(page, "watch-speaking-wide");
+      for (const id of ["talk-mute", "talk-end"]) expect(await inView(id)).toBe(true);
+      const before = await screenStreams(page);
+      await page.setViewportSize({ width: 430, height: 932 });
+      await until(async () => await screenStreams(page) > before, "larger stream requested");
+      await until(async () => await tracks(page) === 0, "speech released on a replacement stream");
+      await page.getByTestId("viewer-talk").waitFor();
+      expect(await page.getByTestId("talk-strip").count()).toBe(0);
+      expect(await page.evaluate(() => Reflect.get(window, "__duplex").openings)).toBe(1);
+      expect(host.queue.list(id)).toEqual([]);
+      expect(inputs()).toEqual([]);
+    } finally { release(); await run; await page.context().close(); }
+  }, true, webCallGates);
+}, 70_000);
 
 for (const live of [false, true]) test(`VT-37/38: a ${live ? "live" : "reviewed"} native correction cannot move to another viewer of the same task`, async () => {
   await fixture(true, async ({ host, phone, pair, open, api, as, hold, chat, inputs }) => {
