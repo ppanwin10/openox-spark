@@ -3270,6 +3270,7 @@ test("FDP-04 the original chat must see the same target before input and cannot 
     const desk = desktop();
     let mode = "", reads = 0;
     const mac = await bridge(ready, command => {
+      if (command.op === "act" && mode === "failed") return { ok: false, error: "front_changed" };
       if (command.op !== "observe") return desk(command);
       reads++;
       if (reads === 3 && mode === "choice") return exportView("Approve? [Y/n]");
@@ -3278,7 +3279,7 @@ test("FDP-04 the original chat must see the same target before input and cannot 
     });
     const check = encoded({ calls: [deskLook, scheduleCall("complete")], say: "READY" });
     const type = call("act", { action: "type", text: "Export checked" });
-    for (mode of ["same", "changed", "choice", "skipped"]) {
+    for (mode of ["same", "changed", "choice", "skipped", "failed"]) {
       reads = 0;
       const before = acts(mac).length;
       const final = encoded({ calls: mode === "skipped" ? [type] : [deskLook, type], say: "Checked." });
@@ -3287,7 +3288,7 @@ test("FDP-04 the original chat must see the same target before input and cannot 
       expect(id).toBeString();
       const result = await tick(api, id);
       expect(result.state).toBe(mode === "same" ? "completed" : "paused");
-      expect(acts(mac).slice(before).map(c => c.action)).toEqual(mode === "same" ? ["type"] : []);
+      expect(acts(mac).slice(before).map(c => c.action)).toEqual(mode === "same" || mode === "failed" ? ["type"] : []);
       if (mode !== "same") expect(said(await viewOf(api, made.id)).at(-1)?.followThrough).toMatchObject({ kind: "desktop", reason: "changed" });
     }
   });
@@ -3305,6 +3306,22 @@ test("FDP-05 the binding cannot be edited into another action or silently downgr
     expect((await api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
     expect((await rowOf(api, id)).runs).toEqual([]);
     expect(mac.commands.map(c => c.op)).toEqual(["observe"]);
+  });
+}, 60_000);
+
+test("FDP-05b the last interval before expiry is not advertised as a future check after the deadline", async () => {
+  await fixture(desktopGates, async ({ api, bridge, chat, scripted }) => {
+    await bridge();
+    const made = await chat([deskLook, watchExport({ intervalSeconds: 30, deadline: later(32_000) })]);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    scripted.set(deskCondition, { calls: [deskLook], waits: { 1: 2100 }, say: "WORKING" });
+    const result = await tick(api, id);
+    expect(result.state).toBe("active");
+    expect(result.nextFireAt).toBeNull();
+    const listed = await chat([scheduleCall("list")], { conversation: made.id });
+    expect(parsed(listed.results[0]!)[0].nextFireAt).toBeUndefined();
+    expect((await api(`/api/schedules/${id}`, "PUT", { enabled: false })).status).toBe(200);
   });
 }, 60_000);
 
