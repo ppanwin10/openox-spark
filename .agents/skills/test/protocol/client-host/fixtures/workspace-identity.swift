@@ -18,6 +18,21 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action.hasPrefix("access-") {
+            let edit = input.action == "access-edit"
+            guard initial.accessPanels == (input.action != "access-off") else { throw WorkspaceClient.Issue.incompatible }
+            let listed = try await client.deviceList(), rules = try await client.permissionInventory()
+            let phone = listed.devices.first { $0.id == listed.current }!
+            let duplicates = listed.devices.filter { $0.name == phone.name }
+            guard duplicates.count == 2, listed.current == client.device,
+                  duplicates[0].id != duplicates[1].id, listed.displayName(duplicates[0]) != listed.displayName(duplicates[1]),
+                  listed.devices.first(where: { $0.kind == .local })?.id == "local-host",
+                  (rules.publicLookup == true) == edit, (rules.nativeEdit != nil) == edit,
+                  rules.groups.first(where: { $0.id == .connectors })?.count == rules.objects["connectors"]?.count
+            else { throw WorkspaceClient.Issue.unconfirmed }
+            print(input.action)
+            return
+        }
         if input.action == "store" || input.action == "store-off" {
             guard initial.storeSettings == (input.action == "store") else { throw WorkspaceClient.Issue.incompatible }
             if !initial.storeSettings { print(input.action); return }

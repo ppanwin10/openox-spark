@@ -4418,6 +4418,121 @@ test.if(process.platform === "darwin")("NXW-37/38/40–42, NXW-219, NXW-369/370/
 
 const ruleOptions = { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_PERMISSION_EDITS: "1" };
 const permissions = "/api/permissions/@muse";
+const accessOptions = { ...ruleOptions, OPENOX_UI_POLISH:"1", OPENOX_ACCESS_PANELS:"1", OPENOX_PUBLIC_LOOKUP:"1", OPENOX_EVIDENCE_ONLY:"0" };
+
+test.if(process.platform === "darwin")("NXW-521/528 paired access panels distinguish current, Host, duplicate and read-only policy", async () => {
+  const work = await mkdtemp(join(tmpdir(),"native-agent-"));
+  try {
+    const executable = await workspaceCaller(work,"workspace-identity");
+    for (const mode of ["off","view","edit"]) await fixture(async f => {
+      const original = await f.json(permissions);
+      await f.host.devices.add("QA phone","browser");
+      const list = await f.host.devices.list();
+      const input = { origin:f.origin,cookie:f.phone,peer:f.mac,connection:f.host.profile.id,work,action:"access-"+mode };
+      const child = Bun.spawn([executable],{stdin:new Blob([JSON.stringify(input)]),stdout:"pipe",stderr:"inherit",timeout:35000});
+      const value = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(value.trim()).toBe(input.action);
+      expect((await f.host.devices.list()).map(d => d.id)).toEqual(list.map(d => d.id));
+      expect(await f.json(permissions)).toEqual(original);
+    },{...accessOptions, OPENOX_ACCESS_PANELS:mode==="off"?"0":"1", OPENOX_PUBLIC_LOOKUP:mode==="edit"?"1":"0",
+      OPENOX_NATIVE_PERMISSION_EDITS:mode==="edit"?"1":"0"},{browser:false});
+  } finally { await rm(work,{recursive:true,force:true}); }
+},120_000);
+
+for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer reaches the existing device review on ${phone?"touch":"desktop"}`, () => fixture(async f => {
+  const { device:peer } = await f.host.devices.add("QA phone","browser");
+  const list = await f.host.devices.list();
+  const local = list.find(d => d.kind === "local")!, mobile = list.find(d => d.id!==peer.id && d.name==="QA phone")!;
+  const current = phone ? mobile : local;
+  const page = await f.open(phone ? f.phone : f.mac,phone ? 375 : 1280,{language:phone?"zh":"en",dark:phone,touch:phone});
+  const id = (key:string) => page.getByTestId(key), back = page.locator('[data-testid="settings-back"]:visible');
+  const open = (review:string) => page.evaluate(value => {location.hash="#/settings/security?review="+value;},review);
+  const writes:string[] = [];
+  try {
+    const draft=id("composer-input");
+    await draft.fill("Draft behind Devices");
+    page.on("request",r=>{ if (r.method()!=="GET" && r.url().includes("/api/devices")) writes.push(r.method()+" "+new URL(r.url()).pathname); });
+    await open("pair");
+    await id("pair-device").waitFor({timeout:4500});
+    expect(await id("pair-device").evaluate(node => node===document.activeElement)).toBeTrue();
+    expect(await id("current-device").getByTestId("muse-device-"+current.id).count()).toBe(1);
+    expect(await id("other-devices").getByTestId("muse-device-"+current.id).count()).toBe(0);
+    expect(await id("other-devices").getByTestId("muse-device-"+peer.id).count()).toBe(1);
+    expect(await id("muse-device-"+peer.id).innerText()).not.toEqual(await id("muse-device-"+mobile.id).innerText());
+    await shot(page,`access-devices-${phone}`);
+    expect(await noSideScroll(page)).toBeTrue();
+    await id("muse-device-"+local.id).click();
+    await id("device-host-status").waitFor();
+    expect(await id("device-revoke").count()).toBe(0);
+    await back.click();
+    await id("muse-device-"+current.id).click();
+    await id(phone ? "muse-device-os" : "device-host-status").waitFor();
+    expect(await id("device-revoke").count()).toBe(0);
+    await back.click();
+    await open("device&id="+peer.id);
+    await id("device-revoke").waitFor();
+    await shot(page,`access-peer-${phone}`);
+    await id("device-revoke").click();
+    await id("dialog").getByTestId("dialog-cancel").click();
+    expect(writes).toEqual([]);
+    if (phone) {
+      expect(await f.host.devices.revoke(peer.id)).toBeTrue();
+      f.host.emit({type:"devices"});
+      await id("device-missing").waitFor({timeout:4500});
+      expect(await id("device-revoke").count()).toBe(0);
+      await back.click();
+      expect(writes).toEqual([]);
+    } else {
+      await id("device-revoke").click();
+      await id("dialog").getByTestId("dialog-confirm").click();
+      expect(writes).toEqual(["DELETE /api/devices/"+peer.id]);
+    }
+    await id("muse-device-"+mobile.id).waitFor();
+    expect((await f.host.devices.list()).map(row=>row.id)).toEqual(list.filter(row=>row.id!==peer.id).map(row=>row.id));
+    await open(`device&id=${peer.id}&remove=1`);
+    await id("pair-device").waitFor();
+    expect(await id("device-revoke").count()).toBe(0);
+    await id("settings-close").click();
+    expect(await draft.inputValue()).toBe("Draft behind Devices");
+  } finally { await page.context().close(); }
+},accessOptions),55_000);
+
+test("NXW-522/525/530 permission handoffs land in the checked group or advanced list without changing policy", async () => {
+  for (const enabled of [true,false]) await fixture(async f => {
+    const before = await f.json(permissions);
+    const page = await f.open(f.mac,1280,{ hash:"#/settings/permissions?review=protocols" });
+    const id = (key:string) => page.getByTestId(key), back=page.locator('[data-testid="settings-back"]:visible');
+    const writes:string[] = [];
+    try {
+      if (!enabled) {
+        await id("settings").waitFor();
+        expect(await id("permission-protocol-dns").count()).toBe(0);
+        expect(await f.json(permissions)).toEqual(before);
+        return;
+      }
+      page.on("request",r=>{if(r.method()!=="GET" && r.url().includes("/api/permissions"))writes.push(r.method());});
+      await id("permission-protocol-dns").waitFor({timeout:4500});
+      await back.click();
+      await id("permission-default-connectors-some").waitFor();
+      expect(await id("permission-default-web-some").innerText()).toContain("Public lookups");
+      expect(await id("permission-default-web-some").getAttribute("aria-checked")).toBe("true");
+      await shot(page,"access-defaults");
+      await page.evaluate(()=>{location.hash="#/settings/permissions?review=advanced";});
+      await id("permission-default-select").waitFor();
+      await back.click();
+      await id("permission-objects").waitFor();
+      await page.evaluate(()=>{location.hash="#/settings/permissions?review=websites";});
+      await id("permission-empty").waitFor();
+      await back.click();
+      await id("permission-group-connectors").click();
+      await id("permission-object-@browser").click();
+      expect(await id("permission-policy-ox.web.browser.credentials").isDisabled()).toBeTrue();
+      expect(await f.json(permissions)).toEqual(before);
+      expect(writes).toEqual([]);
+    } finally { await page.context().close(); }
+  },{...accessOptions,OPENOX_ACCESS_PANELS:enabled?"1":"0"});
+},50_000);
 
 test("NXW-32/34: native rule offers belong to one direct paired caller and a reviewed inventory", async () => {
   await fixture(async f => {
