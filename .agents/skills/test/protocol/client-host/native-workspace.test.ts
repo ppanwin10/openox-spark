@@ -1452,11 +1452,14 @@ for (const touch of [false, true]) test(`NXW-474/475/478 reminder settings retai
     await clear.click();
     expect(await time.inputValue()).toBe("");
     expect(requests).toHaveLength(2);
+    expect(await save.isEnabled()).toBeTrue();
     await save.click();
+    await status.or(error).filter({ visible: true }).first().waitFor({ timeout: 4000 });
     await pending.waitFor();
-    expect(await save.isDisabled()).toBeTrue();
+    expect({ requests, disabled: await save.isDisabled(), field: await time.inputValue(), error: await error.isVisible(),
+      confirmed: await status.innerText() }).toEqual({ requests: Array(3).fill("PATCH " + reviewedReminder), disabled: true,
+      field: "", error: false, confirmed: touch ? "已保存" : "Saved" });
     expect((await f.json(reminderPath)).defaultReminderTime).toBeNull();
-    expect(requests).toEqual(Array(3).fill("PATCH " + reviewedReminder));
     await close.click();
     await id("settings-close").click();
     expect(await editor.inputValue()).toBe("Keep my reminder draft");
@@ -1480,6 +1483,32 @@ test.if(process.platform === "darwin")("NXW-476/479 paired notification settings
     }, { ...notificationTrial, OPENOX_NOTIFICATION_SETTINGS: on ? "1" : "0" }, { browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
+
+test("NXW-477 notification consent comes only from an explicit browser action, not a simulated system dialog", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280);
+  const writes: string[] = [];
+  try {
+    await page.evaluate(() => {
+      const state = { permission: "default", requests: 0, async requestPermission() { this.requests++; return this.permission = "denied"; } };
+      Object.defineProperty(window, "Notification", { value: state });
+      if (!("PushManager" in window)) Object.defineProperty(window, "PushManager", { value: class {} });
+      if (!("serviceWorker" in navigator)) Object.defineProperty(navigator, "serviceWorker", { value: {} });
+    });
+    page.on("request", req => { if (req.method() !== "GET" && /\/api\/(todos|push)/.test(req.url())) writes.push(req.url()); });
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await page.getByTestId("notifications-row").click();
+    const sheet = page.getByTestId("notifications");
+    const ask = sheet.getByRole("button", { name: "Allow Notifications" });
+    await ask.waitFor({ timeout: 4000 });
+    expect(await page.evaluate(() => Reflect.get(window.Notification, "requests"))).toBe(0);
+    expect(await sheet.getByText("Don’t Allow", { exact: true }).count()).toBe(0);
+    await shot(page, "reminder-browser-request");
+    await ask.click();
+    await sheet.getByText(/Notifications are off/).waitFor();
+    expect(await page.evaluate(() => Reflect.get(window.Notification, "requests"))).toBe(1);
+    expect(writes).toEqual([]);
+  } finally { await page.context().close(); }
+}, notificationTrial), 25_000);
 
 for (const entry of ["paired", "previous", "inbox"] as const) test(`NXW-477/479 ${entry} notification support never requests delivery on entry`, () => fixture(async f => {
   const model = await useModel(f), inbox = entry === "inbox";
