@@ -1459,8 +1459,10 @@ for (const compact of [false, true]) test(`NXW-494/497/498 Browser keeps its chi
     await page.locator('[data-testid="search-choice-browser"] input:enabled:checked').waitFor({ timeout: 4500 });
     expect(await f.until(async () => (await f.json<SearchChoice>("/api/web-search")).engine, engine => engine === "browser")).toBe("browser");
     expect(writes).toEqual(["PATCH " + engineReviewPath]);
-    expect(await noSideScroll(page)).toBeTrue();
+    await page.locator(".settings-main").evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)).then(() => {}));
     await shot(page, `checked-engine-${compact}`);
+    expect(await noSideScroll(page)).toBeTrue();
+    expect(await fallback.evaluate(node => document.activeElement === node)).toBeTrue();
     await back.click();
     await label.filter({ hasText: "DuckDuckGo" }).waitFor();
     await id("browser-shopping").click();
