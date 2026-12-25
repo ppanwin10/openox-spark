@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/node_modules/playwright-core";
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
-import { fixture, latestRelease, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
+import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
 import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { HTTPError } from "../../../../../apps/linux/src/http";
@@ -2001,6 +2001,264 @@ test("NXW-465 a voice preview that finishes after a peer choice is discarded", (
   expect((await pending).status).toBe(409);
   expect((await f.json(catalogPath)).selected).toBe("river");
 }, voiceTrial, { browser: false, name: "voice-preview-late" }), 30_000);
+
+test("NXW-465 the voice must still be available when the settings write gets its turn", () => fixture(async f => {
+  const media = reader(f);
+  let voices = samples;
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: voices }));
+  const { review } = await f.json<VoiceList>(catalogPath), change = { voice: "bay", review };
+  const save = f.host.updateSettings.bind(f.host);
+  f.host.updateSettings = (patch, check) => {
+    if (patch.speechVoice) voices = samples.slice(0, 1);
+    return save(patch, check);
+  };
+  expect((await f.api(selectPath, "PUT", change)).status).toBe(409);
+  expect(f.host.settings.speechVoice ?? null).toBeNull();
+  voices = samples;
+  media.capability = "not_installed";
+  expect((await f.api(catalogPath)).status).toBe(503);
+  expect((await f.api(selectPath, "PUT", change)).status).toBe(503);
+  expect((await f.api(samplePath, "POST", change)).status).toBe(503);
+  expect(media.spoken).toHaveLength(0);
+  expect(f.host.settings.speechVoice ?? null).toBeNull();
+}, voiceTrial, { browser: false }), 30_000);
+
+async function silentPlayer(page: Page) {
+  await simulatedSpeech(page);
+  await page.evaluate(() => {
+    const urls = new Set<string>(), create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+    URL.createObjectURL = blob => {
+      const url = create(blob);
+      if (blob instanceof Blob && blob.type === "audio/wav") urls.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = url => { urls.delete(url); revoke(url); };
+    const state = { plays: 0, active: 0, urls, fail: false, hold: false, held: false, release() {} };
+    Reflect.set(window, "__samples", state);
+    Reflect.set(window, "Audio", class extends EventTarget {
+      paused = true;
+      constructor(public src = "") { super(); }
+      async play() {
+        if (!urls.has(this.src) || state.fail) throw new Error("Unavailable audio");
+        this.paused = false;
+        state.plays++; state.active++;
+      }
+      pause() { if (!this.paused) state.active--; this.paused = true; }
+      removeAttribute() { this.src = ""; }
+    });
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (path, init) => {
+      const response = await fetch(path, init);
+      if (state.hold && response.url.endsWith("/voices/preview")) {
+        state.hold = false;
+        const bytes = await response.arrayBuffer();
+        state.held = true;
+        await new Promise<void>(release => { state.release = release; });
+        state.held = false;
+        return new Response(bytes, { headers: response.headers, status: response.status });
+      }
+      return response;
+    };
+  });
+  return () => page.evaluate(() => {
+    const s = Reflect.get(window, "__samples");
+    return [s.plays, s.active, s.urls.size];
+  });
+}
+
+for (const touch of [false, true]) test(`NXW-467/470 only the latest requested sample can play in ${touch ? "compact" : "wide"} Settings`, () => fixture(async f => {
+  const media = reader(f), model = await useModel(f), before = await f.json("/api/voice-input");
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1280, { touch, language: touch ? "zh" : "en", dark: !touch });
+  try {
+    const audio = await silentPlayer(page), draft = page.getByTestId("composer-input");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await draft.fill("Never send this draft to speech");
+    await page.evaluate(() => { location.hash = "#/settings/voice"; });
+    await page.getByTestId("voice-row").click();
+    const search = page.getByRole("searchbox", { name: touch ? "搜索声音" : "Search voices" });
+    await search.waitFor({ timeout: 4000 });
+    const list = page.getByTestId("voice-list"), pick = (id: string) => page.getByTestId(`voice-choose-${id}`);
+    const preview = (id: string) => page.getByTestId(`voice-preview-${id}`);
+    expect(await list.getByRole("radio").count()).toBe(3);
+    expect(await pick(touch ? "bay" : "river").getAttribute("aria-checked")).toBe("true");
+    expect(await pick(touch ? "bay" : "river").innerText()).toContain(touch ? "默认" : "Default");
+    for (const control of [preview("park"), pick("park")]) {
+      const box = await control.boundingBox();
+      expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
+    }
+    expect((await preview("park").boundingBox())!.x).toBeLessThan((await pick("park").boundingBox())!.x);
+    expect(await noSideScroll(page)).toBeTrue();
+    await shot(page, `voices-${touch ? "compact" : "wide"}`);
+    for (const query of ["PaRK", "Quiet", touch ? "英语" : "English", "nothing here"]) {
+      await search.fill(query);
+      expect(await list.getByRole("radio").count()).toBe(query === "nothing here" ? 0 : ["英语", "English"].includes(query) ? 2 : 1);
+    }
+    expect(await page.getByTestId("voice-no-matches").isVisible()).toBeTrue();
+    await search.fill("");
+    expect(media.spoken).toHaveLength(0);
+    const hold = async () => {
+      await page.evaluate(() => { Reflect.get(window, "__samples").hold = true; });
+      await preview("river").click();
+      await page.waitForFunction(() => Reflect.get(window, "__samples").held);
+      expect(await preview("river").getAttribute("data-state")).toBe("loading");
+    };
+    const release = () => page.evaluate(async () => {
+      Reflect.get(window, "__samples").release();
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    });
+    await hold();
+    await preview("bay").click();
+    await page.waitForFunction(() => Reflect.get(window, "__samples").active === 1);
+    await release();
+    expect(await audio()).toEqual([1, 1, 1]);
+    expect(await preview("bay").getAttribute("data-state")).toBe("playing");
+    await shot(page, `voices-playing-${touch ? "compact" : "wide"}`);
+    await page.evaluate(() => window.dispatchEvent(new Event("openox-background")));
+    expect(await audio()).toEqual([1, 0, 0]);
+    await hold();
+    await preview("river").click();
+    await release();
+    expect(await audio()).toEqual([1, 0, 0]);
+    await hold();
+    await page.getByTestId("settings-back").click();
+    await page.getByTestId("voice-input-row").waitFor();
+    await release();
+    expect(await audio()).toEqual([1, 0, 0]);
+    await page.getByTestId("voice-row").click();
+    await page.evaluate(() => { Reflect.get(window, "__samples").fail = true; });
+    await preview("park").click();
+    await page.getByTestId("voice-sample-error").waitFor();
+    expect(await audio()).toEqual([1, 0, 0]);
+    await page.evaluate(() => { Reflect.get(window, "__samples").fail = false; });
+    await preview("park").press("Enter");
+    await page.waitForFunction(() => Reflect.get(window, "__samples").active === 1);
+    await page.getByTestId("settings-close").click();
+    await page.getByTestId("settings").waitFor({ state: "hidden" });
+    expect(await audio()).toEqual([2, 0, 0]);
+    expect(media.spoken.map(row => row.voice)).toEqual(["river", "bay", "river", "river", "park", "park"]);
+    expect(media.spoken.some(row => row.input.includes("draft"))).toBeFalse();
+    expect((await f.json(catalogPath)).selected).toBeNull();
+    expect(await f.json("/api/voice-input")).toEqual(before);
+    expect(await draft.inputValue()).toBe("Never send this draft to speech");
+    expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
+    expect(model.requests).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, voiceTrial), 50_000);
+
+test("NXW-468 a lost reading voice receipt survives refresh; Check result reads once without resubmitting", () => fixture(async f => {
+  const media = reader(f), original = await f.json("/api/voice-input");
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+  const page = await f.open(f.mac, 1280), release = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  try {
+    await silentPlayer(page);
+    const draft = page.getByTestId("composer-input");
+    await draft.fill("Keep my draft");
+    await page.evaluate(() => { location.hash = "#/settings/voice"; });
+    await page.getByTestId("voice-row").click();
+    await page.getByTestId("voice-choose-park").waitFor();
+    page.on("request", req => {
+      if (req.method() === "PUT") writes.push(new URL(req.url()).pathname);
+    });
+    await page.route("**/api/settings", async route => { await release.promise; await route.continue(); });
+    await page.route(`**${selectPath}`, async route => {
+      await route.fetch();
+      await route.abort();
+    }, { times: 1 });
+    await page.getByTestId("voice-choose-park").click();
+    const check = page.getByTestId("voice-choice-check");
+    await check.waitFor({ timeout: 4000 });
+    const refreshed = page.waitForResponse(f.origin + "/api/settings", { timeout: 5000 });
+    release.resolve();
+    await (await refreshed).finished();
+    expect((await f.json(catalogPath)).selected).toBe("park");
+    expect(await page.getByTestId("voice-choose-park").count()).toBe(0);
+    await shot(page, "voices-uncertain");
+    await check.click({ timeout: 3000 });
+    await page.locator('[data-testid="voice-choose-park"][aria-checked=true]').waitFor();
+    expect(writes).toEqual([selectPath]);
+    await page.getByTestId("voice-choose-bay").click();
+    await page.locator('[data-testid="voice-choose-bay"][aria-checked=true]').waitFor();
+    expect((await f.json("/api/media?native=1")).nativeReading.voice).toBe("bay");
+    await page.getByTestId("settings-back").click();
+    expect(await page.getByTestId("voice-row").innerText()).toContain("Bay");
+    await page.getByTestId("settings-close").click();
+    expect(await draft.inputValue()).toBe("Keep my draft");
+    expect(writes).toEqual([selectPath, selectPath]);
+    expect(await f.json("/api/voice-input")).toEqual(original);
+    expect(media.spoken).toHaveLength(0);
+  } finally { release.resolve(); await page.context().close(); }
+}, voiceTrial), 35_000);
+
+test("NXW-469 the voice page distinguishes an empty list, lost selection, invalid offer and unavailable speech", () => fixture(async f => {
+  const media = reader(f);
+  let voices = samples;
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: voices }));
+  await f.json("/api/media/voice", "PUT", { voice: "park" });
+  voices = samples.slice(0, 2);
+  const page = await f.open(f.phone, 375, { touch: true, dark: true, language: "zh" });
+  try {
+    await silentPlayer(page);
+    await page.evaluate(() => { location.hash = "#/settings/voice"; });
+    await page.getByTestId("voice-row").click();
+    await page.getByTestId("voice-list").getByRole("alert").waitFor();
+    expect(await page.getByRole("radio", { checked: true }).count()).toBe(0);
+    await shot(page, "voices-missing");
+    await page.getByTestId("settings-back").click();
+    await page.getByTestId("voice-row").waitFor();
+    voices = [];
+    await page.getByTestId("voice-row").click();
+    await page.getByTestId("voice-empty").waitFor({ timeout: 4000 });
+    expect(await page.getByTestId("voice-choose-park").count()).toBe(0);
+    voices = samples;
+    media.capability = "not_installed";
+    await page.getByTestId("voice-retry").click();
+    await page.getByTestId("voice-unavailable").waitFor();
+    await page.getByTestId("settings-back").click();
+    await page.getByTestId("voice-input-row").waitFor();
+    await shot(page, "voices-unavailable");
+    media.capability = "ready";
+    await page.route("**/api/media/voices?review=1", async route => {
+      const original = await route.fetch(), list = await original.json();
+      list.review.scope.device = "not-this-device";
+      await route.fulfill({ json: list });
+    }, { times: 1 });
+    const foreign = page.waitForResponse(f.origin + catalogPath);
+    await page.getByTestId("voice-retry").click();
+    await (await foreign).finished();
+    await page.getByTestId("voice-unavailable").waitFor();
+    await page.getByTestId("voice-retry").click();
+    expect(await page.getByTestId("voice-row").innerText()).toContain("Park");
+    await page.getByTestId("voice-row").click();
+    await page.locator('[data-testid="voice-choose-park"][aria-checked=true]').waitFor();
+    expect((await f.json(catalogPath)).selected).toBe("park");
+    expect(media.spoken).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, voiceTrial), 35_000);
+
+test("NXW-471 without the reading voice offer the original browser still previews and selects", () => fixture(async f => {
+  const media = reader(f);
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+  const page = await f.open(f.mac, 1280);
+  try {
+    const audio = await silentPlayer(page), requests: string[] = [];
+    page.on("request", r => { if (r.url().includes("/api/media/")) requests.push(r.url().slice(f.origin.length)); });
+    await page.evaluate(() => { location.hash = "#/settings/voice"; });
+    await page.getByTestId("voice-row").click();
+    await page.getByTestId("voice-preview-bay").click();
+    await page.waitForFunction(() => Reflect.get(window, "__samples").plays > 0);
+    await page.getByTestId("voice-choose-park").click();
+    await page.locator('[data-testid="voice-choose-park"][aria-checked=true]').waitFor();
+    await page.getByTestId("settings-back").click();
+    await page.getByTestId("voice-row").waitFor();
+    expect(requests).toContain("/api/media/speech");
+    expect(requests).toContain("/api/media/voice");
+    expect(requests.filter(path => [samplePath, selectPath, catalogPath].includes(path))).toEqual([]);
+    expect(media.spoken.map(s => s.voice)).toEqual(["bay"]);
+    expect(await audio()).toEqual([1, 0, 0]);
+  } finally { await page.context().close(); }
+}, readingSettings), 30_000);
 
 test.if(process.platform === "darwin")("NXW-466 paired Apple voice selection verifies samples and rejects a stale save", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-reading-"));
