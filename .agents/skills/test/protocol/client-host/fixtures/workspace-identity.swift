@@ -18,6 +18,34 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "reminders" || input.action == "reminders-off" {
+            guard initial.notificationSettings == (input.action == "reminders") else { throw WorkspaceClient.Issue.incompatible }
+            if initial.notificationSettings {
+                let peer = try await paired(input.peer)
+                let old = try await client.reminderPreference(), other = try await peer.reminderPreference()
+                guard old.time == nil, old.scope.device != other.scope.device else { throw WorkspaceClient.Issue.replaced }
+                do {
+                    _ = try await client.setReminderTime("24:05", replacing: old)
+                    preconditionFailure("Accepted an impossible time")
+                } catch WorkspaceClient.Issue.incompatible {}
+                do {
+                    _ = try await client.setReminderTime("08:45", replacing: other)
+                    preconditionFailure("Accepted a peer review")
+                } catch WorkspaceClient.Issue.replaced {}
+                let set = try await peer.setReminderTime("00:00", replacing: other)
+                guard set.time == "00:00" else { throw WorkspaceClient.Issue.unconfirmed }
+                do {
+                    _ = try await client.setReminderTime("09:00", replacing: old)
+                    preconditionFailure("Overwrote a later setting")
+                } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+                let current = try await client.reminderPreference()
+                let clear = try await client.setReminderTime(nil, replacing: current)
+                let confirmed = try await peer.reminderPreference()
+                guard current.time == "00:00", clear.time == nil, confirmed.time == nil else { throw WorkspaceClient.Issue.unconfirmed }
+            }
+            print(input.action)
+            return
+        }
         if input.action == "settings-references" {
             let links = WorkspaceClient.SettingsSection.allCases.compactMap { initial.reference(for: $0)?.absoluteString }
             print(String(decoding: try JSONEncoder().encode(links), as: UTF8.self))

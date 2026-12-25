@@ -1328,6 +1328,192 @@ test.if(process.platform === "darwin")("NXW-457/462 only the paired Settings off
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+const notificationTrial = { ...settings, OPENOX_UI_POLISH: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_NOTIFICATION_SETTINGS: "1" };
+const reminderPath = "/api/todos/preferences", reviewedReminder = reminderPath + "?review=1";
+type ReminderReview = { scope: { connection: string; device: string; epoch: number }; defaultReminderTime: string | null };
+
+test("NXW-472/479 only the original owner and current reminder default can commit a checked change", () => fixture(async f => {
+  const original = await f.json<ReminderReview>(reviewedReminder);
+  expect(original.scope).toMatchObject({ connection: f.host.profile.id, epoch: f.host.contentEpoch });
+  expect(original.defaultReminderTime).toBeNull();
+  const change = (value: unknown, review = original) => f.api(reviewedReminder, "PATCH", { review, defaultReminderTime: value });
+  for (const fields of [{ device: "peer" }, { connection: "another" }, { epoch: original.scope.epoch + 1 }]) {
+    expect((await change("10:30", { ...original, scope: { ...original.scope, ...fields } })).status).toBe(409);
+  }
+  for (const time of ["8:00", "24:00", "00:60", "", {}, 0, undefined]) expect((await change(time)).status).toBe(400);
+  expect((await f.api(reviewedReminder, "PATCH", { review: { scope: original.scope }, defaultReminderTime: "01:10" })).status).toBe(400);
+  expect((await f.api(reviewedReminder, "PATCH", { review: original, defaultReminderTime: "00:01", subscribe: true })).status).toBe(400);
+  expect(await f.json(reminderPath)).toEqual({ defaultReminderTime: null });
+  const race = await Promise.all([change("00:00"), change("23:59")]);
+  expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+  const selected = await f.json<ReminderReview>(reviewedReminder);
+  expect(selected.defaultReminderTime).toBe(race[0]!.ok ? "00:00" : "23:59");
+  expect(await race.find(r => r.ok)!.json()).toEqual(selected);
+  await f.json(reminderPath, "PATCH", { defaultReminderTime: "08:45" });
+  expect((await change(null, selected)).status).toBe(409);
+  process.env.OPENOX_NOTIFICATION_SETTINGS = "0";
+  expect((await f.json("/api/settings")).features.notificationSettings).toBeUndefined();
+  expect((await change(null, selected)).status).toBe(404);
+  expect(await f.json(reminderPath)).toEqual({ defaultReminderTime: "08:45" });
+  expect(await f.json(reminderPath, "PATCH", { defaultReminderTime: null })).toEqual({ defaultReminderTime: null });
+}, notificationTrial, { browser: false }), 25_000);
+
+test("NXW-473 changing the workspace default only arms new day-only plans in the requested zone", () => fixture(async f => {
+  const model = await useModel(f), prior = await f.json("/api/permissions");
+  const timeZone = "Asia/Tokyo", dueDate = "2035-05-16";
+  const add = async (title: string) => (await f.json("/api/todos", "POST", { title, timeZone, dueDate }, { "idempotency-key": crypto.randomUUID() })).todo;
+  const first = await add("First date");
+  expect(first).toMatchObject({ dueAt: null, reminder: null, plannedFor: { date: dueDate, timeZone } });
+  const review = await f.json<ReminderReview>(reviewedReminder);
+  const changed = await f.json<ReminderReview>(reviewedReminder, "PATCH", { review, defaultReminderTime: "08:45" });
+  const next = await add("Second date");
+  expect(next).toMatchObject({ dueAt: "2035-05-15T23:45:00.000Z", timeZone, reminder: "pending" });
+  await f.json(reviewedReminder, "PATCH", { review: changed, defaultReminderTime: null });
+  const last = await add("Third date");
+  expect(last).toMatchObject({ dueAt: null, reminder: null, plannedFor: { date: dueDate, timeZone } });
+  expect(await f.json(`/api/todos/${first.id}`)).toEqual(first);
+  expect(await f.json(`/api/todos/${next.id}`)).toEqual(next);
+  expect(await f.json("/api/permissions")).toEqual(prior);
+  expect((await f.json("/api/notifications")).unreadCount).toBe(0);
+  expect(model.requests).toHaveLength(0);
+}, notificationTrial, { browser: false }), 25_000);
+
+for (const touch of [false, true]) test(`NXW-474/475/478 reminder settings retain unsaved time and check a lost receipt on ${touch ? "phone" : "desktop"}`, () => fixture(async f => {
+  const model = await useModel(f), page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1280, { touch, language: touch ? "zh" : "en", dark: touch });
+  try {
+    if (touch) {
+      await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "ios", showHosts() {} }));
+      await page.reload();
+    }
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const id = (key: string) => page.getByTestId(key);
+    const editor = id("composer-input"), row = id("notifications-row"), time = id("reminder-default-time");
+    const save = id("reminder-default-save"), check = id("reminder-default-check"), close = id("notifications-close");
+    const status = id("reminder-default-status"), error = id("reminder-default-error"), clear = id("reminder-default-clear");
+    const pending = id("notifications").locator('input[type="time"]:enabled');
+    const requests: string[] = [];
+    page.on("request", r => { if (r.method() !== "GET" && /\/api\/(?:todos|push|notifications)/.test(r.url())) requests.push(r.method()+" "+r.url().slice(f.origin.length)); });
+    await editor.fill("Keep my reminder draft");
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await row.click();
+    await pending.waitFor();
+    expect(await time.inputValue()).toBe("");
+    expect(await save.isDisabled()).toBeTrue();
+    if (touch) expect(await id("notifications-state").innerText()).toContain("活动");
+    await time.fill("08:45");
+    await close.click();
+    await id("dialog-cancel").click();
+    expect(await time.inputValue()).toBe("08:45");
+    expect(requests).toEqual([]);
+    await page.route("**/api/todos/preferences*", async route => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      await route.fetch();
+      await route.abort();
+    }, { times: 1 });
+    await save.click();
+    await check.waitFor();
+    expect(requests).toEqual(["PATCH " + reviewedReminder]);
+    expect((await f.json(reminderPath)).defaultReminderTime).toBe("08:45");
+    expect(await time.inputValue()).toBe("08:45");
+    expect(await save.isDisabled()).toBeTrue();
+    expect(await status.textContent()).toBe("");
+    await shot(page, `reminder-unknown-${touch ? "compact" : "wide"}`);
+    await page.route("**/api/todos/preferences*", async route => {
+      const body = await (await route.fetch()).json();
+      body.scope.device = "different";
+      await route.fulfill({ json: body });
+    }, { times: 1 });
+    await check.click();
+    await error.waitFor();
+    expect(await check.isVisible()).toBeTrue();
+    expect(await save.isDisabled()).toBeTrue();
+    await check.click();
+    await check.waitFor({ state: "hidden" });
+    expect(requests).toHaveLength(1);
+    expect(await time.inputValue()).toBe("08:45");
+    await time.fill("11:15");
+    await f.json(reminderPath, "PATCH", { defaultReminderTime: "13:50" });
+    await save.click();
+    await check.waitFor();
+    expect(await time.inputValue()).toBe("11:15");
+    expect((await f.json(reminderPath)).defaultReminderTime).toBe("13:50");
+    await check.click();
+    await check.waitFor({ state: "hidden" });
+    expect(await status.innerText()).toContain("13:50");
+    expect(await time.inputValue()).toBe("11:15");
+    expect(await save.isEnabled()).toBeTrue();
+    await shot(page, `reminder-competing-${touch ? "compact" : "wide"}`);
+    await close.click();
+    await id("dialog-confirm").click();
+    await id("notifications").waitFor({ state: "hidden" });
+    await row.click();
+    await pending.waitFor();
+    expect(await time.inputValue()).toBe("13:50");
+    await clear.click();
+    expect(await time.inputValue()).toBe("");
+    expect(requests).toHaveLength(2);
+    await save.click();
+    await pending.waitFor();
+    expect(await save.isDisabled()).toBeTrue();
+    expect((await f.json(reminderPath)).defaultReminderTime).toBeNull();
+    expect(requests).toEqual(Array(3).fill("PATCH " + reviewedReminder));
+    await close.click();
+    await id("settings-close").click();
+    expect(await editor.inputValue()).toBe("Keep my reminder draft");
+    expect(model.requests).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, notificationTrial), 50_000);
+
+test.if(process.platform === "darwin")("NXW-476/479 paired notification settings compare the other device and distinguish null from midnight", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    for (const on of [true, false]) await fixture(async f => {
+      const model = await useModel(f);
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.profile.id, work, action: on ? "reminders" : "reminders-off" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe(input.action);
+      expect(await f.json(reminderPath)).toEqual({ defaultReminderTime: null });
+      expect(model.requests).toHaveLength(0);
+    }, { ...notificationTrial, OPENOX_NOTIFICATION_SETTINGS: on ? "1" : "0" }, { browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+for (const entry of ["paired", "previous", "inbox"] as const) test(`NXW-477/479 ${entry} notification support never requests delivery on entry`, () => fixture(async f => {
+  const model = await useModel(f), inbox = entry === "inbox";
+  const page = await f.open(f.mac, 1280, { hash: inbox ? "#/inbox" : "#/settings/general" });
+  const changes: string[] = [];
+  try {
+    page.on("request", request => {
+      if (request.method() !== "GET" && /\/api\/(todos|push|notifications)/.test(request.url())) changes.push(request.url());
+    });
+    if (entry === "paired") {
+      await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "macos", showHosts() {} }));
+      await page.reload();
+    }
+    await page.getByTestId(inbox ? "inbox-permissions" : "notifications-row").click({ timeout: 5000 });
+    const support = page.getByTestId("notifications-message"), field = page.getByTestId("reminder-default-time");
+    await support.waitFor();
+    if (entry === "paired") {
+      const note = await page.getByTestId("notifications-state").innerText();
+      expect(note).toContain("Activity");
+      expect(note).not.toContain("coming soon");
+      expect(await page.getByTestId("notifications-allow").count()).toBe(0);
+    }
+    if (entry === "previous") {
+      await page.locator('[data-testid="reminder-default-time"]:enabled').waitFor();
+      expect(await field.inputValue()).toBe("");
+      expect(await page.getByTestId("reminder-default-clear").count()).toBe(0);
+    } else expect(await field.count()).toBe(0);
+    await page.getByTestId("notifications-close").click();
+    expect(changes).toEqual([]);
+    expect(model.requests).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, { ...notificationTrial, OPENOX_MUSE_PARITY: entry === "inbox" ? "0" : "1",
+  OPENOX_PROACTIVE_AGENT: entry === "previous" ? "1" : "0", OPENOX_NOTIFICATION_SETTINGS: entry === "previous" ? "0" : "1" }), 25_000);
+
 test.if(process.platform === "darwin")("NXW-451 two presentations of the paired index keep independent language and action identity", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
