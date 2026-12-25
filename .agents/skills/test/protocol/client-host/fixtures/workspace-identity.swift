@@ -18,6 +18,29 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "data" || input.action == "data-off" {
+            guard initial.dataSettings == (input.action == "data") else { throw WorkspaceClient.Issue.incompatible }
+            if initial.dataSettings {
+                let peer = try await paired(input.peer)
+                let overview = try await client.dataOverview(), other = try await peer.dataOverview()
+                guard !overview.resetPending, overview.caller.device != other.caller.device else { throw WorkspaceClient.Issue.replaced }
+                let rows = try await client.archivedChats()
+                guard rows.count == 1, let original = rows.first, original.title == "Terrace",
+                      original.review?.scope == overview.caller else { throw WorkspaceClient.Issue.unconfirmed }
+                do {
+                    try await peer.unarchive(original)
+                    preconditionFailure("Used a different device’s review")
+                } catch WorkspaceClient.Issue.replaced {}
+                do {
+                    try await client.unarchive(original)
+                    preconditionFailure("Expected an interrupted reply")
+                } catch let failure as ComputerAPI.Failure where failure.status == 503 {}
+                guard try await client.isUnarchived(original), try await client.archivedChats().isEmpty,
+                      try await peer.chatList().contains(where: { $0.id == original.id }) else { throw WorkspaceClient.Issue.unconfirmed }
+            }
+            print(input.action)
+            return
+        }
         if input.action.hasPrefix("access-") {
             let edit = input.action == "access-edit"
             guard initial.accessPanels == (input.action != "access-off") else { throw WorkspaceClient.Issue.incompatible }

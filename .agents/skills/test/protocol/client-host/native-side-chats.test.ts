@@ -254,7 +254,114 @@ test("NXW-123: an older Host never treats a checked request as an ordinary mutat
   expect((await view(f, id)).summary.title).toBe("Keep this chat");
 }, { ...enabled, OPENOX_NATIVE_SIDE_CHATS: "0" }, { name: "side-legacy", browser: false }), 30_000);
 
-test("NXW-125: archiving the original moves only its recurring task and preserves the one-time reminder", () => fixture(async f => {
+const dataOptions = { ...enabled, OPENOX_UI_POLISH: "1", OPENOX_DATA_SETTINGS: "1" };
+const overview = "/api/data-controls?review=1";
+const archives = "/api/conversations/archived";
+const archived = (id: number) => path(id) + "/archived";
+type Archive = { id: number; title: string; createdAt: number; lastActivity: number | null; review: Review & { id: number } };
+const rows = async (f: Fixture) => (await f.json<{ items: Archive[] }>(archives)).items;
+const restore = (f: Fixture, row: Archive) => f.api(archived(row.id), "PATCH", { review: row.review, archived: false });
+
+test("NXW-531/543 only the selected paired workspace offers a reviewed Data controls page", () => fixture(async f => {
+  const before = await f.json("/api/data-controls");
+  const response = await f.api(overview);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  const checked = await response.json();
+  expect(checked.caller).toMatchObject({ connection: f.host.profile.id, epoch: f.host.contentEpoch, device: expect.any(String) });
+  expect(checked).toEqual({ ...before, caller: checked.caller });
+  expect(checked.collector).toEqual({ available: false, sending: false });
+  expect(await f.json(archives)).toEqual({ scope: checked.caller, items: [] });
+  expect((await f.api(overview + "&reset=1")).status).toBe(400);
+  expect((await f.api(overview, "POST", {})).status).toBe(405);
+  for (const url of [archives, overview]) expect((await f.api(url, "GET", undefined, { origin: "https://another.example.invalid" })).ok).toBeFalse();
+  process.env.OPENOX_DATA_SETTINGS = "0";
+  expect((await f.json("/api/settings")).features.dataSettings).toBeUndefined();
+  expect((await f.api(overview)).status).toBe(404);
+  expect((await f.api(archives)).status).toBe(404);
+  expect(await f.json("/api/data-controls")).toEqual(before);
+}, dataOptions, { name: "data-scope", browser: false }), 30_000);
+
+test("NXW-532–534 archived metadata follows pagination and only the original checked chat can return", () => fixture(async f => {
+  const model = await useModel(f);
+  const first = await ask(f, "Only the original message, not the title");
+  const before = (await view(f, first)).blocks;
+  const side = await latest(f, first);
+  await f.json(path(first), "PATCH", { title: "Garden", archived: true });
+  const original = (await rows(f))[0]!;
+  expect(original).toMatchObject({ id: first, title: "Garden", review: { id: first } });
+  expect(Object.keys(original).sort()).toEqual(["createdAt", "id", "lastActivity", "review", "title"]);
+  expect(JSON.stringify(original)).not.toContain("Only the original message");
+  await f.json("/api/conversations/main", "POST", {});
+  await f.json("/api/conversations", "POST", { temporary: true });
+  for (let i = 0; i < 101; i++) await newChat(f);
+  const second = await ask(f, "One more message");
+  await f.json(path(second), "PATCH", { title: "Garden", archived: true });
+  const requests = model.requests.length;
+  const all = await rows(f);
+  expect(all.map(item => item.id)).toEqual([second, first]);
+  expect(all[0]!.title).toBe(all[1]!.title);
+  expect((await f.api(archived(first), "PATCH", { review: side, archived: false })).status).toBe(409);
+  expect((await f.api(archived(second), "DELETE", { review: original.review, confirm: true })).status).toBe(409);
+  expect((await remove(f, first, original.review)).status).toBe(409);
+  expect((await change(f, first, original.review, { favorite: true })).status).toBe(409);
+  for (const change of [{ archived: true }, { title: "Wrong" }, { archived: false, favorite: true }]) {
+    expect((await f.api(archived(first), "PATCH", { review: original.review, ...change })).status).toBe(400);
+  }
+  expect((await f.api(archived(first), "DELETE", { review: original.review })).status).toBe(400);
+  for (const mismatch of [{ device: "other" }, { connection: crypto.randomUUID() }, { epoch: original.review.scope.epoch + 1 }]) {
+    const review = { ...original.review, scope: { ...original.review.scope, ...mismatch } };
+    expect((await f.api(archived(first), "PATCH", { review, archived: false })).status).toBe(409);
+  }
+  await f.json(path(first), "PATCH", { title: "Updated on another device" });
+  expect((await restore(f, original)).status).toBe(409);
+  const fresh = (await rows(f)).find(row => row.id === first)!;
+  const changed = await Promise.all([restore(f, fresh), restore(f, fresh)]);
+  expect(changed.map(result => result.status).sort()).toEqual([200, 409]);
+  expect(await f.json(archived(first))).toEqual({ id: first, archived: false, scope: fresh.review.scope });
+  await f.json(path(first), "PATCH", { archived: true });
+  expect((await restore(f, fresh)).status).toBe(409);
+  const current = (await rows(f)).find(row => row.id === first)!;
+  expect((await restore(f, current)).status).toBe(200);
+  await f.restart();
+  expect((await rows(f)).map(item => item.id)).toEqual([second]);
+  expect((await view(f, first)).blocks).toEqual(before);
+  expect((await list(f)).find(item => item.id === first)?.sideActions).toBeDefined();
+  expect(model.requests).toHaveLength(requests);
+}, dataOptions, { name: "reviewed-archive", browser: false }), 75_000);
+
+test.if(process.platform === "darwin")("NXW-535 paired Data controls verifies a lost restore by reading, never replaying", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    for (const on of [true, false]) await fixture(async f => {
+      const model = await useModel(f), id = await newChat(f);
+      await f.json(path(id), "PATCH", { title: "Terrace", archived: true });
+      const content = f.host.withContentRequest.bind(f.host);
+      let changes = 0, checks = 0;
+      f.host.withContentRequest = async (req, mutation, run) => {
+        const answer = await content(req, mutation, run);
+        if (new URL(req.url).pathname === archived(id)) {
+          if (req.method === "GET") checks++;
+          else {
+            changes++;
+            throw new HTTPError(503, "Interrupted after saving");
+          }
+        }
+        return answer;
+      };
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.profile.id, work, action: on ? "data" : "data-off" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 35_000 });
+      const text = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(text.trim()).toBe(input.action);
+      expect([changes, checks]).toEqual(on ? [1, 1] : [0, 0]);
+      expect((await view(f, id)).summary.archived === true).toBe(!on);
+      expect(model.requests).toEqual([]);
+    }, { ...dataOptions, OPENOX_DATA_SETTINGS: on ? "1" : "0" }, { browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 100_000);
+
+test("NXW-125/534: archiving the original moves only its recurring task and preserves the one-time reminder", () => fixture(async f => {
   const model = await useModel(f), id = await newChat(f);
   for (const [name, fields] of [["Every week", { frequency: "weekly", weekday: "wednesday", hour: 14, minute: 5 }],
     ["Just once", { frequency: "once", fireAt: new Date(Date.now() + 86_400_000).toISOString() }]] as const) {
@@ -287,8 +394,12 @@ test("NXW-125: archiving the original moves only its recurring task and preserve
   expect((await remove(f, id, review)).status).toBe(409);
   await f.json(path(id), "PATCH", { archived: false });
   expect((await schedules()).find(item => item.name === "Every week")?.conversationId).toBe(main);
+  await f.json(path(id), "PATCH", { archived: true });
+  expect((await restore(f, (await rows(f))[0]!)).status).toBe(200);
+  expect((await schedules()).find(item => item.name === "Every week")?.conversationId).toBe(main);
+  expect((await schedules()).find(item => item.name === "Just once")?.conversationId).toBe(id);
   expect(model.requests).toHaveLength(requests);
-}, enabled, { name: "side-archive", browser: false }), 60_000);
+}, dataOptions, { name: "side-archive", browser: false }), 60_000);
 
 test("NXW-126: a stale delete never interrupts an active request, held correction or attachment upload", () => fixture(async f => {
   const model = await useModel(f), id = await ask(f, "Original task"), review = await latest(f, id);
