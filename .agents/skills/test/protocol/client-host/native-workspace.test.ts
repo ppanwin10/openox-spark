@@ -5837,6 +5837,7 @@ for (const [tab, choice, path, retry, target, focus] of [
   const writes: string[] = [];
   try {
     page.setDefaultTimeout(5500);
+    await simulatedSpeech(page);
     await id("composer-input").fill("Only in this conversation");
     await go("/" + tab);
     if (tab === "voice") await id("voice-row").click();
@@ -5855,6 +5856,17 @@ for (const [tab, choice, path, retry, target, focus] of [
     await page.waitForFunction(() => !location.hash.includes("?"));
     expect(await id(retry).isVisible()).toBeTrue();
     expect(new URL(page.url()).hash).toBe("#/settings/" + tab);
+    await go("/services?review=advanced");
+    await page.waitForFunction(() => !location.hash.includes("?"));
+    expect(await id(retry).isVisible()).toBeTrue();
+    expect(new URL(page.url()).hash).toBe("#/settings/" + tab);
+    if (tab === "websearch") {
+      await page.setViewportSize({ width: 600, height: 840 });
+      await page.waitForFunction(() => matchMedia("(max-width: 600px)").matches);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(await id(retry).isVisible()).toBeTrue();
+      await page.setViewportSize({ width: 1280, height: 860 });
+    }
     await shot(page, "joined-held-" + tab);
     await id(retry).click();
     if (tab === "voice") await page.locator('[data-testid="voice-choose-park"][aria-checked=true]').waitFor();
@@ -5867,6 +5879,7 @@ for (const [tab, choice, path, retry, target, focus] of [
     await id(touch && target.startsWith("?") ? "muse-settings-list-close" : "settings-close").click();
     await id("settings").waitFor({ state: "detached" });
     expect(await id("composer-input").inputValue()).toBe("Only in this conversation");
+    expect(await page.evaluate(() => Reflect.get(window, "__speech").starts)).toBe(0);
     expect(writes).toEqual([path]);
     expect(model.requests).toHaveLength(0);
     expect(media.spoken).toHaveLength(0);
@@ -5888,6 +5901,7 @@ for (const touch of [false, true]) test(`NXW-569/573/577 all ten Settings sectio
   const writes: string[] = [];
   try {
     page.setDefaultTimeout(6000);
+    await simulatedSpeech(page);
     await id("composer-input").fill("Unsent across all sections");
     page.on("request", request => {
       if (request.method() !== "GET" && !request.url().endsWith("/api/presence")) writes.push(new URL(request.url()).pathname);
@@ -5902,7 +5916,13 @@ for (const touch of [false, true]) test(`NXW-569/573/577 all ten Settings sectio
       await id(control).waitFor();
       await page.locator(".settings-main").evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)).then(() => {}));
       expect(await row.getAttribute("aria-current")).toBe("page");
-      expect(await noSideScroll(page)).toBeTrue();
+      if (name === "services" && touch) {
+        await id("folders-empty").waitFor();
+        const featured = page.locator(".connector-featured-grid");
+        expect(await featured.evaluate(grid => getComputedStyle(grid).overflowX === "auto" && grid.scrollWidth > grid.clientWidth)).toBeTrue();
+        expect(await id("settings-body").evaluate(body => body.scrollWidth <= body.clientWidth &&
+          [...body.querySelectorAll("*")].every(node => node.closest(".connector-featured-card") || node.getBoundingClientRect().right <= innerWidth + .5))).toBeTrue();
+      } else expect(await noSideScroll(page)).toBeTrue();
       expect(await id("muse-settings-error").count()).toBe(0);
       await shot(page, `joined-${name}-${touch}`);
       if (touch) await id("settings-back").click();
