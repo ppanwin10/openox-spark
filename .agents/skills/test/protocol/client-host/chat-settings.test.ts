@@ -1,11 +1,146 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { callTool, newChat, useModel, view, type Model } from "./fixtures/held-model";
-import { fixture, shot, type Fixture } from "./fixtures/model-browser";
+import { fixture, noSideScroll, shot, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 
 const flags = { OPENOX_CHAT_SETTINGS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1",
   OPENOX_PROACTIVE_AGENT: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_EVIDENCE_ONLY: "1" };
 const isolated = { browser: false, name: "settings-actions" };
+const storeFlags = { OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1", OPENOX_STORE_SETTINGS: "1", OPENOX_BROWSER_JOBS: "1" };
+const reviewedStore = "/api/passwords?review=1";
+const exampleSite = "https://a-long-store-name-for-testing-wrapped-labels.example.invalid";
+async function addWebsite(f: Fixture, site = exampleSite) {
+  const id = crypto.randomUUID(), username = crypto.randomUUID(), password = crypto.randomUUID();
+  const result = await f.json("/api/passwords", "POST", { id, requestId: crypto.randomUUID(), username, password, url: site + "/private-path" });
+  expect(result.inputApplied).toBeTrue();
+  return { id, site, username, password };
+}
+
+test("NXW-513/520 Secure store offers current website metadata, not login values or an unlocked computer", () => fixture(async f => {
+  const empty = await f.json(reviewedStore);
+  expect(empty).toMatchObject({ available: true, passwords: [], macLogin: "off", scope: { connection: f.host.profile.id, epoch: f.host.contentEpoch } });
+  const row = await addWebsite(f), second = await addWebsite(f, "https://another.example.invalid");
+  const response = await f.api(reviewedStore);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  const value = await response.json(), serialized = JSON.stringify(value);
+  for (const login of [row, second]) {
+    expect(serialized).not.toContain(login.username);
+    expect(serialized).not.toContain(login.password);
+  }
+  expect(serialized).not.toContain("private-path");
+  const original = await f.json("/api/passwords");
+  expect(value).toEqual({ ...original, scope: empty.scope, macLogin: "off" });
+  expect(value.passwords).toEqual([row, second].map(({ id, site }) => ({ id, site, revision: 1, connectedServices: 0 })));
+  expect((await f.api(reviewedStore, "POST", {})).status).toBe(405);
+  expect((await f.api(reviewedStore+"&extra=1")).status).toBe(400);
+  expect((await f.api(reviewedStore,"GET",undefined,{origin:"https://unrelated.example.invalid"})).ok).toBeFalse();
+  process.env.OPENOX_STORE_SETTINGS = "0";
+  expect((await f.api(reviewedStore)).status).toBe(404);
+  expect((await f.json("/api/settings")).features.storeSettings).toBeUndefined();
+  expect(await f.json("/api/passwords")).toEqual(original);
+  expect(f.opened).toEqual([]);
+},storeFlags,isolated),30_000);
+
+test.if(process.platform === "darwin")("NXW-514/520 paired Secure store reads only origin metadata from the same direct Host", async () => {
+  const work = await mkdtemp(join(tmpdir(),"native-agent-"));
+  try {
+    const executable = await workspaceCaller(work,"workspace-identity");
+    for (const enabled of [true,false]) await fixture(async f => {
+      const model = await useModel(f), row = await addWebsite(f), before = await f.json("/api/passwords");
+      const input = { origin:f.origin,cookie:f.phone,peer:f.mac,connection:f.host.profile.id,work,action:enabled ? "store" : "store-off" };
+      const child = Bun.spawn([executable], { stdin:new Blob([JSON.stringify(input)]), stdout:"pipe", stderr:"inherit",timeout:35000 });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output.trim()).toBe(enabled ? `settings/secrets?review=website&id=${row.id}&revision=1` : "store-off");
+      expect(await f.json("/api/passwords")).toEqual(before);
+      expect(model.requests).toHaveLength(0);
+      expect(f.opened).toEqual([]);
+    },{ ...storeFlags, OPENOX_STORE_SETTINGS: enabled ? "1" : "0" },isolated);
+  } finally { await rm(work,{recursive:true,force:true}); }
+},100_000);
+
+for (const phone of [false,true]) test(`NXW-515/516/519 Secure store opens only a reviewed row and leaves protected forms alone on ${phone ? "touch" : "desktop"}`, () =>
+  fixture(async f => {
+    const first = await addWebsite(f), second = await addWebsite(f);
+    const model = await useModel(f), before = await f.json("/api/passwords");
+    const page = await f.open(phone ? f.phone : f.mac,phone ? 375 : 1280,{language:phone ? "zh":"en",dark:phone,touch:phone});
+    const id = (key: string) => page.getByTestId(key), changes: string[] = [];
+    const go = (query: string) => page.evaluate(value => { location.hash = "#/settings/secrets?review=" + value; },query);
+    const row = id("muse-password-"+second.id), input = id("muse-password-url");
+    try {
+      await id("composer-input").fill("Keep the unsent note");
+      page.on("request", r => { if (r.method() !== "GET" && /\/api\/(passwords|secrets|browser-extensions|computer)/.test(r.url())) changes.push(r.method()); });
+      await go("website&id="+second.id+"&revision=1");
+      await row.waitFor({timeout:4500});
+      expect(await row.getByTestId("muse-password-menu").evaluate(node => node===document.activeElement)).toBeTrue();
+      expect(await id("muse-password-"+first.id).count()).toBe(1);
+      await shot(page,"store-rows-"+phone);
+      expect(await noSideScroll(page)).toBeTrue();
+      await go("add");
+      await input.waitFor({timeout:4500});
+      expect(new URL(page.url()).hash).toBe("#/settings/secrets");
+      expect(await id("muse-password-submit").isDisabled()).toBeTrue();
+      expect(await id("muse-password-password").getAttribute("type")).toBe("password");
+      await shot(page,"store-blank-"+phone);
+      await input.fill("https://draft.example.invalid");
+      await go("advanced");
+      await page.waitForURL(url => url.hash === "#/settings/secrets",{timeout:4000});
+      expect(await input.inputValue()).toBe("https://draft.example.invalid");
+      await id("muse-password-cancel").click();
+      await row.waitFor();
+      await go("website&id="+second.id+"&revision=2");
+      await id("store-row-changed").waitFor();
+      expect(await row.getByTestId("muse-password-menu").evaluate(node => node===document.activeElement)).toBeFalse();
+      await go("add&unexpected=1");
+      await page.waitForURL(url => url.hash === "#/settings/secrets",{timeout:4000});
+      await row.waitFor();
+      expect(await input.count()).toBe(0);
+      await go("advanced");
+      await id("secret-add").waitFor();
+      await page.locator('[data-testid="settings-back"]:visible').click();
+      await row.waitFor();
+      await id("settings-close").click();
+      expect(await id("composer-input").inputValue()).toBe("Keep the unsent note");
+      expect(changes).toEqual([]);
+      expect(await f.json("/api/passwords")).toEqual(before);
+      expect(model.requests).toEqual([]);
+      expect(f.opened).toEqual([]);
+    } finally { await page.context().close(); }
+  },storeFlags),60_000);
+
+test("NXW-516/517 no Add after a changed scope, unavailable read or an earlier unconfirmed submission", () => fixture(async f => {
+  const page = await f.open(f.mac,1280), id = (key: string) => page.getByTestId(key);
+  try {
+    await id("composer-input").waitFor();
+    let invalid = true;
+    await page.route("**/api/passwords?review=1",async route => {
+      if (!invalid) return route.continue();
+      const result = await (await route.fetch()).json();
+      result.scope.device = "peer";
+      await route.fulfill({json:result});
+    });
+    await page.evaluate(() => { location.hash="#/settings/secrets?review=add"; });
+    await id("muse-password-error").waitFor({timeout:4500});
+    expect(await id("muse-password-add").isDisabled()).toBeTrue();
+    expect(await id("muse-password-empty").count()).toBe(0);
+    invalid = false;
+    await id("muse-password-retry").click();
+    await id("muse-password-empty").waitFor();
+    expect(await id("muse-password-form").count()).toBe(0);
+    const settings = await f.json("/api/settings");
+    await page.evaluate(key => {
+      sessionStorage.setItem(key,JSON.stringify({ id:crypto.randomUUID(),requestId:crypto.randomUUID(),operation:"add",expectedRevision:0 }));
+      location.hash="#/settings/secrets?review=add";
+    },`ox.password-request.${settings.host.id}.${settings.profile.id}`);
+    await id("muse-password-unknown").waitFor({timeout:4500});
+    expect(await id("muse-password-form").count()).toBe(0);
+    expect((await f.json("/api/passwords")).passwords).toEqual([]);
+  } finally { await page.context().close(); }
+},storeFlags),40_000);
 
 async function ask(f: Fixture, model: Model, id: number, action: string, fields: object, answer?: "Approve" | "Deny") {
   const tool = "ox_settings_" + action;

@@ -18,6 +18,17 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "store" || input.action == "store-off" {
+            guard initial.storeSettings == (input.action == "store") else { throw WorkspaceClient.Issue.incompatible }
+            if !initial.storeSettings { print(input.action); return }
+            let peer = try await paired(input.peer)
+            let list = try await client.storeOverview(), second = try await peer.storeOverview()
+            guard list.macLogin == .off, list.scope.device != second.scope.device, list.passwords == second.passwords,
+                  list.passwords.count == 1, let website = list.passwords.first, website.site.hasSuffix(".example.invalid"),
+                  website.revision == 1, website.connectedServices == 0 else { throw WorkspaceClient.Issue.unconfirmed }
+            print(website.settingsPath)
+            return
+        }
         if input.action == "folders" || input.action == "folders-off" {
             guard initial.connectorSettings == (input.action == "folders"), initial.folderSettings == initial.connectorSettings
             else { throw WorkspaceClient.Issue.incompatible }
