@@ -290,6 +290,305 @@ struct WorkspaceConnectorView: View {
     }
 }
 
+private extension WorkspaceClient.Routine {
+    func title(_ ui: WorkspaceStrings) -> String {
+        kind == .morning ? ui("Morning note") : ui("Evening wrap-up")
+    }
+
+    func summary(_ ui: WorkspaceStrings) -> String {
+        if review.state == .custom { return ui("This task was customized. Manage it in Activity.") }
+        if review.state == .busy { return ui("A message is being prepared.") }
+        if waiting { return ui("Waiting for your Main chat to be free.") }
+        if lastOutcome == "failed" { return enabled ? ui("The last run failed. Check Activity.") : ui("Paused after a failed run. Check Activity.") }
+        guard enabled, let nextFireAt, let zone = TimeZone(identifier: timeZone) else {
+            return kind == .morning ? ui("Off. Get a note each morning.") : ui("Off. Get a wrap-up each evening.")
+        }
+        var style = Date.FormatStyle(date: .abbreviated, time: .shortened).locale(ui.formatLocale)
+        style.timeZone = zone
+        let next = Date(timeIntervalSince1970: Double(nextFireAt) / 1000).formatted(style)
+        return ui("Next: \(next)")
+    }
+
+    func disclosure(_ ui: WorkspaceStrings) -> String {
+        kind == .morning
+            ? ui("Turning this on allows read-only access to tasks, goals, Feed and Ideas. Your note appears in Main chat and Activity. If your computer is asleep, it arrives after it wakes.")
+            : ui("Turning this on allows read-only access to tasks, goals and schedules. Your wrap-up appears in Main chat and Activity. It’s skipped if your computer wakes more than three hours late.")
+    }
+}
+
+private extension WorkspaceStrings {
+    var routineLanguage: String { formatLocale.language.languageCode?.identifier == "zh" ? "zh-Hans" : "en" }
+}
+
+struct WorkspaceRoutineSettings: View {
+    typealias Routine = WorkspaceClient.Routine
+    @Environment(\.workspaceStrings) private var ui
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    @Binding var saving: Bool
+    @Binding var editing: Routine?
+    @State private var items: [Routine] = []
+    @State private var issue: LocalizedStringResource?
+    @State private var requested: Routine.Kind?
+    @State private var retry = 0
+    @State private var loading = true
+    @ScaledMetric(relativeTo: .footnote) private var detail: CGFloat = 13
+
+    private var eligible: Bool { session.uses(client) && session.settingsPresented && session.index?.routineSettings == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let issue {
+                WorkspaceSettingsCard {
+                    Text(ui(issue)).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 18).padding(.top, 14)
+                    Button(action: check) {
+                        Label(ui("Check result"), systemImage: "arrow.clockwise")
+                            .padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.routine-result")
+                }
+            } else if items.isEmpty {
+                ProgressView(ui("Checking…")).frame(minHeight: 44)
+            } else {
+                ForEach(items) { item in group(item) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(saving || loading || !eligible)
+        .task(id: "\(retry):\(session.reload):\(session.taskRevision):\(editing == nil)") {
+            guard eligible, !saving, editing == nil, issue == nil else { return }
+            loading = true
+            do {
+                let latest = try await client.routines()
+                guard !Task.isCancelled, eligible else { return }
+                items = latest
+            } catch {
+                guard !Task.isCancelled, eligible else { return }
+                issue = "Couldn’t load daily routines. Check your connection and try again."
+                session.accessFailed(error, from: client)
+            }
+            loading = false
+        }
+    }
+
+    private func check() {
+        issue = nil
+        retry += 1
+    }
+
+    private func group(_ item: Routine) -> some View {
+        let kind = item.kind.rawValue
+        let toggle: () -> Void = { perform(item, run: false) }
+        let edit: () -> Void = { if eligible, !saving, !loading, item.canRequest { editing = item } }
+        let request: () -> Void = { perform(item, run: true) }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(item.kind == .morning ? ui("Daily note") : ui("Evening wrap-up"))
+                .foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
+            WorkspaceSettingsCard {
+                Toggle(isOn: Binding(get: { item.enabled }, set: { if $0 != item.enabled { toggle() } })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.kind == .morning ? ui("Morning note") : ui("Wrap-up in your Main chat"))
+                        Text(verbatim: item.summary(ui)).font(.system(size: detail)).foregroundStyle(Theme.workspaceSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(WorkspaceSwitch(accent: session.palette))
+                .padding(.horizontal, 18).padding(.vertical, 8).frame(minHeight: 56)
+                .accessibilityIdentifier("workspace.routine.\(kind)").disabled(!item.ready)
+                if item.enabled && item.ready {
+                    Theme.settingsDivider
+                    Button(action: edit) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.kind == .morning ? ui("Time and city") : ui("Time"))
+                                Text(verbatim: [item.time, item.timeZone, item.city].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.system(size: detail)).foregroundStyle(Theme.workspaceSecondary)
+                            }
+                            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.system(size: 12)).accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 12).frame(minHeight: 56).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.routine-edit.\(kind)")
+                    .disabled(!item.canRequest)
+                    Theme.settingsDivider
+                    Button(action: request) {
+                        HStack(spacing: 12) {
+                            Text(ui("Send one now")).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Image(systemName: "play").font(.system(size: 12)).accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 10).frame(minHeight: 56).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.routine-send.\(kind)")
+                    .disabled(!item.canRequest)
+                }
+            }
+            if requested == item.kind {
+                Text(ui("Requested. Check your Main chat for the message.")).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(verbatim: item.disclosure(ui)).font(.system(size: detail)).foregroundStyle(Theme.workspaceSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+        }
+    }
+
+    private func perform(_ item: Routine, run: Bool) {
+        guard eligible, !loading, !saving, editing == nil, issue == nil, items.contains(item),
+              run ? item.canRequest : item.ready else { return }
+        saving = true
+        requested = nil
+        Task {
+            defer { saving = false }
+            do {
+                if run { try await client.requestRoutine(item) }
+                else { _ = try await client.changeRoutine(item, .enabled(!item.enabled), language: ui.routineLanguage) }
+                guard eligible else { return }
+                if run { requested = item.kind }
+                retry += 1
+            } catch {
+                guard eligible else { return }
+                if !run && !item.enabled && item.scheduleId == nil && (error as? ComputerAPI.Failure)?.status == 400 {
+                    issue = "Choose a default model before turning this on."
+                } else {
+                    issue = run ? "This request may have started. Check the result before asking again." :
+                        "Save not confirmed. Check the result before making another change."
+                }
+                session.accessFailed(error, from: client)
+            }
+        }
+    }
+}
+
+struct WorkspaceRoutineEditor: View {
+    typealias Routine = WorkspaceClient.Routine
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let dismiss: () -> Void
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var original: Routine
+    @State private var time: String
+    @State private var city: String
+    @State private var saving = false
+    @State private var uncertain = false
+    @State private var issue: LocalizedStringResource?
+    @State private var discard = false
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 15
+
+    init(item: Routine, client: WorkspaceClient, session: WorkspaceSession, dismiss: @escaping () -> Void) {
+        self.client = client
+        self.session = session
+        self.dismiss = dismiss
+        _original = State(initialValue: item)
+        _time = State(initialValue: item.time)
+        _city = State(initialValue: item.city ?? "")
+    }
+
+    private var eligible: Bool { session.uses(client) && session.settingsPresented && session.index?.routineSettings == true }
+    private var place: String { city.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var dirty: Bool { time != original.time || place != (original.city ?? "") }
+    private var validTime: Bool { WorkspaceClient.ReminderPreference.valid(time) }
+    private var validCity: Bool { place.isEmpty || Routine.validCity(place) }
+    private var canSubmit: Bool { eligible && !saving && (uncertain || dirty && validTime && validCity) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkspaceSettingsHeader(title: original.title(ui), closeID: "routine-close", targetSize: 48) {
+                if dirty { discard = true } else { dismiss() }
+            }
+            .disabled(saving)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: "\(ui("Time")) · \(original.timeZone)").fontWeight(.medium)
+                    TextField("HH:mm", text: $time)
+                        #if os(iOS)
+                        .keyboardType(.numbersAndPunctuation)
+                        #endif
+                        .textFieldStyle(.plain).monospacedDigit().autocorrectionDisabled()
+                        .padding(.horizontal, 14).frame(minHeight: 48)
+                        .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityLabel(ui("Time")).accessibilityIdentifier("workspace.routine-time")
+                    if !validTime {
+                        Text(ui("Enter a 24-hour time, for example 08:45.")).accessibilityIdentifier("workspace.routine-invalid")
+                    }
+                    if original.kind == .morning {
+                        Text(ui("City for the weather")).fontWeight(.medium)
+                        TextField(ui("City for the weather"), text: $city)
+                            .textFieldStyle(.plain).autocorrectionDisabled()
+                            .padding(.horizontal, 14).frame(minHeight: 48)
+                            .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityIdentifier("workspace.routine-city")
+                        Text(validCity ? ui("Leave it blank to skip the weather.") : ui("Enter a city name or leave it blank."))
+                            .foregroundStyle(validCity ? Theme.workspaceSecondary : Theme.text)
+                    }
+                    if let issue { Text(ui(issue)).fixedSize(horizontal: false, vertical: true) }
+                    Button(action: submit) {
+                        Text(saving ? ui("Working…") : uncertain ? ui("Check result") : ui("Save")).fontWeight(.semibold)
+                            .fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .foregroundStyle(canSubmit ? Color.workspaceBackground : Theme.workspaceSecondary)
+                            .background(canSubmit ? Theme.text : Theme.settingsCard, in: Capsule()).contentShape(Capsule())
+                    }
+                    .buttonStyle(WorkspacePress()).disabled(!canSubmit)
+                    .accessibilityIdentifier("workspace.routine-save")
+                }
+                .padding(.horizontal, 24).padding(.bottom, 24).disabled(saving)
+            }
+        }
+        .font(.system(size: size)).foregroundStyle(Theme.text).background(Theme.settingsBackground)
+        .interactiveDismissDisabled(dirty || saving)
+        .alert(ui("Discard changes?"), isPresented: $discard) {
+            Button(ui("Discard"), role: .destructive, action: dismiss).accessibilityIdentifier("workspace.routine-discard")
+            Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.routine-keep")
+        }
+        #if os(macOS)
+        .frame(width: 460, height: original.kind == .morning ? 442 : 308)
+        #else
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible).presentationCornerRadius(24)
+        .presentationBackground(Theme.settingsBackground)
+        #endif
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                if uncertain {
+                    let list = try await client.routines()
+                    guard eligible else { return }
+                    guard let latest = list.first(where: { $0.kind == original.kind }),
+                          latest.scheduleId == original.scheduleId, latest.canRequest else {
+                        issue = "The original routine changed. Close this form and review it in General."
+                        return
+                    }
+                    original = latest
+                    uncertain = false
+                    if dirty {
+                        let value = [latest.time, latest.city].compactMap { $0 }.joined(separator: " · ")
+                        issue = "Current setting: \(value). Your unsaved value is kept."
+                        return
+                    }
+                } else {
+                    _ = try await client.changeRoutine(original, .details(time: time, city: place.isEmpty ? nil : place),
+                                                       language: ui.routineLanguage)
+                }
+                if eligible { dismiss() }
+            } catch {
+                guard eligible else { return }
+                uncertain = true
+                issue = "Save not confirmed. Check the result before making another change."
+                session.accessFailed(error, from: client)
+            }
+        }
+    }
+}
+
 struct WorkspaceTaskPreferences: View {
     @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient

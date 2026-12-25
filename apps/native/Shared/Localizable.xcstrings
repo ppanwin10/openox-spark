@@ -2115,6 +2115,81 @@
         }
       }
     },
+    "Daily note": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
+    },
+    "Morning note": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "晨间简报" } } }
+    },
+    "Evening wrap-up": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "晚间回顾" } } }
+    },
+    "Wrap-up in your Main chat": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在主对话中接收回顾" } } }
+    },
+    "Turning this on allows read-only access to tasks, goals, Feed and Ideas. Your note appears in Main chat and Activity. If your computer is asleep, it arrives after it wakes.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "开启后，助手可以查看待办、目标、动态和灵感（只读）。简报会显示在主对话和「活动」中。如果电脑正在休眠，唤醒后会补发。" } } }
+    },
+    "Turning this on allows read-only access to tasks, goals and schedules. Your wrap-up appears in Main chat and Activity. It’s skipped if your computer wakes more than three hours late.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "开启后，助手可以查看待办、目标和定时任务（只读）。回顾会显示在主对话和「活动」中。如果电脑唤醒时已晚了三个多小时，当天就不再补发。" } } }
+    },
+    "Off. Get a note each morning.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已关闭。开启后每天早上收到一条简报。" } } }
+    },
+    "Off. Get a wrap-up each evening.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已关闭。开启后每天晚上收到一条回顾。" } } }
+    },
+    "Next: %@": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "下一条：%@" } } }
+    },
+    "Send one now": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "现在发一条" } } }
+    },
+    "Time and city": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "时间和城市" } } }
+    },
+    "Time": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "时间" } } }
+    },
+    "City for the weather": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "天气所在城市" } } }
+    },
+    "Leave it blank to skip the weather.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "留空则不包含天气。" } } }
+    },
+    "Enter a city name or leave it blank.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入城市名称，或留空。" } } }
+    },
+    "This task was customized. Manage it in Activity.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "这项任务已自定义，请在「活动」中管理。" } } }
+    },
+    "A message is being prepared.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在准备消息。" } } }
+    },
+    "Waiting for your Main chat to be free.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在等待主对话空闲。" } } }
+    },
+    "The last run failed. Check Activity.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "上次执行失败，请在「活动」中查看。" } } }
+    },
+    "Paused after a failed run. Check Activity.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "任务已暂停。上次执行失败，请在「活动」中查看。" } } }
+    },
+    "Couldn’t load daily routines. Check your connection and try again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法加载每日安排，请检查连接后重试。" } } }
+    },
+    "Choose a default model before turning this on.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先选择默认模型，再开启这项安排。" } } }
+    },
+    "This request may have started. Check the result before asking again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "可能已经开始了。请先查看结果，避免重复请求。" } } }
+    },
+    "Requested. Check your Main chat for the message.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已提交请求，请在主对话中查看消息。" } } }
+    },
+    "The original routine changed. Close this form and review it in General.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "原来的安排已更改。请关闭窗口，回到「常规」核对。" } } }
+    },
     "Notifications on this device": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此设备的通知" } } }
     },

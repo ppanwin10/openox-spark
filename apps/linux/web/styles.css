@@ -1325,6 +1325,10 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .checked-notifications :is(.button, .field, .sheet-tools .icon-button) { min-height: 44px; }
 .checked-notifications .sheet-tools .icon-button { min-width: 44px; }
 .checked-notifications .reminder-preferences :is([role="status"], [role="alert"]):empty { display: none; }
+.checked-routine .setting-row > svg { flex: none; color: var(--text-secondary); }
+.checked-routine .setting-text { flex: 1; overflow-wrap: anywhere; }
+.checked-routine .setting-row:disabled, .checked-routine .setting-row:has(.switch:disabled) { opacity: .7; }
+.checked-routine .button, .form-dialog:is([data-testid="daily-note-editor"], [data-testid="wrap-up-editor"]) .button { min-height: 44px; }
 @media (max-width: 899px), (pointer: coarse) {
   .proactive-card .button, .proactive-alert .button, .reminder-preferences .button { min-height: 44px; }
   .reminder-preferences { padding-inline: 16px; }

@@ -7,7 +7,7 @@ import { polished } from "./overlay-kit";
 import { hostText, isLanguage, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
-import { finishedTasks, routineGroup, routinesNow } from "./routines";
+import { finishedTasks, routineGroup, routinesNow, type RoutineScope } from "./routines";
 import { nameWithPlan, stateText, statusLines, todayText, tokensToday } from "./model-status";
 import { connectionKey, connectionName, matches, selectable, unavailableName } from "./model-selection";
 import { modelLabel } from "./model-picker";
@@ -67,6 +67,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     nativeLinkPress?: boolean;
     readingVoices?: boolean;
     notificationSettings?: boolean;
+    routineSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -413,6 +414,7 @@ export function refreshSettings(tab?: SettingsTab) {
   if (museSettings() && current === "services" && body?.getAttribute("aria-busy") === "true") return;
   if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
   if (current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]'))) return;
+  if (current === "general" && body?.querySelector("[data-routine-hold]")) return;
   if (current === "secrets" && passwordPage && passwordPage.target === body) { passwordPage.refresh(); return; }
   if (current === "data" && dataPage && dataPage.target === body) { dataPage.refresh(); return; }
   if (current === "services" && connectorPage && connectorPage.target === body) { connectorPage.refresh(); return; }
@@ -589,16 +591,16 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function notificationSettings() {
+function settingsScope(feature: "notificationSettings" | "routineSettings") {
   const original = host.settings();
-  if (!original?.features?.notificationSettings) return openNotifications();
+  if (!original?.features?.[feature]) return;
   const device = host.currentDevice();
-  openNotifications(scope => {
+  return (scope: RoutineScope) => {
     const active = host.settings();
-    return !!device && device === scope.device && host.currentDevice() === device && active?.features?.notificationSettings === true &&
+    return !!device && device === scope.device && host.currentDevice() === device && active?.features?.[feature] === true &&
       scope.connection === original.profile.id && active.profile.id === scope.connection &&
       scope.epoch === original.contentEpoch && active.contentEpoch === scope.epoch;
-  });
+  };
 }
 
 async function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
@@ -606,7 +608,8 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
   const preview = !target.childElementCount && (settings.proactiveMessages || settings.features?.runLimits) ? pagePreview("settings", t("previewLoading")) : undefined;
   if (preview) target.append(preview.element);
   // Decisions 0094 and 0097: the Daily note and the finished-task switch (the routines are asked for only with their gate on, so with it off this runs as it did).
-  const proactive = settings.proactiveMessages ? await routinesNow() : null;
+  const routineScope = settings.proactiveMessages && privateConnection() ? settingsScope("routineSettings") : undefined;
+  const proactive = settings.proactiveMessages ? await routinesNow(routineScope) : null;
   const routines = proactive?.routines ?? null;
   // Decision 0100: the hour after which a request pauses and asks (read only with the gate on).
   const longRun = settings.features?.runLimits ? await api<{ minutes: number }>("/api/run-limit").then(value => value, () => null) : null;
@@ -640,8 +643,9 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
       control: button(t(settings.quietDiscovery ? "quietPause" : "quietEnable"), "setting-quiet-discovery", () => void saved_(
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
-    richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", notificationSettings, "notifications-row")) : null,
-    ...(routines ?? []).map(routine => routineGroup(routine, { live, rerender: renderBody })),
+    richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(settingsScope("notificationSettings")), "notifications-row")) : null,
+    routineScope && !routines ? group(null, row({ title: t("routinesUnavailable"), control: button(t("museRetry"), "routine-retry", renderBody) })) : null,
+    ...(routines ?? []).map(routine => routineGroup(routine, { live, rerender: renderBody }, routineScope)),
     proactive?.finishedLine ? finishedTasks(proactive.finishedLine, { live, rerender: renderBody }) : null,
     longRun ? longRuns(longRun.minutes, live) : null,
     group(t("museAdvanced"), drill(t("models"), phone ? phoneModelLabel(settings) : settings.modelConnections

@@ -133,14 +133,20 @@ test("NXW-486 check a committed change and an interrupted request by reading, ne
 test("NXW-488 malformed routine offers show a recoverable error rather than an editable substitute", () => fixture(async f => {
   const page = await f.open(f.phone, 375, { touch: true });
   try {
+    await page.getByTestId("composer-input").waitFor();
+    let invalid = true, failures = 0;
     await page.route("**/api/routines?review=1", async route => {
+      if (!invalid) return route.continue();
+      failures++;
       const response = await route.fetch(), data = await response.json();
       data.routines[1].review.scope.device = "peer";
       await route.fulfill({ json: data });
-    }, { times: 1 });
+    });
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     await page.getByTestId("routine-retry").waitFor({ timeout: 4000 });
+    expect(failures).toBeGreaterThan(0);
     expect(await page.getByTestId("daily-note-switch").count()).toBe(0);
+    invalid = false;
     await page.getByTestId("routine-retry").click();
     await page.getByTestId("wrap-up-switch").waitFor();
     expect((await f.json("/api/schedules")).schedules).toHaveLength(0);

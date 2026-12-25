@@ -162,6 +162,7 @@ struct WorkspaceSettingsView: View {
     @State private var pane: Pane?
     @State private var choosingModel = false
     @State private var notifying = false
+    @State private var routineEditor: WorkspaceClient.Routine?
     @State private var access: WorkspaceAccessView.Page?
     #if os(macOS)
     @State private var help: WorkspaceRailHelp?
@@ -210,6 +211,9 @@ struct WorkspaceSettingsView: View {
         .interactiveDismissDisabled(busy)
         .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
         .sheet(isPresented: $notifying) { WorkspaceNotificationSettings(client: client, session: session) { notifying = false } }
+        .sheet(item: $routineEditor) { item in
+            WorkspaceRoutineEditor(item: item, client: client, session: session) { routineEditor = nil }
+        }
         .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
         #if os(macOS)
         .sheet(item: $help) { WorkspaceRailHelpView(item: $0) }
@@ -407,6 +411,9 @@ struct WorkspaceSettingsView: View {
                     if current, !busy, session.index?.notificationSettings == true { notifying = true }
                 }
             }
+        }
+        if index.routineSettings {
+            WorkspaceRoutineSettings(client: client, session: session, saving: $saving, editing: $routineEditor)
         }
         if index.finishedLine || index.runLimits {
             WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $saving, polished: true)

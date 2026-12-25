@@ -2574,6 +2574,7 @@ function connectEvents() {
   // Decision 0063: the Connectors page follows the same changes as Settings › Connectors.
   for (const name of ["services", "repositories"]) events.addEventListener(name, () => connectorsPage?.directory.refresh());
   events.addEventListener("schedules", () => {
+    if (state.settings?.features?.routineSettings) refreshSettings("general");
     if (proactiveMode()) refreshGoals();
     if (museMode()) window.dispatchEvent(new Event("ox-schedules-changed"));
     if (museMode()) refreshMuseAgent();
