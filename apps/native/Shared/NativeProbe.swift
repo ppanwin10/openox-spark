@@ -7,8 +7,12 @@ import WebKit
 final class NativeProbe: NSObject, WKScriptMessageHandlerWithReply {
     static let handlerName = "openoxNativeProbe"
     private let host: HostRecord
+    private let offersSignOut: Bool
 
-    init(host: HostRecord) { self.host = host }
+    init(host: HostRecord, offersSignOut: Bool) {
+        self.host = host
+        self.offersSignOut = offersSignOut
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
         let security = message.frameInfo.securityOrigin
@@ -18,12 +22,33 @@ final class NativeProbe: NSObject, WKScriptMessageHandlerWithReply {
         if security.port != 0 { components.port = security.port }
         // Only the Host's own page, in the main frame, may ask.
         guard message.frameInfo.isMainFrame, let origin = components.url, HostAddress.sameOrigin(origin, host.origin) else { replyHandler(nil, "refused"); return }
+        if let action = message.body as? String, action == "sign-out-ready" {
+            replyHandler(signOutReady(message.webView), nil)
+            return
+        }
         let host = self.host
         Task { @MainActor in
             let kind = await Self.kind(for: host)
             Log.workspace.info("probe host=\(host.address, privacy: .public) kind=\(kind, privacy: .public)")
             replyHandler(["kind": kind], nil)
         }
+    }
+
+    private func signOutReady(_ view: WKWebView?) -> Bool {
+        let app = AppModel.shared
+        guard offersSignOut, !app.blocksSignOut, app.sheet == nil,
+              let view, app.webView === view, view.configuration.websiteDataStore === WebsiteData.store(for: host.id),
+              let url = view.url, host.owns(url), ["/", "/index.html"].contains(url.path), url.query == nil, !view.isLoading,
+              view.microphoneCaptureState == .none, view.cameraCaptureState == .none,
+              let selected = app.store.selected, selected.id == host.id, selected.kind == host.kind, selected.origin == host.origin,
+              selected.connectionID == host.connectionID, selected.caFingerprint == host.caFingerprint else { return false }
+        #if os(iOS)
+        guard !app.previewPresented, !app.nativeViewer, app.dismissingPreviewForSpace == nil else { return false }
+        #else
+        guard !app.switchingWorkspace, !app.usesNativeMain, view.window?.attachedSheet == nil else { return false }
+        #endif
+        guard let session = app.switchingSession else { return true }
+        return session.matches(host) && !session.settingsPresented && !session.holdsSignOut
     }
 
     static func kind(for host: HostRecord) async -> String {

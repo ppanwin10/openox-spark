@@ -74,6 +74,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     accessPanels?: boolean;
     dataSettings?: boolean;
     setupSettings?: boolean;
+    signOutReview?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -116,6 +117,8 @@ export interface SettingsHost {
   close(): void;
   openHost(address: string, live?: () => boolean): Promise<void>;
   signOut(): Promise<void>;
+  clearForSignOut(): Promise<boolean>;
+  checkedSignOut(scope: RoutineScope, checkOnly: boolean): Promise<boolean>;
   openPage(id: string): void;
   presentPage(id: string): void;
   importConversation(file: File): void;
@@ -337,7 +340,10 @@ function themeColors(theme: string | undefined, workspace: boolean) {
 
 export const settingsOpen = () => !!dialog?.open;
 export const settingsTab = () => current;
+let signOutCheck: RoutineScope | undefined;
+export function clearSignOutCheck() { signOutCheck = undefined; }
 export function pendingSettingsVerification(settings: Settings) {
+  if (signOutCheck?.connection === settings.profile.id && signOutCheck.epoch === settings.contentEpoch) return true;
   const suffix = `${settings.host.id}.${settings.profile.id}`;
   const password = `ox.password-request.${suffix}`, secret = `ox.secrets.request.${suffix}`;
   if (passwordRecoveryKey === password && passwordRecovery || secretRecovery?.scope === secret && secretRecovery.intent) return true;
@@ -372,19 +378,19 @@ function focusSetup() {
 export function openSettings(context: SettingsHost, tab: SettingsTab | null, review?: string) {
   storeRequest = undefined;
   let request: string | undefined;
-  if (review !== undefined && tab) {
+  if (review !== undefined) {
     const settings = context.settings();
     const verifying = settings && pendingSettingsVerification(settings);
     if (setupInput() || passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() || dataPage?.pending() ||
         body?.querySelector(".device-revoke[aria-busy=true]") || document.querySelector("dialog[open]:not(.settings-dialog)") ||
-        dialog?.open && verifying && current !== tab) {
+        dialog?.open && verifying && (current !== tab || !tab)) {
       history.replaceState(null, "", current ? "#/settings/" + current : "#/settings");
       return;
     }
-    history.replaceState(null, "", "#/settings/"+tab);
+    history.replaceState(null, "", tab ? "#/settings/" + tab : "#/settings");
     if (settings && privateConnection() && !verifying) {
       if (tab === "secrets" && settings.features?.storeSettings) storeRequest = storeDestination(review);
-      if (tab === "data" ? settings.features?.dataSettings : tab === "security" || tab === "permissions" ?
+      if (!tab ? settings.features?.signOutReview : tab === "data" ? settings.features?.dataSettings : tab === "security" || tab === "permissions" ?
           settings.features?.accessPanels : settings.features?.setupSettings) request = review;
     }
   }
@@ -438,6 +444,7 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, rev
   [richSettings() ? null : dialog.querySelector<HTMLElement>(current ? `[data-testid="settings-tab-${current}"]` : ".settings-tab"),
     richSettings() ? null : dialog.querySelector<HTMLElement>('[data-testid="settings-back"]'), dialog].find(element => element?.getClientRects().length)?.focus({ preventScroll: true });
   focusSetup();
+  if (!tab && request === "review=logout" && host.currentDevice()) dialog.querySelector<HTMLButtonElement>(".review-signout button")?.focus();
 }
 
 export function closeSettings(animate = true) {
@@ -493,6 +500,67 @@ export function refreshSettings(tab?: SettingsTab) {
   renderBody();
 }
 
+function signOutControl() {
+  const settings = host.settings(), shell = nativeShell();
+  const reviewed = settings?.features?.signOutReview && privateConnection() && (!shell?.previewWorkspace || !!shell.signOutReady);
+  const device = host.currentDevice();
+  const scope = device && settings && settings.contentEpoch !== undefined
+    ? { device, connection: settings.profile.id, epoch: settings.contentEpoch } : undefined;
+  const current = settingsScope("signOutReview");
+  const status = h("p", { role: "status", className: "signout-status", hidden: true });
+  const notice = (id: string, text: string) => {
+    status.hidden = false;
+    status.dataset.testid = id;
+    status.textContent = text;
+    status.scrollIntoView({ block: "nearest" });
+  };
+  const checking = () => !!signOutCheck && !!current?.(signOutCheck);
+  const entry = h("button", { type: "button", className: "settings-tab muse-settings-logout", "data-testid": "muse-settings-logout",
+    onclick: async () => {
+      if (!reviewed) {
+        if (await ask({ title: t("signOutTitle"), message: t("signOutBody"), confirm: t("signOut"), destructive: true }) === "confirm")
+          await host.signOut().catch(failed);
+        return;
+      }
+      if (entry.disabled) return;
+      const idle = () => dialog?.open && dialog.contains(entry) && !voiceSave && !readingSave && !setupInput() &&
+        !passwordPage?.busy() && !permissionPage?.pending() && !connectorPage?.pending() && !dataPage?.pending() &&
+        !body?.querySelector('[aria-busy="true"],[data-browser-hold],[data-routine-hold],[data-testid="voice-choice-check"]');
+      const clear = async () => !!scope && current?.(scope) && idle() && await host.clearForSignOut() && idle() && current(scope);
+      entry.disabled = true;
+      status.hidden = true;
+      try {
+        if (!scope || !current?.(scope)) { notice("signout-held", t("signOutHeld")); return; }
+        const checkOnly = checking();
+        if (!checkOnly) {
+          if (!await clear()) { notice("signout-held", t("signOutHeld")); return; }
+          const approved = await ask({ title: t("signOutReviewTitle", { host: settings.host.id }),
+            message: t(device === "local-host" ? "signOutLocal" : "signOutPaired"), confirm: t("museLogOut"), destructive: true });
+          if (approved !== "confirm") return;
+          if (!await clear()) { notice("signout-held", t("signOutHeld")); return; }
+        }
+        signOutCheck = scope;
+        if (await host.checkedSignOut(scope, checkOnly)) return;
+        clearSignOutCheck();
+        entry.dataset.testid = "muse-settings-logout";
+        entry.querySelector("span")!.textContent = t("museLogOut");
+        notice("signout-still-paired", t("signOutPairedStill"));
+      } catch {
+        if (!entry.isConnected) return;
+        if (!checking()) { notice("signout-held", t("signOutHeld")); return; }
+        entry.dataset.testid = "signout-check";
+        entry.querySelector("span")!.textContent = t("feedCheckRun");
+        notice("signout-unknown", t("signOutUnknown"));
+      } finally { entry.disabled = false; }
+    } }, icon("logout", 18), h("span", {}, t("museLogOut")));
+  if (reviewed && checking()) {
+    entry.dataset.testid = "signout-check";
+    entry.querySelector("span")!.textContent = t("feedCheckRun");
+    notice("signout-unknown", t("signOutUnknown"));
+  }
+  return reviewed ? h("div", { className: "review-signout" }, status, entry) : entry;
+}
+
 function render() {
   if (!dialog) return;
   dialog.setAttribute("aria-label", t("settings"));
@@ -515,9 +583,7 @@ function render() {
         onclick: () => host.close() }, icon("close")) : null),
     h("div", { className: "settings-tabs" }, ...(muse ? museTabs() : primaryTabs).map(tabButton)),
     // Decision 0082: This iPhone has no sign-in to leave (Data controls deletes everything instead).
-    muse && host.settings()?.features?.phone ? null : muse ? h("button", { type: "button", className: "settings-tab muse-settings-logout", "data-testid": "muse-settings-logout", onclick: async () => {
-      if (await ask({ title: t("signOutTitle"), message: t("signOutBody"), confirm: t("signOut"), destructive: true }) === "confirm") await host.signOut().catch(failed);
-    } }, icon("logout", 18), h("span", {}, t("museLogOut"))) : h("div", { className: "settings-tabs settings-links" }, ...capabilityTabs.map(tabButton),
+    muse && host.settings()?.features?.phone ? null : muse ? signOutControl() : h("div", { className: "settings-tabs settings-links" }, ...capabilityTabs.map(tabButton),
       h("a", { href: host.automationsAvailable?.() ? "#/activity" : "#/schedules", className: "settings-tab settings-link", "data-testid": "settings-link-schedules" },
         icon("clock", 18), h("span", {}, t(host.automationsAvailable?.() ? "personalActivity" : "schedules")), h("span", { className: "chevron" }, icon("chevron", 16)))));
   body = h("div", { className: "settings-body", "data-testid": "settings-body" });
@@ -667,7 +733,7 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings" | "dataSettings" | "setupSettings") {
+function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings" | "dataSettings" | "setupSettings" | "signOutReview") {
   const original = host.settings();
   if (!original?.features?.[feature]) return;
   const device = host.currentDevice();

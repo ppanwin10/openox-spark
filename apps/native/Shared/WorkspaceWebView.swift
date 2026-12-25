@@ -186,6 +186,10 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     /// Decision 0064: why the Host can't be reached, as this device finds it.
     private var probe: NativeProbe?
     private var model: AppModel { .shared }
+    private var offersSignOut: Bool {
+        AppModel.nativeHostSwitch && !isPopup && !offline && (host.kind == .remote || host.kind == .thisMac) &&
+            (host.origin.scheme == "https" || HostAddress.isLoopback(host.origin))
+    }
 
     init(host: HostRecord, start: NavigationRequest?, offline: Bool = false, opening: Bool = false, isPopup: Bool = false, failed: @escaping (any Error) -> Void) {
         self.host = host
@@ -255,7 +259,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         if !isPopup {
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.bridgeName)
             view.configuration.userContentController.add(WeakScriptHandler(self), name: Self.bridgeName)
-            let probe = NativeProbe(host: host)
+            let probe = NativeProbe(host: host, offersSignOut: offersSignOut)
             self.probe = probe
             view.configuration.userContentController.removeScriptMessageHandler(forName: NativeProbe.handlerName, contentWorld: .page)
             view.configuration.userContentController.addScriptMessageHandler(probe, contentWorld: .page, name: NativeProbe.handlerName)
@@ -723,6 +727,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
             \(AppModel.nativeWorkspace ? "previewWorkspace() { handler.postMessage({ action: 'native-preview' }); }," : "")
             \(AppModel.nativeWorkspaceLanguage && !isPopup && (host.kind == .remote || host.kind == .thisMac) ? "workspaceLanguage: true," : "")
             \(AppModel.nativeHostSwitch && !isPopup && (host.kind == .remote || host.kind == .thisMac) ? "hostSwitch: true," : "")
+            \(offersSignOut ? "signOutReady() { return window.webkit.messageHandlers.openoxNativeProbe.postMessage('sign-out-ready'); }," : "")
             \(AppModel.nativeWorkspace && host.kind == .remote && !isPopup ? "outboxChanged() { handler.postMessage({ action: 'outbox-changed' }); }," : "")
             \(AppModel.nativeSavedChat && host.kind == .remote && !isPopup && (offline || opening) ? "savedChat: true," : "")
             fullControl(on) { handler.postMessage({ action: "full-control", on: on === true }); },

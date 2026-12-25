@@ -54,6 +54,13 @@ export const failedMethod = (error: unknown) => typeof error === "object" && err
  * notices or receipts, which must be read fresh), in memory, for this page's life; a read that fails for the connection's sake gets the last answer. */
 const pageReads = /^\/api\/(?:goals|feed|ideas|library|spaces|files|todos|schedules|watches|review|identity|skills|services|repositories|connectors)(?:[/?]|$)/;
 const lastReads = new Map<string, unknown>();
+export function retireWorkspaceViews() {
+  lastReads.clear();
+  closeOpenMenu();
+  feedbackRegion?.replaceChildren();
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.dispatchEvent(new Event("openox-signed-out"));
+  for (const closing of document.querySelectorAll("dialog[data-closing]")) closing.remove();
+}
 function remember(path: string, body: unknown) {
   lastReads.delete(path);
   lastReads.set(path, body);
@@ -517,6 +524,7 @@ export function ask(options: { title: string; message?: string; /** More than a 
           h("button", { type: "button", className: "button secondary", "data-testid": "dialog-cancel", onclick: () => finish(null) }, options.cancel ?? t("cancel")),
           h("button", { type: "submit", className: `button ${options.destructive ? "danger" : "primary"}`, "data-testid": "dialog-confirm" }, options.confirm ?? t("save"))));
     dialog.append(form);
+    dialog.addEventListener("openox-signed-out", () => finish(null));
     dialog.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
     closeOnBackdrop(dialog, () => finish(null));
     document.body.append(dialog);
@@ -546,6 +554,7 @@ export function sheet(options: { testID: string; className?: string; label?: str
     asking = true;
     try { if (!options.canClose || await options.canClose()) close(); } finally { asking = false; }
   };
+  dialog.addEventListener("openox-signed-out", close);
   dialog.addEventListener("cancel", event => { if (!event.cancelable) return; event.preventDefault(); void attempt(); });
   dialog.addEventListener("close", () => {
     if (closed) return;
@@ -695,6 +704,7 @@ export function formDialog(options: { title: string; message?: string; content?:
     } }, h("h2", {}, options.title), options.message ? h("p", { className: "muted" }, options.message) : null, options.content ?? null, ...fields, error, progress,
       h("div", { className: "dialog-actions" }, cancel, confirm));
     dialog.append(form);
+    dialog.addEventListener("openox-signed-out", () => finish(false));
     dialog.addEventListener("cancel", event => { event.preventDefault(); void attempt(); });
     closeOnBackdrop(dialog, () => void attempt());
     document.body.append(dialog);
@@ -836,6 +846,7 @@ type NativeShell = { platform: "ios" | "macos"; version: string; showHosts(): vo
   outboxChanged?(): void;
   nativeMain?: boolean;
   hostSwitch?: boolean;
+  signOutReady?(): Promise<boolean>;
   savedChat?: boolean;
   speech?: NativeSpeech;
   haptic?(kind: "selection" | "light" | "medium" | "success" | "warning" | "error"): void; edgeToEdge?(on: boolean): void;

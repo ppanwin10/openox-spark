@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, setupSettingsEnabled, storeSettingsEnabled } from "./config";
+import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, dataSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, setupSettingsEnabled, signOutReviewEnabled, storeSettingsEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -361,6 +361,7 @@ function workspaceSettings(host: Host) {
       ...(storeSettingsEnabled() ? { storeSettings: true } : {}),
       ...(accessPanelsEnabled() ? { accessPanels: true } : {}),
       ...(dataSettingsEnabled() && !host.readOnly ? { dataSettings: true } : {}),
+      ...(signOutReviewEnabled() && !host.readOnly ? { signOutReview: true } : {}),
       ...(setupSettingsEnabled() && !host.readOnly ? { setupSettings: true,
         ...host.usage && nativeModelSettingsEnabled() && connections ? { setupUsage: true } : {} } : {}),
       ...(nativeSkillSheetEnabled() ? { nativeSkillSheet: true } : {}),
@@ -1099,8 +1100,28 @@ async function workspaceSetup(host: Host, request: Request, owner: string) {
   return json(result);
 }
 
+async function signOut(host: Host, request: Request, owner: string, reviewed: boolean) {
+  const token = requestToken(request, host.browserCookieName);
+  if (reviewed) {
+    if (!signOutReviewEnabled() || request.method !== "POST" || new URL(request.url).search) throw new HTTPError(404, "Not found");
+    if (!token || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request))
+      throw new HTTPError(403, "Use the direct paired workspace.");
+    const body = await payload<unknown>(request, 1024);
+    if (!isObject(body) || Object.keys(body).length !== 2 || body.confirm !== true || !isObject(body.scope) || Object.keys(body.scope).length !== 3)
+      throw new HTTPError(400, "Confirm this device before signing out.");
+    const caller = await host.devices.authenticate(token);
+    if (!signOutReviewEnabled() || request.signal.aborted || caller?.id !== owner || body.scope.device !== owner ||
+        body.scope.connection !== host.profile.id || body.scope.epoch !== host.contentEpoch) throw new HTTPError(409, "Check the current workspace.");
+  }
+  if (owner === localDeviceID) await host.devices.endLocalSessions(token);
+  else await host.devices.revoke(owner);
+  host.emit({ type: "devices" });
+  return json({ revoked: true }, { headers: { "set-cookie": clearedCookie(request, host.browserCookieName) } });
+}
+
 async function settingsRoute(host: Host, request: Request, parts: string[], owner: string) {
   const method = request.method;
+  if (parts.length === 1 && parts[0] === "sign-out") return signOut(host, request, owner, true);
   if (parts[0] === "setup" && parts.length === 1) return workspaceSetup(host, request, owner);
   if (modelAction(parts, method)) return updateModelConnection(host, request, parts[1]!, owner);
   if (parts.length === 0 && method === "GET") return json(await settings(host));
@@ -1420,12 +1441,7 @@ export async function handleAPI(host: Host, request: Request, url: URL) {
       host.logs.info("console", "Host console opened from the workspace on the Host's own computer");
       return json({ opening: true }, { status: 202 });
     }
-    if (group === "logout" && request.method === "POST") {
-      if (device.id === localDeviceID) await host.devices.endLocalSessions(requestToken(request, host.browserCookieName));
-      else await host.devices.revoke(device.id);
-      host.emit({ type: "devices" });
-      return json({ revoked: true }, { headers: { "set-cookie": clearedCookie(request, host.browserCookieName) } });
-    }
+    if (group === "logout" && request.method === "POST") return await signOut(host, request, device.id, false);
     if (group === "events" && request.method === "GET") return events(host, request, device, url);
     // Decision 0105 (2b-3a): what changed since a number, as a stream's `ready` says, without a stream: a device's copy catches up by it.
     if (group === "changes" && request.method === "GET") {

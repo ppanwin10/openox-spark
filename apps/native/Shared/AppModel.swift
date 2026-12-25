@@ -163,6 +163,10 @@ final class AppModel {
     @ObservationIgnored weak var webView: WKWebView?
     /// Decision 0081: file pickers open, or picks being kept, in the workspace; the app doesn't swap the saved page for the live workspace meanwhile.
     @ObservationIgnored var filesInFlight = 0
+    var blocksSignOut: Bool {
+        store.selected?.permissionCheck != nil || filesInFlight != 0 || popup != nil || hostSwitch != nil ||
+            keptViewer != nil || navigation != nil || download != nil || fullControl || pendingLink != nil
+    }
     #if os(macOS)
     /// Decision 0063: the workspace's app shell asks that the app itself not zoom (a trackpad pinch, smart zoom, View › Zoom); each new page lets it zoom again.
     var appZoom = true

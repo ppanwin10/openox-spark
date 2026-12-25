@@ -2535,6 +2535,15 @@
     "Manage repositories": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理仓库" } } }
     },
+    "Review sign-out": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看退出选项" } } }
+    },
+    "Finish drafts, uploads and pending checks before logging out.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出登录前，请先处理草稿、上传和待确认事项。" } } }
+    },
+    "Open the full workspace to review logging out on this device.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在完整工作区查看这台设备的退出登录选项。" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

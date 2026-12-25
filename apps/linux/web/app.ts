@@ -11,11 +11,11 @@ import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOf
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
 import { applyLanguage, fileSize, hostText, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
-import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
+import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, retireWorkspaceViews, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
-import { applyMuseAccent, applyTheme, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
+import { applyMuseAccent, applyTheme, clearSignOutCheck, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
   pendingSettingsVerification, settingsHeading, showConnector, workspaceAppearance, type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
@@ -86,7 +86,7 @@ import { closeComputerPage, refreshComputerPage, renderComputerPage } from "./co
 import { copyTime, dropFile, keepFile, keptFile, keptFilesSize, copyOn, hasKeptFile, keptFiles, keptNamed, offlineShell, offlineStart, openCopy, queuedFilesLimit, setCopyEnabled, wipeCopy } from "./offline-copy";
 import { answerFullCopy, copyPreview, endPreview, fullCopyAnswer, keepCopyNow, offerFullCopy, previewCopy, setFastOpenHint } from "./offline-copy";
 import { copyHolds, onCopyWiped, readWaiting, savedChatTime, waitingStore, writeWaiting } from "./offline-copy";
-import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatEditsClear, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsOn, editsReady,
+import { answerDelete, cardKeeps, cardNotesShown, cardsKeptIn, chatAgain, chatDeleteAsks, chatDeleteWaits, chatEditsClear, chatsAgain, chatsQueued, chatWaiting, deleteAsksLine, editsAsking, editsClearForSignOut, editsOn, editsReady,
   editsWaiting, flushEdits, onEditsChanged, setEditsEnabled, showEditsLater, showingChat } from "./offline-edits";
 import { copyCatchUp, copyChanged, keepCurrent, resumeCopyRereads } from "./offline-copy";
 import { checkCopiedFiles, copyFiles, copyReached, fillCopy } from "./offline-copy";
@@ -2707,10 +2707,16 @@ function renderNoCopy() {
 }
 
 async function checkSession() {
+  const stream = events, device = state.deviceID;
   try {
     // Decision 0105 (2a): a check, often made while the stream is down; it doesn't count as a read the page holds.
-    const session = await api<{ paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean }>("/api/session", { probe: true });
+    const session = await api<PairingState>("/api/session", { probe: true });
+    if (state.settings?.features?.signOutReview && (stream !== events || state.deviceID !== device)) return;
     document.documentElement.toggleAttribute("data-reach-steps", session.nativeApps === true);
+    if (state.settings?.features?.signOutReview) {
+      if (state.paired && session.paired === false && session.device === null) await showSignedOut(session);
+      return;
+    }
     if (!session.paired) {
       // Decision 0081: revoked or signed out (here or in another tab), this device keeps nothing of the Host.
       void forgetHost();
@@ -6796,6 +6802,7 @@ function settingsLocation() {
   if (query !== undefined) {
     const params = new URLSearchParams(query);
     const review = extra === undefined ? query : "";
+    if (state.settings?.features?.signOutReview && path === "settings") return { tab: null, review };
     if (state.settings?.features?.storeSettings && path === "settings/secrets") return { tab: "secrets" as const, review };
     if (state.settings?.features?.dataSettings && path === "settings/data") return { tab: "data" as const, review };
     if (state.settings?.features?.setupSettings && (tab === "about" || tab === "repositories" || tab === "profile" || tab === "connections")
@@ -6820,6 +6827,69 @@ function settingsLocation() {
   const allowed = museMode() ? [...settingsTabs, ...museSettingsTabs, ...state.settings?.features?.richPages ? richSettingsTabs : []] : settingsTabs;
   if (tab === "skills" && !(allowed as string[]).includes(tab)) return { tab: "profile" as SettingsTab };
   return { tab: (allowed as string[]).includes(tab ?? "") ? tab as SettingsTab : null };
+}
+
+type PairingState = { paired: boolean; device: Device | null; localEntry?: boolean; nativeApps?: boolean; host?: { connectionId: string } };
+const signOutSession = () => api<PairingState>("/api/session", {
+  live: true, probe: true, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(12_000),
+});
+let leavingWorkspace: Promise<void> | undefined;
+function showSignedOut(session?: PairingState) {
+  if (leavingWorkspace) return leavingWorkspace;
+  const connection = state.settings?.profile.id;
+  state.paired = false;
+  events?.close();
+  localEntry = false;
+  closeSettings(false);
+  clearSignOutCheck();
+  closeTalk();
+  closeMuseSearch(); clearSearchAnchor();
+  retireWorkspaceViews();
+  document.title = originalTitle;
+  retireQuotePreview(); clearMessageActions(); replySends.clear(); state.replyDrafts.clear(); state.editBackup = null;
+  storeReplyProofs();
+  clearTimeout(listTimer); clearTimeout(viewTimer);
+  conversationsRequest++; conversationsLoaded = false;
+  state.route = { name: "chat", id: null };
+  state.view = null; viewCache.clear(); state.conversations = []; state.mainChatID = null;
+  state.editing = null; state.optimistic = null; state.unconfirmedSends.clear(); state.pendingServices = [];
+  state.draftModel = null; state.untouchedSpaceStarter = false;
+  state.drafts.clear(); state.attachmentDrafts.clear(); state.attachments = [];
+  history.replaceState(null, "", "#/");
+  app.replaceChildren(h("main", { className: "pair-page" },
+    h("div", { className: "empty-state", role: "status", "data-testid": "signout-cleanup" }, loader(24), t("signOutCleanup"))));
+  leavingWorkspace = forgetHost().then(async () => {
+    const result = session ?? await signOutSession();
+    if (state.paired) return;
+    if (!connection || result.host?.connectionId !== connection || result.paired !== false || result.device !== null)
+      throw new Error(t("signOutUnknown"));
+    localEntry = result.localEntry === true;
+    pairAppHint = result.nativeApps === true;
+  }).finally(() => {
+    leavingWorkspace = undefined;
+    if (!state.paired) renderPairing();
+  }).catch(failed);
+  return leavingWorkspace;
+}
+
+async function clearForSignOut() {
+  const ready = () => {
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]");
+    return !!dialog && !dialog.inert && !document.documentElement.inert && attentionReady() && !readOnly() &&
+      !monitor.troubled && !hostAway() && !offlineStart() && !waitingForHost && !leavingForLive && !pendingCopyRemovals &&
+      !writingToHost() && !state.editing && !state.optimistic && !state.view?.pendingPrompt && !state.view?.queued?.length && !keepingNow &&
+      !state.unconfirmedSends.size && !replySends.size && !changingModels.size && !state.pendingServices.length &&
+      !state.draftModels.size && !unsentWork() && !flushing && !sendingQueued && !readQueue().length &&
+      !editsWaiting() && !editsAsking() && !refreshBusy(dialog) && !document.querySelector(".menu,.talk-strip,.composer.dropping") &&
+      !!state.settings?.features?.signOutReview && !pendingSettingsVerification(state.settings);
+  };
+  if (!ready()) return false;
+  const shell = nativeShell();
+  await editsReady();
+  if (!await editsClearForSignOut()) return false;
+  if (continuity() && waitingStore()) await changeWaiting();
+  if (shell?.previewWorkspace && await shell.signOutReady?.() !== true) return false;
+  return ready();
 }
 
 const settingsHost: SettingsHost = {
@@ -6890,6 +6960,25 @@ const settingsHost: SettingsHost = {
     if (state.route.name === "chat" && state.route.id === null && main?.querySelector(".composer")) { renderServiceChips(); updateComposer(); }
     else go("#/");
   }),
+  clearForSignOut,
+  checkedSignOut: async (scope, checkOnly) => {
+    if (!checkOnly) {
+      const result = await api<{ revoked: boolean }>("/api/settings/sign-out", {
+        method: "POST", json: { scope, confirm: true }, redirect: "error", signal: AbortSignal.timeout(12_000),
+      });
+      if (result?.revoked !== true) throw new Error(t("signOutUnknown"));
+    }
+    const current = await signOutSession();
+    if (current.host?.connectionId !== scope.connection || current.paired !== false && (current.paired !== true || current.device?.id !== scope.device))
+      throw new Error(t("signOutUnknown"));
+    if (current.paired) return false;
+    if (current.device !== null) throw new Error(t("signOutUnknown"));
+    if (!state.paired) return true;
+    if (state.settings?.profile.id !== scope.connection || state.deviceID !== scope.device || state.settings.contentEpoch !== scope.epoch)
+      throw new Error(t("settingsCallerChanged"));
+    await showSignedOut(current);
+    return true;
+  },
   signOut: async () => {
     await api("/api/logout", { method: "POST" });
     await forgetHost();
@@ -7057,6 +7146,10 @@ if (window.top === window && nativeShell()?.previewWorkspace) {
 }
 
 onUnauthorized(() => { if (state.paired) {
+  if (state.settings?.features?.signOutReview) {
+    void showSignedOut();
+    return;
+  }
   closeTalk();
   document.title = originalTitle;
   // Decision 0081: a device the Host no longer knows keeps nothing of it.

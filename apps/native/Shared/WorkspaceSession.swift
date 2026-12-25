@@ -234,10 +234,15 @@ final class WorkspaceSession {
     var hasDraft: Bool { drafts[selection] != nil || messageEdit != nil }
     var hasMainRequest: Bool { selection == .main && drafts[.main]?.subject != nil }
     var hasUnsentWork: Bool { !drafts.isEmpty || !chosenModels.isEmpty || messageEdit != nil || recoveryText != nil }
-    var holdsHostSwitch: Bool {
-        sending || saving || settingsPresented || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
+    var holdsHostSwitch: Bool { settingsPresented || holdsWorkspace }
+    private var holdsWorkspace: Bool {
+        sending || saving || editingFeed != nil || generationDecision != nil || feedAttempt != nil || goalReview != nil ||
             sideEditor != nil || branchReview != nil || rerunReview != nil || messageEdit != nil || pendingRerun != nil ||
             drafts.values.contains { $0.delivery != nil }
+    }
+    var holdsSignOut: Bool {
+        holdsWorkspace || loading || uploading != nil || hasUnsentWork || outbox != nil || chat?.needsAttention == true ||
+            reader.source != nil || reader.sample != nil || AppModel.shared.blocksSignOut
     }
     var canChooseModel: Bool {
         !expired && !offline && !sending && !saving && !loading && delivery == nil && outbox == nil && messageEdit == nil &&

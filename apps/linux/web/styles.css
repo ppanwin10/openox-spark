@@ -1589,6 +1589,10 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .muse-settings .settings-tab svg { width: 16px; height: 16px; color: var(--text); }
 .muse-settings .settings-tab-value, .muse-settings .settings-tab .chevron { display: none !important; }
 .muse-settings .muse-settings-logout { margin-top: auto; flex: none; }
+.muse-settings .review-signout { flex: none; margin-top: auto; }
+.muse-settings .review-signout .settings-tab { width: 100%; min-height: 44px; }
+.muse-settings .review-signout .settings-tab:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+.muse-settings .signout-status { margin: 10px 8px; font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .muse-settings .settings-head { min-height: 60px; padding: 0 16px 0 24px; gap: 8px; }
 .muse-settings .settings-head h2 { font-size: 18px; line-height: 24px; font-weight: 600; }
 .muse-settings .settings-head .muse-settings-close { display: inline-grid; margin-left: auto; width: 36px; height: 36px; background: light-dark(#E4E4E4, #414344); }

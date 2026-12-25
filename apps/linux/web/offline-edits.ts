@@ -176,14 +176,18 @@ export function cardNotesShown(cards: string[]) {
 export const waitingToSync = (id: string) => on && current().some(edit => !edit.asks && (edit.item === id || edit.kind.endsWith(".create") && edit.id === id));
 /** 3d: a chat changed here (its title, pin, archive or recall) whose change hasn't reached the Host. */
 export const chatWaiting = (id: number) => on && current().some(edit => edit.kind === "chat.update" && edit.item === String(id));
-export async function chatEditsClear(id: number) {
+async function editsClear(pending: (edit: Edit) => boolean) {
   if (!on) return true;
   const workspace = copyWorkspace();
-  const pending = (edit: Edit) => edit.workspace === workspace && (edit.kind === "card.answer" ? edit.fields.chat === id :
-    (edit.kind === "chat.update" || edit.kind === "chat.delete") && edit.item === String(id));
   const stored = await readEdits() as Stored | undefined;
   return !!workspace && on && copyWorkspace() === workspace && !edits.some(pending) &&
     (stored === undefined || stored.version === 1 && Array.isArray(stored.edits) && !stored.edits.some(pending));
+}
+export const editsClearForSignOut = () => editsClear(() => true);
+export function chatEditsClear(id: number) {
+  const workspace = copyWorkspace();
+  return editsClear(edit => edit.workspace === workspace && (edit.kind === "card.answer" ? edit.fields.chat === id :
+    (edit.kind === "chat.update" || edit.kind === "chat.delete") && edit.item === String(id)));
 }
 /** 3e: the delete of this to-do, goal or chat (by its id) the Host asked about, if there is one. */
 const askingDelete = (item: string) => on ? current().find(edit => edit.kind.endsWith(".delete") && edit.item === item && edit.asks) : undefined;

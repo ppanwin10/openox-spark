@@ -220,6 +220,7 @@ struct WorkspaceSettingsView: View {
 
     private var busy: Bool { saving || session.saving || session.sending }
     private var current: Bool { session.uses(client) && session.settingsPresented && session.index?.settingsSections.isEmpty == false }
+    private var offersSignOut: Bool { index.signOutReview && AppModel.nativeHostSwitch && client.matchesAccessHost(session.host) }
 
     var body: some View {
         Group {
@@ -419,13 +420,51 @@ struct WorkspaceSettingsView: View {
                 }
                 .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 24))
                 .padding(.horizontal, 16)
-                if typeSize.isAccessibilitySize { fullWorkspace(wide: false).padding(.top, 20) }
+                if typeSize.isAccessibilitySize { footer(wide: false).padding(.top, 20) }
             }
-            if !typeSize.isAccessibilitySize { fullWorkspace(wide: wide).padding(.top, 8) }
+            if !typeSize.isAccessibilitySize { footer(wide: wide).padding(.top, 8) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .trailing) {
             if wide { Color(light: 0xE4E4E4, dark: 0x424345).frame(width: 1).accessibilityHidden(true) }
+        }
+    }
+
+    private func footer(wide: Bool) -> some View {
+        VStack(spacing: 0) {
+            if offersSignOut {
+                let held = session.holdsSignOut
+                let review = {
+                    if current, !busy, !session.holdsSignOut, session.index?.signOutReview == true, offersSignOut {
+                        full("settings?review=logout")
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    if held {
+                        Text(ui("Finish drafts, uploads and pending checks before logging out."))
+                            .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
+                            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
+                            .accessibilityIdentifier("workspace.signout-held")
+                    }
+                    Button(action: review) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "rectangle.portrait.and.arrow.right").font(.system(size: 15)).accessibilityHidden(true)
+                            Text(ui("Review sign-out")).multilineTextAlignment(.leading)
+                                .font(.system(size: wide ? 13 : rowSize)).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.up.forward").font(.system(size: 12)).accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, wide ? 10 : 12).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: wide ? 44 : 48, alignment: .leading)
+                        .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle()).foregroundStyle(held ? Theme.workspaceSecondary : Theme.text)
+                    }
+                    .buttonStyle(WorkspacePress()).disabled(held).accessibilityIdentifier("workspace.review-signout")
+                    .accessibilityHint(ui("Open the full workspace to review logging out on this device."))
+                }
+                .padding(.horizontal, 16).padding(.bottom, wide ? 0 : 8)
+            }
+            fullWorkspace(wide: wide)
         }
     }
 
@@ -435,7 +474,7 @@ struct WorkspaceSettingsView: View {
                 .font(.system(size: wide ? 13 : rowSize)).multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, wide ? 10 : 12)
-                .frame(maxWidth: .infinity, minHeight: wide ? 36 : 48, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: wide ? (offersSignOut ? 44 : 36) : 48, alignment: .leading)
                 .background(wide ? Color.clear : Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
         }
