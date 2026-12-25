@@ -192,6 +192,11 @@ test("NXW-551/557 opening measured usage must not request a provider check", () 
     await id("muse-advanced-usage").click();
     await id("usage-periods").waitFor({ timeout: 4500 });
     expect(checks).toBe(0);
+    const refresh = page.locator('[data-testid^="usage-check-connection-"]');
+    await refresh.waitFor({ timeout: 3500 });
+    expect(await refresh.innerText()).toContain("DeepSeek");
+    await refresh.click();
+    expect(await f.until(async () => checks, n => n > 0)).toBe(1);
     await page.locator('[data-testid="settings-back"]:visible').click();
     await id("muse-advanced-usage").waitFor();
   } finally { await page.context().close(); }
@@ -217,6 +222,12 @@ test("NXW-551 advanced destinations focus a review, preserve repository input an
     expect(await id("whats-new").count()).toBe(0);
     await go("profile?review=import");
     await focused("import-conversation");
+    await go("profile?review=skills");
+    await focused("skill-upload");
+    await go("connections?review=pair");
+    await focused("connection-pair");
+    await go("connections?review=outside");
+    await focused("outside-configure");
     await go("repositories?review=add");
     await focused("repository-url");
     const field = id("repository-url");
