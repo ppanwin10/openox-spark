@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
 import { Host } from "../../../../../apps/linux/src/host";
 import { startServer } from "../../../../../apps/linux/src/server";
-import { simulatedSpeech } from "./fixtures/model-browser";
+import { duplex, hear, simulatedSpeech, tracks } from "./fixtures/model-browser";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import type { Browser, Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
 
@@ -1257,6 +1257,211 @@ const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHIL
   OPENOX_PROVIDER_SIGNIN: "1", OPENOX_MODEL_CONNECTIONS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_ROUTE_PIN: "1",
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 const watchGates = { ...talkGates, OPENOX_LOCAL_SPEECH: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_NATIVE_WATCH_TALK: "1" };
+const webCallGates = { ...watchGates, OPENOX_LIVE_TALK: "1", OPENOX_WEB_WATCH_TALK: "1" };
+
+test("VT-19g a speech-only watch follows neither a replacement stream nor a changed display", async () => {
+  await fixture(true, async ({ host, api, as, phone, open, hold, chat, inputs, send }) => {
+    const id = await titled(api, "Quarterly"), page = await open(phone.cookie, 1280);
+    const release = hold("observe");
+    const run = chat(id, [look], async () => { throw Error("Unexpected card"); });
+    const watch = () => page.evaluate(() => new Promise<{ viewer?: string; watchTalk?: { chat: number; task: string; viewer: string } }>((resolve, reject) => {
+      const source = new EventSource("/api/computer/screen/stream?talk=bound");
+      const timer = setTimeout(() => reject(Error("Missing watch status")), 5000);
+      source.addEventListener("status", (event: MessageEvent) => { clearTimeout(timer); resolve(JSON.parse(event.data)); }, { once: true });
+    }));
+    try {
+      await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(id), "running chart");
+      const { summary, queueTarget } = await (await as(phone.cookie, `/api/conversations/${id}`)).json() as { summary: { model: object }; queueTarget: string };
+      const original = await watch();
+      expect(original.viewer).toBeUndefined();
+      expect(original.watchTalk).toMatchObject({ chat: id, task: queueTarget });
+      const start = (viewer: string) => page.evaluate(async ({ viewer, body }) => {
+        const response = await fetch("/api/talk", { method: "POST", headers: {
+          "content-type": "application/json", "x-openox-viewer": viewer, "x-openox-locked": "false" }, body: JSON.stringify(body) });
+        return { status: response.status, data: await response.json() as { id: string; watched: boolean } };
+      }, { viewer, body: { version: 6, chat: id, expectedModel: summary.model, task: queueTarget } });
+      const first = original.watchTalk!.viewer;
+      expect(await page.evaluate(async viewer => (await fetch("/api/computer/screen/control", {
+        method: "PUT", headers: { "content-type": "application/json", "x-openox-viewer": viewer, "x-openox-locked": "false" },
+        body: JSON.stringify({ on: true }),
+      })).status, first)).toBe(409);
+      const initial = await start(first);
+      expect(initial.status).toBe(201);
+      expect(initial.data.watched).toBe(true);
+      const next = (await watch()).watchTalk!.viewer;
+      expect(next).not.toBe(first);
+      const status = async (turn: string) => (await as(phone.cookie, `/api/talk/${turn}`)).json();
+      expect(await status(initial.data.id)).toMatchObject({ state: "review" });
+      expect((await start(first)).status).toBe(409);
+      const replacement = await start(next);
+      expect(replacement.status).toBe(201);
+      send({ ...hello, type: "status", displays: [displays[0]] });
+      await until(async () => (await (await api("/api/computer")).json() as { displays: unknown[] }).displays.length === 1, "new display layout");
+      expect(await status(replacement.data.id)).toMatchObject({ state: "review" });
+      expect((await start(next)).status).toBe(409);
+      expect(inputs()).toEqual([]);
+    } finally { release(); await run; await page.context().close(); }
+  }, true, webCallGates);
+}, 85_000);
+
+test("VT-16g the paired viewer asks about a different same-title chat, then steers its chart once", async () => {
+  const chart: ChartJourney = { request: "Put the legend on the left.", correction: "Keep the bars. Put the legend on the right.", writes: [], nextCorrections: [] };
+  await fixture(true, async ({ host, api, phone, mac, open, commands, hold, inputs }) => {
+    const other = await titled(api, "Quarterly"), actual = await titled(api, "Quarterly");
+    const author = await open(mac, 1200, { hash: `#/c/${actual}` });
+    const release = hold("observe");
+    const page = await open(phone.cookie, 375, { hash: `#/c/${other}`, touch: true, dark: true, language: "zh" });
+    const editor = chart.editor!, turns: number[] = [];
+    let streams = 0, phrases = 0;
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith("/screen/stream")) streams++;
+      if (request.method() !== "POST") return;
+      if (path === "/api/talk") turns.push(request.postDataJSON().version);
+      if (/^\/api\/talk\/[^/]+$/.test(path)) phrases++;
+    });
+    try {
+      await author.getByTestId("composer-input").fill(chart.request);
+      await author.getByTestId("send").click();
+      await until(() => commands().length === 1 && !!host.queueTarget(actual), "original chart task");
+      await page.bringToFront();
+      await duplex(page);
+      await page.getByTestId("composer-input").fill("Typed on a different chat");
+      await page.getByTestId("app-computer").tap();
+      await live(page);
+      await page.getByTestId("viewer-talk").tap();
+      await page.locator('.talk-strip[data-state]').waitFor();
+      const strip = page.getByTestId("talk-strip");
+      expect(await strip.getAttribute("data-state")).toBe("confirm");
+      expect(await strip.innerText()).toContain("Quarterly");
+      expect(turns).toEqual([]);
+      expect(await tracks(page)).toBe(0);
+      await shot(page, "watch-choose-zh");
+      await page.getByTestId("talk-cancel").tap();
+      await page.getByTestId("viewer-talk").tap();
+      await page.getByTestId("talk-use-task").tap();
+      await page.getByTestId("talk-start").waitFor();
+      expect(await strip.getAttribute("data-chat")).toBe(String(actual));
+      expect(await strip.innerText()).toContain("自动发送");
+      expect(await page.getByTestId("talk-stop-task").isVisible()).toBe(false);
+      expect(await tracks(page)).toBe(0);
+      await shot(page, "watch-ready-zh");
+      const before = streams;
+      await page.getByTestId("talk-handsfree").tap();
+      const mute = page.getByTestId("talk-mute"), end = page.getByTestId("talk-end");
+      await mute.waitFor();
+      const positions = async () => Promise.all([mute, end].map(control => control.boundingBox()));
+      const buttons = await positions();
+      await hear(page, "现在的图例应当放在右边。".repeat(15), false);
+      await strip.filter({ hasText: "图例" }).waitFor();
+      expect(await positions()).toEqual(buttons);
+      expect(await tracks(page)).toBe(1);
+      expect(phrases).toBe(0);
+      await shot(page, "watch-listening-zh");
+      await page.evaluate(text => { const audio = Reflect.get(window, "__duplex"); audio.words(text, true, .99); audio.finish(); }, chart.correction);
+      await page.getByTestId("talk-withdraw").waitFor();
+      expect(await modeOf(page)).toBe("watching");
+      expect(turns).toEqual([4, 6]);
+      expect(phrases).toBe(1);
+      expect(streams).toBe(before);
+      expect(chart.writes).toEqual([]);
+      await shot(page, "watch-waiting-zh");
+      release();
+      await until(() => !host.profile.busy(actual), "chart updated");
+      expect(chart.nextCorrections).toEqual([1]);
+      expect(chart.writes).toEqual(["Right"]);
+      expect((await editor.locator("#series").boundingBox())!.x).toBeGreaterThan(480);
+      expect(await editor.locator("main > div > div").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().height))).toEqual([95, 180, 120]);
+      await until(async () => await tracks(page) === 0, "capture released after the watch ends");
+      expect(inputs()).toEqual([]);
+      await shot(editor, "watch-effect");
+      await endControl(page);
+      await page.getByTestId("composer-input").waitFor();
+      expect(await hash(page)).toBe(`#/c/${other}`);
+      expect(await page.getByTestId("composer-input").inputValue()).toBe("Typed on a different chat");
+      expect(phrases).toBe(1);
+    } finally {
+      release();
+      await until(() => !host.profile.busy(actual), "chart task settled");
+      await Promise.all([page.context().close(), author.context().close()]);
+    }
+  }, true, webCallGates, chart);
+}, 90_000);
+
+for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat" : "computer page"} watch keeps review, withdrawal and exit separate`, async () => {
+  await fixture(true, async ({ host, api, phone, open, hold, chat, inputs }) => {
+    const id = await titled(api, "Plan the week");
+    const release = hold("observe");
+    const run = chat(id, [look, look], async () => { throw Error("Unexpected card"); });
+    const page = await open(phone.cookie, compact ? 390 : 1280, { hash: compact ? `#/c/${id}` : "#/computer", touch: compact });
+    const name = compact ? "same" : "desktop", calls: number[] = [];
+    let loseWatch = false;
+    try {
+      await duplex(page);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.route("**/api/talk", async route => {
+        const version = Number(route.request().postDataJSON().version);
+        calls.push(version);
+        if (!loseWatch || version !== 6) return route.continue();
+        const result = await route.fetch();
+        await route.fulfill({ response: result, json: { ...await result.json(), watched: false } });
+      });
+      await until(async () => (await agentOf(api))?.state === "working" && !!host.queueTarget(id), "agent working");
+      if (compact) await page.getByTestId("app-computer").tap();
+      else { await live(page); await page.getByTestId("desktop-stage").click(); }
+      await live(page);
+      const enter = async () => {
+        await page.getByTestId("viewer-talk").click();
+        await page.locator('.talk-strip[data-state]').waitFor();
+        if (!compact) {
+          expect(await page.getByTestId("talk-use-task").count()).toBe(1);
+          await page.getByTestId("talk-use-task").click();
+        }
+        await page.getByTestId("talk-start").waitFor();
+        expect(await page.getByTestId("talk-handsfree").count()).toBe(1);
+        expect(await tracks(page)).toBe(0);
+        await page.getByTestId("talk-handsfree").click();
+      };
+      await enter();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "Leave the chart alone.", true, .4);
+      await page.getByTestId("talk-send").waitFor();
+      expect(calls).toEqual([4, 6, 4]);
+      expect(host.queue.list(id)).toEqual([]);
+      expect(await tracks(page)).toBe(0);
+      expect(await page.getByTestId("talk-stop-task").isVisible()).toBe(false);
+      await shot(page, `watch-review-${name}`);
+      await page.getByTestId("talk-words").fill("One reviewed correction.");
+      await page.getByTestId("talk-send").click();
+      await page.getByTestId("talk-withdraw").click();
+      await page.locator('.talk-strip[data-state="cancelled"]').waitFor();
+      expect(host.queue.list(id)).toEqual([]);
+      await page.getByTestId("talk-close").click();
+      loseWatch = true;
+      await enter();
+      await page.locator('.talk-strip:is([data-state="live"],[data-state="unavailable"])').waitFor();
+      expect(await tracks(page)).toBe(0);
+      await page.getByTestId("talk-close").click();
+      loseWatch = false;
+      await enter();
+      await page.getByTestId("talk-mute").waitFor();
+      await shot(page, `watch-live-${name}`);
+      await hear(page, "One unfinished", false);
+      if (compact) await endControl(page);
+      else await page.getByTestId("control-agent-action").click();
+      await page.getByTestId("talk-strip").waitFor({ state: "detached" });
+      await page.evaluate(() => Reflect.get(window, "__duplex").late());
+      expect(await tracks(page)).toBe(0);
+      expect(host.queue.list(id)).toEqual([]);
+      expect(inputs()).toEqual([]);
+      if (!compact) await until(async () => (await agentOf(api))?.state === "paused", "deliberate takeover");
+      expect(host.profile.busy(id)).toBe(true);
+    } finally {
+      if ((await agentOf(api))?.state === "paused") await api("/api/computer/hand-back", "POST");
+      release(); await run; await page.context().close();
+    }
+  }, true, webCallGates);
+}, 100_000);
 
 for (const live of [false, true]) test(`VT-37/38: a ${live ? "live" : "reviewed"} native correction cannot move to another viewer of the same task`, async () => {
   await fixture(true, async ({ host, phone, pair, open, api, as, hold, chat, inputs }) => {

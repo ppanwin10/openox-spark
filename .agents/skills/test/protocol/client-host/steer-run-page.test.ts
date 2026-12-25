@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Locator, Page } from "../../../../../apps/linux/node_modules/playwright-core";
-import { fixture, shot, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
+import { duplex, fixture, hear, shot, simulatedSpeech, tracks, type Fixture } from "./fixtures/model-browser";
 import { callTool, lastUser, newChat, useModel, view, working, type Model } from "./fixtures/held-model";
 
 // Decision 0120 (SR-P1): the chat's composer while the run is the person's own, on the Mac browser and a paired phone, at 1280 and 390, English light and Chinese dark, with a fake provider as
@@ -25,66 +25,6 @@ const speech = { ...on, OPENOX_VOICE_INPUT: "1", OPENOX_VOICE_STEER: "1", OPENOX
 const automatic = { ...speech, OPENOX_LOCAL_SPEECH: "1", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 const liveGates = { ...automatic, OPENOX_NATIVE_APPS: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_LIVE_TALK: "1" };
 
-async function duplex(page: Page, echo = true) {
-  page.setDefaultTimeout(9_000);
-  await page.evaluate(protectedTrack => {
-    const audio = { openings: 0, active: 0, starts: 0, aborts: 0, cuts: 0, spoken: [] as string[], playing: false,
-      begin: () => {}, words: (_text: string, _final: boolean, _confidence: number) => {}, finish: () => {}, late: () => {} };
-    Reflect.set(window, "__duplex", audio);
-    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
-      getSupportedConstraints: () => ({ echoCancellation: true, noiseSuppression: true }),
-      async getUserMedia() {
-        audio.openings++; audio.active++;
-        const track = { readyState: "live", enabled: true, kind: "audio",
-          getSettings: () => ({ echoCancellation: protectedTrack, noiseSuppression: true }),
-          stop() { if (track.readyState === "live") audio.active--; track.readyState = "ended"; } };
-        return { getTracks: () => [track], getAudioTracks: () => [track] };
-      },
-    } });
-    class LocalRecognition {
-      declare processLocally: boolean;
-      continuous = false;
-      onstart?: () => void;
-      onspeechstart() {}
-      onspeechend() {}
-      onresult?: (value: object) => void;
-      static async available({ processLocally }: { processLocally: boolean }) { return processLocally ? "available" : "unavailable"; }
-      start(track: MediaStreamTrack) {
-        if (!this.processLocally || !this.continuous || !track?.getSettings().echoCancellation) throw new Error("Unqualified capture");
-        audio.starts++;
-        const sink = this.onresult;
-        const result = (transcript: string, isFinal: boolean, confidence: number) =>
-          ({ resultIndex: 0, results: [Object.assign([{ transcript, confidence }], { isFinal })] });
-        audio.begin = () => this.onspeechstart?.();
-        audio.words = (text, final, confidence) => this.onresult?.(result(text, final, confidence));
-        audio.finish = () => this.onspeechend?.();
-        audio.late = () => sink?.(result("A discarded final.", true, 1));
-        this.onstart?.();
-      }
-      abort() { audio.aborts++; }
-    }
-    LocalRecognition.prototype.processLocally = false;
-    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: LocalRecognition });
-    Object.defineProperty(window, "SpeechSynthesisUtterance", { configurable: true, value: class {
-      readonly text: string;
-      constructor(text: string) { this.text = text; }
-    } });
-    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
-      getVoices: () => ["en-US", "zh-CN"].map(lang => ({ lang, localService: true })),
-      speak(line: SpeechSynthesisUtterance) {
-        if (!line.voice?.localService) throw new Error("Non-local playback");
-        audio.playing = true; audio.spoken.push(line.text);
-      },
-      cancel() { if (audio.playing) audio.cuts++; audio.playing = false; },
-    } });
-  }, echo);
-}
-const hear = (page: Page, text: string, final = true, confidence = 0.98) => page.evaluate(({ text, final, confidence }) => {
-  const audio = Reflect.get(window, "__duplex");
-  audio.begin(); audio.words(text, final, confidence);
-  if (final) audio.finish();
-}, { text, final, confidence });
-const tracks = (page: Page) => page.evaluate(() => Reflect.get(window, "__duplex").active);
 const openLive = async (page: Page) => {
   await page.getByTestId("dictate").click();
   await page.getByTestId("voice-talk").click();
@@ -92,6 +32,26 @@ const openLive = async (page: Page) => {
   expect(await page.getByTestId("talk-handsfree").count()).toBe(1);
   expect(await tracks(page)).toBe(0);
 };
+
+test("VT-17g chat cannot start capture on a watch receipt", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    const page = await open(f, f.phone, 375, chat, { touch: true });
+    try {
+      await duplex(page);
+      await openLive(page);
+      await page.route("**/api/talk", async route => {
+        const result = await route.fetch();
+        await route.fulfill({ response: result, json: { ...await result.json(), watched: true } });
+      });
+      await page.getByTestId("talk-handsfree").click();
+      await page.locator('.talk-strip:is([data-state="live"],[data-state="unavailable"])').waitFor();
+      expect(await page.evaluate(() => Reflect.get(window, "__duplex").openings)).toBe(0);
+      expect(await page.getByTestId("talk-strip").getAttribute("data-state")).toBe("unavailable");
+      expect(model.requests).toHaveLength(0);
+    } finally { await page.context().close(); }
+  }, liveGates);
+}, 45_000);
 
 test("VT-16b/17b one explicit Start, two foreground phrases, echo suppression, interrupted output and a separate review", async () => {
   await fixture(async f => {

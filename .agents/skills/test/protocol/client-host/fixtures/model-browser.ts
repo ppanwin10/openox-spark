@@ -21,6 +21,67 @@ export type Fixture = {
 };
 
 export const shots = process.env.OPENOX_TEST_ARTIFACTS;
+export async function duplex(page: Page, echo = true) {
+  page.setDefaultTimeout(9_000);
+  await page.evaluate(protectedTrack => {
+    const audio = { openings: 0, active: 0, starts: 0, aborts: 0, cuts: 0, spoken: [] as string[], playing: false,
+      begin: () => {}, words: (_text: string, _final: boolean, _confidence: number) => {}, finish: () => {}, late: () => {} };
+    Reflect.set(window, "__duplex", audio);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+      getSupportedConstraints: () => ({ echoCancellation: true, noiseSuppression: true }),
+      async getUserMedia() {
+        audio.openings++; audio.active++;
+        const track = { readyState: "live", enabled: true, kind: "audio",
+          getSettings: () => ({ echoCancellation: protectedTrack, noiseSuppression: true }),
+          stop() { if (track.readyState === "live") audio.active--; track.readyState = "ended"; } };
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
+    } });
+    class LocalRecognition {
+      declare processLocally: boolean;
+      continuous = false;
+      onstart?: () => void;
+      onspeechstart() {}
+      onspeechend() {}
+      onresult?: (value: object) => void;
+      static async available({ processLocally }: { processLocally: boolean }) { return processLocally ? "available" : "unavailable"; }
+      start(track: MediaStreamTrack) {
+        if (!this.processLocally || !this.continuous || !track?.getSettings().echoCancellation) throw new Error("Unqualified capture");
+        audio.starts++;
+        const sink = this.onresult;
+        const result = (transcript: string, isFinal: boolean, confidence: number) =>
+          ({ resultIndex: 0, results: [Object.assign([{ transcript, confidence }], { isFinal })] });
+        audio.begin = () => this.onspeechstart?.();
+        audio.words = (text, final, confidence) => this.onresult?.(result(text, final, confidence));
+        audio.finish = () => this.onspeechend?.();
+        audio.late = () => sink?.(result("A discarded final.", true, 1));
+        this.onstart?.();
+      }
+      abort() { audio.aborts++; }
+    }
+    LocalRecognition.prototype.processLocally = false;
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: LocalRecognition });
+    Object.defineProperty(window, "SpeechSynthesisUtterance", { configurable: true, value: class {
+      readonly text: string;
+      constructor(text: string) { this.text = text; }
+    } });
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
+      getVoices: () => ["en-US", "zh-CN"].map(lang => ({ lang, localService: true })),
+      speak(line: SpeechSynthesisUtterance) {
+        if (!line.voice?.localService) throw new Error("Non-local playback");
+        audio.playing = true; audio.spoken.push(line.text);
+      },
+      cancel() { if (audio.playing) audio.cuts++; audio.playing = false; },
+    } });
+  }, echo);
+}
+export const hear = (page: Page, text: string, final = true, confidence = 0.98) => page.evaluate(({ text, final, confidence }) => {
+  const audio = Reflect.get(window, "__duplex");
+  audio.begin(); audio.words(text, final, confidence);
+  if (final) audio.finish();
+}, { text, final, confidence });
+export const tracks = (page: Page) => page.evaluate(() => Reflect.get(window, "__duplex").active);
+
 export const simulatedSpeech = (page: Page) => page.evaluate(() => {
   const state = { starts: 0, aborts: 0, denied: false, heard(_text: string, _final = true) {} };
   Reflect.set(window, "__speech", state);
