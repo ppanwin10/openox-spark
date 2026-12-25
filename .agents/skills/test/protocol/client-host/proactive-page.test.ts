@@ -22,6 +22,135 @@ const note = async (f: Fixture) => (await f.json<any>("/api/routines")).routines
 const text = (page: Page, id: string) => page.getByTestId(id).innerText();
 const general = (f: Fixture, cookie: string, width: number, options: { language?: "en" | "zh"; dark?: boolean; touch?: boolean } = {}) => f.open(cookie, width, { ...options, hash: "#/settings/general" });
 
+const reviewSettings = { ...on, OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1", OPENOX_ROUTINE_SETTINGS: "1" };
+for (const compact of [false, true]) test(`NXW-485/488 checked General edits and requests one ${compact ? "wrap-up" : "morning note"} without sending the draft`, () => fixture(async f => {
+  const requests = await useDeepSeek(f);
+  const page = await f.open(compact ? f.phone : f.mac, compact ? 375 : 1280, { language: compact ? "zh" : "en", touch: compact, dark: compact });
+  const id = compact ? "wrap-up" : "daily-note", sub = (key: string) => page.getByTestId(`${id}-${key}`);
+  const kind = compact ? "evening-wrap-up" : "morning-note";
+  const current = async () => (await f.json("/api/routines")).routines[compact ? 1 : 0];
+  const writes: string[] = [];
+  try {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const draft = page.getByTestId("composer-input");
+    await draft.fill("Unsent draft for this routine");
+    page.on("request", req => {
+      if (req.method() !== "GET" && req.url().includes("/api/routines")) writes.push(req.method()+" "+req.url().slice(f.origin.length));
+    });
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    const toggle = sub("switch"), edit = sub("edit"), send = sub("send");
+    await toggle.waitFor();
+    expect(await toggle.isChecked()).toBeFalse();
+    expect(await sub("where").innerText()).toContain(compact ? "只读" : "read only");
+    expect((await f.json("/api/schedules")).schedules).toHaveLength(0);
+    await toggle.click();
+    await edit.waitFor({ timeout: 4000 });
+    expect(await toggle.isChecked()).toBeTrue();
+    const original = await current();
+    expect(original).toMatchObject({ enabled: true, language: compact ? "zh-Hans" : "en" });
+    expect(await edit.innerText()).toContain(original.time);
+    expect(await edit.innerText()).toContain(original.timeZone);
+    await edit.click();
+    const editor = sub("editor"), confirm = editor.getByTestId("dialog-confirm"), cancel = editor.getByTestId("dialog-cancel");
+    await sub("time").fill("29:23");
+    await confirm.click();
+    await editor.getByRole("alert").waitFor();
+    expect(writes).toHaveLength(1);
+    expect(await page.getByTestId("daily-note-city").count()).toBe(compact ? 0 : 1);
+    await cancel.click();
+    await page.getByTestId("dialog").getByTestId("dialog-confirm").click();
+    await editor.waitFor({ state: "hidden" });
+    await edit.click();
+    const time = compact ? "20:15" : "08:15";
+    await sub("time").fill(time);
+    if (!compact) await page.getByTestId("daily-note-city").fill("Lisbon");
+    await shot(page, `routine-edit-${id}`);
+    await confirm.click();
+    await editor.waitFor({ state: "hidden" });
+    await edit.filter({ hasText: time }).waitFor();
+    expect(await current()).toMatchObject({ time, city: compact ? null : "Lisbon", scheduleId: original.scheduleId, conversationId: original.conversationId });
+    expect(await noSideScroll(page)).toBeTrue();
+    expect(await unnamed(page, `[data-testid="${id}"]`)).toEqual([]);
+    expect(requests).toHaveLength(0);
+    await send.scrollIntoViewIfNeeded();
+    await shot(page, `routine-active-${id}`);
+    await send.click();
+    expect(await f.until(current, row => !!row.lastOutcome)).toMatchObject({ lastOutcome: "succeeded", enabled: true });
+    expect(requests).toHaveLength(1);
+    const asked = JSON.stringify(requests[0].messages);
+    expect(asked).not.toContain("Unsent draft");
+    expect(asked).toContain(compact ? "evening wrap-up" : "Today's weather in Lisbon");
+    await page.locator(`[data-testid="${id}-switch"]:checked:enabled`).click();
+    await edit.waitFor({ state: "hidden" });
+    expect(await current()).toMatchObject({ enabled: false, nextFireAt: null });
+    expect((await f.json("/api/routines")).finishedLine.enabled).toBeFalse();
+    expect(writes).toEqual(["PUT", "PUT", "POST", "PUT"].map(method => `${method} /api/routines/${kind}${method === "POST" ? "/runs" : ""}?review=1`));
+    await page.getByTestId("settings-close").click();
+    expect(await draft.inputValue()).toBe("Unsent draft for this routine");
+  } finally { await page.context().close(); }
+}, reviewSettings), 50_000);
+
+test("NXW-486 check a committed change and an interrupted request by reading, never resending either", () => fixture(async f => {
+  const requests = await useDeepSeek(f);
+  const page = await general(f, f.mac, 1280);
+  const id = (key: string) => page.getByTestId("daily-note-"+key);
+  const writes: string[] = [];
+  try {
+    await id("switch").waitFor();
+    await page.route("**/api/routines/morning-note**", async route => {
+      const request = route.request();
+      if (request.method() === "GET") return route.continue();
+      writes.push(request.method());
+      await route.fetch();
+      await route.abort();
+    });
+    await id("switch").click();
+    await id("check").waitFor({ timeout: 5000 });
+    expect((await note(f)).enabled).toBeTrue();
+    expect(await id("send").count()).toBe(0);
+    await id("check").click();
+    await id("edit").click();
+    await id("city").fill("Oslo");
+    const dialog = id("editor");
+    await dialog.getByTestId("dialog-confirm").click();
+    await dialog.getByRole("button", { name: "Check result" }).waitFor();
+    expect(await id("city").inputValue()).toBe("Oslo");
+    await dialog.getByRole("button", { name: "Check result" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await id("edit").filter({ hasText: "Oslo" }).waitFor();
+    expect(writes).toEqual(["PUT", "PUT"]);
+    await id("send").click();
+    await id("check").waitFor();
+    expect(await f.until(() => note(f), item => !!item.lastOutcome)).toMatchObject({ lastOutcome: "succeeded" });
+    await shot(page, "routine-unknown");
+    await id("check").click();
+    await id("send").waitFor();
+    expect(writes).toEqual(["PUT", "PUT", "POST"]);
+    expect(requests).toHaveLength(1);
+  } finally { await page.context().close(); }
+}, reviewSettings), 45_000);
+
+test("NXW-488 malformed routine offers show a recoverable error rather than an editable substitute", () => fixture(async f => {
+  const page = await f.open(f.phone, 375, { touch: true });
+  try {
+    await page.route("**/api/routines?review=1", async route => {
+      const response = await route.fetch(), data = await response.json();
+      data.routines[1].review.scope.device = "peer";
+      await route.fulfill({ json: data });
+    }, { times: 1 });
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await page.getByTestId("routine-retry").waitFor({ timeout: 4000 });
+    expect(await page.getByTestId("daily-note-switch").count()).toBe(0);
+    await page.getByTestId("routine-retry").click();
+    await page.getByTestId("wrap-up-switch").waitFor();
+    expect((await f.json("/api/schedules")).schedules).toHaveLength(0);
+    await page.getByTestId("daily-note-switch").click();
+    await page.getByTestId("daily-note-check").waitFor();
+    expect(await page.getByTestId("daily-note").innerText()).toContain("model");
+    expect((await f.json("/api/schedules")).schedules).toHaveLength(0);
+  } finally { await page.context().close(); }
+}, reviewSettings), 30_000);
+
 test("PM-20 Settings › General has a Daily note: off until the person turns it on, then its time, its city, what it needs, when the next one comes and Send one now; in both languages", async () => {
   await fixture(async f => {
     const requests = await useDeepSeek(f);
