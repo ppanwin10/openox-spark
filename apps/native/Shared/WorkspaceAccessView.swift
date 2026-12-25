@@ -8,6 +8,13 @@ struct WorkspaceAccessView: View {
         func title(_ ui: WorkspaceStrings) -> String { self == .devices ? ui("Devices") : ui("Permissions") }
     }
 
+    struct Panel {
+        let wide: Bool
+        let saving: Binding<Bool>
+        let back, close: () -> Void
+        let full: (String) -> Void
+    }
+
     private typealias Devices = WorkspaceClient.DeviceList
     private typealias Rules = WorkspaceClient.PermissionInventory
     private typealias Change = WorkspaceClient.PermissionChange
@@ -33,17 +40,25 @@ struct WorkspaceAccessView: View {
     let client: WorkspaceClient
     let session: WorkspaceSession
     var browserSaving: Binding<Bool>?
+    var panel: Panel?
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @ScaledMetric(relativeTo: .caption) private var caption: CGFloat = 12
     @State private var content = Content.loading
     @State private var path: [Detail] = []
     @State private var retry = 0
     @State private var confirmation: Confirmation?
     @State private var status = RuleStatus.idle
+    private var saving: Binding<Bool>? { panel?.saving ?? browserSaving }
+    private var eligible: Bool {
+        session.uses(client) && (panel == nil || phase == .active && session.settingsPresented &&
+            session.index?.accessPanels == true && client.matchesAccessHost(session.host))
+    }
     private var insets: EdgeInsets {
-        browserSaving == nil ? EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16) :
+        saving == nil ? EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16) :
             EdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 18)
     }
 
@@ -94,7 +109,8 @@ struct WorkspaceAccessView: View {
 
     var body: some View {
         Group {
-            if browserSaving != nil { browserRules }
+            if let panel { settings(panel) }
+            else if browserSaving != nil { browserRules }
             else { navigation }
         }
         .disabled(working)
@@ -116,7 +132,91 @@ struct WorkspaceAccessView: View {
                 Text(ui("This device will stop checking the earlier change. It won’t send it again or undo anything. Review the current rules before making another change."))
             }
         }
-        .task(id: "\(session.reload):\(retry)") { await load() }
+        .task(id: "\(session.reload):\(retry):\(eligible)") { await load() }
+    }
+
+    private func settings(_ panel: Panel) -> some View {
+        VStack(spacing: 0) {
+            WorkspaceSettingsHeader(title: eligible ? title(path.last) : page.title(ui), wide: panel.wide,
+                back: !path.isEmpty || !panel.wide ? {
+                    if path.isEmpty { panel.back() } else { path.removeLast() }
+                } : nil, close: panel.close)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if !eligible { Text(ui("This item is unavailable.")) }
+                    else {
+                        if page == .permissions && (working || pending != nil || feedback != nil) {
+                            permissionStatus.frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+                        }
+                        switch content {
+                        case .loading:
+                            ProgressView(ui("Checking…")).frame(minHeight: 44).accessibilityIdentifier("workspace.access-loading")
+                        case .failed:
+                            WorkspaceSettingsCard {
+                                WorkspaceSettingLink(title: ui("Try Again"), id: "access-retry", leadingIcon: "arrow.clockwise",
+                                    detail: page == .permissions ? ui("Couldn’t load permissions. Check the connection and try again.") :
+                                        ui("Couldn’t load devices. Check the connection and try again.")) { retry += 1 }
+                            }
+                        case .devices(let list):
+                            devicePanel(list)
+                            management(panel)
+                        case .permissions(let rules):
+                            permissions(rules, detail: path.last)
+                            management(panel)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, panel.wide ? 24 : 20).padding(.bottom, 24)
+            }
+            .id(path.last)
+            .id(pending?.requestId)
+            .id(feedback)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func management(_ panel: Panel) -> some View {
+        WorkspaceSettingsCard {
+            if page == .devices {
+                if case .device(let id) = path.last {
+                    if case .devices(let list) = content, list.devices.contains(where: { $0.id == id }),
+                       id == "local-host" || UUID(uuidString: id) != nil {
+                        WorkspaceSettingLink(title: ui("Device details in full workspace"), id: "device-manage", external: true) {
+                            panel.full(page.rawValue + "?review=device&id=" + id)
+                        }
+                        Theme.settingsDivider
+                    }
+                } else {
+                    WorkspaceSettingLink(title: ui("Pair a new device"), id: "device-pair", external: true) {
+                        panel.full(page.rawValue + "?review=pair")
+                    }
+                    Theme.settingsDivider
+                    WorkspaceSettingLink(title: ui("Manage devices in full workspace"), id: "access-manage", external: true) {
+                        panel.full(page.rawValue)
+                    }
+                    Theme.settingsDivider
+                }
+            } else if pending == nil {
+                switch path.last {
+                case .group(let category), .item(let category, _):
+                    WorkspaceSettingLink(title: ui("Manage \(category.title(ui)) in full workspace"), id: "access-manage", external: true) {
+                        panel.full(page.rawValue + "?review=" + category.rawValue)
+                    }
+                default:
+                    WorkspaceSettingLink(title: ui("Advanced action permissions"), id: "permission-advanced", external: true,
+                                         detail: ui("Rules for individual actions")) {
+                        panel.full(page.rawValue + "?review=advanced")
+                    }
+                    Theme.settingsDivider
+                    WorkspaceSettingLink(title: ui("Manage permissions in full workspace"), id: "access-manage", external: true) {
+                        panel.full(page.rawValue)
+                    }
+                }
+                Theme.settingsDivider
+            }
+            WorkspaceSettingLink(title: ui("Refresh"), id: "access-refresh", leadingIcon: "arrow.clockwise") { retry += 1 }
+        }
     }
 
     @ViewBuilder private var browserRules: some View {
@@ -139,7 +239,7 @@ struct WorkspaceAccessView: View {
     }
 
     private func load() async {
-        guard !working, session.uses(client) else { return }
+        guard !working, eligible else { return }
         content = .loading
         do {
             let next: Content
@@ -147,10 +247,10 @@ struct WorkspaceAccessView: View {
             case .devices: next = .devices(try await client.deviceList())
             case .permissions: next = .permissions(try await client.permissionInventory())
             }
-            guard !Task.isCancelled, !working, session.uses(client), case .loading = content else { return }
+            guard !Task.isCancelled, !working, eligible, case .loading = content else { return }
             content = next
         } catch {
-            guard !Task.isCancelled, !working, session.uses(client), case .loading = content else { return }
+            guard !Task.isCancelled, !working, eligible, case .loading = content else { return }
             session.accessFailed(error, from: client)
             content = .failed(error is DecodingError ? ui.error(WorkspaceClient.Issue.incompatible) : ui.error(error))
         }
@@ -192,7 +292,7 @@ struct WorkspaceAccessView: View {
                     layout {
                         Button { submit(.check(pending)) } label: {
                             Text(ui("Check result")).fontWeight(.semibold)
-                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .padding(.horizontal, 16).frame(minHeight: panel == nil ? 44 : 48)
                                 .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule())
                                 .contentShape(Rectangle())
                         }
@@ -206,7 +306,8 @@ struct WorkspaceAccessView: View {
                     }.font(.callout).buttonStyle(WorkspacePress())
                 }
             }
-            .multilineTextAlignment(.center).padding(.horizontal, 16).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .multilineTextAlignment(.center).padding(.horizontal, 16).padding(.bottom, panel == nil ? 0 : 12)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         } else if let feedback {
             Text(verbatim: feedback).font(.callout).multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 8)
                 .accessibilityIdentifier("workspace.rule-result")
@@ -224,12 +325,12 @@ struct WorkspaceAccessView: View {
     }
 
     private func submit(_ request: Request) {
-        guard !working, session.uses(client), browserSaving?.wrappedValue != true else { return }
-        browserSaving?.wrappedValue = true
+        guard !working, eligible, saving?.wrappedValue != true else { return }
+        saving?.wrappedValue = true
         status = .waiting(request)
         Task {
             defer {
-                browserSaving?.wrappedValue = false
+                saving?.wrappedValue = false
                 if working { status = .idle }
             }
             do {
@@ -342,12 +443,12 @@ struct WorkspaceAccessView: View {
                 Text(verbatim: title)
                 if let note {
                     Text(verbatim: note).font(.callout)
-                        .foregroundStyle(browserSaving == nil ? Theme.secondaryText : Theme.workspaceSecondary)
+                        .foregroundStyle(saving == nil ? Theme.secondaryText : Theme.workspaceSecondary)
                 }
             }
             if let value {
                 if !stacked { Spacer(minLength: 0) }
-                Text(verbatim: value).foregroundStyle(browserSaving == nil ? Theme.secondaryText : Theme.text)
+                Text(verbatim: value).foregroundStyle(saving == nil ? Theme.secondaryText : Theme.text)
                     .multilineTextAlignment(stacked ? .leading : .trailing)
             }
         }
@@ -361,6 +462,60 @@ struct WorkspaceAccessView: View {
     private var missing: some View {
         Text(ui("This entry is no longer available. Go back to see the latest list."))
             .accessibilityIdentifier("workspace.access-missing")
+    }
+
+    @ViewBuilder private func devicePanel(_ list: Devices) -> some View {
+        if case .device(let id) = path.last {
+            if let item = list.devices.first(where: { $0.id == id }) {
+                WorkspaceSettingsCard {
+                    row(item.kind == .local ? item.title(ui) : list.displayName(item), note: item.id == list.current ? ui("This device") : nil)
+                        .padding(insets).privacySensitive()
+                    Theme.settingsDivider
+                    if item.kind == .local {
+                        row(ui("Host status"), value: ui("Running"), note: ui("This computer runs the Host and can’t be removed."))
+                            .padding(insets).accessibilityIdentifier("workspace.device-host-status")
+                    } else {
+                        row(ui("Last seen"), value: item.lastActivity(ui)).padding(insets)
+                        Theme.settingsDivider
+                        row("OS", value: ui("Not reported by this client")).padding(insets).accessibilityIdentifier("workspace.device-os")
+                    }
+                }
+            } else { missing }
+        } else {
+            if let current = list.devices.first(where: { $0.id == list.current }) {
+                WorkspaceBrowserGroup(title: ui("This device"), titleInset: 0) { deviceLink(current, in: list) }
+            }
+            let others = list.devices.filter { $0.id != list.current }
+            if !others.isEmpty {
+                WorkspaceBrowserGroup(title: ui("Phones & computers"), titleInset: 0) {
+                    ForEach(others) { item in
+                        if item.id != others.first?.id { Theme.settingsDivider }
+                        deviceLink(item, in: list)
+                    }
+                }
+            }
+            Text(ui("Removing a device only signs it out. Your Host and files aren’t affected."))
+                .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func deviceLink(_ item: Devices.Device, in list: Devices) -> some View {
+        let local = item.kind == .local
+        return Button { path.append(.device(item.id)) } label: {
+            HStack(spacing: 12) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: local ? "desktopcomputer" : "laptopcomputer.and.iphone")
+                        .font(.system(size: 16)).foregroundStyle(Theme.workspaceSecondary)
+                        .frame(width: 36, height: 36).background(Theme.settingsBackground, in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                }
+                choiceLabel(local ? item.title(ui) : list.displayName(item), detail: item.lastActivity(ui))
+                Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 14).contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspacePress()).privacySensitive()
+        .accessibilityIdentifier("workspace.device.\(item.id)")
     }
 
     @ViewBuilder private func devices(_ list: Devices, detail: Detail?) -> some View {
@@ -402,16 +557,32 @@ struct WorkspaceAccessView: View {
             else if items.isEmpty { Text(ui("Nothing here yet")) }
             else if category == .coding || category == .conversations {
                 if let item = items.first { actions(item, in: rules, category: category) }
+            } else if category == .protocols && panel != nil {
+                WorkspaceSettingsCard {
+                    ForEach(items) { item in
+                        if item.id != items.first?.id { Theme.settingsDivider }
+                        protocolStatus(item).padding(insets)
+                    }
+                }
+                Text(ui("On lets the assistant ask for approval for each connection. Off blocks it."))
+                    .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
             } else if category == .protocols {
                 Section {
-                    ForEach(items) { item in
-                        row(item.title(in: category, ui: ui), value: item.available ? (item.enabled == true ? ui("On") : ui("Off")) :
-                              ui("Unavailable"))
-                            .accessibilityIdentifier("workspace.protocol.\(item.id)")
-                    }
+                    ForEach(items) { item in protocolStatus(item) }
                 } footer: {
                     Text(ui("On lets the assistant ask for approval for each connection. Off blocks it."))
                 }
+            } else if panel != nil {
+                LazyVStack(spacing: 0) {
+                    ForEach(items) { item in
+                        if item.id != items.first?.id { Theme.settingsDivider }
+                        WorkspaceSettingLink(title: item.title(in: category, ui: ui), id: "permission-item.\(item.id)",
+                                             detail: !item.available ? ui("Unavailable") : item.custom == true ? ui("Custom permissions") : nil) {
+                            path.append(.item(category, item.id))
+                        }
+                    }
+                }
+                .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 16))
             } else {
                 Section {
                     ForEach(items) { item in
@@ -427,6 +598,18 @@ struct WorkspaceAccessView: View {
         case .item(let category, let id):
             if let item = rules.objects[category.rawValue]?.first(where: { $0.id == id }) { actions(item, in: rules, category: category) }
             else { missing }
+        case nil where panel != nil:
+            choices(.connectors, title: ui("Connector defaults"), current: rules.defaults.connectors, in: rules)
+            choices(.web, title: ui("Web access defaults"), current: rules.defaults.web, in: rules)
+            WorkspaceBrowserGroup(title: ui("Manage permissions"), titleInset: 0) {
+                ForEach(rules.groups) { group in
+                    if group.id != rules.groups.first?.id { Theme.settingsDivider }
+                    WorkspaceSettingLink(title: group.id.title(ui), id: "permission-group.\(group.id.rawValue)",
+                                         value: group.count.formatted(.number.locale(ui.formatLocale))) {
+                        path.append(.group(group.id))
+                    }
+                }
+            }
         default:
             Section {
                 defaultRule(.connectors, title: ui("Connector defaults"), current: rules.defaults.connectors, in: rules)
@@ -445,6 +628,44 @@ struct WorkspaceAccessView: View {
         }
     }
 
+    private func protocolStatus(_ item: Rules.Item) -> some View {
+        row(item.title(in: .protocols, ui: ui), value: item.available ? (item.enabled == true ? ui("On") : ui("Off")) : ui("Unavailable"))
+            .accessibilityIdentifier("workspace.protocol.\(item.id)")
+    }
+
+    private func choiceLabel(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: title)
+            Text(verbatim: detail).font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
+        }
+        .multilineTextAlignment(.leading).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func choices(_ target: Change.Target, title: String, current: Rules.Defaults.Rule, in rules: Rules) -> some View {
+        let editable = rules.nativeEdit != nil && client.matchesAccessHost(session.host)
+        let note = rules.advancedOverrides ? ui("Specific and advanced rules also apply.") :
+            ui("Specific rules still apply. Connecting an app doesn’t grant permission to use it.")
+        return WorkspaceBrowserGroup(title: title, note: target == .connectors ? note : !editable ? ui("Read only") : nil, titleInset: 0) {
+            ForEach(Rules.Defaults.Rule.allCases, id: \.self) { value in
+                let selected = value == current
+                if value != .some { Theme.settingsDivider }
+                Button {
+                    confirmation = .change(.defaults(target, value), rules, title + ": " + value.title(ui))
+                } label: {
+                    HStack(spacing: 12) {
+                        choiceLabel(value.title(ui), detail: value.detail(target, publicLookup: rules.publicLookup == true, ui: ui))
+                        Image(systemName: "checkmark").font(.system(size: 16)).opacity(selected ? 1 : 0).accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 10).frame(minHeight: 60).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).disabled(!editable || pending != nil || selected)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("workspace.default.\(target.rawValue).\(value.rawValue)")
+            }
+        }
+    }
+
     @ViewBuilder private func ruleMenu<Options: View, Label: View>(_ enabled: Bool, id: String,
                                                                  @ViewBuilder options: () -> Options, @ViewBuilder label: () -> Label) -> some View {
         if enabled && pending == nil && client.matchesAccessHost(session.host) {
@@ -453,16 +674,16 @@ struct WorkspaceAccessView: View {
             } label: {
                 HStack(spacing: 8) {
                     label().multilineTextAlignment(.leading)
-                    Image(systemName: browserSaving == nil ? "chevron.up.chevron.down" : "chevron.down")
-                        .font(browserSaving == nil ? .caption : .system(size: 12))
-                        .foregroundStyle(browserSaving == nil ? Theme.secondaryText : Theme.workspaceSecondary).accessibilityHidden(true)
+                    Image(systemName: saving == nil ? "chevron.up.chevron.down" : "chevron.down")
+                        .font(saving == nil ? .caption : .system(size: 12))
+                        .foregroundStyle(saving == nil ? Theme.secondaryText : Theme.workspaceSecondary).accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44).padding(insets)
                 .contentShape(Rectangle()).foregroundStyle(Theme.text)
             }
             .workspaceValueMenu()
             .accessibilityIdentifier(id).listRowInsets(EdgeInsets())
-        } else if browserSaving != nil {
+        } else if saving != nil {
             label().padding(insets).accessibilityIdentifier(id)
         } else { label().accessibilityIdentifier(id) }
     }
@@ -486,8 +707,8 @@ struct WorkspaceAccessView: View {
             ForEach(Rules.Action.Kind.allCases, id: \.self) { kind in
                 let rows = actions.filter { $0.group == kind }
                 if !rows.isEmpty {
-                    if browserSaving != nil {
-                        WorkspaceBrowserGroup(title: kind.title(ui)) {
+                    if saving != nil {
+                        WorkspaceBrowserGroup(title: kind.title(ui), titleInset: panel == nil ? 18 : 0) {
                             ForEach(rows) { action in
                                 if action.id != rows.first?.id { Theme.settingsDivider }
                                 actionRule(action, item: item, rules: rules, category: category)
@@ -548,6 +769,17 @@ private extension WorkspaceClient.PermissionInventory.Category {
 
 private extension WorkspaceClient.PermissionInventory.Defaults.Rule {
     func title(_ ui: WorkspaceStrings) -> String { self == .ask ? ui("Always ask") : ui("Ask for some actions") }
+
+    func detail(_ target: WorkspaceClient.PermissionChange.Target, publicLookup: Bool, ui: WorkspaceStrings) -> String {
+        switch (target, self) {
+        case (.connectors, .some): ui("Before actions that may share your information or make important changes")
+        case (.connectors, .ask): ui("Before any action")
+        case (.web, .some) where publicLookup:
+            ui("Public lookups can search and read results without signing in. Your Ask and Deny rules still apply. Account access and file transfers are separate.")
+        case (.web, .some): ui("When your information may be shared or the website is unfamiliar")
+        case (.web, .ask): ui("Ask before accessing any website")
+        }
+    }
 }
 
 private extension WorkspaceClient.PermissionInventory.Item {

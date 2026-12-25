@@ -1616,6 +1616,13 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .muse-settings .voice-input-issue p { margin: 0; font-size: 14px; line-height: 20px; }
 .muse-settings .voice-input-issue .button { min-height: 44px; }
 .muse-settings .muse-device-row { padding-block: 10px; }
+.muse-settings[data-access-panels] .muse-device-row { min-height: 64px; }
+.muse-settings[data-access-panels] .muse-device-icon { width: 36px; border-radius: 10px; background: light-dark(#FCFCFC, #28292B); }
+.muse-settings[data-access-panels] .muse-device-details .setting-value { white-space: normal; text-align: end; overflow-wrap: anywhere; }
+.muse-settings[data-access-panels] .permission-row:has(.permission-policy) { padding-block: 8px; }
+.muse-settings[data-access-panels] .permission-policy, .muse-settings[data-access-panels] .settings-body > .button { min-width: 44px; min-height: 44px; }
+.muse-settings[data-access-panels] .permission-protocol .switch { border: solid transparent; border-width: 11px 10px; background-clip: padding-box; width: 56px; height: 44px; margin: -11px -10px; }
+:root[data-muse] .muse-settings .button.device-revoke { min-width: 44px; min-height: 44px; background: #B8422E; color: #FFF; }
 .muse-device-icon { display: grid; place-items: center; flex: none; width: 32px; height: 36px; border-radius: 8px; background: var(--surface-secondary); color: var(--text-secondary); }
 .muse-password-intro { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
 .permission-page { min-width: 0; }

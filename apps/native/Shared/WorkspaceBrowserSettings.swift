@@ -3,13 +3,14 @@ import SwiftUI
 struct WorkspaceBrowserGroup<Content: View>: View {
     let title: String
     var note: String?
+    var titleInset: CGFloat = 18
     @ViewBuilder var content: () -> Content
     @ScaledMetric(relativeTo: .footnote) private var detail: CGFloat = 13
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(verbatim: title).fontWeight(.medium).foregroundStyle(Theme.workspaceSecondary)
-                .padding(.horizontal, 18).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, titleInset).accessibilityAddTraits(.isHeader)
             WorkspaceSettingsCard { content() }
             if let note {
                 Text(verbatim: note).font(.system(size: detail)).foregroundStyle(Theme.workspaceSecondary)

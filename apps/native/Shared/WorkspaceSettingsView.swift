@@ -145,6 +145,7 @@ struct WorkspaceSettingsView: View {
     private typealias Section = WorkspaceClient.SettingsSection
     private enum Pane: Hashable {
         case general, language, voice, input, reading, services, store
+        case access(WorkspaceAccessView.Page)
         case browser(WorkspaceBrowserSettings.Page)
         case reference(Section, URL)
 
@@ -154,6 +155,8 @@ struct WorkspaceSettingsView: View {
             case .browser: .browser
             case .services: .services
             case .store: .secrets
+            case .access(.permissions): .permissions
+            case .access(.devices): .security
             case .voice, .input, .reading: .voice
             case .reference(let section, _): section
             }
@@ -164,7 +167,7 @@ struct WorkspaceSettingsView: View {
             case .language: .general
             case .browser(.search), .browser(.shopping): .browser(.overview)
             case .input, .reading: .voice
-            case .general, .browser(.overview), .services, .store, .voice, .reference: nil
+            case .general, .browser(.overview), .services, .store, .access, .voice, .reference: nil
             }
         }
 
@@ -176,7 +179,7 @@ struct WorkspaceSettingsView: View {
             case .browser(.search): ui("Search")
             case .browser(.shopping): ui("Shopping stores")
             case .store: ui("Secure credentials store")
-            case .general, .browser(.overview), .services, .voice, .reference: section.title(ui)
+            case .general, .browser(.overview), .services, .access, .voice, .reference: section.title(ui)
             }
         }
     }
@@ -271,7 +274,12 @@ struct WorkspaceSettingsView: View {
                     .frame(width: wide ? 224 : nil)
                     .disabled(busy)
             }
-            if let page {
+            if case .access(let destination) = page {
+                WorkspaceAccessView(page: destination, client: client, session: session,
+                                    panel: .init(wide: wide, saving: $saving, back: { pane = nil }, close: close, full: full))
+                    .id(destination)
+                    .disabled(busy)
+            } else if let page {
                 let category = page == .services ? connectorCategory : nil
                 VStack(spacing: 0) {
                     WorkspaceSettingsHeader(title: category?.title(ui) ?? page.title(ui), wide: wide,
@@ -326,6 +334,7 @@ struct WorkspaceSettingsView: View {
     }
 
     private func detail(_ section: Section) -> Pane? {
+        if index.accessPanels, let destination = accessPage(section) { return .access(destination) }
         switch section {
         case .general: return .general
         case .browser where index.browserSettings: return .browser(.overview)

@@ -2322,6 +2322,45 @@
     "%@ dependent connections": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 %@ 个连接使用此密码" } } }
     },
+    "Before actions that may share your information or make important changes": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在可能分享你的信息或作出重要更改之前" } } }
+    },
+    "Before any action": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "执行任何操作之前" } } }
+    },
+    "When your information may be shared or the website is unfamiliar": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "可能分享你的信息，或访问不熟悉的网站时" } } }
+    },
+    "Public lookups can search and read results without signing in. Your Ask and Deny rules still apply. Account access and file transfers are separate.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "查公开资料时，可以匿名搜索并读取结果。你设定的询问或拒绝规则仍然有效；使用账号、上传或下载文件需另行授权。" } } }
+    },
+    "Ask before accessing any website": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "访问任何网站之前询问" } } }
+    },
+    "Advanced action permissions": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "高级操作权限" } } }
+    },
+    "Rules for individual actions": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "为单个操作设置规则" } } }
+    },
+    "Manage %@ in full workspace": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在完整工作区管理「%@」" } } }
+    },
+    "Pair a new device": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对新设备" } } }
+    },
+    "Device details in full workspace": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在完整工作区查看设备详情" } } }
+    },
+    "Removing a device only signs it out. Your Host and files aren’t affected.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除某个设备只会让它退出登录，主机和文件都不受影响。" } } }
+    },
+    "Couldn’t load permissions. Check the connection and try again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法查看权限，请检查连接后重试。" } } }
+    },
+    "Couldn’t load devices. Check the connection and try again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法查看设备，请检查连接后重试。" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

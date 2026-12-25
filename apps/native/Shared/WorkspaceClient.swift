@@ -304,6 +304,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var folderSettings = false
         var storeSettings = false
         var storeExtensions = false
+        var accessPanels = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -329,6 +330,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let browserSettings, webSearch, shopping: Bool?
             let connectorSettings, folders: Bool?
             let storeSettings, secureStore: Bool?
+            let accessPanels: Bool?
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
@@ -581,7 +583,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      routineSettings: directSettings && settings.features?.routineSettings == true && settings.proactiveMessages == true,
                      browserSettings: browser, shoppingSettings: browser && settings.features?.shopping == true,
                      connectorSettings: connectors, folderSettings: connectors && settings.features?.folders == true,
-                     storeSettings: store, storeExtensions: store && settings.features?.browserJobs == true)
+                     storeSettings: store, storeExtensions: store && settings.features?.browserJobs == true,
+                     accessPanels: directSettings && settings.features?.permissions == true && settings.features?.accessPanels == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {

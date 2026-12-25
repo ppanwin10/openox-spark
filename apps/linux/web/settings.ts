@@ -28,7 +28,7 @@ import { copyInfo, copyOn } from "./offline-copy";
 import { editsPending, editsReady } from "./offline-edits";
 import { shortDate } from "./combine";
 import { mountConnectors, type ConnectorTarget } from "./connectors";
-import { mountPermissions } from "./permissions";
+import { mountPermissions, permissionGroup } from "./permissions";
 
 export type ModelChoice = { provider: string; connectionId?: string; modelId: string; thinkingLevel?: string };
 export type ModelInfo = { id: string; name: string; /** Decision 0090 (gate on): the levels the model supports, when there is a choice to make. */ thinkingLevels?: string[] };
@@ -71,6 +71,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     browserSettings?: boolean;
     connectorSettings?: boolean;
     storeSettings?: boolean;
+    accessPanels?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -231,6 +232,8 @@ export function showAdvancedServices() { pendingAdvanced = true; }
 let serviceAdvanced = false;
 let permissionPage: ReturnType<typeof mountPermissions> | undefined;
 let permissionAdvanced = false;
+let requestedGroup: ReturnType<typeof permissionGroup>;
+let locatePairing = false;
 function disposePermissionPage() { permissionPage?.dispose(); permissionPage = undefined; }
 function disposeConnectorPage() { connectorPage?.dispose(); connectorPage = undefined; }
 function disposeDataPage() { dataPage?.dispose(); dataPage = undefined; }
@@ -348,14 +351,23 @@ function storeDestination(query: string): StoreRequest | undefined {
   if (match && secretID(match[1]) && Number.isSafeInteger(Number(match[2]))) return { id: match[1], revision: Number(match[2]) };
 }
 
-export function openSettings(context: SettingsHost, tab: SettingsTab | null, storeQuery?: string) {
+export function openSettings(context: SettingsHost, tab: SettingsTab | null, review?: string) {
   storeRequest = undefined;
-  if (storeQuery !== undefined && tab === "secrets") {
-    history.replaceState(null, "", "#/settings/secrets");
-    if (passwordPage?.busy() || connectorPage?.pending() || document.querySelector("dialog[open]:not(.settings-dialog)")) return;
-    const current = context.settings();
-    if (current?.features?.storeSettings && privateConnection() && !pendingSettingsVerification(current))
-      storeRequest = storeDestination(storeQuery);
+  let request: string | undefined;
+  if (review !== undefined && (tab === "secrets" || tab === "security" || tab === "permissions")) {
+    const settings = context.settings();
+    const verifying = settings && pendingSettingsVerification(settings);
+    if (passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() ||
+        body?.querySelector(".device-revoke[aria-busy=true]") || document.querySelector("dialog[open]:not(.settings-dialog)") ||
+        dialog?.open && verifying && current !== tab) {
+      history.replaceState(null, "", current ? "#/settings/" + current : "#/settings");
+      return;
+    }
+    history.replaceState(null, "", "#/settings/"+tab);
+    if (settings && privateConnection() && !verifying) {
+      if (tab === "secrets" && settings.features?.storeSettings) storeRequest = storeDestination(review);
+      if (settings.features?.accessPanels) request = review;
+    }
   }
   if ((pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) && connectorPage?.pending()) {
     pendingConnector = undefined;
@@ -365,7 +377,8 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, sto
   stopVoicePreview();
   voiceList = false;
   disposePermissionPage();
-  permissionAdvanced = false;
+  permissionAdvanced = tab === "permissions" && request === "review=advanced";
+  requestedGroup = tab === "permissions" && request ? permissionGroup(request) : undefined;
   disposeConnectorPage();
   serviceAdvanced = false;
   disposeDataPage();
@@ -375,7 +388,9 @@ export function openSettings(context: SettingsHost, tab: SettingsTab | null, sto
   current = tab ?? (wide.matches ? "general" : null);
   permissionView = { level: "root" };
   serviceView = null;
-  deviceView = null;
+  const peer = tab === "security" && request?.startsWith("review=device&id=") ? request.slice("review=device&id=".length) : null;
+  deviceView = peer === "local-host" || secretID(peer) ? peer : null;
+  locatePairing = tab === "security" && request === "review=pair";
   usageFrom = null;
   void loadSummaries();
   if (!dialog) {
@@ -441,6 +456,7 @@ export function refreshSettings(tab?: SettingsTab) {
   if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
   if (current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]'))) return;
   if (current === "general" && body?.querySelector("[data-routine-hold]")) return;
+  if (current === "security" && body?.querySelector(".device-revoke[aria-busy=true]")) return;
   if ((current === "websearch" || current === "shopping") && body?.querySelector("[data-browser-hold]")) return;
   if (current === "secrets" && passwordPage && passwordPage.target === body) { passwordPage.refresh(); return; }
   if (current === "data" && dataPage && dataPage.target === body) { dataPage.refresh(); return; }
@@ -458,6 +474,8 @@ function render() {
   shownDepth = depth;
   const muse = museSettings();
   dialog.classList.toggle("muse-settings", muse);
+  dialog.toggleAttribute("data-access-panels", (current === "security" || current === "permissions" || current === "browser") &&
+    !!host.settings()?.features?.accessPanels && privateConnection());
   dialog.toggleAttribute("data-sub", muse && advanced(current));
   const nav = h("nav", { className: "settings-nav", "aria-label": t("settings") },
     h("div", { className: "settings-nav-head" },
@@ -708,10 +726,27 @@ function longRuns(minutes: number, live: () => boolean) {
 }
 
 async function museDevices(target: HTMLElement, settings: Settings, live: () => boolean) {
-  const listed = await api<{ devices: Device[]; current: string }>("/api/devices"), devices = listed.devices.map(named), me = listed.current;
+  const panels = settings.features?.accessPanels && privateConnection();
+  if (panels && deviceView) heading(t("museDevice"), true);
+  const listed = await api<{ devices: Device[]; current: string }>("/api/devices", { live: !!panels });
   if (!live()) return;
+  const me = listed.current;
+  let devices = listed.devices.map(named);
+  if (panels) {
+    if (me !== host.currentDevice() || !devices.some(item => item.id === me) || new Set(devices.map(item => item.id)).size !== devices.length)
+      throw new Error(t("museReadFailed"));
+    const names = new Map<string, number>();
+    for (const item of devices) names.set(item.name, (names.get(item.name) ?? 0) + 1);
+    devices = devices.map(item => item.kind !== "local" && (names.get(item.name) ?? 0) > 1
+      ? { ...item, name: `${item.name} · ${item.id.slice(-6)}` } : item);
+  }
   if (deviceView) {
     const device = devices.find(item => item.id === deviceView);
+    if (!device && panels) {
+      swap(target, h("p", { role: "status", "data-testid": "device-missing" }, t("consoleGone")),
+        button(t("museRetry"), "device-list-reload", () => { deviceView = null; renderBody(); }));
+      return;
+    }
     if (!device) throw new Error(t("consoleGone"));
     const revoke = button(t(richSettings() ? "revokeAccess" : "revoke"), "device-revoke", async () => {
       if (revoke.disabled || !live()) return;
@@ -730,7 +765,8 @@ async function museDevices(target: HTMLElement, settings: Settings, live: () => 
       }
     });
     if (richSettings()) revoke.classList.replace("secondary", "danger");
-    heading(device.name, true);
+    if (panels) revoke.classList.add("device-revoke");
+    if (!panels || device.kind === "local") heading(device.name, true);
     // Settings design (rich pages): the Host's own computer is its page: status, the Host console (on this Mac) and Host and connections.
     if (richSettings() && device.kind === "local") {
       swap(target, group(null,
@@ -753,20 +789,32 @@ async function museDevices(target: HTMLElement, settings: Settings, live: () => 
   const [info] = trial && copyOn() ? await Promise.all([copyInfo(), editsReady()]) : [null];
   if (!live()) return;
   heading(t("devices"), false);
+  const pair = drill(t("pairDevice"), "", () => void pairFromSettings().catch(failed), "pair-device");
+  const card = (title: string, items: Device[], id?: string) => {
+    const content = group(title, ...items.map(device => {
+      const value = !panels && device.id === me ? here :
+        device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never");
+      const entry = drill(device.name, panels ? "" : value, () => { deviceView = device.id; renderBody(); }, `muse-device-${device.id}`);
+      entry.classList.add("muse-device-row");
+      if (panels) entry.querySelector(".setting-text")!.append(h("small", { className: "setting-description" }, value));
+      entry.prepend(h("span", { className: "muse-device-icon", "aria-hidden": "true" }, icon("devices", 16)));
+      return entry;
+    }));
+    if (id) content.dataset.testid = id;
+    return content;
+  };
+  const others = devices.filter(device => device.id !== me);
   swap(target, trial ? group(null, row({ title: here, testID: "device-copy-readiness",
     description: t("deviceCopyStatus", { saved: info ? relativeTime(info.at) : t("dataCopyNone"), count: editsPending() }) })) : null,
-  group(t("musePhonesComputers"), ...devices.map(device => {
-    // The Host's own computer is always on while you can see this page: "Running", never "never".
-    const entry = drill(device.name, device.id === me ? here : device.kind === "local" ? t("deviceHostRunning") : device.lastSeenAt ? relativeTime(Date.parse(device.lastSeenAt)) : t("never"),
-      () => { deviceView = device.id; renderBody(); }, `muse-device-${device.id}`);
-    entry.classList.add("muse-device-row");
-    entry.prepend(h("span", { className: "muse-device-icon", "aria-hidden": "true" }, icon("devices", 16)));
-    return entry;
-  })),
+  panels ? card(t("accessThisDevice"), devices.filter(device => device.id === me), "current-device") : null,
+  panels ? others.length ? card(t("musePhonesComputers"), others, "other-devices") : null : card(t("musePhonesComputers"), devices),
   // Notifications are per device, but people look for them in General (rich pages); Devices keeps pairing.
-  group(null, richSettings() ? null : drill(t("notifications"), "", () => openNotifications(), "notifications-row"),
-    drill(t("pairDevice"), "", () => void pairFromSettings().catch(failed), "pair-device")),
+  group(null, richSettings() ? null : drill(t("notifications"), "", () => openNotifications(), "notifications-row"), pair),
   h("p", { className: "settings-intro" }, t("deviceAccessScope")));
+  if (panels && locatePairing) {
+    locatePairing = false;
+    pair.focus();
+  }
 }
 
 type Voice = { id: string; language: string; description: string; default: boolean };
@@ -1977,7 +2025,9 @@ async function permissions(target: HTMLElement, _settings: Settings, live: () =>
   if (museSettings() && _settings.features?.permissions && !permissionAdvanced) {
     // A scheduled task's "View permissions" links straight to its rules: #/settings/permissions/scheduledTasks/<id>
     const [, , group, object] = location.hash.replace(/^#\/?/, "").split("/");
-    const start = group === "scheduledTasks" && object ? { group: "scheduledTasks" as const, object: decodeURIComponent(object) } : undefined;
+    const start = requestedGroup ? { group: requestedGroup } :
+      group === "scheduledTasks" && object ? { group: "scheduledTasks" as const, object: decodeURIComponent(object) } : undefined;
+    requestedGroup = undefined;
     permissionPage = mountPermissions(target, _settings, { live, heading,
       advanced: () => { permissionAdvanced = true; permissionView = { level: "root" }; renderBody(); } }, start);
     return;

@@ -150,6 +150,11 @@ extension WorkspaceClient {
 
         let current: String
         let devices: [Device]
+
+        func displayName(_ item: Device) -> String {
+            guard item.kind != .local, devices.contains(where: { $0.id != item.id && $0.name == item.name }) else { return item.name }
+            return item.name + " · " + item.id.suffix(6)
+        }
     }
 
     nonisolated func deviceList() async throws -> DeviceList {
@@ -197,6 +202,7 @@ extension WorkspaceClient {
         }
 
         let available, advancedOverrides: Bool
+        let publicLookup: Bool?
         let revision: Int
         let defaults: Defaults
         let groups: [Group]

@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, storeSettingsEnabled } from "./config";
+import { accessPanelsEnabled, browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, storeSettingsEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -275,7 +275,10 @@ function events(host: Host, request: Request, device: DeviceInfo, url: URL) {
         const id = seq !== undefined && host.changeLog ? `id: ${host.changeLog.current.log}.${seq}\n` : "";
         if (event.type === "devices") {
           // Decision 0054: the Computer page keeps its list of devices current.
-          void host.devices.authenticate(token).then(current => { if (!current) close(); else if (computerPageEnabled()) send(`${id}event: devices\ndata: {}\n\n`); });
+          void host.devices.authenticate(token).then(current => {
+            if (!current) close();
+            else if (computerPageEnabled() || accessPanelsEnabled()) send(`${id}event: devices\ndata: {}\n\n`);
+          });
           return;
         }
         send(`${id}event: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -356,6 +359,7 @@ function workspaceSettings(host: Host) {
       ...(nativeConnectorReviewEnabled() ? { nativeConnectorReview: true } : {}),
       ...(connectorSettingsEnabled() ? { connectorSettings: true } : {}),
       ...(storeSettingsEnabled() ? { storeSettings: true } : {}),
+      ...(accessPanelsEnabled() ? { accessPanels: true } : {}),
       ...(nativeSkillSheetEnabled() ? { nativeSkillSheet: true } : {}),
       ...(nativeBrowserTasksEnabled() ? { nativeBrowserTasks: true } : {}),
       ...(nativeLinkPressEnabled() ? { nativeLinkPress: true } : {}),

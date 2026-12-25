@@ -19,6 +19,7 @@ type Bridge = { live(): boolean; heading(title: string, sub: boolean): void; adv
 // Decision 0104: Past chats is only there when the Host sends it (OPENOX_RECALL). Decision 0112: so is Coding (OPENOX_CODING_WORK).
 const groups: Record<Group, StringKey> = { connectors: "museConnectors", websites: "ppWebsites", spaces: "librarySpaces", scheduledTasks: "ppScheduledTasks", protocols: "ppProtocols",
   computer: "ppComputer", coding: "ppCoding", conversations: "ppPastChats" };
+export const permissionGroup = (value: string) => (Object.keys(groups) as Group[]).find(key => value === "review=" + key);
 const protocolTitles: Record<string, StringKey> = { ssh: "ppSSH", smtp: "ppSMTP", imap: "ppIMAP", database: "ppDatabase", ftp: "ppFTP", dns: "ppDNS", tcp: "ppTCP", udp: "ppUDP" };
 const protocolBodies: Record<string, StringKey> = { ssh: "dpSSHBody", smtp: "dpSMTPBody", imap: "dpIMAPBody", database: "dpDatabaseBody", ftp: "dpFTPBody", dns: "ppDNSBoundary", tcp: "dpTCPBody", udp: "dpUDPBody" };
 const protocolIcons: Record<string, IconName> = { ssh: "code", smtp: "mail", imap: "mail", database: "file", ftp: "transfer", dns: "globe", tcp: "globe", udp: "globe" };
@@ -43,7 +44,7 @@ const valid = (value: Snapshot) => value?.available === true && Number.isSafeInt
     && typeof value.computerAbout?.agent === "string");
 
 /** start: open one object directly (Settings → Browser); back() then leaves instead of going up. */
-export function mountPermissions(target: HTMLElement, settings: Settings, bridge: Bridge, start?: { group: Group; object: string }) {
+export function mountPermissions(target: HTMLElement, settings: Settings, bridge: Bridge, start?: { group: Group; object?: string }) {
   const recoveryKey = `ox.permissions.request.${settings.host.id}.${settings.profile.id}`;
   let disposed = false, generation = 0, busy = false, snapshot: Snapshot | undefined, group: Group | undefined = start?.group, object: string | undefined = start?.object, intent: Intent | undefined;
   const controllers = new Set<AbortController>();
@@ -78,6 +79,7 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
       const value = await read<Snapshot>("/api/permissions/@muse");
       if (!active() || current !== generation) return;
       if (!valid(value)) throw new Error(t("ppUnavailable"));
+      if (group && !value.objects[group] && !start?.object) { group = undefined; object = undefined; }
       snapshot = value; draw();
       if (scroll !== null) target.scrollTop = scroll;
     } catch (failure) { if (active() && current === generation) frame(error(failure), button(t("museRetry"), "permission-retry", () => void load()),
@@ -283,8 +285,9 @@ export function mountPermissions(target: HTMLElement, settings: Settings, bridge
   if (intent) unknown(); else void load();
   return {
     target,
+    pending: () => busy || intent !== undefined,
     refresh() { if (active() && !busy && !intent) void load(); },
-    back() { if (busy || intent) return true; if (start) return false; if (object) object = undefined; else if (group) group = undefined; else return false; draw(); target.scrollTop = 0; return true; },
+    back() { if (busy || intent) return true; if (start?.object) return false; if (object) object = undefined; else if (group) group = undefined; else return false; draw(); target.scrollTop = 0; return true; },
     dispose() { disposed = true; generation++; for (const controller of controllers) controller.abort(); controllers.clear(); },
   };
 }
