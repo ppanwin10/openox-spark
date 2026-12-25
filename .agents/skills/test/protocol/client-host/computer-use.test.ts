@@ -3265,6 +3265,28 @@ test("FDP-03 a missing or foreign view, decision or old check cannot release the
   });
 }, 60_000);
 
+test("FDP-03b a repeated title or a permission control is not evidence that a task is ready", async () => {
+  await fixture(desktopGates, async ({ api, bridge, chat, scripted }) => {
+    let reading = exportView();
+    const mac = await bridge(ready, () => reading);
+    const made = await chat([deskLook, watchExport()]);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    scripted.set(deskCondition, { calls: [deskLook], say: "WORKING" });
+    reading = exportView("Fixture window");
+    expect((await tick(api, id)).followThrough?.desktopCheck?.status).toBe("missed");
+    reading = { ok: true, data: { app: notes, window: { title: "Fixture window" }, truncated: false, elements: [
+      { id: "row", role: "AXStaticText", label: "New export", x: .1, y: .1, width: .4, height: .1 },
+      { id: "choice", role: "AXButton", label: "允许", x: .1, y: .3, width: .2, height: .1 },
+    ] } };
+    scripted.set(deskCondition, { calls: [deskLook, scheduleCall("complete")], say: "READY" });
+    const blocked = await tick(api, id);
+    expect(blocked.followThrough?.desktopCheck?.status).toBe("decision");
+    expect(blocked.state).toBe("active");
+    expect(acts(mac)).toEqual([]);
+  });
+}, 60_000);
+
 test("FDP-04 the original chat must see the same target before input and cannot use a new decision", async () => {
   await fixture(desktopGates, async ({ api, bridge, chat }) => {
     const desk = desktop();
@@ -3279,10 +3301,11 @@ test("FDP-04 the original chat must see the same target before input and cannot 
     });
     const check = encoded({ calls: [deskLook, scheduleCall("complete")], say: "READY" });
     const type = call("act", { action: "type", text: "Export checked" });
-    for (mode of ["same", "changed", "choice", "skipped", "failed"]) {
+    for (mode of ["same", "changed", "choice", "skipped", "failed", "invalid"]) {
       reads = 0;
       const before = acts(mac).length;
-      const final = encoded({ calls: mode === "skipped" ? [type] : [deskLook, type], say: "Checked." });
+      const step = mode === "invalid" ? call("act", { action: "click", target: { element: "gone" } }) : type;
+      const final = encoded({ calls: mode === "skipped" ? [step] : [deskLook, step], say: "Checked." });
       const made = await chat([deskLook, watchExport({ condition: `${check} ${deskCondition}`, prompt: `${final} Enter the note` })]);
       const id = parsed(made.results[1]!).id;
       expect(id).toBeString();
@@ -3325,6 +3348,35 @@ test("FDP-05b the last interval before expiry is not advertised as a future chec
   });
 }, 60_000);
 
+test("FDP-05c a saved app watch survives reload but not a damaged or downgraded binding", async () => {
+  await fixture(desktopGates, async ({ data, api, bridge, chat, scripted }) => {
+    await bridge(ready, () => exportView("Private progress marker"));
+    const made = await chat([deskLook, watchExport()]);
+    const id = parsed(made.results[1]!).id;
+    scripted.set(deskCondition, { calls: [deskLook], say: "WORKING" });
+    const checked = await tick(api, id);
+    const copy = await mkdtemp(join(tmpdir(), "desktop-check-"));
+    try {
+      const { ScheduleStore } = await import("../../../../../apps/linux/src/vm/schedules-store");
+      const source = (await readdir(data, { recursive: true })).find(path => path.endsWith(join("vm", "state", "schedules.json")))!;
+      const payload = await readFile(join(data, source), "utf8");
+      expect(payload).not.toMatch(/Private progress marker|Fixture window|observation-/);
+      const file = join(copy, "schedules.json");
+      await Bun.write(file, payload);
+      const store = new ScheduleStore(copy, () => {});
+      await store.load();
+      expect(store.get(id)?.followThrough?.desktopCheck).toEqual(checked.followThrough?.desktopCheck);
+      expect((await store.contentSnapshot()).data.schedules.version).toBe(3);
+      const saved = JSON.parse(payload);
+      await Bun.write(file, JSON.stringify({ ...saved, version: 2 }));
+      await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
+      delete saved.schedules[0].followThrough.desktop;
+      await Bun.write(file, JSON.stringify(saved));
+      await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
+    } finally { await rm(copy, { recursive: true, force: true }); }
+  });
+}, 60_000);
+
 for (const desktop of [false, true]) test(`${desktop ? "FDP-06" : "FTP-06"} a decision is a localized non-interactive notice, not an approval card`, async () => {
   const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
@@ -3359,7 +3411,7 @@ for (const desktop of [false, true]) test(`${desktop ? "FDP-06" : "FTP-06"} a de
         const kind = desktop ? "desktop" : "terminal";
         const lines = page.locator(`[data-testid="follow-note"][data-kind="${kind}"]`);
         await lines.last().filter({ hasText: choice }).waitFor({ timeout: 10_000 });
-        expect(await lines.first().innerText()).toContain(desktop ? (lang === "en" ? "fresh view" : "最新画面") : unsure);
+        expect(await lines.first().innerText()).toContain(desktop ? (lang === "en" ? "fresh view" : "最新内容") : unsure);
         expect(await lines.last().innerText()).toContain(desktop ? "Check the export" : "Check the build");
         expect(await lines.locator("button,a").count()).toBe(0);
         expect(await lines.evaluateAll(rows => rows.length === 2 && rows.every(row => row.scrollWidth <= row.clientWidth) && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
