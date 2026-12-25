@@ -4473,6 +4473,7 @@ for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer
     await open("device&id="+peer.id);
     await id("device-revoke").waitFor();
     await shot(page,`access-peer-${phone}`);
+    expect(await id("device-revoke").evaluate(node => Math.min(node.clientHeight,node.clientWidth))).toBeGreaterThanOrEqual(44);
     await id("device-revoke").click();
     await id("dialog").getByTestId("dialog-cancel").click();
     expect(writes).toEqual([]);
@@ -4484,8 +4485,21 @@ for (const phone of [false,true]) test(`NXW-522–524/529 only the selected peer
       await back.click();
       expect(writes).toEqual([]);
     } else {
+      const arrived = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      await page.route(`**/api/devices/${peer.id}`, async route => {
+        const response = await route.fetch();
+        arrived.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      }, {times:1});
       await id("device-revoke").click();
-      await id("dialog").getByTestId("dialog-confirm").click();
+      try {
+        const session = page.waitForResponse(response => new URL(response.url()).pathname === "/api/session",{timeout:4000});
+        await id("dialog").getByTestId("dialog-confirm").click();
+        await arrived.promise;
+        await session;
+        expect(await id("device-missing").count()).toBe(0);
+      } finally { release.resolve(); }
       expect(writes).toEqual(["DELETE /api/devices/"+peer.id]);
     }
     await id("muse-device-"+mobile.id).waitFor();
