@@ -5653,6 +5653,15 @@ test("NXW-563 unknown sign-out checks the current session without submitting a s
     await id("muse-settings-logout").click();
     await id("dialog-confirm").click();
     await id("signout-check").waitFor();
+    const firstRead = page.waitForResponse(r => r.url() === f.origin + "/api/session" && r.status() === 503);
+    await id("signout-check").click();
+    await firstRead;
+    await id("signout-unknown").waitFor();
+    expect(signOuts).toBe(1);
+    await id("muse-settings-list-close").click();
+    await id("settings").waitFor({ state: "detached" });
+    await page.evaluate(() => { location.hash = "#/settings"; });
+    await id("signout-check").waitFor();
     await id("signout-check").click();
     await id("signout-still-paired").waitFor();
     expect(signOuts).toBe(1);
@@ -5661,6 +5670,30 @@ test("NXW-563 unknown sign-out checks the current session without submitting a s
     expect(await f.host.devices.list()).toHaveLength(3);
   } finally { await page.context().close(); }
 }, exitFlags), 35_000);
+
+test("NXW-562/563 a dropped sign-out reply returns to the same unpaired Host with no private view", () => fixture(async f => {
+  f.host.localWorkspaceOrigin = null;
+  const page = await f.open(f.phone, 375, { touch: true, hash: "#/settings" });
+  const id = (key: string) => page.getByTestId(key);
+  let writes = 0;
+  try {
+    page.setDefaultTimeout(5500);
+    await id("muse-settings-logout").waitFor();
+    await page.route(f.origin + signOutPath, async route => {
+      writes++;
+      expect((await route.fetch()).ok()).toBeTrue();
+      await route.fulfill({ status: 503, json: { error: "Missing reply" } });
+    });
+    await id("muse-settings-logout").click();
+    await id("dialog-confirm").click();
+    await id("pair-code").waitFor();
+    expect(await id("settings").count()).toBe(0);
+    expect(await id("composer-input").count()).toBe(0);
+    expect(await id("pair-code").inputValue()).toBe("");
+    expect(writes).toBe(1);
+    expect(await f.host.devices.list()).toHaveLength(2);
+  } finally { await page.context().close(); }
+}, exitFlags), 30_000);
 
 test("NXW-75d: after sign-out a short phone can scroll to both pairing actions above the keyboard", async () => {
   await fixture(async f => {
