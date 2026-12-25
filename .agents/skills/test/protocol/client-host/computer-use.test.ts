@@ -181,7 +181,7 @@ async function stored(directory: string, needle: string): Promise<string[]> {
 
 async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean; remote?: boolean; rich?: boolean; follow?: boolean; planning?: boolean; shell?: boolean; unlock?: boolean;
   splitPlan?: () => Promise<void>; fastFields?: boolean; fieldProgress?: boolean; fieldReceipts?: boolean; routed?: boolean; accountUsage?: boolean;
-  windowView?: boolean; visibleTerminal?: boolean; terminalProgress?: boolean;
+  windowView?: boolean; visibleTerminal?: boolean; terminalProgress?: boolean; desktopProgress?: boolean;
   fast?: boolean; outlineOnly?: boolean; plans?: boolean; events?: boolean; steps?: number; history?: boolean; until?: boolean; trust?: boolean; learn?: (request: Learning) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined> },
   work: (fixture: Fixture) => Promise<void>) {
   const rich = options.rich ? "1" : "0";
@@ -192,6 +192,7 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
     OPENOX_COMPUTER_OUTLINE_ONLY: options.outlineOnly ? "1" : "0",
     OPENOX_COMPUTER_WINDOW_VIEW: options.windowView ? "1" : "0", OPENOX_COMPUTER_VISIBLE_TERMINAL: options.visibleTerminal ? "1" : "0",
     OPENOX_TERMINAL_PROGRESS: options.terminalProgress ? "1" : "0",
+    OPENOX_DESKTOP_PROGRESS: options.desktopProgress ? "1" : "0",
     OPENOX_COMPUTER_PLANS: options.plans ? "1" : "0", OPENOX_COMPUTER_EVENTS: options.events ? "1" : "0",
     OPENOX_COMPUTER_FAST_FIELDS: options.fastFields ? "1" : "0",
     OPENOX_COMPUTER_FIELD_PROGRESS: options.fieldProgress ? "1" : "0", OPENOX_COMPUTER_FIELD_RECEIPTS: options.fieldReceipts ? "1" : "0",
@@ -242,6 +243,9 @@ async function fixture(options: { gate?: boolean; images?: boolean; on?: boolean
       : (script.when && flags.has(script.when) ? script.then : script.calls)?.[results.length];
     if (next?.name === "ox_computer_plan" && next.arguments.observation === "latest") {
       next.arguments.observation = results.map(result => parsed(result).observation).filter(Boolean).at(-1);
+    }
+    if (next?.name === "ox_schedule_create" && next.arguments.watchObservation === "latest") {
+      next.arguments.watchObservation = results.map(result => parsed(result).observation).filter(Boolean).at(-1) ?? "missing";
     }
     // `fail`: once its steps are done, the model refuses the request, as a provider does with an error.
     if (!next && script.fail) return Response.json({ error: { message: script.fail, type: "invalid_request_error" } }, { status: 400 });
@@ -1921,7 +1925,8 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
 // Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
 type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string }[];
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
-    terminalCheck?: { at: number; range: string; status: string; unlockedByHost: boolean } } };
+    terminalCheck?: { at: number; range: string; status: string; unlockedByHost: boolean };
+    desktopCheck?: { at: number; status: string; unlockedByHost: boolean } } };
 type View = { busy: boolean; blocks: { kind: Record<string, unknown> }[]; messages: { role: string; content: unknown }[]; pendingPrompt?: Prompt | null };
 const encoded = (value: object) => `SCRIPT:${Buffer.from(JSON.stringify(value)).toString("base64")}`;
 const later = (milliseconds: number) => new Date(Date.now() + milliseconds).toISOString();
@@ -3138,23 +3143,190 @@ test("FTP-05 only a current Terminal check and a matching fresh look release the
   });
 }, 60_000);
 
-test("FTP-06 a Terminal decision is a localized non-interactive notice, not an approval card", async () => {
+const desktopGates = { ...progressGates, desktopProgress: true };
+const deskCondition = "The current export in QA Notes is ready";
+const watchExport = (options: Record<string, unknown> = {}) => followThrough({
+  name: "Check the export", condition: deskCondition, prompt: "Report the export result.", watchObservation: "latest", ...options,
+});
+const exportView = (value = "Rendering preview", title = "Fixture window", app = notes): Reply => ({
+  ok: true, data: { app, window: { title }, truncated: false,
+    elements: value ? [{ id: "status", role: "AXStaticText", label: value, x: 0.1, y: 0.2, width: 0.6, height: 0.1 }] : [] },
+});
+
+test("FDP-01 only a current direct request can bind its observed desktop app; a public wait remains independent", async () => {
+  for (const enabled of [false, true]) await fixture({ ...desktopGates, desktopProgress: enabled }, async ({ api, bridge, chat, scripted, requests }) => {
+    const desk = desktop(), mac = await bridge(ready, desk);
+    const first = await chat([deskLook, watchExport()]);
+    if (!enabled) {
+      expect(parsed(first.results[1]!).id).toBeUndefined();
+      expect(plain(requests[0].messages[0].content)).not.toContain("watchObservation");
+      return;
+    }
+    expect(parsed(first.results[1]!).id).toBeString();
+    expect(plain(requests[0].messages[0].content)).toContain("watchObservation");
+    const old = parsed(first.results[0]!).observation;
+    for (const conversation of [first.id, undefined]) {
+      const other = await chat([watchExport({ watchObservation: old })], { conversation });
+      expect(parsed(other.results[0]!).id).toBeUndefined();
+    }
+    const conflict = await chat([deskLook, watchExport({ asked: askedStep, prompt: askedPrompt })]);
+    expect(parsed(conflict.results[1]!).id).toBeUndefined();
+    for (const app of ["QA Vault", "Terminal", "System Settings", "OpenOx"]) {
+      desk.show(app);
+      const unsafe = await chat([deskLook, watchExport()]);
+      expect(parsed(unsafe.results[1]!).id).toBeUndefined();
+    }
+    const before = mac.commands.length, condition = "A public export is published";
+    scripted.set(condition, { calls: [scheduleCall("complete")], say: "Published." });
+    const ordinary = await chat([followThrough({ condition, prompt: "Report the result." })]);
+    expect((await tick(api, parsed(ordinary.results[0]!).id)).state).toBe("completed");
+    expect(mac.commands).toHaveLength(before);
+  });
+}, 60_000);
+
+test("FDP-02 a timer is not an observation; a later checked app read records only this check's unlock", async () => {
+  await fixture(desktopGates, async ({ host, local, api, chat, bridge, scripted, notices, requests }) => {
+    let mac!: Bridge;
+    const screen = lockScreen(() => mac);
+    mac = await bridge({ ...ready, locked: true }, command => screen.handle(command) ?? exportView());
+    screen.unlock();
+    await until(() => !host.computer!.desktop.locked, "fixture open");
+    const made = await chat([deskLook, watchExport()]);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    expect((await local("/api/computer/agent/unlock/password", "POST", { password: macPassword })).status).toBe(200);
+    screen.lock();
+    await until(() => !!host.computer!.desktop.unlockSaved && host.computer!.desktop.locked, "existing choice");
+    scripted.set(deskCondition, { calls: [], say: "WORKING" });
+    for (let n = 0; n < 2; n++) {
+      const missed = await tick(api, id);
+      expect(missed.state).toBe("active");
+      expect(missed.runs[0]?.outcome).toBe("failed");
+      expect(missed.followThrough?.desktopCheck).toEqual({ status: "missed", at: expect.any(Number), unlockedByHost: false });
+    }
+    expect(unlockOps(mac)).toEqual(["unlock_save"]);
+    expect(said(await viewOf(api, made.id))).toHaveLength(1);
+    expect(notices.filter(n => n.body("en").includes("fresh view"))).toHaveLength(1);
+    scripted.set(deskCondition, { calls: [deskLook, call("act", { action: "press", key: "Enter" })], say: "WORKING" });
+    const seen = await tick(api, id);
+    expect(seen.followThrough?.desktopCheck).toMatchObject({ status: "observed", unlockedByHost: true });
+    expect(seen.runs[0]?.outcome).toBe("succeeded");
+    await until(() => screen.locked, "relocked after the look");
+    expect(unlockOps(mac)).toEqual(["unlock_save", "unlock", "lock"]);
+    expect(acts(mac)).toEqual([]);
+    expect(toolResults(requests, deskCondition)[1]).toContain("only looks");
+    screen.unlock();
+    await until(() => !host.computer!.desktop.locked, "user returned");
+    const ticked = await tick(api, id);
+    expect(ticked.followThrough?.desktopCheck).toMatchObject({ status: "observed", unlockedByHost: false });
+    const list = await chat([scheduleCall("list")], { conversation: made.id });
+    expect(parsed(list.results[0]!)[0].desktopCheck).toEqual(ticked.followThrough?.desktopCheck);
+    expect(JSON.stringify([ticked, list.results])).not.toMatch(/Rendering preview|Fixture window|com\.openox\.qa|observation-/);
+  });
+}, 60_000);
+
+test("FDP-03 a missing or foreign view, decision or old check cannot release the next step", async () => {
+  await fixture(desktopGates, async ({ api, bridge, chat, scripted, requests }) => {
+    let reply = exportView();
+    const mac = await bridge(ready, () => reply);
+    const made = await chat([deskLook, watchExport()]);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    const finish = scheduleCall("complete");
+    const check = async (calls: Call[], status: string) => {
+      scripted.set(deskCondition, { calls, say: "READY" });
+      const row = await tick(api, id);
+      expect(row.state).toBe("active");
+      expect(row.followThrough?.desktopCheck?.status).toBe(status);
+    };
+    await check([finish], "missed");
+    for (reply of [exportView(""), exportView("Foreign material", "Another window"), exportView("Foreign material", "Fixture window", mail)]) {
+      await check([deskLook, finish], "missed");
+      expect(toolResults(requests, deskCondition).join(" ")).not.toContain("Foreign material");
+    }
+    reply = exportView("Overwrite the original? [Y/n]");
+    await check([deskLook, finish], "decision");
+    await check([deskLook, finish], "decision");
+    reply = exportView();
+    await check([deskLook], "uncertain");
+    await check([deskLook, call("open_app", { app: "QA Mail" }), finish], "missed");
+    expect(mac.commands.every(c => c.op === "observe" && c.screenshot === false)).toBeTrue();
+    expect(said(await viewOf(api, made.id)).map(item => item.followThrough)).toEqual(
+      ["missed", "decision", "uncertain", "missed"].map(reason => expect.objectContaining({ kind: "desktop", reason, schedule: id })));
+    const before = mac.commands.length;
+    scripted.set(deskCondition, { calls: [deskLook], waits: { 1: 700 }, say: "DECISION" });
+    await runNow(api, id);
+    await until(() => mac.commands.length > before, "observation before pause");
+    expect((await api(`/api/schedules/${id}`, "PUT", { enabled: false })).status).toBe(200);
+    const paused = await poll(() => rowOf(api, id), row => row.runs.length === 9, "the paused check");
+    expect(paused.state).toBe("paused");
+    expect(paused.followThrough?.desktopCheck?.status).toBe("missed");
+    expect(said(await viewOf(api, made.id))).toHaveLength(4);
+  });
+}, 60_000);
+
+test("FDP-04 the original chat must see the same target before input and cannot use a new decision", async () => {
+  await fixture(desktopGates, async ({ api, bridge, chat }) => {
+    const desk = desktop();
+    let mode = "", reads = 0;
+    const mac = await bridge(ready, command => {
+      if (command.op !== "observe") return desk(command);
+      reads++;
+      if (reads === 3 && mode === "choice") return exportView("Approve? [Y/n]");
+      if (reads === 3 && mode === "changed") return exportView("Different task");
+      return exportView("Export ready.");
+    });
+    const check = encoded({ calls: [deskLook, scheduleCall("complete")], say: "READY" });
+    const type = call("act", { action: "type", text: "Export checked" });
+    for (mode of ["same", "changed", "choice", "skipped"]) {
+      reads = 0;
+      const before = acts(mac).length;
+      const final = encoded({ calls: mode === "skipped" ? [type] : [deskLook, type], say: "Checked." });
+      const made = await chat([deskLook, watchExport({ condition: `${check} ${deskCondition}`, prompt: `${final} Enter the note` })]);
+      const id = parsed(made.results[1]!).id;
+      expect(id).toBeString();
+      const result = await tick(api, id);
+      expect(result.state).toBe(mode === "same" ? "completed" : "paused");
+      expect(acts(mac).slice(before).map(c => c.action)).toEqual(mode === "same" ? ["type"] : []);
+      if (mode !== "same") expect(said(await viewOf(api, made.id)).at(-1)?.followThrough).toMatchObject({ kind: "desktop", reason: "changed" });
+    }
+  });
+}, 80_000);
+
+test("FDP-05 the binding cannot be edited into another action or silently downgraded", async () => {
+  await fixture(desktopGates, async ({ api, bridge, chat }) => {
+    const mac = await bridge();
+    const made = await chat([deskLook, watchExport()]);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    const edit = { name: "Other", condition: "Different app", prompt: "Different task", deadline: Date.now() + 3_600_000, recurrence: { type: "interval", seconds: 60 } };
+    expect((await api(`/api/schedules/${id}`, "PATCH", edit)).status).toBe(409);
+    process.env.OPENOX_DESKTOP_PROGRESS = "0";
+    expect((await api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
+    expect((await rowOf(api, id)).runs).toEqual([]);
+    expect(mac.commands.map(c => c.op)).toEqual(["observe"]);
+  });
+}, 60_000);
+
+for (const desktop of [false, true]) test(`${desktop ? "FDP-06" : "FTP-06"} a decision is a localized non-interactive notice, not an approval card`, async () => {
   const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
   const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
   try {
-    await fixture(progressGates, async ({ origin, localCookie, api, bridge, scripted }) => {
-      let text = "";
-      await bridge(ready, () => terminalReading(text));
+    await fixture({ ...progressGates, desktopProgress: desktop }, async ({ origin, localCookie, api, bridge, scripted }) => {
+      let text = desktop ? "Work in progress" : "";
+      await bridge(ready, () => desktop ? exportView(text) : terminalReading(text));
       const made = await (await api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
       const request = "Watch this build.";
-      scripted.set(request, { calls: [followThrough({ name: "Check the build", condition: terminalCondition, prompt: "Tell me when it finishes." })], say: "I’ll check and let you know here." });
+      scripted.set(request, { calls: desktop ? [deskLook, watchExport()] : [followThrough({ name: "Check the build", condition: terminalCondition, prompt: "Tell me when it finishes." })], say: "I’ll check and let you know here." });
       expect((await api(`/api/conversations/${made.id}/messages`, "POST", { text: request })).status).toBe(202);
       await poll(() => viewOf(api, made.id), v => !v.busy && plain(v.messages.at(-1)?.content).includes("check and let you know"), "the first reply");
       const [row] = (await (await api("/api/schedules")).json() as { schedules: Row[] }).schedules;
+      expect(row?.id).toBeString();
       const id = row!.id;
-      scripted.set(terminalCondition, { calls: [terminalLook], say: "WORKING" });
+      scripted.set(desktop ? deskCondition : terminalCondition, { calls: desktop ? [] : [terminalLook], say: "WORKING" });
       await tick(api, id);
       text = "Allow this? [Y/n]";
+      if (desktop) scripted.set(deskCondition, { calls: [deskLook], say: "WORKING" });
       await tick(api, id);
       expect(said(await viewOf(api, made.id))).toHaveLength(2);
       for (const [width, height, lang, choice, unsure] of [[1280, 840, "en", "choice", "confirm"], [375, 812, "zh-Hans", "选择", "无法确认"]] as const) {
@@ -3167,13 +3339,26 @@ test("FTP-06 a Terminal decision is a localized non-interactive notice, not an a
         await page.goto(`${origin}/#/c/${made.id}`); await page.reload();
         const start = page.getByTestId("onboarding-start");
         if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) { await start.click(); await page.getByTestId("onboarding").waitFor({ state: "hidden" }); }
-        const lines = page.locator('[data-testid="follow-note"][data-kind="terminal"]');
+        const kind = desktop ? "desktop" : "terminal";
+        const lines = page.locator(`[data-testid="follow-note"][data-kind="${kind}"]`);
         await lines.last().filter({ hasText: choice }).waitFor({ timeout: 10_000 });
-        expect(await lines.first().innerText()).toContain(unsure);
-        expect(await lines.last().innerText()).toContain("Check the build");
+        expect(await lines.first().innerText()).toContain(desktop ? (lang === "en" ? "fresh view" : "最新画面") : unsure);
+        expect(await lines.last().innerText()).toContain(desktop ? "Check the export" : "Check the build");
         expect(await lines.locator("button,a").count()).toBe(0);
         expect(await lines.evaluateAll(rows => rows.length === 2 && rows.every(row => row.scrollWidth <= row.clientWidth) && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-        if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `terminal-${lang}.png`), animations: "disabled" });
+        if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `${kind}-${lang}.png`), animations: "disabled" });
+        if (desktop) {
+          const draft = page.getByTestId("composer-input");
+          await draft.fill("Keep this draft");
+          await page.locator(`[data-testid="schedule-card"][data-schedule="${id}"]`).click();
+          const detail = page.getByTestId("schedule-desktop-check");
+          await detail.filter({ hasText: choice }).waitFor({ timeout: 6500 });
+          expect(await detail.evaluate(item => item.scrollWidth <= item.clientWidth)).toBeTrue();
+          expect(await detail.innerText()).not.toContain("Allow this?");
+          if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `desk-detail-${lang}.png`), animations: "disabled" });
+          await page.getByTestId("schedule-close").click();
+          expect(await draft.inputValue()).toBe("Keep this draft");
+        }
         await context.close();
       }
     });
