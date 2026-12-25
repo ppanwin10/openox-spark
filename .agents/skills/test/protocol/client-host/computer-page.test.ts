@@ -1393,8 +1393,9 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
     const id = await titled(api, "Plan the week");
     const release = hold("observe");
     const run = chat(id, [look, look], async () => { throw Error("Unexpected card"); });
-    const page = await open(phone.cookie, compact ? 390 : 1280, { hash: compact ? `#/c/${id}` : "#/computer", touch: compact });
+    const page = await open(phone.cookie, compact ? 390 : 1280, { hash: compact ? `#/c/${id}` : "#/computer", touch: compact, streams: true });
     const name = compact ? "same" : "desktop", calls: number[] = [];
+    const screens = () => page.evaluate(() => (Reflect.get(window, "streams") as EventSource[]).filter(s => s.url.includes("/screen/stream")).length);
     let loseWatch = false;
     try {
       await duplex(page);
@@ -1424,7 +1425,10 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
       };
       await enter();
       await page.getByTestId("talk-mute").waitFor();
+      const count = await screens();
       await hear(page, "Leave the chart alone.", true, .4);
+      await until(async () => await tracks(page) === 0, "audio released for review");
+      expect(await screens()).toBe(count);
       await page.getByTestId("talk-send").waitFor();
       expect(calls).toEqual([4, 6, 4]);
       expect(host.queue.list(id)).toEqual([]);
