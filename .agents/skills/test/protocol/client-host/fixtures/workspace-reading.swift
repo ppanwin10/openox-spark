@@ -19,9 +19,13 @@ import Foundation
                                                        expectedConnection: input.connection)
         if input.catalog == true {
             let index = try await client.index(), list = try await client.readingVoices()
+            let en = WorkspaceStrings(language: .en), zh = WorkspaceStrings(language: .chinese)
             guard index.readingVoices, list.selected == nil, list.current(language: "zh")?.id == "bay",
                   list.current(language: "en")?.id == "river", let bay = list.voices.first(where: { $0.id == "bay" }),
                   let park = list.voices.last else { throw WorkspaceClient.Issue.incompatible }
+            guard list.matching(" pARk ", ui: en) == [park], list.matching("温和", ui: en) == [bay],
+                  list.matching("英语", ui: zh).map(\.id) == ["river", "park"], list.matching("Chinese", ui: en) == [bay],
+                  list.matching("nothing here", ui: zh).isEmpty else { throw WorkspaceClient.Issue.incompatible }
             let audio = try await client.voiceSample(bay, in: list)
             precondition(!audio.video && abs(audio.duration - 3) < 0.01)
             for index in 2...4 {
@@ -37,6 +41,10 @@ import Foundation
                 _ = try await client.selectVoice(park, in: list)
                 preconditionFailure("Applied a stale selection")
             } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+            let missing = try await client.readingVoices()
+            guard missing.selected == bay.id, !missing.voices.isEmpty, missing.current(language: "en") == nil else {
+                throw WorkspaceClient.Issue.unconfirmed
+            }
             let offer = try await client.readingOffer()
             precondition(offer?.voice == bay.id)
             print("Checked voice selection")

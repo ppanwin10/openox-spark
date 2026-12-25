@@ -2261,13 +2261,14 @@ test("NXW-471 without the reading voice offer the original browser still preview
   } finally { await page.context().close(); }
 }, readingSettings), 30_000);
 
-test.if(process.platform === "darwin")("NXW-466 paired Apple voice selection verifies samples and rejects a stale save", async () => {
+test.if(process.platform === "darwin")("NXW-466/467/469 paired Apple voice search and selection verify samples, stale saves and a removed choice", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-reading-"));
   try {
     const executable = await workspaceCaller(work, "workspace-reading");
     await fixture(async f => {
       const media = reader(f), model = await useModel(f);
-      f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+      let offered = samples;
+      f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: offered }));
       const route = f.host.route.bind(f.host);
       let previews = 0;
       f.host.route = group => {
@@ -2275,6 +2276,7 @@ test.if(process.platform === "darwin")("NXW-466 paired Apple voice selection ver
         if (group !== "media" || !original) return original;
         return async (...args) => {
           const response = await original(...args);
+          if (args[1].pathname === selectPath && response.status === 409) offered = samples.filter(v => v.id !== "bay");
           if (args[1].pathname !== samplePath) return response;
           if (++previews === 2) response.headers.set("x-openox-voice", "other");
           if (previews === 3) return new Response(new Uint8Array(80), { headers: response.headers });
