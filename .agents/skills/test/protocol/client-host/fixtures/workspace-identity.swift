@@ -18,6 +18,31 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "setup" || input.action == "setup-off" {
+            let enabled = input.action == "setup"
+            guard initial.setupSettings == enabled, initial.setupUsage == enabled else { throw WorkspaceClient.Issue.incompatible }
+            if enabled {
+                let peer = try await paired(input.peer)
+                let page = try await client.localSetup(), second = try await peer.localSetup()
+                let sources = try await client.repositorySources()
+                guard sources.map(\.id) == ["bundled", "local"], sources[0].services > 0,
+                      page.review.name == second.review.name, page.review.scope.device != second.review.scope.device,
+                      page.host.name == "Models fixture", !page.local, !page.outside else { throw WorkspaceClient.Issue.incompatible }
+                do {
+                    _ = try await client.renameWorkspace("Other device", reviewed: second)
+                    preconditionFailure("Used the other device’s review")
+                } catch WorkspaceClient.Issue.replaced {}
+                let result = try await client.renameWorkspace("Garden", reviewed: page)
+                guard result.review.name == "Garden", result.review.revision != page.review.revision else { throw WorkspaceClient.Issue.unconfirmed }
+                do {
+                    _ = try await peer.renameWorkspace("Stale", reviewed: second)
+                    preconditionFailure("Replaced a newer name")
+                } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+                guard try await peer.localSetup().review.name == "Garden" else { throw WorkspaceClient.Issue.unconfirmed }
+            }
+            print(input.action)
+            return
+        }
         if input.action == "data" || input.action == "data-off" {
             guard initial.dataSettings == (input.action == "data") else { throw WorkspaceClient.Issue.incompatible }
             if initial.dataSettings {

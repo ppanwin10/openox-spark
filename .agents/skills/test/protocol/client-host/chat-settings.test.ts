@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callTool, newChat, useModel, view, type Model } from "./fixtures/held-model";
@@ -10,6 +10,205 @@ import { workspaceCaller } from "./fixtures/workspace-caller";
 const flags = { OPENOX_CHAT_SETTINGS: "1", OPENOX_MODEL_CHOICE: "1", OPENOX_MODEL_CONNECTIONS: "1",
   OPENOX_PROACTIVE_AGENT: "1", OPENOX_PERSONAL_INITIATIVE: "1", OPENOX_EVIDENCE_ONLY: "1" };
 const isolated = { browser: false, name: "settings-actions" };
+const setupFlags = { ...flags, OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1", OPENOX_SETUP_SETTINGS: "1",
+  OPENOX_NATIVE_MODEL_SETTINGS: "1", OPENOX_MODEL_ROUTE_PIN: "1", OPENOX_MODEL_USAGE: "1" };
+const setupPath = "/api/settings/setup", sourcesPath = "/api/repositories?review=1";
+
+test("NXW-544–546 checked setup only renames the reviewed shared Workspace", () => fixture(async f => {
+  const model = await useModel(f), main = await f.json("/api/conversations/main", "POST", {});
+  const before = await f.json("/api/settings"), agent = await f.json("/api/identity"), rules = await f.json("/api/permissions");
+  const response = await f.api(setupPath);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  const original = await response.json(), review = original.review;
+  expect(original).toEqual({ review: { scope: { connection: before.profile.id, device: expect.any(String), epoch: before.contentEpoch },
+    revision: expect.any(String), name: before.profile.name }, host: { name: before.host.id, version: before.host.version }, local: false, outside: false });
+  const change = (name: unknown, prior = review) => f.api(setupPath, "PATCH", { name, review: prior });
+  for (const name of ["", "  ", "a\nb", "a\u0000b", "🐈".repeat(31), ["Not a string"]]) expect((await change(name)).status).toBe(400);
+  expect((await f.api(setupPath, "PATCH", { name: "Garden", review, model: {} })).status).toBe(400);
+  for (const field of [{ device: "another" }, { connection: crypto.randomUUID() }, { epoch: review.scope.epoch + 1 }]) {
+    expect((await change("Other", { ...review, scope: { ...review.scope, ...field } })).status).toBe(409);
+  }
+  expect(await f.json(setupPath)).toEqual(original);
+  const edits = await Promise.all([change("  Garden  "), change("Terrace")]);
+  expect(edits.map(row => row.status).sort()).toEqual([200, 409]);
+  const latest = await f.json(setupPath);
+  expect(latest.review.name).toBe(edits[0].ok ? "Garden" : "Terrace");
+  expect(latest.review.revision).not.toBe(review.revision);
+  await f.json("/api/settings/profile", "PUT", { name: review.name });
+  expect((await change("Old name")).status).toBe(409);
+  const again = await f.json(setupPath);
+  const good = "🐈".repeat(30);
+  expect((await change(good, again.review)).status).toBe(200);
+  expect((await f.json("/api/settings")).profile).toEqual({ ...before.profile, name: good });
+  expect((await f.json("/api/settings")).defaultModel).toEqual(before.defaultModel);
+  expect(await f.json("/api/identity")).toEqual(agent);
+  expect(await f.json("/api/permissions")).toEqual(rules);
+  expect((await f.json("/api/conversations/main")).id).toBe(main.id);
+  const saved = await f.json(setupPath);
+  await f.restart();
+  expect((await f.json(setupPath)).review.name).toBe(good);
+  expect((await change("Before restart", saved.review)).status).toBe(409);
+  expect(model.requests).toEqual([]);
+  expect(f.opened).toEqual([]);
+}, setupFlags, isolated), 40_000);
+
+test("NXW-547/556 repository review omits private diagnostics and keeps disabled and missing sources distinct", () => fixture(async f => {
+  const folder = join(f.host.paths.profiles, f.host.profile.id, "vm", "state");
+  await writeFile(join(folder, "repositories.json"), JSON.stringify({ repositories: [
+    { id: "garden-tools", name: "Garden tools", url: "https://tools.example.invalid/private.git", enabled: false, syncedAt: null,
+      commit: null, error: "private path marker" },
+  ], selections: {} }));
+  const response = await f.api(sourcesPath);
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.scope).toEqual((await f.json(setupPath)).review.scope);
+  expect(body.repositories.map((entry: { id: string }) => entry.id)).toEqual(["bundled", "local", "garden-tools"]);
+  expect(body.repositories[2]).toMatchObject({ name: "Garden tools", enabled: false, failed: true, kind: "git" });
+  expect(JSON.stringify(body)).not.toContain("private");
+  expect(JSON.stringify(body)).not.toContain(f.host.paths.data);
+  expect(JSON.stringify(body)).not.toContain("https:");
+  expect((await f.api(sourcesPath, "POST", {})).status).toBe(405);
+  for (const path of [sourcesPath, setupPath]) expect((await f.api(path, "GET", undefined, { origin: "https://other.example.invalid" })).ok).toBeFalse();
+  process.env.OPENOX_SETUP_SETTINGS = "0";
+  expect((await f.json("/api/settings")).features.setupSettings).toBeUndefined();
+  expect((await f.api(sourcesPath)).status).toBe(404);
+  expect((await f.api(setupPath)).status).toBe(404);
+  expect((await f.json("/api/repositories")).repositories).toHaveLength(3);
+  expect(f.opened).toEqual([]);
+  expect(f.hits).toEqual([]);
+}, setupFlags, isolated), 30_000);
+
+test.if(process.platform === "darwin")("NXW-548/556 paired setup and counts match the original owner after a peer change", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    for (const on of [true, false]) await fixture(async f => {
+      const model = await useModel(f);
+      const before = await f.json("/api/settings"), original = await f.json("/api/identity");
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, work, connection: f.host.profile.id, action: on ? "setup" : "setup-off" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 35000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe(input.action);
+      const after = await f.json("/api/settings");
+      expect(after.profile).toEqual({ ...before.profile, name: on ? "Garden" : before.profile.name });
+      expect(after.defaultModel).toEqual(before.defaultModel);
+      expect(await f.json("/api/identity")).toEqual(original);
+      expect(model.requests).toEqual([]);
+    }, { ...setupFlags, OPENOX_SETUP_SETTINGS: on ? "1" : "0" }, isolated);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 100_000);
+
+for (const touch of [false, true]) test(`NXW-549/550 Workspace input and connection checks recover on ${touch ? "touch" : "desktop"}`, () =>
+  fixture(async f => {
+    const model = await useModel(f), original = await f.json("/api/settings");
+    const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1280, { language: touch ? "zh" : "en", touch, dark: touch });
+    const id = (key: string) => page.getByTestId(key), field = id("profile-name"), dialog = id("profile-dialog");
+    const go = (tab: string) => page.evaluate(value => { location.hash = "#/settings/" + value; }, tab);
+    let lost = false, wrong = false, writes = 0;
+    try {
+      page.setDefaultTimeout(5500);
+      await id("composer-input").fill("Keep this draft");
+      await page.route(f.origin + setupPath, async route => {
+        if (route.request().method() === "PATCH") {
+          writes++;
+          const response = await route.fetch();
+          if (lost && response.ok()) return route.fulfill({ status: 503, json: { error: "Reply lost" } });
+          return route.fulfill({ response });
+        }
+        if (wrong) {
+          const body = await (await route.fetch()).json();
+          body.review.scope.device = "other";
+          return route.fulfill({ json: body });
+        }
+        await route.continue();
+      });
+      await go("profile");
+      await id("profile-edit").click();
+      await field.fill("  ");
+      await id("dialog-confirm").click();
+      await id("dialog-error").waitFor();
+      expect(writes).toBe(0);
+      await field.fill("Review name");
+      await f.json("/api/settings/profile", "PUT", { name: "Saved by another device" });
+      await id("dialog-confirm").click();
+      await id("dialog-error").waitFor();
+      expect(await field.inputValue()).toBe("Review name");
+      expect((await f.json("/api/settings")).profile.name).toBe("Saved by another device");
+      await shot(page, "setup-conflict-" + touch);
+      await id("dialog-cancel").click();
+      await dialog.waitFor({ state: "detached" });
+      await id("profile-name-row").filter({ hasText: "Saved by another device" }).waitFor();
+      await id("profile-edit").click();
+      await field.fill("Shared garden");
+      lost = true;
+      const before = writes;
+      await id("dialog-confirm").click();
+      await id("dialog-confirm").filter({ hasText: touch ? "查看结果" : "Check result" }).waitFor();
+      expect(await field.isEditable()).toBeFalse();
+      await shot(page, "setup-missing-" + touch);
+      await id("dialog-confirm").click();
+      await dialog.waitFor({ state: "detached" });
+      await id("profile-name-row").filter({ hasText: "Shared garden" }).waitFor();
+      expect(writes - before).toBe(1);
+      await go("connections");
+      await id("connection-test").waitFor();
+      wrong = true;
+      await id("connection-test").click();
+      await id("connection-host").filter({ hasText: touch ? "无法确认" : "Couldn’t confirm" }).waitFor();
+      wrong = false;
+      await id("connection-test").click();
+      await id("connection-host").filter({ hasText: touch ? "刚刚检查过" : "checked just now" }).waitFor();
+      await shot(page, "setup-host-" + touch);
+      expect(await noSideScroll(page)).toBeTrue();
+      await id("settings-close").click();
+      expect(await id("composer-input").inputValue()).toBe("Keep this draft");
+      expect((await f.json("/api/settings")).defaultModel).toEqual(original.defaultModel);
+      expect(model.requests).toEqual([]);
+    } finally { await page.context().close(); }
+  }, setupFlags), 60_000);
+
+test("NXW-551 advanced destinations focus a review, preserve repository input and issue no operation", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280, { hash: "#/settings/about?review=storage" });
+  const id = (key: string) => page.getByTestId(key), writes: string[] = [];
+  const go = (tab: string) => page.evaluate(value => { location.hash = "#/settings/" + value; }, tab);
+  const focused = (key: string) => page.waitForFunction(value => !location.hash.includes("?") &&
+    document.activeElement?.getAttribute("data-testid") === value, key);
+  try {
+    page.setDefaultTimeout(5500);
+    await focused("about-storage-copy");
+    page.on("request", req => {
+      if (req.method() !== "GET" && /\/api\/(settings|repositories|devices|providers|logout)/.test(req.url())) writes.push(req.method());
+    });
+    let copies = 0;
+    await page.exposeFunction("copyObserved", () => copies++);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: Reflect.get(window, "copyObserved") } }));
+    await go("about?review=new");
+    await focused("whats-new-row");
+    expect(await id("whats-new").count()).toBe(0);
+    await go("profile?review=import");
+    await focused("import-conversation");
+    await go("repositories?review=add");
+    await focused("repository-url");
+    const field = id("repository-url");
+    await field.fill("https://demo.example.invalid/garden");
+    await f.json("/api/settings/profile", "PUT", { name: "Updated on a peer" });
+    await go("about?review=storage");
+    await page.waitForFunction(() => !location.hash.includes("?"));
+    expect(await field.inputValue()).toBe("https://demo.example.invalid/garden");
+    await field.fill("");
+    await go("about?review=storage&copy=1");
+    await id("about-storage").waitFor();
+    expect(await id("about-storage-copy").evaluate(n => n === document.activeElement)).toBeFalse();
+    await go("about?review=storage");
+    await focused("about-storage-copy");
+    expect(copies).toBe(0);
+    expect(writes).toEqual([]);
+    expect(f.opened).toEqual([]);
+  } finally { await page.context().close(); }
+}, setupFlags), 45_000);
+
 const storeFlags = { OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1", OPENOX_STORE_SETTINGS: "1", OPENOX_BROWSER_JOBS: "1" };
 const reviewedStore = "/api/passwords?review=1";
 const exampleSite = "https://a-long-store-name-for-testing-wrapped-labels.example.invalid";
