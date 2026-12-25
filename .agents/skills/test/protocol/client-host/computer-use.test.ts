@@ -3287,6 +3287,26 @@ test("FDP-03b a repeated title or a permission control is not evidence that a ta
   });
 }, 60_000);
 
+test("FDP-03c a quiet app watch can bring back the named app but not inspect unrelated schedules", async () => {
+  await fixture(desktopGates, async ({ api, bridge, chat, requests, scripted }) => {
+    const desk = desktop(), mac = await bridge(ready, desk);
+    const made = await chat([deskLook, watchExport()]);
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    desk.show("QA Mail");
+    scripted.set(deskCondition, { calls: [scheduleCall("list"), call("open_app", { app: notes.bundleID }), deskLook], say: "WORKING" });
+    const seen = await tick(api, id);
+    const results = toolResults(requests, deskCondition);
+    expect(results[0]).not.toContain(id);
+    expect(results[0]).toContain("only inspects the original app");
+    expect(parsed(results[2]!).app).toEqual(notes);
+    expect(seen.followThrough?.desktopCheck?.status).toBe("observed");
+    expect(mac.commands.map(c => c.op)).toEqual(["observe", "open_app", "open_app", "observe"]);
+    expect(mac.commands[1]).toMatchObject({ app: notes.bundleID, resolve: true });
+    expect(mac.commands[2]).toMatchObject({ app: notes.bundleID });
+  });
+}, 60_000);
+
 test("FDP-04 the original chat must see the same target before input and cannot use a new decision", async () => {
   await fixture(desktopGates, async ({ api, bridge, chat }) => {
     const desk = desktop();
@@ -3365,7 +3385,8 @@ test("FDP-05c a saved app watch survives reload but not a damaged or downgraded 
       await Bun.write(file, payload);
       const store = new ScheduleStore(copy, () => {});
       await store.load();
-      expect(store.get(id)?.followThrough?.desktopCheck).toEqual(checked.followThrough?.desktopCheck);
+      expect(checked.followThrough?.desktopCheck?.status).toBe("observed");
+      expect(checked.followThrough?.desktopCheck).toEqual(store.get(id)?.followThrough?.desktopCheck);
       expect((await store.contentSnapshot()).data.schedules.version).toBe(3);
       const saved = JSON.parse(payload);
       await Bun.write(file, JSON.stringify({ ...saved, version: 2 }));
