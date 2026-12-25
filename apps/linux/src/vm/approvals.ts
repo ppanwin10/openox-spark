@@ -27,7 +27,7 @@ type RequireOptions = { title?: string; body?: string; args?: unknown; sourceURL
    * Either way the card says so, so its answer is given only at the Host. */
   grants?: boolean };
 const trustedBrowser = new Set(["visit", "publicPages", "read", "interact", "download"]);
-type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
+type TaskScope = { id: string; expires: number; foreground: boolean; person?: boolean; liveSpeech?: true; signInSites?: Set<string>; discoveryURLs?: ReadonlySet<string>; schedule?: string; goal?: string; followUp?: boolean; publicLookup?: PublicLookup; quotePolicyRevision?: number; active?: () => boolean; grants: Set<string>; denials: Set<string>;
   discoveryActive?: () => boolean;
   /** Decision 0057: one audit record for all of a follow-through's checks (same key, same chat), so repeated checks don't each add one. */
   audit?: { key: string; conversation: number } };
@@ -497,6 +497,11 @@ export class Approvals {
     return listed;
   }
   scheduled(call: FunctionCall) { return this.tasks.get(call.conversationId)?.schedule; }
+  markSpeech(chat: number, request: string) {
+    const task = this.tasks.get(chat);
+    if (task?.id === request) { task.liveSpeech = true; task.person = false; }
+  }
+  liveSpeech(call: FunctionCall) { return this.tasks.get(call.conversationId)?.liveSpeech === true; }
   /** Decision 0103: the request the chat is working on, the one the Host started it with (a call's own `requestID` names the call, not the request). */
   requestOf(call: Pick<FunctionCall, "conversationId">) { return this.tasks.get(call.conversationId)?.id; }
   /** Decision 0073: the turn is one the person sent (not a check, a follow-through's step, a continuation, a scheduled or Feed run, or a chat the agent started). */

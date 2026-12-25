@@ -739,6 +739,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       "ox.schedule.create": call => serialCreate(call, async () => {
         ready();
         if (follows.check(call.conversationId)) throw new OxError("permission_denied", "A follow-through check can't set up more work.", "Finish this check; Ox checks again later.");
+        if (permissions.liveSpeech(call)) throw new OxError("permission_denied", "Hands-free speech cannot schedule future actions. Ask for a typed request.");
         const input = call.args as CreateInput;
         if (input.goalId !== undefined) {
           if (!proactiveAgentEnabled() || evidenceOnlyEnabled() && !evidenceGoalChecksEnabled()) throw new OxError("not_supported", "Goal follow-through is unavailable in this Host mode.");

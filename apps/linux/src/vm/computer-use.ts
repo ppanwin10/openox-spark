@@ -578,7 +578,7 @@ export const computerUseModule: VMFactory = context => {
       return macUnlockEnabled() && state.bridge && state.locked && (need === "screen" ? state.screen : state.accessibility);
     };
     await computer.settled();
-    if (lockOnly() && !computer.controllers.length && call.name !== "ox.computer.fill") await unlockFor(call, computer);
+    if (lockOnly() && !computer.controllers.length && call.name !== "ox.computer.fill" && !approvals.liveSpeech(call)) await unlockFor(call, computer);
     // Claimed before looking at the lock again, so OpenOx doesn't lock the Mac again between this look and the task starting.
     const release = computer.claim();
     let task: AgentTask | null, controlled = false;
@@ -1265,6 +1265,7 @@ export const computerUseModule: VMFactory = context => {
   // Decision 0059: the user asks the assistant to unlock the Mac, or offers the password: a saved password unlocks it; otherwise the unlock card waits.
   // An unlock the user asked for is theirs: OpenOx doesn't lock the Mac again (a quiet check's isn't, and shows no card).
   if (macUnlockEnabled()) handlers["ox.computer.unlock"] = async call => {
+    if (approvals.liveSpeech(call)) throw new OxError("permission_denied", "Hands-free speech cannot unlock the Mac.");
     await allowed(call, "observe");
     // A quiet check's look already unlocks with a saved password when it needs the Mac (and OpenOx locks it again after); it doesn't unlock it on request.
     if (follows.get(call.conversationId)?.phase === "check") {

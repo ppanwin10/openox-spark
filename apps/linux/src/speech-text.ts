@@ -1,3 +1,10 @@
+export function needsSpeechReview(text: string) {
+  const phrase = text.normalize("NFKC").trim();
+  return !phrase || phrase.length > 4000 || phrase.startsWith("/") || /[\r\n\u0000-\u001f]/u.test(phrase)
+    || /^(?:yes|no|ok(?:ay)?|sure|go ahead|do it|continue|confirm|accept|deny|allow|approve|agree|unlock|hand back)\b|^(?:是|好|行|确认|继续|允许|批准|同意|拒绝|解锁|交还|接管)/iu.test(phrase)
+    || /password|passcode|passkey|verification code|security code|card number|\botp\b|\bcvv\b|密码|验证码|安全码|银行卡|通行密钥/iu.test(phrase);
+}
+
 export function speakable(markdown: string) {
   return markdown
     .replace(/```[\s\S]*?(```|$)/g, " ")

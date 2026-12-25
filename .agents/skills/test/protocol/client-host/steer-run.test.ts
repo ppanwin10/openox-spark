@@ -223,6 +223,28 @@ test("VT-18a/19a a late final never starts a new job; Stop stays bound to the di
   }, liveSpeech, alone);
 }, 60_000);
 
+test("VT-17a an automatic phrase does not authorize unlocking or a later scheduled action", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, request => stepped(request) ? undefined : run(`const results = [];
+      for (const step of [() => ox.computer.unlock({ purpose: "Unlock" }),
+        () => ox.schedule.create({ purpose: "Watch", name: "Follow up", prompt: "Report", conversation: "current",
+          condition: "Ready", frequency: "interval", intervalSeconds: 60 })]) {
+        try { await step(); results.push("ran"); } catch (error) { results.push(error.message); }
+      }
+      return results;`));
+    const chat = await newChat(f), first = await listen(f, chat);
+    expect((await finalPhrase(f, first, "Check my progress.")).status).toBe(202);
+    const done = await idle(f, chat);
+    expect(done.busy).toBeFalse();
+    expect(done.pendingPrompt).toBeUndefined();
+    const results = JSON.stringify(model.work.at(-1)?.messages.filter(m => m.role === "tool"));
+    expect(results).toContain("Hands-free speech cannot unlock");
+    expect(results).toContain("Hands-free speech cannot schedule");
+    expect((await f.json("/api/schedules")).schedules).toEqual([]);
+  }, { ...liveSpeech, OPENOX_COMPUTER_USE: "1", OPENOX_MAC_UNLOCK: "1", OPENOX_FOLLOW_THROUGH: "1", OPENOX_FOLLOW_THROUGH_UNTIL_DONE: "1",
+    OPENOX_PROACTIVE_AGENT: "1" }, alone);
+}, 60_000);
+
 test("VT-33/34 native Talk checks the visible route and activity, then steers the exact admitted request once", async () => {
   await fixture(async f => {
     const model = await useRouted(f), chat = await newChat(f);

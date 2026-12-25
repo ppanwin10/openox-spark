@@ -130,6 +130,7 @@ export const voiceInputEnabled = () => process.env.OPENOX_VOICE_INPUT === "1";
 export const localSpeechEnabled = () => voiceInputEnabled() && !phoneHostEnabled() && process.env.OPENOX_LOCAL_SPEECH === "1";
 export const voiceSteerEnabled = () => voiceInputEnabled() && steerRunEnabled() && deviceContinuityEnabled() && process.env.OPENOX_VOICE_STEER === "1";
 export const checkedTalkEnabled = () => nativeAppsEnabled() && appShellEnabled() && localSpeechEnabled() && voiceSteerEnabled() && runSignalsEnabled() && modelRoutePinEnabled();
+export const liveTalkEnabled = () => checkedTalkEnabled() && process.env.OPENOX_LIVE_TALK === "1";
 export const nativeWatchTalkEnabled = () => process.env.OPENOX_NATIVE_WATCH_TALK === "1" && checkedTalkEnabled() && computerTakeOverEnabled() && computerUseEnabled();
 export const talkGuideEnabled = () => voiceSteerEnabled() && computerTakeOverEnabled() && computerOutlineOnly() && process.env.OPENOX_TALK_GUIDE === "1";
 export const nativeWatchGuideEnabled = () => process.env.OPENOX_NATIVE_WATCH_GUIDE === "1" && nativeWatchTalkEnabled() && talkGuideEnabled();

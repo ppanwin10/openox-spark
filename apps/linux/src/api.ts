@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileRemovalLimits, folderRequestAction, largeFileRemovalLimits, noticeConversationID, noticeTask, OxError, reviewSeenOf, sameRemovalScope, windowImageAction, type ProactiveConversation } from "@openox/agent/linux";
 import type { Host, SideChange, SideReview, TurnChoice } from "./host";
 import { queueID } from "./message-queue";
-import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
+import { checkedTalkEnabled, computerPlansEnabled, desktopShellEnabled, feedPicturesEnabled, liveTalkEnabled, localSpeechEnabled, modelRoutePinEnabled, personalInitiativeEnabled, proactiveMessagesEnabled, promptClarityEnabled, safeSpaceEnabled, uiPolishEnabled, voiceSteerEnabled } from "./config";
 import { defaultRunLimitMinutes, runLimitChoices, runLimitsEnabled } from "./config";
 import { combineEnabled, phoneHostEnabled, appNavigationOf, alwaysOnEnabled, offlineCopyEnabled, fullCopyEnabled, appShellEnabled, clearStatusEnabled, nonblockingHandoffsEnabled, sendWhileWorkingEnabled, steerRunEnabled, runSignalsEnabled, skillsFromHistoryEnabled, localHostEntryEnabled, multiBrowserEnabled, nativeAppsEnabled, pairPageEnabled, remoteControlEnabled, computerUseEnabled, macUnlockEnabled, computerPageEnabled, simpleComputerPageEnabled, providerSignInEnabled, modelChoiceEnabled, folderAccessEnabled, searchEnginesEnabled, voiceInputEnabled, shoppingEnabled, agentPresenceEnabled, assistantVoiceEnabled, richAnswersEnabled, browserJobsEnabled, museParityEnabled, proactiveAgentEnabled, quietDiscoveryAvailable, quietDiscoveryEnabled, computerTakeOverEnabled } from "./config";
 import { AuthError, clearedCookie, deviceCookie, encryptedTransport, localDeviceID, requestAddresses, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
@@ -342,6 +342,7 @@ function workspaceSettings(host: Host) {
       ...(deviceContinuityEnabled() ? { deviceContinuity: true } : {}),
       ...(voiceSteerEnabled() ? { voiceSteer: true } : {}),
       ...(checkedTalkEnabled() ? { checkedTalk: true } : {}),
+      ...(liveTalkEnabled() ? { liveTalk: true } : {}),
       ...(feedPicturesEnabled() ? { feedPictures: true } : {}),
       ...(nativeSideChatsEnabled() ? { nativeSideChats: true } : {}),
       ...(nativeRerunsEnabled() ? { nativeReruns: true } : {}),
