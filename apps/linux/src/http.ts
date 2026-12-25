@@ -18,7 +18,7 @@ export const json = (value: unknown, init: ResponseInit = {}) => {
  * past a decision the Host would read differently. Throws on a malformed escape. */
 export const apiParts = (pathname: string) => pathname.slice(5).split("/").filter(Boolean).map(decodeURIComponent);
 
-export async function bodyBytes(request: Request, limit: number, message = "Request is too large") {
+export async function bodyBytes(request: Request | Response, limit: number, message = "Request is too large") {
   if (Number(request.headers.get("content-length") ?? 0) > limit) throw new HTTPError(413, message);
   if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();

@@ -6,9 +6,9 @@ import { Value } from "typebox/value";
 import { messageRefSchema } from "../../../../packages/agent/src/adapters/linux/message-actions";
 import type { MessageRef } from "../../../../packages/agent/src/adapters/linux/message-actions-contract";
 import { MediaClient, MediaError, type MediaHealth } from "../media";
-import { nativeReadAloudEnabled, richAnswersEnabled } from "../config";
+import { nativeReadAloudEnabled, readingVoicesEnabled, richAnswersEnabled } from "../config";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
-import { speakable, speechChunks } from "../speech-text";
+import { speakable, speechChunks, voiceExample } from "../speech-text";
 import { isObject, sha256 } from "./services/support";
 import type { VMContext, VMFactory } from "./context";
 import { profilePath, readProfileFile } from "./web/attach";
@@ -123,6 +123,55 @@ async function pages(context: VMContext, call: FunctionCall) {
 const directReader = (request: Request) => nativeReadAloudEnabled() && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request);
 const canRead = (health: MediaHealth) => health.reachable && health.capabilities.some(item => item.id === "speech" && item.state !== "not_installed");
 const readingChanged = () => new HTTPError(409, "Select the current reply and voice again.");
+
+async function readingVoices(context: VMContext, media: MediaClient, request: Request, owner: string | undefined, action: "list" | "preview" | "selection") {
+  if (!owner || !directReader(request)) throw new HTTPError(403, "Use the direct paired workspace to choose a voice.");
+  const scope = { connection: context.profile().id, device: owner, epoch: context.contentEpoch?.() };
+  const verify = async () => {
+    if (!await context.ownerActive?.(owner) || request.signal.aborted || !directReader(request) || !readingVoicesEnabled() ||
+        context.contentBlocked?.() || scope.epoch === undefined || scope.epoch !== context.contentEpoch?.() ||
+        scope.connection !== context.profile().id) throw readingChanged();
+  };
+  const current = async () => {
+    const voices = await media.voices(request.signal);
+    await verify();
+    if (new Set(voices.map(row => row.id)).size !== voices.length) throw new HTTPError(502, "The speech service returned duplicate voices.");
+    const selected = context.settings().speechVoice ?? null;
+    return { voices, selected, review: { scope, revision: sha256(JSON.stringify([voices, selected])) } };
+  };
+  await verify();
+  if (action === "list") return json(await current());
+  const input = await payload<unknown>(request, 2048);
+  if (!isObject(input) || Object.keys(input).length !== 2 || typeof input.voice !== "string" || !isObject(input.review) ||
+      Object.keys(input.review).length !== 2 || !isObject(input.review.scope) || Object.keys(input.review.scope).length !== 3 ||
+      typeof input.review.revision !== "string") throw new HTTPError(400, "Choose a voice from the current list.");
+  const { voice, review } = input;
+  const expected = input.review.scope;
+  if (expected.connection !== scope.connection || expected.device !== owner || expected.epoch !== scope.epoch) throw readingChanged();
+  const list = await current();
+  const chosen = list.voices.find(row => row.id === voice);
+  if (!chosen || review.revision !== list.review.revision) throw readingChanged();
+  if (action === "preview") {
+    if (!canRead(await media.health())) throw new HTTPError(503, "The speech service isn’t available.", "speech_unavailable");
+    await verify();
+    if ((context.settings().speechVoice ?? null) !== list.selected) throw readingChanged();
+    const bytes = await media.speech(voiceExample(chosen.language), voice, request.signal, 32 * 1024 * 1024);
+    if ((await current()).review.revision !== list.review.revision) throw readingChanged();
+    if (bytes.length < 44 || String.fromCharCode(...bytes.subarray(0, 4), ...bytes.subarray(8, 12)) !== "RIFFWAVE")
+      throw new HTTPError(502, "The voice preview is not a WAV file.");
+    return new Response(bytes, { headers: { "content-type": "audio/wav", "cache-control": "no-store", "x-openox-voice": `${voice}:${list.review.revision}` } });
+  }
+  if (voice !== list.selected) {
+    await context.updateSettings({ speechVoice: voice }, async () => {
+      await verify();
+      if ((context.settings().speechVoice ?? null) !== list.selected) throw readingChanged();
+    });
+    context.logs.info("media", "reading voice changed");
+  }
+  await verify();
+  if (context.settings().speechVoice !== voice) throw readingChanged();
+  return json({ selected: voice });
+}
 
 async function readingText(context: VMContext, ref: MessageRef, answer: string) {
   const view = await context.profile().view(ref.conversationId).catch((error: unknown) => {
@@ -257,6 +306,14 @@ export const mediaModule: VMFactory = (context: VMContext) => {
           const result = await call(() => media.transcribe(data, `recording.${extension}`, type));
           context.logs.info("media", `dictation bytes=${data.length} chars=${result.text.length}`);
           return json(result);
+        }
+        if (readingVoicesEnabled() && parts[0] === "voices") {
+          if (parts.length === 1 && url.search === "?review=1" && request.method === "GET")
+            return call(() => readingVoices(context, media, request, owner, "list"));
+          if (parts.length === 2 && !url.search && parts[1] === "preview" && request.method === "POST")
+            return call(() => readingVoices(context, media, request, owner, "preview"));
+          if (parts.length === 2 && !url.search && parts[1] === "selection" && request.method === "PUT")
+            return call(() => readingVoices(context, media, request, owner, "selection"));
         }
         if (richAnswersEnabled() && parts.length === 1 && parts[0] === "voices" && request.method === "GET")
           return json({ voices: await call(() => media.voices()), selected: context.settings().speechVoice ?? null });

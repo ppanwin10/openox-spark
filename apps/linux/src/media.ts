@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { bodyBytes } from "./http";
 
 export type MediaCapabilityID = "transcription" | "speech" | "image";
 export type MediaState = "ready" | "loads_on_use" | "loading" | "not_installed" | "insufficient_memory";
@@ -59,10 +60,10 @@ export class MediaClient {
     return { text: typeof body.text === "string" ? body.text.trim() : "", language: typeof body.language === "string" && body.language ? body.language : null };
   }
 
-  async speech(input: string, voice?: string, signal?: AbortSignal) {
+  async speech(input: string, voice?: string, signal?: AbortSignal, limit?: number) {
     const response = await this.request("/v1/audio/speech", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ input, response_format: "wav", ...(voice ? { voice } : {}) }) }, minutes(5), signal);
-    return new Uint8Array(await response.arrayBuffer());
+    return limit === undefined ? new Uint8Array(await response.arrayBuffer()) : bodyBytes(response, limit, "The voice preview is too large.");
   }
 
   async image(prompt: string, size: string, seed?: number, signal?: AbortSignal) {
@@ -84,14 +85,23 @@ export class MediaClient {
   }
 
   /** The speech voices the media service offers (id, language, description, whether it's the language default); bounded. */
-  async voices() {
-    const response = await this.request("/v1/audio/voices", { method: "GET" }, 10_000);
+  async voices(review?: AbortSignal) {
+    const response = await this.request("/v1/audio/voices", { method: "GET" }, 10_000, review);
     const body = await response.json().catch(() => { throw new MediaError(502, "The media service sent an unreadable voice list.", "invalid"); }) as { data?: unknown };
-    const rows = Array.isArray(body.data) ? body.data.slice(0, 200) : [];
+    const invalid = () => new MediaError(502, "The media service sent an invalid voice list.", "invalid");
+    if (review && (!Array.isArray(body?.data) || body.data.length > 200)) throw invalid();
+    const rows = Array.isArray(body?.data) ? body.data.slice(0, 200) : [];
     return rows.flatMap(row => {
-      const item = row as Record<string, unknown>;
-      return typeof item.id === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(item.id) ? [{ id: item.id, language: typeof item.language === "string" ? item.language.slice(0, 16) : "",
-        description: typeof item.description === "string" ? item.description.slice(0, 200) : "", default: item.default === true }] : [];
+      const item = row as Record<string, unknown> | null;
+      if (typeof item?.id !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(item.id)) {
+        if (review) throw invalid();
+        return [];
+      }
+      if (review && (item.language !== undefined && (typeof item.language !== "string" || item.language.length > 16) ||
+          item.description !== undefined && (typeof item.description !== "string" || item.description.length > 200) ||
+          item.default !== undefined && typeof item.default !== "boolean")) throw invalid();
+      return [{ id: item.id, language: typeof item.language === "string" ? item.language.slice(0, 16) : "",
+        description: typeof item.description === "string" ? item.description.slice(0, 200) : "", default: item.default === true }];
     });
   }
 

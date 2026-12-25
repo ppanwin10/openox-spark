@@ -295,6 +295,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var browserDesktop = false
         var nativeLinkPress = false
         var nativeReadAloud = false
+        var readingVoices = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -325,7 +326,7 @@ nonisolated struct WorkspaceClient: Sendable {
             var offersBrowsers: Bool {
                 nativeBrowserTasks == true && appShell == true && richPages == true && browserJobs == true && multiBrowser == true
             }
-            let nativeReadAloud: Bool?
+            let nativeReadAloud, readingVoices: Bool?
             let deviceContinuity: Bool?
             let nativeSideChats, offlineCopy: Bool?
             let richPages: Bool?
@@ -551,7 +552,9 @@ nonisolated struct WorkspaceClient: Sendable {
                          (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
                      browserDesktop: settings.features?.remoteControl == true,
                      nativeLinkPress: settings.features?.nativeLinkPress == true && settings.features?.richPages == true && chatScope != nil,
-                     nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil)
+                     nativeReadAloud: settings.features?.nativeReadAloud == true && chatScope != nil,
+                     readingVoices: polished && settings.features?.readingVoices == true && settings.features?.nativeReadAloud == true &&
+                         chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)))
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {
@@ -607,6 +610,81 @@ nonisolated struct WorkspaceClient: Sendable {
         let status: Status = try await get("media?native=1")
         if let offer = status.nativeReading { try checkScope(offer.scope) }
         return status.nativeReading
+    }
+
+    struct ReadingVoice: Decodable, Identifiable, Equatable, Sendable {
+        let id, language, description: String
+        let `default`: Bool
+
+        var name: String {
+            let words = id.split(whereSeparator: { "_.-".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            return words.isEmpty ? id : words.joined(separator: " ")
+        }
+    }
+
+    struct ReadingVoices: Decodable, Sendable {
+        struct Review: Codable, Sendable {
+            let scope: NativeScope
+            let revision: String
+        }
+        struct Choice: Encodable {
+            let voice: String
+            let review: Review
+        }
+        let voices: [ReadingVoice]
+        let selected: String?
+        let review: Review
+
+        private enum Field: CodingKey { case voices, selected, review }
+        init(from decoder: Decoder) throws {
+            let data = try decoder.container(keyedBy: Field.self)
+            voices = try data.decode([ReadingVoice].self, forKey: .voices)
+            selected = try data.decode(String?.self, forKey: .selected)
+            review = try data.decode(Review.self, forKey: .review)
+        }
+
+        func current(language: String) -> ReadingVoice? {
+            if let selected { return voices.first { $0.id == selected } }
+            return voices.first { $0.default && $0.language == language } ?? voices.first { $0.default } ?? voices.first
+        }
+
+        func choice(_ voice: ReadingVoice) throws -> Choice {
+            guard voices.contains(voice) else { throw Issue.replaced }
+            return Choice(voice: voice.id, review: review)
+        }
+    }
+
+    func readingVoices() async throws -> ReadingVoices {
+        let result: ReadingVoices = try await get("media/voices?review=1")
+        try checkScope(result.review.scope)
+        func valid(_ id: String) -> Bool {
+            id.range(of: #"^[A-Za-z0-9_.-]{1,64}\z"#, options: .regularExpression) != nil
+        }
+        guard Artwork.validDigest(result.review.revision), result.selected.map(valid) != false, result.voices.count <= 200,
+              Set(result.voices.map(\.id)).count == result.voices.count,
+              result.voices.allSatisfy({ valid($0.id) && $0.language.utf16.count <= 16 && $0.description.utf16.count <= 200 })
+        else { throw Issue.incompatible }
+        return result
+    }
+
+    func selectVoice(_ voice: ReadingVoice, in list: ReadingVoices) async throws -> ReadingVoices {
+        struct Receipt: Decodable { let selected: String }
+        try checkScope(list.review.scope)
+        let receipt: Receipt = try await write("PUT", "media/voices/selection", list.choice(voice))
+        guard receipt.selected == voice.id else { throw Issue.unconfirmed }
+        let current = try await readingVoices()
+        guard current.selected == voice.id, current.voices.contains(voice) else { throw Issue.replaced }
+        return current
+    }
+
+    func sampleBytes(_ voice: ReadingVoice, in list: ReadingVoices, limit: Int) async throws -> Data {
+        try checkScope(list.review.scope)
+        let body = try JSONEncoder().encode(list.choice(voice))
+        let (data, response) = try await api.reading(body, limit: limit, contentEpoch: epoch, sample: true)
+        guard response.mimeType == "audio/wav",
+              response.value(forHTTPHeaderField: "X-OpenOx-Voice") == "\(voice.id):\(list.review.revision)"
+        else { throw Issue.preview }
+        return data
     }
 
     func readingBytes(_ target: MessageTarget, answer: String, offer: ReadingOffer, index: Int, limit: Int) async throws -> (Data, Int) {

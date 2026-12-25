@@ -1,3 +1,12 @@
+export function voiceExample(language: string) {
+  switch (language) {
+    case "zh": return "你好，我给你朗读时就是这个声音。";
+    case "ja": return "こんにちは、読み上げるときはこの声です。";
+    case "ko": return "안녕하세요, 읽어 드릴 때 이런 목소리예요.";
+    default: return "Hi, this is how I sound when I read to you.";
+  }
+}
+
 export function needsSpeechReview(text: string) {
   const phrase = text.normalize("NFKC").trim();
   return !phrase || phrase.length > 4000 || phrase.startsWith("/") || /[\r\n\u0000-\u001f]/u.test(phrase)

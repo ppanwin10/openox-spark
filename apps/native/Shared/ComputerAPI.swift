@@ -158,8 +158,8 @@ nonisolated struct ComputerAPI: Sendable {
         return try await mediaData(request, limit: limit).0
     }
 
-    func reading(_ body: Data, limit: Int, contentEpoch: Int) async throws -> (Data, HTTPURLResponse) {
-        var request = try authorized("POST", "/api/media/reading")
+    func reading(_ body: Data, limit: Int, contentEpoch: Int, sample: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        var request = try authorized("POST", sample ? "/api/media/voices/preview" : "/api/media/reading")
         request.setValue(String(contentEpoch), forHTTPHeaderField: "X-OpenOx-Content-Epoch")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
