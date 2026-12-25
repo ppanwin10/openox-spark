@@ -1363,6 +1363,9 @@ test("VT-16g the paired viewer asks about a different same-title chat, then stee
       expect(await tracks(page)).toBe(1);
       expect(phrases).toBe(0);
       await shot(page, "watch-listening-zh");
+      await page.getByTestId("desktop-stage").tap();
+      await page.getByTestId("control-agent-hint").waitFor();
+      expect(await positions()).toEqual(buttons);
       await page.evaluate(text => { const audio = Reflect.get(window, "__duplex"); audio.words(text, true, .99); audio.finish(); }, chart.correction);
       await page.getByTestId("talk-withdraw").waitFor();
       expect(await modeOf(page)).toBe("watching");
