@@ -1898,7 +1898,7 @@ function silentSpeech() {
 const readingSettings = { ...settings, OPENOX_NATIVE_READ_ALOUD: "1", OPENOX_MEDIA_URL: "https://reader.invalid",
   OPENOX_MEDIA_TOKEN: crypto.randomUUID(), OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1" };
 function reader(f: Fixture) {
-  const spoken: { input: string; voice?: string }[] = [], wav = silentSpeech();
+  const spoken: { input: string; voice?: string; response_format: string }[] = [], wav = silentSpeech();
   const state = { capability: "ready", spoken, wav };
   f.on("https://reader.invalid/health", () => Response.json({ capabilities: [{ id: "speech", model: "fixture", state: state.capability }] }));
   f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: [{ id: "river" }, { id: "bay" }] }));
@@ -1967,6 +1967,21 @@ test("NXW-463–465/471 only the reviewed voice can be sampled or selected once,
   expect(media.spoken).toHaveLength(1);
   expect(model.requests).toHaveLength(0);
 }, voiceTrial, { browser: false, name: "voice-review" }), 35_000);
+
+test("NXW-464 checked voices distinguish an empty service, a malformed list and oversized audio", () => fixture(async f => {
+  reader(f);
+  let data: unknown = [];
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data }));
+  expect((await f.json(catalogPath)).voices).toEqual([]);
+  for (data of [null, [null], [{ id: "invalid id" }], [{ id: "river", default: "yes" }], Array(201).fill(samples[0])]) {
+    expect((await f.api(catalogPath)).status).toBe(502);
+  }
+  data = samples;
+  const { review } = await f.json<VoiceList>(catalogPath);
+  f.on("https://reader.invalid/v1/audio/speech", () => new Response(new Uint8Array(20), { headers: { "content-length": String(32 * 1024 * 1024 + 1) } }));
+  expect((await f.api(samplePath, "POST", { review, voice: "bay" })).status).toBe(413);
+  expect((await f.json(catalogPath)).selected).toBeNull();
+}, voiceTrial, { browser: false }), 30_000);
 
 test("NXW-465 a voice preview that finishes after a peer choice is discarded", () => fixture(async f => {
   const media = reader(f), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
