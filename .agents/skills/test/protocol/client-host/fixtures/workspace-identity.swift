@@ -18,6 +18,18 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "language" {
+            guard let general = initial.settingsSections.first, let voice = initial.settingsSections.first(where: { $0 == .voice }),
+                  let approval = WorkspaceClient.Chat.Approval(rawValue: "Approve once") else { throw WorkspaceClient.Issue.incompatible }
+            let en = WorkspaceText(language: .en), zh = WorkspaceText(language: .chinese)
+            func labels(_ ui: WorkspaceText) -> [String] {
+                [general.title(ui), voice.title(ui), WorkspaceClient.ModelIssue.missing.title(ui),
+                 WorkspaceClient.modelLevelName("xhigh", levels: ["xhigh"], ui: ui), approval.label(site: false, ui: ui),
+                 approval.rawValue, ui.error(WorkspaceClient.Issue.unconfirmed)]
+            }
+            print(String(decoding: try JSONEncoder().encode([labels(en), labels(zh), labels(en)]), as: UTF8.self))
+            return
+        }
         if input.action == "settings" || input.action == "previous-settings" {
             if input.action == "settings" {
                 let peer = try await paired(input.peer)

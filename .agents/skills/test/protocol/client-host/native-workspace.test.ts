@@ -1141,6 +1141,134 @@ type AppearanceEdit = { field: string; before: string; value: string };
 const appearance = ({ scope, edit }: { scope: AppearanceScope; edit?: AppearanceEdit }) =>
   (window as Window & { openoxWorkspaceAppearance?(scope: AppearanceScope, edit?: AppearanceEdit): unknown }).openoxWorkspaceAppearance?.(scope, edit);
 
+for (const platform of ["ios", "macos"] as const) test(`NXW-447/448 ${platform} changes the parked workspace language without losing either selection`, () => fixture(async f => {
+  const touch = platform === "ios", model = await useModel(f);
+  const page = await f.open(f.phone, touch ? 375 : 1280, { touch, language: touch ? "zh" : "en", dark: touch });
+  const peer = await f.open(f.mac, 980);
+  try {
+    await page.addInitScript(platform => Reflect.set(window, "openoxNative", { platform, showHosts() {}, previewWorkspace() {}, workspaceLanguage: true }), platform);
+    await page.evaluate(() => { localStorage.setItem("ox.theme", "dark"); localStorage.setItem("ox.muse-accent", "purple"); });
+    await page.reload();
+    const box = page.getByTestId("composer-input"), draft = "Settings · 保留这个草稿 👋";
+    await box.fill(draft);
+    await box.evaluate(node => (node as HTMLTextAreaElement).setSelectionRange(2, 7, "forward"));
+    const scope = { profile: f.host.settings.profile.id, epoch: f.host.contentEpoch,
+      device: await page.evaluate(async () => (await (await fetch("/api/session")).json()).device.id) };
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    const read = (edit?: AppearanceEdit) => page.evaluate(appearance, { scope, edit });
+    const fixed = { mode: "dark", accent: "purple" };
+    const first = touch ? "zh-Hans" : "en", other = touch ? "en" : "zh-Hans";
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    const choice = page.getByTestId("setting-language");
+    await choice.waitFor();
+    const check = async (value: string, language: string) => {
+      const zh = language === "zh-Hans";
+      expect(await f.until(() => choice.inputValue(), current => current === value)).toBe(value);
+      expect(await page.locator("#settings-title").textContent()).toBe(zh ? "常规" : "General");
+      expect(await page.getByTestId("settings").getAttribute("aria-label")).toBe(zh ? "设置" : "Settings");
+      expect(await page.getByTestId("settings-close").getAttribute("aria-label")).toBe(zh ? "关闭" : "Close");
+      expect(await box.getAttribute("placeholder")).toBe(zh ? "给 OpenOx 发消息" : "Message OpenOx");
+      expect(await box.evaluate(node => {
+        const field = node as HTMLTextAreaElement;
+        return [field.value, field.selectionStart, field.selectionEnd, location.hash, performance.timeOrigin, document.documentElement.lang,
+          localStorage.getItem("ox.language"), localStorage.getItem("ox.theme"), localStorage.getItem("ox.muse-accent")];
+      })).toEqual([draft, 2, 7, "#/settings/general", documentStart, zh ? "zh-CN" : "en", value === "auto" ? null : value, "dark", "purple"]);
+    };
+    expect(await read({ field: "language", before: "auto", value: other })).toEqual({ ...fixed, language: other, resolvedLanguage: other });
+    await check(other, other);
+    await shot(page, `language-${platform}`);
+    expect(await read({ field: "language", before: other, value: first })).toEqual({ ...fixed, language: first, resolvedLanguage: first });
+    await check(first, first);
+    await choice.selectOption(other);
+    await check(other, other);
+    await choice.selectOption("auto");
+    await check("auto", first);
+    expect(await read()).toEqual({ ...fixed, language: "auto", resolvedLanguage: first });
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.getByTestId("settings").waitFor({ state: "detached" });
+    expect(await read({ field: "language", before: "auto", value: other })).toMatchObject({ language: other });
+    expect(await box.inputValue()).toBe(draft);
+    expect(await page.getByTestId("attach").getAttribute("aria-label")).toBe(touch ? "Add attachment" : "添加附件");
+    await shot(page, `language-chat-${platform}`);
+    await page.reload();
+    await box.waitFor();
+    expect(await box.getAttribute("placeholder")).toBe(touch ? "Message OpenOx" : "给 OpenOx 发消息");
+    expect(await peer.evaluate(() => localStorage.getItem("ox.language"))).toBeNull();
+    expect(model.requests).toHaveLength(0);
+  } finally { await page.context().close(); await peer.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1" }), 45_000);
+
+test("NXW-449/450 a language change waits for a safe original page and never repeats an uncertain write", () => fixture(async f => {
+  const page = await f.open(f.phone, 980);
+  try {
+    await page.addInitScript(() => Reflect.set(window, "openoxNative", { platform: "macos", showHosts() {}, previewWorkspace() {}, workspaceLanguage: true }));
+    await page.reload();
+    const box = page.getByTestId("composer-input");
+    await box.fill("still editing");
+    const scope = { profile: f.host.settings.profile.id, epoch: f.host.contentEpoch,
+      device: await page.evaluate(async () => (await (await fetch("/api/session")).json()).device.id) };
+    const edit = { field: "language", before: "auto", value: "zh-Hans" };
+    const change = () => page.evaluate(appearance, { scope, edit });
+    for (const wrong of [{ profile: "another" }, { device: "another" }, { epoch: scope.epoch + 1 }]) {
+      expect(await page.evaluate(appearance, { scope: { ...scope, ...wrong }, edit })).toBeNull();
+    }
+    for (const wrong of [{ value: "invalid" }, { before: "en" }]) {
+      expect(await page.evaluate(appearance, { scope, edit: { ...edit, ...wrong } })).toBeNull();
+    }
+    await box.dispatchEvent("compositionstart");
+    expect(await change()).toBeNull();
+    await box.dispatchEvent("compositionend");
+    await page.evaluate(() => { location.hash = "#/settings/voice"; });
+    await page.getByTestId("settings-tab-voice").waitFor();
+    expect(await change()).toBeNull();
+    expect(await box.inputValue()).toBe("still editing");
+    expect(await page.evaluate(() => localStorage.getItem("ox.language"))).toBeNull();
+    await page.evaluate(() => { location.hash = "#/main"; });
+    await page.getByTestId("settings").waitFor({ state: "detached" });
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem;
+      let count = 0;
+      Storage.prototype.setItem = function (key, value) {
+        if (key !== "ox.language") return save.call(this, key, value);
+        document.documentElement.dataset.saves = String(++count);
+        if (count === 2) save.call(this, key, value);
+        throw new DOMException("Interrupted", "QuotaExceededError");
+      };
+    });
+    expect(await change()).toBeNull();
+    expect(await box.getAttribute("placeholder")).toBe("Message OpenOx");
+    expect(await change()).toBeNull();
+    expect(await page.evaluate(appearance, { scope })).toMatchObject({ language: "zh-Hans", resolvedLanguage: "zh-Hans" });
+    expect(await box.getAttribute("placeholder")).toBe("给 OpenOx 发消息");
+    expect(await box.inputValue()).toBe("still editing");
+    expect(await change()).toBeNull();
+    expect(await page.evaluate(() => document.documentElement.dataset.saves)).toBe("2");
+  } finally { await page.context().close(); }
+}, { ...settings, OPENOX_UI_POLISH: "1" }), 30_000);
+
+test.if(process.platform === "darwin")("NXW-451 two presentations of the paired index keep independent language and action identity", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    const catalog = Bun.spawn(["xcrun", "xcstringstool", "compile", join(ROOT, "apps/native/Shared/Localizable.xcstrings"),
+      "--output-directory", work], { stderr: "inherit" });
+    expect(await catalog.exited).toBe(0);
+    await fixture(async f => {
+      const model = await useModel(f), permissions = await f.json("/api/permissions");
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.settings.profile.id, work, action: "language" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      const english = ["General", "Voice and avatar", "Choose a model", "Extra high", "Approve once", "Approve once",
+        "Delivery is unconfirmed. Check the original message before sending again."];
+      const chinese = ["常规", "语音与形象", "选择模型", "超高", "仅允许一次", "Approve once", "暂时无法确认消息是否已发出。请先查看原消息，再决定是否重试。"];
+      expect(JSON.parse(result)).toEqual([english, chinese, english]);
+      expect(await f.json("/api/permissions")).toEqual(permissions);
+      expect(model.requests).toHaveLength(0);
+    }, { ...settings, OPENOX_UI_POLISH: "1" }, { browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 for (const platform of ["ios", "macos"] as const) test(`NXW-440/441/445/446 ${platform} preview and General share the device appearance without reloading`, () => fixture(async f => {
   const model = await useModel(f), touch = platform === "ios";
   const page = await f.open(f.phone, touch ? 375 : 1280, { touch, dark: touch });
@@ -1196,7 +1324,7 @@ for (const polish of [true, false]) test(`NXW-443 preview refuses a different ow
       for (const wrong of [{ device: "elsewhere" }, { profile: "elsewhere" }, { epoch: scope.epoch + 1 }]) {
         expect(await page.evaluate(appearance, { scope: { ...scope, ...wrong }, edit })).toBeNull();
       }
-      for (const wrong of [{ field: "language", value: "en" }, { value: "midnight" }, { field: "accent", before: "auto" }]) {
+      for (const wrong of [{ field: "language", before: "auto", value: "en" }, { value: "midnight" }, { field: "accent", before: "auto" }]) {
         expect(await page.evaluate(appearance, { scope, edit: { ...edit, ...wrong } })).toBeNull();
       }
       await page.evaluate(() => localStorage.setItem("ox.theme", "light"));
