@@ -1,5 +1,6 @@
 import { contentRevision, goalTaskFunctions, goalTaskLimits, OxError, publicSourceURL, stableID, type FunctionCall, type Goal, type GoalRunReport, type GoalTaskBinding, type LinuxProfile, type SpaceScheduleBinding, type TerminalCheck } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import type { VMContext, VMFactory } from "./context";
 import { conversationUUID } from "./conversations";
 import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary, validRecurrence, validTimeZone, weekdays, type Recurrence } from "./schedules-recurrence";
@@ -8,7 +9,7 @@ import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview, replyStart } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled, terminalProgressEnabled } from "../config";
 import { isDesktopKey } from "../computer";
-import { finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs } from "../config";
+import { finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled } from "../config";
 import { defaultRoutineTimes, parseTime, routineFields, routineId, routineKindOf, routineKinds, routineName, routinePrompt, routineReads, skippedNotice, skippedWhenLate, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
 import { askedInTerminal, FollowThroughRuns, noticeBody, sameAskedStep, terminalCondition, terminalStatus, type AskedStep, type Blocker, type FollowNotice, type TerminalView, type TerminalWatch } from "./follow-through";
 import { Approvals } from "./approvals";
@@ -282,7 +283,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     const id = routineId(profileId(), kind), schedule = store.get(id), chosen = context.settings().routines?.[kind] ?? {};
     const daily = schedule?.recurrence.type === "daily" ? schedule.recurrence : undefined, enabled = live(schedule);
     return { kind, name: routineName[kind], enabled, time: daily ? timeOf(daily.hour, daily.minute) : chosen.time ?? defaultRoutineTimes[kind], timeZone: daily?.timeZone ?? hostTimeZone(),
-      city: ("city" in chosen ? chosen.city : undefined) ?? null, language: chosen.language ?? "en", scheduleId: schedule?.id ?? null, conversationId: schedule?.conversationId ?? null,
+      city: "city" in chosen && typeof chosen.city === "string" ? chosen.city : null, language: chosen.language ?? "en", scheduleId: schedule?.id ?? null, conversationId: schedule?.conversationId ?? null,
       nextFireAt: enabled ? schedule!.nextFireAt : null, lastRunAt: schedule?.lastRunAt ?? null, lastOutcome: schedule?.lastOutcome?.kind ?? null,
       lastError: schedule?.lastOutcome?.kind === "failed" ? schedule.lastOutcome.message : null, waiting: enabled && postponed.has(id) };
   };
@@ -306,7 +307,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       } catch (error) { log(error); }
     }
   }
-  async function putRoutine(kind: RoutineKind, body: Record<string, unknown>) {
+  async function putRoutine(kind: RoutineKind, body: Record<string, unknown>, verify?: () => Promise<void>) {
     const fields = routineFields[kind];
     if (!isObject(body) || Object.keys(body).some(key => !fields.includes(key)) || body.enabled !== undefined && typeof body.enabled !== "boolean") {
       throw new HTTPError(400, `Send ${fields.slice(0, -1).join(", ")} and ${fields.at(-1)}.`);
@@ -331,26 +332,95 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       // The routine is the agent's own message in the Main chat, made here if it does not exist yet.
       const choice = context.defaultModel(), main = await context.profile().mainConversation(choice ? { createWith: choice } : {});
       if (main.id === null) throw new HTTPError(400, `Choose a default model in Settings so the ${kind === "evening-wrap-up" ? "wrap-up" : "note"} can be written.`);
-      await store.create({ name: routineName[kind], prompt, services: [], condition: null, deadline: null, conversationId: main.id, recurrence }, Date.now(), { key: `routine:${kind}:${crypto.randomUUID()}`, enabled: true, id });
+      await store.create({ name: routineName[kind], prompt, services: [], condition: null, deadline: null, conversationId: main.id, recurrence }, Date.now(), { key: `routine:${kind}:${crypto.randomUUID()}`, enabled: true, id }, verify);
       postponed.delete(id);
       chosen.enabledAt = Date.now();
     } else {
       // Only what changed is written: a time or words the person set on the Scheduled page stay until Settings changes them, and a save that changes nothing leaves a wait for the chat alone.
       if (timeChanged || promptChanged) {
-        await store.update(id, { name: routineName[kind], prompt: promptChanged ? prompt : current.prompt, condition: null, deadline: null, recurrence: timeChanged ? recurrence : current.recurrence }, Date.now(), !timeChanged);
+        await store.update(id, { name: routineName[kind], prompt: promptChanged ? prompt : current.prompt, condition: null, deadline: null, recurrence: timeChanged ? recurrence : current.recurrence }, Date.now(), !timeChanged, verify);
         if (timeChanged) postponed.delete(id);
       }
       if (live(store.get(id)) !== enabled) {
-        await store.setEnabled(id, enabled, Date.now());
+        await store.setEnabled(id, enabled, Date.now(), verify);
         postponed.delete(id);
         // Three failures in a row stop a routine only if they came after the person last turned it on; that time is kept with its settings, so a restart does not forget it.
         if (enabled) chosen.enabledAt = Date.now();
       }
     }
-    if (enabled) await consent(id);
+    if (enabled && (!verify || body.enabled === true)) await consent(id);
     await context.updateSettings({ routines: { ...context.settings().routines, [kind]: chosen } });
     context.logs.info("schedules", `routine ${kind} enabled=${enabled} at=${timeOf(at.hour, at.minute)}`);
     void refresh();
+  }
+
+  async function reviewedRoutines(request: Request, parts: string[], owner?: string) {
+    const changed = () => new HTTPError(409, "Check the current routine before making a change.");
+    const scope = { connection: profileId(), device: owner, epoch: context.contentEpoch?.() };
+    const authorize = async () => {
+      if (!routineSettingsEnabled()) throw new HTTPError(404, "Not found");
+      if (!owner || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request) ||
+          !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use the direct paired workspace to manage routines.");
+      if (closed || request.signal.aborted || context.contentBlocked?.() || scope.connection !== profileId() ||
+          scope.epoch === undefined || scope.epoch !== context.contentEpoch?.()) throw changed();
+    };
+    await authorize();
+    let main: number | null;
+    const project = (kind: RoutineKind) => {
+      const row = routineRow(kind), schedule = row.scheduleId ? store.get(row.scheduleId) : undefined;
+      const custom = schedule && (schedule.recurrence.type !== "daily" || schedule.name !== row.name ||
+        schedule.conversationId !== main || main === null || schedule.condition !== null || schedule.deadline !== null ||
+        schedule.services.length || schedule.goal || schedule.followThrough || schedule.space ||
+        schedule.prompt !== routinePrompt(kind, { language: row.language, city: row.city ?? undefined }));
+      const state = custom ? "custom" : schedule && (schedule.state === "running" ||
+        schedule.state === "active" && (schedule.nextFireAt ?? 0) <= Date.now()) ? "busy" : "ready";
+      const revision = contentRevision(JSON.stringify([scope, row, schedule, main, main === null ? context.defaultModel() : null]));
+      return { ...row, review: { scope, kind, state, revision } };
+    };
+    if (request.method === "GET" && !parts.length) {
+      main = (await context.profile().mainConversation()).id;
+      await authorize();
+      return json({ routines: routineKinds.map(project), finishedLine: { enabled: context.settings().finishedLine === true } });
+    }
+    const kind = routineKinds.find(value => value === parts[0]);
+    const run = request.method === "POST" && parts.length === 2 && parts[1] === "runs";
+    if (!kind || !run && (parts.length !== 1 || request.method !== "PUT")) throw new HTTPError(404, "Not found");
+    const input = await payload<unknown>(request, 4096);
+    if (!isObject(input) || !isObject(input.review)) throw new HTTPError(400, "Review the original routine.");
+    const { review, ...change } = input;
+    return writing(async () => {
+      main = (await context.profile().mainConversation()).id;
+      const verify = async () => {
+        await authorize();
+        const current = project(kind);
+        if (current.review.state !== "ready" || !same(current.review, review)) throw changed();
+      };
+      await verify();
+      const current = routineRow(kind);
+      if (run) {
+        if (Object.keys(change).length) throw new HTTPError(400, "Request only the reviewed routine.");
+        if (!current.enabled || !current.scheduleId || current.waiting) throw changed();
+        await store.fireNow(current.scheduleId, Date.now(), verify);
+        context.logs.info("schedules", `routine ${kind} run now by=workspace`);
+        void refresh();
+        await authorize();
+        return json({ started: true, scheduleId: current.scheduleId });
+      }
+      const keys = Object.keys(change).sort().join(",");
+      if (typeof change.enabled === "boolean") {
+        if (change.enabled === current.enabled) throw changed();
+        if (keys !== (change.enabled && !current.scheduleId ? "enabled,language" : "enabled"))
+          throw new HTTPError(400, "Change the switch separately from the time.");
+      } else {
+        if (!current.enabled || current.waiting) throw changed();
+        if (keys !== (kind === "morning-note" ? "city,language,time" : "language,time"))
+          throw new HTTPError(400, "Check the fields for this routine.");
+      }
+      await putRoutine(kind, change, verify);
+      if (main === null) main = (await context.profile().mainConversation()).id;
+      await authorize();
+      return json(project(kind));
+    });
   }
 
   const stop = (profile: LinuxProfile, conversationId: number) => {
@@ -1118,10 +1188,14 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         throw new HTTPError(404, "Not found");
       },
       // Decision 0094: the agent's own messages, each a schedule the person turns on from Settings.
-      routines: async (request, _url, parts) => {
+      routines: async (request, url, parts, owner) => {
         try {
           if (!proactiveMessagesEnabled()) throw new HTTPError(404, "The agent's own messages are not enabled on this Host.");
           ready();
+          if (url.searchParams.has("review")) {
+            if (url.search !== "?review=1") throw new HTTPError(400, "Check the original routine.");
+            return await reviewedRoutines(request, parts, owner);
+          }
           if (!parts.length && request.method === "GET") return json({ routines: routineKinds.map(routineRow), finishedLine: { enabled: context.settings().finishedLine === true } });
           // Decision 0097: the one switch here that is not a routine: a line in the Main chat when a task finishes.
           if (parts.length === 1 && parts[0] === "finished-line" && request.method === "PUT") {

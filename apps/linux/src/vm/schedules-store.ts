@@ -28,6 +28,7 @@ export interface Schedule {
 export type ScheduleRun = { at: number; outcome: ScheduleOutcome["kind"]; asleepAt?: number };
 export interface ScheduleDraft { name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null; recurrence: Recurrence; space?: SpaceScheduleBinding; goal?: GoalTaskBinding; followThrough?: FollowThrough }
 export interface ScheduleEdit { name: string; prompt: string; condition: string | null; deadline: number | null; recurrence: Recurrence }
+type Verify = () => Promise<void>;
 
 export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20 };
 export const scheduleErrors = {
@@ -189,12 +190,13 @@ export class ScheduleStore {
     return schedule;
   }
 
-  create(draft: ScheduleDraft, now: number, owner?: { key: string; enabled: boolean; id?: string }) {
+  create(draft: ScheduleDraft, now: number, owner?: { key: string; enabled: boolean; id?: string }, verify?: Verify) {
     if (owner && !/^[A-Za-z0-9._:-]{1,160}$/.test(owner.key)) throw new OxError("invalid_argument", "Provide a stable Idempotency-Key for schedule creation.");
     if (owner?.id !== undefined && !/^[0-9A-F-]{36}$/.test(owner.id)) throw scheduleErrors.invalid();
     const normalized = { ...draft, name: draft.name.trim(), prompt: draft.prompt.trim() };
     const key = owner ? contentRevision(owner.key) : null, fingerprint = owner ? contentRevision(JSON.stringify({ ...normalized, enabled: owner.enabled })) : null;
     return this.mutate(async schedules => {
+      if (verify) await verify();
       if (key && this.requests[key]) {
         const receipt = this.requests[key]!, schedule = schedules.find(entry => entry.id === receipt.id);
         if (receipt.fingerprint !== fingerprint || !schedule || owner?.id !== undefined && receipt.id !== owner.id) throw new OxError("conflict", "This request key belongs to a different or deleted scheduled task.");
@@ -216,8 +218,9 @@ export class ScheduleStore {
   }
 
   /** `keepNext`: the time of day is unchanged, so a task that is waiting for its next turn (or for a retry) keeps that turn rather than the next one after it. */
-  update(id: string, edit: ScheduleEdit, now: number, keepNext = false) {
+  update(id: string, edit: ScheduleEdit, now: number, keepNext = false, verify?: Verify) {
     return this.mutate(async schedules => {
+      if (verify) await verify();
       const schedule = ScheduleStore.find(schedules, id);
       if (schedule.state === "running") throw scheduleErrors.running();
       const name = edit.name.trim(), prompt = edit.prompt.trim(), condition = edit.condition?.trim() || null;
@@ -269,8 +272,9 @@ export class ScheduleStore {
     });
   }
 
-  setEnabled(id: string, value: boolean, now: number) {
+  setEnabled(id: string, value: boolean, now: number, verify?: Verify) {
     return this.mutate(async schedules => {
+      if (verify) await verify();
       const schedule = ScheduleStore.find(schedules, id);
       if (value && schedule.state === "running") return structuredClone(schedule);
       if (value) {
@@ -342,8 +346,9 @@ export class ScheduleStore {
     });
   }
 
-  fireNow(id: string, now: number) {
+  fireNow(id: string, now: number, verify?: Verify) {
     return this.mutate(async schedules => {
+      if (verify) await verify();
       const schedule = ScheduleStore.find(schedules, id);
       if (schedule.state === "running") throw scheduleErrors.running();
       if (schedule.deadline !== null && schedule.deadline <= now) throw scheduleErrors.future();

@@ -44,7 +44,15 @@ const consent = (f: Fixture, id: string) => Approvals.for(join(f.host.paths.prof
 
 const checked = { ...on, OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1", OPENOX_ROUTINE_SETTINGS: "1" };
 const offered = async (f: Fixture) => (await f.json("/api/routines?review=1")).routines;
-const reviewedPath = (kind: string, run = false) => `/api/routines/${kind}${run ? "/run" : ""}?review=1`;
+const reviewedPath = (kind: string, run = false) => `/api/routines/${kind}${run ? "/runs" : ""}?review=1`;
+
+test("NXW-483/489 an older Host cannot interpret a reviewed request as an unchecked Send one now", () => fixture(async f => {
+  const { requests } = await useDeepSeek(f);
+  const active = await turnOn(f);
+  expect((await f.api(reviewedPath("morning-note", true), "POST", { review: {} })).status).toBe(404);
+  expect(await note(f)).toEqual(active);
+  expect(requests).toHaveLength(0);
+}, on, alone), 30_000);
 
 test("NXW-480–482/489 checked routine changes retain both jobs, personal rules and the earlier API", () => fixture(async f => {
   const { requests } = await useDeepSeek(f);

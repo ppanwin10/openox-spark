@@ -297,6 +297,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var nativeReadAloud = false
         var readingVoices = false
         var notificationSettings = false
+        var routineSettings = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -318,7 +319,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let appShell, desktopShell, uiPolish: Bool?
             let permissions: Bool?
             let approvalHistory: Bool?
-            let proactiveAgent, notificationSettings: Bool?
+            let proactiveAgent, notificationSettings, routineSettings: Bool?
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
@@ -557,6 +558,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      readingVoices: polished && settings.features?.readingVoices == true && settings.features?.nativeReadAloud == true &&
                          chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
                      notificationSettings: polished && settings.features?.notificationSettings == true &&
+                         chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
+                     routineSettings: polished && settings.features?.routineSettings == true && settings.proactiveMessages == true &&
                          chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)))
     }
 

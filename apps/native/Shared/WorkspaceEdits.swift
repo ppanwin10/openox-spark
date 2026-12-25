@@ -399,6 +399,101 @@ extension WorkspaceClient {
         return verified
     }
 
+    nonisolated struct Routine: Decodable, Equatable, Identifiable, Sendable {
+        enum Kind: String, Codable, Sendable {
+            case morning = "morning-note", evening = "evening-wrap-up"
+        }
+        struct Review: Codable, Equatable, Sendable {
+            enum State: String, Codable, Sendable { case ready, busy, custom }
+            let kind: Kind
+            let state: State
+            let scope: NativeScope
+            let revision: String
+        }
+        enum Change: Sendable {
+            case enabled(Bool)
+            case details(time: String, city: String?)
+        }
+
+        let kind: Kind
+        var id: Kind { kind }
+        let enabled, waiting: Bool
+        let time, timeZone, language: String
+        let city, scheduleId: String?
+        let conversationId: Int?
+        let nextFireAt, lastRunAt: Int64?
+        let lastOutcome: String?
+        let review: Review
+        var ready: Bool { review.state == .ready }
+        var canRequest: Bool { enabled && ready && !waiting }
+
+        static func validCity(_ value: String) -> Bool {
+            value.unicodeScalars.count <= 80 && value.range(of: #"^[\p{L}\p{M}\p{N} ,.'’()-]+\z"#, options: .regularExpression) != nil &&
+                value.range(of: #"[\p{L}\p{N}]"#, options: .regularExpression) != nil
+        }
+
+        func validate() throws {
+            guard review.kind == kind, Artwork.validDigest(review.revision), ["en", "zh-Hans"].contains(language),
+                  ReminderPreference.valid(time), TimeZone(identifier: timeZone) != nil,
+                  (city == nil || kind == .morning && city.map(Self.validCity) == true),
+                  scheduleId.map({ UUID(uuidString: $0) != nil }) != false,
+                  !enabled || scheduleId != nil && conversationId != nil && nextFireAt != nil,
+                  !waiting || enabled, lastOutcome.map({ ["succeeded", "failed", "cancelled"].contains($0) }) != false
+            else { throw Issue.incompatible }
+        }
+    }
+
+    nonisolated func routines() async throws -> [Routine] {
+        struct List: Decodable { let routines: [Routine] }
+        let result: List = try await get("routines?review=1")
+        guard result.routines.map(\.kind) == [.morning, .evening] else { throw Issue.incompatible }
+        for item in result.routines {
+            try checkScope(item.review.scope)
+            try item.validate()
+        }
+        return result.routines
+    }
+
+    nonisolated func changeRoutine(_ original: Routine, _ change: Routine.Change, language: String) async throws -> Routine {
+        struct Input: Encodable {
+            let review: Routine.Review
+            var enabled: Bool?
+            var time, language, city: String?
+        }
+        try checkScope(original.review.scope)
+        guard original.ready, ["en", "zh-Hans"].contains(language) else { throw Issue.incompatible }
+        var body = Input(review: original.review)
+        switch change {
+        case .enabled(let enabled):
+            guard enabled != original.enabled else { throw Issue.incompatible }
+            body.enabled = enabled
+            if enabled && original.scheduleId == nil { body.language = language }
+        case .details(let time, let city):
+            guard original.canRequest, ReminderPreference.valid(time),
+                  city == nil || original.kind == .morning && city.map(Routine.validCity) == true else { throw Issue.incompatible }
+            body.time = time
+            body.language = language
+            if original.kind == .morning { body.city = city ?? "" }
+        }
+        let receipt: Routine = try await write("PUT", "routines/\(original.kind.rawValue)?review=1", body)
+        try receipt.validate()
+        guard receipt.kind == original.kind, receipt.review.scope == original.review.scope,
+              original.scheduleId == nil || receipt.scheduleId == original.scheduleId,
+              receipt.enabled == (body.enabled ?? original.enabled), receipt.time == (body.time ?? original.time),
+              receipt.language == (body.language ?? original.language), receipt.city == (body.city == "" ? nil : body.city ?? original.city)
+        else { throw Issue.unconfirmed }
+        guard let latest = try await routines().first(where: { $0.kind == original.kind }), latest == receipt else { throw Issue.unconfirmed }
+        return latest
+    }
+
+    nonisolated func requestRoutine(_ original: Routine) async throws {
+        struct Receipt: Decodable { let started: Bool; let scheduleId: String }
+        try checkScope(original.review.scope)
+        guard original.canRequest, let id = original.scheduleId else { throw Issue.incompatible }
+        let receipt: Receipt = try await write("POST", "routines/\(original.kind.rawValue)/runs?review=1", ["review": original.review])
+        guard receipt.started && receipt.scheduleId == id else { throw Issue.unconfirmed }
+    }
+
     nonisolated struct Preferences: Sendable {
         var finishedLine: Bool?
         var minutes: Int?
