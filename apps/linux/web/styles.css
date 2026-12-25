@@ -1716,6 +1716,12 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 }
 .muse-password-intro .settings-intro { margin: 0; color: var(--text); font-size: 14px; line-height: 20px; }
 .muse-password-intro .button { flex: none; font-size: 14px; font-weight: 400; }
+.muse-settings .store-websites .setting-row { padding-block: 8px; min-height: 60px; }
+.store-websites .store-origin { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.store-websites .store-origin > svg { flex: none; color: var(--text-secondary); }
+.store-websites .store-origin bdi { min-width: 0; overflow-wrap: anywhere; }
+.store-websites [data-testid="muse-password-menu"] { width: 44px; height: 44px; }
+.store-websites .setting-row:focus-within { background: var(--surface-secondary); }
 .muse-password-intro .button, .muse-password-actions .button { position: relative; }
 .muse-password-intro .button::before { content: ""; position: absolute; inset: -6px 0; }
 .muse-password-actions .button::before { content: ""; position: absolute; inset: -4px 0; }

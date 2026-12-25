@@ -17,7 +17,7 @@ import { HTTPError, apiParts, json, payload, bodyBytes, bodyChunks } from "./htt
 import { pagesRoute } from "./pages";
 import { productImage } from "./vm/feed-pictures";
 import { connectionOrigin, invitation, outsideConnection } from "./connections";
-import { browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled } from "./config";
+import { browserSettingsEnabled, chatSettingsEnabled, connectorSettingsEnabled, nativeBranchesEnabled, nativeBrowserTasksEnabled, nativeChatServicesEnabled, nativeConnectorReviewEnabled, nativeLinkPressEnabled, nativeModelSettingsEnabled, nativeReadAloudEnabled, nativeRerunInputsEnabled, nativeRerunsEnabled, nativeSideChatsEnabled, nativeSkillSheetEnabled, notificationSettingsEnabled, readingVoicesEnabled, remoteAccessEnabled, routineSettingsEnabled, storeSettingsEnabled } from "./config";
 import { changesCommittedEnabled, chatApprovalEnabled, codingAskEnabled, reviewCardEnabled, reviewCarryEnabled, reviewKeepEnabled, runChangesEnabled } from "./config";
 import { alwaysApproveAnswer, chatApprovalAnswer } from "./vm/approvals";
 import { relayRefusedPageFunctions } from "./remote-access/relay-list";
@@ -355,6 +355,7 @@ function workspaceSettings(host: Host) {
       ...(nativeChatServicesEnabled() ? { nativeChatServices: true } : {}),
       ...(nativeConnectorReviewEnabled() ? { nativeConnectorReview: true } : {}),
       ...(connectorSettingsEnabled() ? { connectorSettings: true } : {}),
+      ...(storeSettingsEnabled() ? { storeSettings: true } : {}),
       ...(nativeSkillSheetEnabled() ? { nativeSkillSheet: true } : {}),
       ...(nativeBrowserTasksEnabled() ? { nativeBrowserTasks: true } : {}),
       ...(nativeLinkPressEnabled() ? { nativeLinkPress: true } : {}),

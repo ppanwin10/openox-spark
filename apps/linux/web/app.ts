@@ -6795,6 +6795,8 @@ function settingsLocation() {
   if (name !== "settings") return null;
   if (query !== undefined) {
     const params = new URLSearchParams(query);
+    if (state.settings?.features?.storeSettings && path === "settings/secrets")
+      return { tab: "secrets" as const, storeRequest: extra === undefined ? query : "" };
     if (state.settings?.features?.connectorSettings && path === "settings/services" && extra === undefined && query === "review=advanced")
       return { tab: "services" as const, advanced: true };
     const connector = params.get("connector");
@@ -6955,7 +6957,7 @@ function route() {
     if (target.connector) showConnector(target.connector, target.setup);
     if (target.advanced) showAdvancedServices();
     if (target.provider) focusModelConnection(target.connection, target.provider);
-    openSettings(settingsHost, target.tab);
+    openSettings(settingsHost, target.tab, target.storeRequest);
     return;
   }
   if (settingsOpen()) {
@@ -7148,7 +7150,7 @@ async function start() {
     if (settings.connector) showConnector(settings.connector, settings.setup);
     if (settings.advanced) showAdvancedServices();
     if (settings.provider) focusModelConnection(settings.connection, settings.provider);
-    openSettings(settingsHost, settings.tab);
+    openSettings(settingsHost, settings.tab, settings.storeRequest);
   }
   if (file) openFile(file);
   connectEvents();

@@ -2283,6 +2283,45 @@
     "Stop sharing with all paired devices? Files and other shares stay in place.": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "要对所有配对设备停止这项共享吗？文件和其他共享不受影响。" } } }
     },
+    "Secure credentials store": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "安全凭据存储" } } }
+    },
+    "Couldn’t check saved websites. No passwords were changed.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法查看已保存的网站。密码未更改。" } } }
+    },
+    "Store website passwords on this computer.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "将网站密码保存在这台电脑上。" } } }
+    },
+    "Add": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加" } } }
+    },
+    "Passwords": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "密码" } } }
+    },
+    "No website passwords saved.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚未保存网站密码。" } } }
+    },
+    "Mac login password in Keychain": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "Mac 登录密码保存在钥匙串中" } } }
+    },
+    "Couldn’t check the Mac login. Reconnect the Mac to check again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法核对 Mac 登录信息，请在 Mac 重新连接后再试。" } } }
+    },
+    "Website passwords stay in private files on this computer. Saving one doesn’t sign you in or grant access.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "网站密码保存在这台电脑的私有文件中。保存密码不会自动登录，也不代表你已授权访问。" } } }
+    },
+    "Browser extensions": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "浏览器扩展" } } }
+    },
+    "Advanced API and generic secrets": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "高级 API 与通用凭据" } } }
+    },
+    "1 dependent connection": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 1 个连接使用此密码" } } }
+    },
+    "%@ dependent connections": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "有 %@ 个连接使用此密码" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

@@ -144,7 +144,7 @@ struct WorkspaceSettingsView: View {
     @Environment(\.workspaceStrings) private var ui
     private typealias Section = WorkspaceClient.SettingsSection
     private enum Pane: Hashable {
-        case general, language, voice, input, reading, services
+        case general, language, voice, input, reading, services, store
         case browser(WorkspaceBrowserSettings.Page)
         case reference(Section, URL)
 
@@ -153,6 +153,7 @@ struct WorkspaceSettingsView: View {
             case .general, .language: .general
             case .browser: .browser
             case .services: .services
+            case .store: .secrets
             case .voice, .input, .reading: .voice
             case .reference(let section, _): section
             }
@@ -163,7 +164,7 @@ struct WorkspaceSettingsView: View {
             case .language: .general
             case .browser(.search), .browser(.shopping): .browser(.overview)
             case .input, .reading: .voice
-            case .general, .browser(.overview), .services, .voice, .reference: nil
+            case .general, .browser(.overview), .services, .store, .voice, .reference: nil
             }
         }
 
@@ -174,6 +175,7 @@ struct WorkspaceSettingsView: View {
             case .language: ui("Language")
             case .browser(.search): ui("Search")
             case .browser(.shopping): ui("Shopping stores")
+            case .store: ui("Secure credentials store")
             case .general, .browser(.overview), .services, .voice, .reference: section.title(ui)
             }
         }
@@ -292,6 +294,8 @@ struct WorkspaceSettingsView: View {
                                 } else if case .browser(let child) = page {
                                     WorkspaceBrowserSettings(page: child, client: client, session: session, saving: $saving,
                                                              show: { pane = .browser($0) }, full: full)
+                                } else if page == .store {
+                                    WorkspaceStoreSettings(client: client, session: session, full: full)
                                 } else if page == .language { language }
                                 else if page == .voice { voice }
                                 else if page == .reading {
@@ -326,6 +330,7 @@ struct WorkspaceSettingsView: View {
         case .general: return .general
         case .browser where index.browserSettings: return .browser(.overview)
         case .services where index.connectorSettings: return .services
+        case .secrets where index.storeSettings: return .store
         case .voice where index.voiceInput || index.readingVoices: return .voice
         default:
             guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }
@@ -614,6 +619,120 @@ struct WorkspaceSettingsView: View {
                 session.accessFailed(error, from: client)
             }
         }
+    }
+}
+
+private struct WorkspaceStoreSettings: View {
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let full: (String) -> Void
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var caption: CGFloat = 13
+    @State private var list: WorkspaceClient.StoreOverview?
+    @State private var retry = 0
+    @State private var failed = false
+
+    private var eligible: Bool {
+        phase == .active && session.uses(client) && session.settingsPresented &&
+            session.index?.storeSettings == true && client.matchesAccessHost(session.host)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !eligible { Text(ui("This item is unavailable.")) }
+            else if failed {
+                WorkspaceSettingsCard {
+                    WorkspaceSettingLink(title: ui("Try Again"), id: "store-retry",
+                                         detail: ui("Couldn’t check saved websites. No passwords were changed.")) { retry += 1 }
+                }
+            } else if let list {
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Text(ui("Store website passwords on this computer.")).fixedSize(horizontal: false, vertical: true)
+                    if typeSize < .xxLarge { Spacer(minLength: 0) }
+                    Button(action: add) {
+                        HStack(spacing: 6) {
+                            Text(ui("Add"))
+                            Image(systemName: "arrow.up.forward").font(.system(size: 12)).accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .foregroundStyle(session.palette == .auto ? Color.workspaceBackground : session.palette.ink)
+                        .background(session.palette.fill, in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.store-add")
+                    .accessibilityHint(ui("Open full workspace"))
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(ui("Passwords")).fontWeight(.medium).foregroundStyle(Theme.workspaceSecondary)
+                        .accessibilityAddTraits(.isHeader)
+                    if list.passwords.isEmpty {
+                        Text(ui("No website passwords saved.")).foregroundStyle(Theme.workspaceSecondary)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.store-empty")
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(list.passwords) { entry in
+                                if entry.id != list.passwords.first?.id { Theme.settingsDivider }
+                                WorkspaceSettingLink(title: entry.site, id: "store-website.\(entry.id)", external: true, leadingIcon: "globe",
+                                                     detail: dependencies(entry.connectedServices)) {
+                                    if eligible { full(entry.settingsPath) }
+                                }
+                                .privacySensitive()
+                            }
+                        }
+                        .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                }
+                if list.macLogin == .saved || list.macLogin == .unavailable {
+                    WorkspaceSettingsCard {
+                        WorkspaceSettingLink(title: ui("This Mac"), id: "store-mac", external: true, leadingIcon: "desktopcomputer",
+                                             detail: list.macLogin == .saved ? ui("Mac login password in Keychain") :
+                                                ui("Couldn’t check the Mac login. Reconnect the Mac to check again.")) {
+                            if eligible { full("settings/secrets") }
+                        }
+                    }
+                }
+                Text(ui("Website passwords stay in private files on this computer. Saving one doesn’t sign you in or grant access."))
+                    .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
+                WorkspaceSettingsCard {
+                    if session.index?.storeExtensions == true {
+                        WorkspaceSettingLink(title: ui("Browser extensions"), id: "store-extensions", external: true) {
+                            if eligible { full("settings/secrets?review=extensions") }
+                        }
+                        Theme.settingsDivider
+                    }
+                    WorkspaceSettingLink(title: ui("Advanced API and generic secrets"), id: "store-advanced", external: true) {
+                        if eligible { full("settings/secrets?review=advanced") }
+                    }
+                }
+            } else { ProgressView(ui("Checking…")).frame(minHeight: 44) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: "\(eligible):\(retry):\(session.reload):\(session.storeRevision):\(session.computerRevision)") {
+            guard eligible else { list = nil; return }
+            failed = false
+            do {
+                let result = try await client.storeOverview()
+                guard eligible, !Task.isCancelled else { return }
+                list = result
+            } catch {
+                guard eligible, !Task.isCancelled else { return }
+                list = nil
+                failed = true
+                session.accessFailed(error, from: client)
+            }
+        }
+    }
+
+    private func dependencies(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count == 1 ? ui("1 dependent connection") : ui("\(count.formatted()) dependent connections")
+    }
+
+    private func add() {
+        guard eligible, list != nil else { return }
+        full("settings/secrets?review=add")
     }
 }
 

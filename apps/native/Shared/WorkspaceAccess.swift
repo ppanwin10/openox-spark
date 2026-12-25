@@ -106,6 +106,35 @@ extension WorkspaceClient {
         return try await chatList().first(where: { $0.id == id })?.id
     }
 
+    nonisolated struct StoreOverview: Decodable, Sendable {
+        enum MacLogin: String, Decodable, Sendable { case off, unavailable, none, saved }
+        struct Website: Decodable, Identifiable, Equatable, Sendable {
+            let id, site: String
+            let revision, connectedServices: Int
+
+            var settingsPath: String { "settings/secrets?review=website&id=\(id)&revision=\(revision)" }
+
+            var valid: Bool {
+                guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id,
+                      uuid.uuid.6 >> 4 == 4, uuid.uuid.8 >> 6 == 2, site.utf8.count <= 256,
+                      let url = URL(string: site), HostAddress.origin(of: url)?.absoluteString == site else { return false }
+                return (1...9_007_199_254_740_991).contains(revision) && (0...9_007_199_254_740_991).contains(connectedServices)
+            }
+        }
+        let scope: NativeScope
+        let available: Bool
+        let macLogin: MacLogin
+        let passwords: [Website]
+    }
+
+    nonisolated func storeOverview() async throws -> StoreOverview {
+        let result: StoreOverview = try await get("passwords?review=1")
+        try checkScope(result.scope)
+        guard result.available, result.passwords.count <= 500, result.passwords.allSatisfy(\.valid),
+              Set(result.passwords.map(\.id)).count == result.passwords.count else { throw Issue.incompatible }
+        return result
+    }
+
     nonisolated struct DeviceList: Decodable, Sendable {
         struct Device: Decodable, Identifiable, Sendable {
             enum Kind: String, Decodable { case browser, cli, local }

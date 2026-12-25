@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 import type { FunctionCall, PromptField } from "@openox/agent/linux";
-import { sameOrigin } from "../../auth";
-import { museParityEnabled } from "../../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../../auth";
+import { macUnlockEnabled, museParityEnabled, storeSettingsEnabled } from "../../config";
 import { HTTPError, json, payload } from "../../http";
 import type { VMContext, VMRoute } from "../context";
 import type { Approvals } from "./policy";
@@ -642,9 +642,31 @@ export function secretRoute(context: VMContext, secrets: Secrets): VMRoute {
 }
 
 export function passwordRoute(context: VMContext, secrets: Secrets): VMRoute {
-  return async (request, _url, parts) => {
+  return async (request, url, parts, owner) => {
     if (!museParityEnabled()) return json({ error: "Secure store is not enabled on this Host.", code: "disabled" }, { status: 404 });
     if (!sameOrigin(request)) return json({ error: "Use this Host's paired workspace.", code: "origin_denied" }, { status: 403 });
+    if (url.searchParams.has("review")) {
+      if (!storeSettingsEnabled() || parts.length) throw new HTTPError(404, "Not found");
+      if (request.method !== "GET") throw new HTTPError(405, "Use GET");
+      if (url.search !== "?review=1") throw new HTTPError(400, "Review the original store.");
+      const scope = { connection: context.profile().id, device: owner, epoch: context.contentEpoch?.() };
+      const verify = async () => {
+        if (!owner || requestChannels.has(request) || !encryptedTransport(request) ||
+            !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use the direct paired workspace.");
+        if (!storeSettingsEnabled() || request.signal.aborted || context.contentBlocked?.() || scope.epoch === undefined ||
+            scope.epoch !== context.contentEpoch?.() || scope.connection !== context.profile().id) throw new HTTPError(409, "Reopen the original workspace.");
+      };
+      await verify();
+      const list = await secrets.passwords().catch(error => {
+        if (error instanceof PasswordError) throw error;
+        context.logs.warning("secrets", "Website list unavailable");
+        throw new HTTPError(503, "Could not check the website list.");
+      });
+      await verify();
+      const desktop = macUnlockEnabled() ? context.computer?.()?.desktop : undefined;
+      const macLogin = !macUnlockEnabled() ? "off" : !desktop?.bridge ? "unavailable" : desktop.unlockSaved ? "saved" : "none";
+      return json({ ...list, scope, macLogin });
+    }
     try {
       if (!parts.length && request.method === "GET") return json(await secrets.passwords());
       if (parts.length === 2 && parts[0] === "requests" && request.method === "GET") return json(await secrets.passwordRequest(parts[1]));

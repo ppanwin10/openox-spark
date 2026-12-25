@@ -123,6 +123,7 @@ final class WorkspaceSession {
     private(set) var approvalRevision = 0
     private(set) var taskRevision = 0
     private(set) var serviceRevision = 0
+    private(set) var storeRevision = 0
     private var uncheckedServices = Set<Int>()
     private(set) var updateCounts: [Int: Int]?
     private(set) var chatUpdates: WorkspaceClient.ChatDisplay?
@@ -1274,6 +1275,7 @@ final class WorkspaceSession {
                 case "devices":
                     reload += 1
                 case "computer": computerRevision += 1
+                case "secrets" where settingsPresented && index?.storeSettings == true: storeRevision += 1
                 case "pages" where index?.nativeBrowserTasks == true: browserRevision += 1
                 case "services" where page == nil && index?.nativeChatServices == true: serviceRevision += 1
                 case "settings", "identity", "library", "discovery", "goals", "services", "skills":

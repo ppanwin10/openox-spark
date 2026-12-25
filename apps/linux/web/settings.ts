@@ -70,6 +70,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     routineSettings?: boolean;
     browserSettings?: boolean;
     connectorSettings?: boolean;
+    storeSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -180,6 +181,8 @@ let host: SettingsHost;
 let generation = 0;
 let pairingOpening = false;
 type PasswordRow = { id: string; revision: number; site: string; connectedServices: number };
+type PasswordList = { available: boolean; passwords: PasswordRow[]; scope?: RoutineScope; macLogin?: "saved" | "none" | "off" | "unavailable" };
+type StoreRequest = "add" | "advanced" | "extensions" | { id: string; revision: number };
 type PasswordIntent = { id: string; requestId: string; operation: "add" | "edit" | "delete"; expectedRevision: number };
 type PasswordProof = { outcome: "committed" | "superseded" | "deleted" | "unconfirmed"; receipt: (PasswordIntent & { revision: number }) | null; password: PasswordRow | null; replayed?: boolean; inputApplied?: boolean };
 type SecretIntent = { key: string; requestId: string; operation: "add" | "edit"; expectedId: string | null; expectedRevision: number };
@@ -213,7 +216,8 @@ function restoreSecret(scope: string) {
     throw new Error(failure instanceof Error && failure.message === t("secretRecoveryInvalid") ? failure.message : t("secretRecoveryUnavailable"));
   }
 }
-let passwordPage: { target: HTMLElement; refresh(): void; back(): void; dispose(): void } | undefined;
+let passwordPage: { target: HTMLElement; refresh(): void; back(): void; dispose(): void; busy(): boolean } | undefined;
+let storeRequest: StoreRequest | undefined;
 let passwordAdvanced = false;
 let passwordRecovery: PasswordIntent | undefined;
 let passwordRecoveryKey: string | undefined;
@@ -336,7 +340,23 @@ export function pendingSettingsVerification(settings: Settings) {
 let requestedConnection: string | undefined, requestedProvider: string | undefined;
 export function focusModelConnection(id?: string, provider?: string) { requestedConnection = id; requestedProvider = provider; }
 
-export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
+function storeDestination(query: string): StoreRequest | undefined {
+  if (query === "review=add") return "add";
+  if (query === "review=advanced") return "advanced";
+  if (query === "review=extensions") return "extensions";
+  const match = /^review=website&id=([a-f0-9-]+)&revision=([1-9]\d*)$/.exec(query);
+  if (match && secretID(match[1]) && Number.isSafeInteger(Number(match[2]))) return { id: match[1], revision: Number(match[2]) };
+}
+
+export function openSettings(context: SettingsHost, tab: SettingsTab | null, storeQuery?: string) {
+  storeRequest = undefined;
+  if (storeQuery !== undefined && tab === "secrets") {
+    history.replaceState(null, "", "#/settings/secrets");
+    if (passwordPage?.busy() || connectorPage?.pending() || document.querySelector("dialog[open]:not(.settings-dialog)")) return;
+    const current = context.settings();
+    if (current?.features?.storeSettings && privateConnection() && !pendingSettingsVerification(current))
+      storeRequest = storeDestination(storeQuery);
+  }
   if ((pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) && connectorPage?.pending()) {
     pendingConnector = undefined;
     pendingAdvanced = false;
@@ -598,7 +618,7 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings") {
+function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings" | "storeSettings") {
   const original = host.settings();
   if (!original?.features?.[feature]) return;
   const device = host.currentDevice();
@@ -2142,9 +2162,12 @@ async function repositories(target: HTMLElement, _settings: Settings, live: () =
     group(null, connectRepositoryForm(refresh)));
 }
 
-async function browserExtensionsGroup(reload: () => void) {
-  const result = await api<{ extensions: { id: string; name: string; version: string; sites: string[]; permissions: string[] }[] }>("/api/browser-extensions").catch(() => undefined);
-  if (!result || !Array.isArray(result.extensions)) return null;
+async function browserExtensionsGroup(reload: () => void, checked = false) {
+  const result = await api<{ extensions: { id: string; name: string; version: string; sites: string[]; permissions: string[] }[] }>("/api/browser-extensions",
+    checked ? { live: true, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000) } : {}).catch(() => undefined);
+  if (!result || !Array.isArray(result.extensions)) return checked ? group(t("browserExtensions"),
+    h("div", { "data-testid": "browser-extensions" }, h("p", { className: "form-error", role: "alert" }, t("museReadFailed")),
+      button(t("museRetry"), "store-extensions-retry", reload))) : null;
   return group(t("browserExtensions"), h("div", { "data-testid": "browser-extensions" }, ...(result.extensions.length ? result.extensions.map(item => row({
     title: `${item.name} ${item.version}`, description: item.sites.length ? t("browserExtensionSites", { sites: item.sites.join(", ") }) : null, testID: `browser-extension-${item.id}`,
     control: button(t("remove"), `browser-extension-remove-${item.id}`, async () => {
@@ -2154,6 +2177,9 @@ async function browserExtensionsGroup(reload: () => void) {
 }
 
 async function musePasswords(target: HTMLElement, settings: Settings, live: () => boolean) {
+  const scoped = privateConnection() ? settingsScope("storeSettings") : undefined;
+  const destination = scoped ? storeRequest : undefined;
+  storeRequest = undefined;
   const recoveryKey = `ox.password-request.${settings.host.id}.${settings.profile.id}`;
   if (passwordRecoveryKey !== recoveryKey) { passwordRecovery = undefined; passwordRecoveryKey = recoveryKey; }
   const remember = (intent: PasswordIntent | undefined) => {
@@ -2334,33 +2360,54 @@ async function musePasswords(target: HTMLElement, settings: Settings, live: () =
     entry ? message(t("musePasswordEditHint", { site: entry.site }), "muse-password-edit-hint") : null, entry ? privacy() : null);
     swap(target, editor); url.focus();
   }
-  async function load(status?: string) {
+  async function load(status?: string, request?: StoreRequest) {
     const token = ++epoch;
     state = "loading"; title(); dialog?.setAttribute("data-password-view", "list");
     swap(target, intro(false), group(t("musePasswords"), message(t("musePasswordLoading"), "muse-password-loading")), recovery(), privacy(), advancedEntry());
     try {
       if (settings.features?.secureStore !== true) throw new APIError(503, t("musePasswordUnavailable"));
-      const [result, agent] = await Promise.all([api<{ available: boolean; passwords: PasswordRow[] }>("/api/passwords"),
-        settings.features?.macUnlock === true ? api<ComputerUseStatus>("/api/computer/agent").catch(() => null) : null]);
+      const [result, agent] = await Promise.all([scoped
+        ? api<PasswordList>("/api/passwords?review=1", { live: true, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000) })
+        : api<PasswordList>("/api/passwords"),
+        !scoped && settings.features?.macUnlock === true ? api<ComputerUseStatus>("/api/computer/agent").catch(() => null) : null]);
       if (!currentView(token)) return;
       if (result.available !== true || !Array.isArray(result.passwords)) throw new APIError(503, t("musePasswordUnavailable"));
-      state = "list";
-      const extensions = await browserExtensionsGroup(() => void load());
+      if (scoped && (!result.scope || !scoped(result.scope) || !["off", "none", "saved", "unavailable"].includes(result.macLogin ?? "") ||
+          result.passwords.length > 500 || new Set(result.passwords.map(item => item.id)).size !== result.passwords.length ||
+          !result.passwords.every(validWebsite))) throw new Error(t("musePasswordUnavailable"));
+      const extensions = scoped && !settings.features?.browserJobs ? null : await browserExtensionsGroup(() => void load(), !!scoped);
       if (!currentView(token)) return;
+      if (scoped && (!result.scope || !scoped(result.scope))) throw new Error(t("musePasswordUnavailable"));
+      state = "list";
+      const hostName = scoped ? result.macLogin === "saved" && settings.features?.macUnlock ? settings.host.id : null
+        : agent?.unlock?.saved ? agent.name : null;
+      const website = typeof request === "object" && result.passwords.find(item => item.id === request.id && item.revision === request.revision);
       // Decision 0058: the Mac's login password lives in the Mac's Keychain, kept by the OpenOx app; it's listed here so it can be removed.
-      const thisMac = agent?.unlock?.saved ? row({ title: t("passwordsThisMac", { host: agent.name }), description: t("passwordsThisMacBody"), testID: "muse-password-this-mac",
-        control: button(t("unlockRemove"), "muse-password-this-mac-remove", () => { void removeMacPassword(agent.name).then(done => { if (done) void load(); }); }) }) : null;
-      swap(target, intro(true), group(t("musePasswords"), thisMac,
-        h("div", { "data-testid": "muse-passwords" }, ...(result.passwords.length ? result.passwords.map(entry => {
+      const thisMac = hostName ? row({ title: t("passwordsThisMac", { host: hostName }), description: t("passwordsThisMacBody"), testID: "muse-password-this-mac",
+        control: button(t("unlockRemove"), "muse-password-this-mac-remove", () => { void removeMacPassword(hostName).then(done => { if (done) void load(); }); }) }) :
+        scoped && result.macLogin === "unavailable" ? message(t("storeMacUnavailable"), "store-mac-unavailable") : null;
+      swap(target, intro(true), typeof request === "object" && !website ? message(t("storeRowChanged"), "store-row-changed", true) : null,
+        group(t("musePasswords"), thisMac,
+        h("div", { "data-testid": "muse-passwords", className: scoped && result.passwords.length ? "settings-card store-websites" : "" }, ...(result.passwords.length ? result.passwords.map(entry => {
           const actions = more(entry.site, "muse-password-menu", () => [
             { label: t("edit"), icon: "pencil", testID: "muse-password-edit", run: () => form(entry) },
             { label: t("delete"), icon: "trash", testID: "muse-password-delete", destructive: true, run: () => void remove(entry) },
           ]);
           actions.disabled = !!passwordRecovery;
-          return row({ title: entry.site, description: entry.connectedServices ? t("musePasswordConnections", { count: entry.connectedServices }) : null,
+          return row({ title: scoped ? h("span", { className: "store-origin", translate: "no" }, icon("globe", 16), h("bdi", {}, entry.site)) : entry.site,
+            description: entry.connectedServices ? t("musePasswordConnections", { count: entry.connectedServices }) : null,
             testID: `muse-password-${entry.id}`, control: actions });
         }) : [message(t("musePasswordEmpty"), "muse-password-empty")]))), extensions,
       recovery(), status ? message(status, "muse-password-status") : null, privacy(), advancedEntry());
+      if (!request || passwordRecovery || pendingSettingsVerification(settings)) return;
+      if (request === "add") form(null);
+      else if (request === "advanced") { passwordAdvanced = true; renderBody(); }
+      else if (request === "extensions") target.querySelector('[data-testid="browser-extensions"]')?.scrollIntoView({ block: "center" });
+      else if (website) {
+        const trigger = target.querySelector<HTMLElement>(`[data-testid="muse-password-${website.id}"] [data-testid="muse-password-menu"]`);
+        trigger?.scrollIntoView({ block: "center" });
+        trigger?.focus({ preventScroll: true });
+      }
     } catch (failure) {
       if (!currentView(token)) return;
       state = "error";
@@ -2368,9 +2415,19 @@ async function musePasswords(target: HTMLElement, settings: Settings, live: () =
         button(t("museRetry"), "muse-password-retry", () => void load()), recovery(), privacy(), advancedEntry());
     }
   }
-  passwordPage = { target, refresh: () => { if (state === "list") void load(); },
+  passwordPage = { target, busy: () => state === "form" || state === "confirming" || state === "pending" || state === "unknown" || !!target.querySelector("form"),
+    refresh: () => { if (state === "list") void load(); },
     back: () => state === "list" || state === "loading" ? host.show(null) : backToList(), dispose: () => { active = false; epoch++; clear(); } };
-  await load();
+  await load(undefined, destination);
+}
+
+function validWebsite(item: PasswordRow) {
+  if (!secretID(item?.id) || !Number.isSafeInteger(item.revision) || item.revision <= 0 ||
+      !Number.isSafeInteger(item.connectedServices) || item.connectedServices < 0 || typeof item.site !== "string" || item.site.length > 256) return false;
+  try {
+    const url = new URL(item.site);
+    return (url.protocol === "https:" || url.protocol === "http:") && item.site === url.origin;
+  } catch { return false; }
 }
 
 async function secrets(target: HTMLElement, settings: Settings, live: () => boolean) {
