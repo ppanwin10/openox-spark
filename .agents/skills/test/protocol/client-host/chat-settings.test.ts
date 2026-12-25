@@ -138,6 +138,7 @@ for (const touch of [false, true]) test(`NXW-549/550 Workspace input and connect
       expect((await f.json("/api/settings")).profile.name).toBe("Saved by another device");
       await shot(page, "setup-conflict-" + touch);
       await id("dialog-cancel").click();
+      await id("dialog").getByTestId("dialog-confirm").click();
       await dialog.waitFor({ state: "detached" });
       await id("profile-name-row").filter({ hasText: "Saved by another device" }).waitFor();
       await id("profile-edit").click();
@@ -168,6 +169,33 @@ for (const touch of [false, true]) test(`NXW-549/550 Workspace input and connect
       expect(model.requests).toEqual([]);
     } finally { await page.context().close(); }
   }, setupFlags), 60_000);
+
+test("NXW-551/557 opening measured usage must not request a provider check", () => fixture(async f => {
+  await useModel(f);
+  const page = await f.open(f.mac, 1280), id = (key: string) => page.getByTestId(key);
+  let checks = 0;
+  try {
+    await page.route(f.origin + "/api/settings", async route => {
+      const page = await (await route.fetch()).json();
+      const configured = page.providers.find((entry: { configured: boolean }) => entry.configured);
+      expect(configured.connectionId).toBeTruthy();
+      configured.reports = true;
+      await route.fulfill({ json: page });
+    });
+    await page.route("**/api/settings/connections/*/check", async route => {
+      checks++;
+      await route.fulfill({ status: 503, json: { error: "Provider not contacted" } });
+    });
+    await page.reload();
+    await id("composer-input").waitFor();
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await id("muse-advanced-usage").click();
+    await id("usage-periods").waitFor({ timeout: 4500 });
+    expect(checks).toBe(0);
+    await page.locator('[data-testid="settings-back"]:visible').click();
+    await id("muse-advanced-usage").waitFor();
+  } finally { await page.context().close(); }
+}, setupFlags), 35_000);
 
 test("NXW-551 advanced destinations focus a review, preserve repository input and issue no operation", () => fixture(async f => {
   const page = await f.open(f.mac, 1280, { hash: "#/settings/about?review=storage" });
