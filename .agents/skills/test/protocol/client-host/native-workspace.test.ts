@@ -5706,7 +5706,10 @@ for (const editing of [false, true]) test(`NXW-567 revocation closes a private $
     await page.addInitScript(exitShell, "ios" as const);
     await page.reload();
     await page.waitForFunction(() => !!localStorage.getItem("ox.offlineCopy"));
-    page.on("request", request => { if (request.method() !== "GET") writes.push(new URL(request.url()).pathname); });
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() !== "GET" && !(request.method() === "PUT" && path === "/api/presence")) writes.push(path);
+    });
     if (editing) {
       await id("profile-edit").click();
       await id("profile-name").fill("Only while signed in");
@@ -5722,6 +5725,28 @@ for (const editing of [false, true]) test(`NXW-567 revocation closes a private $
     await id("pair-code").fill("TEST-ONLY");
     expect(await id("pair-code").inputValue()).toBe("TEST-ONLY");
     expect(writes).toEqual([]);
+  } finally { await page.context().close(); }
+}, exitFlags), 30_000);
+
+test("NXW-560 a waiting message from another chat prevents sign-out even without a visible draft", () => fixture(async f => {
+  const model = await useModel(f), side = await newChat(f);
+  const settings = await f.json("/api/settings");
+  const key = `ox.queue.${settings.host.id}.${settings.profile.id}`;
+  const item = { id: crypto.randomUUID(), chat: side, text: "Still on this device", files: [], at: Date.now(), state: "failed", epoch: settings.contentEpoch };
+  const page = await f.open(f.phone, 390, { touch: true });
+  try {
+    page.setDefaultTimeout(6000);
+    await page.getByTestId("composer-input").waitFor();
+    await page.evaluate(({ key, item }) => localStorage.setItem(key, JSON.stringify([item])), { key, item });
+    await page.reload();
+    await page.getByTestId("composer-input").waitFor();
+    await page.evaluate(() => { location.hash = "#/settings?review=logout"; });
+    await page.getByTestId("muse-settings-logout").click();
+    await page.getByTestId("signout-held").waitFor();
+    expect(await page.getByTestId("dialog-confirm").count()).toBe(0);
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(JSON.stringify([item]));
+    expect(model.requests).toHaveLength(0);
+    expect(await f.host.devices.list()).toHaveLength(3);
   } finally { await page.context().close(); }
 }, exitFlags), 30_000);
 
@@ -5762,6 +5787,35 @@ test("NXW-562 an independent local viewer stays paired after checked sign-out", 
     expect(await paired(other)).toBeTrue();
     expect(await f.host.devices.list()).toHaveLength(3);
   } finally { await page.context().close(); }
+}, exitFlags), 30_000);
+
+test("NXW-563/567 sign-out protects the page and explains the wait until the device copy is released", () => fixture(async f => {
+  f.host.localWorkspaceOrigin = null;
+  const page = await f.open(f.phone, 390, { touch: true, hash: "#/settings" });
+  const id = (key: string) => page.getByTestId(key);
+  const held = Promise.withResolvers<void>();
+  let reading = false;
+  try {
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(exitShell, "ios" as const);
+    await page.reload();
+    await page.waitForFunction(() => !!localStorage.getItem("ox.offlineCopy"));
+    await page.exposeFunction("heldFiles", async () => { reading = true; await held.promise; return []; });
+    await page.evaluate(() => Reflect.set(Reflect.get(window, "openoxNative"), "kept", Reflect.get(window, "heldFiles")));
+    await id("muse-settings-logout").click();
+    await id("dialog-confirm").click();
+    expect(await f.until(async () => reading, Boolean)).toBeTrue();
+    expect(await id("settings").count()).toBe(0);
+    expect(await id("composer-input").count()).toBe(0);
+    expect(await id("pair-submit").count()).toBe(0);
+    expect(await switchReview(page)("inspect")).toBe("pending");
+    expect(await id("signout-cleanup").isVisible()).toBeTrue();
+    await shot(page, "signout-removal");
+    held.resolve();
+    await id("pair-hosts").waitFor();
+    expect(await id("signout-cleanup").count()).toBe(0);
+    expect(await switchReview(page)("inspect")).toBe("ready");
+  } finally { held.resolve(); await page.context().close(); }
 }, exitFlags), 30_000);
 
 test("NXW-75d: after sign-out a short phone can scroll to both pairing actions above the keyboard", async () => {
