@@ -18,6 +18,38 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action.hasPrefix("browser-") {
+            guard initial.browserSettings == (input.action != "browser-off"),
+                  initial.shoppingSettings == (input.action == "browser-both") else { throw WorkspaceClient.Issue.incompatible }
+            if initial.browserSettings {
+                let peer = try await paired(input.peer), original = try await client.webSearch()
+                guard original.engine == .auto else { throw WorkspaceClient.Issue.unconfirmed }
+                do {
+                    _ = try await client.chooseSearch(.brave, in: original)
+                    preconditionFailure("Selected an unavailable engine")
+                } catch WorkspaceClient.Issue.incompatible {}
+                let other = try await peer.webSearch()
+                do {
+                    _ = try await client.chooseSearch(.browser, in: other)
+                    preconditionFailure("Used another device's review")
+                } catch WorkspaceClient.Issue.replaced {}
+                _ = try await peer.chooseSearch(.browser, in: other)
+                do {
+                    _ = try await client.chooseSearch(.browser, in: original)
+                    preconditionFailure("Used a stale search choice")
+                } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+                guard try await client.webSearch().engine == .browser else { throw WorkspaceClient.Issue.unconfirmed }
+                if initial.shoppingSettings {
+                    let old = try await client.shopping()
+                    let disabled = try await client.changeShopping(.store(.ebay, false), in: old)
+                    guard disabled.sources.ebay.keySaved, !disabled.sources.ebay.enabled else { throw WorkspaceClient.Issue.unconfirmed }
+                    _ = try await client.changeShopping(.postcode("02108"), in: disabled)
+                    guard try await peer.shopping().postcode == "02108" else { throw WorkspaceClient.Issue.unconfirmed }
+                }
+            }
+            print(input.action)
+            return
+        }
         if input.action == "routines" {
             let peer = try await paired(input.peer), first = try await client.routines()
             guard initial.routineSettings, first.map(\.kind) == [.morning, .evening], !first[0].enabled else {

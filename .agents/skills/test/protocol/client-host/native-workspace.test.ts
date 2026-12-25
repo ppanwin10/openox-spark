@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/node_modules/playwright-core";
@@ -1325,6 +1325,109 @@ test.if(process.platform === "darwin")("NXW-457/462 only the paired Settings off
         expect(model.requests).toHaveLength(0);
       } finally { await page.context().close(); }
     }, { ...settings, OPENOX_UI_POLISH: polish ? "1" : "0" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
+const browserTrial = { ...settings, OPENOX_UI_POLISH: "1", OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1", OPENOX_BROWSER_SETTINGS: "1" };
+const engineReviewPath = "/api/web-search?review=1", storeReviewPath = "/api/shopping?review=1";
+type BrowserReview = { scope: { device: string; connection: string; epoch: number }; revision: string };
+type SearchChoice = { engine: string; engines: { id: string; ready: boolean }[]; review: BrowserReview };
+type ShopChoice = { postcode: string; sources: Record<"bestbuy" | "ebay", { keySaved: boolean; enabled: boolean }>; review: BrowserReview };
+
+test("NXW-490/491/499 only a current ready engine on the original workspace can win a choice", () => fixture(async f => {
+  const read = () => f.json<SearchChoice>(engineReviewPath);
+  const legacy = "/api/web-search", before = await f.json(legacy), initial = await read();
+  expect(initial.review?.scope).toMatchObject({ connection: f.host.profile.id, epoch: f.host.contentEpoch });
+  expect(initial.engine).toBe("auto");
+  expect(initial.engines.map(row => row.id)).toEqual(["gemini", "openai", "anthropic", "brave", "tavily", "searxng"]);
+  expect(await f.json(legacy)).toEqual(before);
+  const choose = (review: BrowserReview, engine: string, extra = {}) => f.api(engineReviewPath, "PATCH", { review, engine, ...extra });
+  expect((await choose(initial.review, "brave")).status).toBe(409);
+  expect((await choose(initial.review, "other")).status).toBe(400);
+  expect((await choose(initial.review, "browser", { brave: "not-setup" })).status).toBe(400);
+  for (const wrong of [{ connection: "other" }, { device: "peer" }, { epoch: initial.review.scope.epoch + 1 }]) {
+    expect((await choose({ ...initial.review, scope: { ...initial.review.scope, ...wrong } }, "browser")).status).toBe(409);
+  }
+  await f.json(legacy, "PUT", { brave: "fixture-first", searxng: "https://search.example.invalid/private" });
+  const first = await read();
+  expect(first.engines.find(row => row.id === "brave")?.ready).toBeTrue();
+  expect(JSON.stringify(first)).not.toMatch(/fixture-first|example\.invalid/);
+  await f.json(legacy, "PUT", { brave: "fixture-second" });
+  expect((await choose(first.review, "brave")).status).toBe(409);
+  const { review } = await read();
+  const race = await Promise.all([choose(review, "brave"), choose(review, "browser")]);
+  expect(race.map(reply => reply.status).sort()).toEqual([200, 409]);
+  const current = await read();
+  expect(await race.find(reply => reply.ok)!.json()).toEqual(current);
+  expect((await f.json(legacy)).engine).toBe(race[0]!.ok ? "brave" : "browser");
+  expect((await f.api(engineReviewPath, "PUT", { engine: "auto" })).ok).toBeFalse();
+  process.env.OPENOX_BROWSER_SETTINGS = "0";
+  expect((await f.json("/api/settings")).features.browserSettings).toBeUndefined();
+  expect((await f.api(engineReviewPath)).status).toBe(404);
+  expect((await choose(current.review, "auto")).status).toBe(404);
+  expect((await f.json(legacy)).engine).toBe(current.engine);
+  expect((await f.json(legacy, "PUT", { engine: "auto" })).engine).toBe("auto");
+}, browserTrial, { browser: false }), 25_000);
+
+test("NXW-490–492 configured store switches and optional ZIP survive restart without replacing setup", () => fixture(async f => {
+  const read = () => f.json<ShopChoice>(storeReviewPath);
+  const change = (review: BrowserReview, fields: object) => f.api(storeReviewPath, "PATCH", { review, ...fields });
+  const initial = await read(), toggle = { store: "bestbuy", enabled: true };
+  expect(initial.review?.scope.device).toBeTruthy();
+  expect((await change(initial.review, toggle)).status).toBe(409);
+  const setup = (key: string) => f.json("/api/shopping", "PUT", { sources: { bestbuy: { key, enabled: false } } });
+  await setup("retail-fixture-1");
+  const first = await read();
+  expect(JSON.stringify(first)).not.toContain("retail-fixture");
+  await setup("retail-fixture-2");
+  expect((await change(first.review, toggle)).status).toBe(409);
+  const { review } = await read();
+  for (const fields of [{ postcode: "0210" }, { postcode: 12345 }, { postcode: "０００００" }, { postcode: "123456" },
+    { ...toggle, postcode: "02108" }, { ...toggle, key: "other" }, { ...toggle, enabled: "yes" }, { sources: {} }]) {
+    expect((await change(review, fields)).status).toBe(400);
+  }
+  const enabled = await change(review, toggle);
+  expect(enabled.status).toBe(200);
+  expect(await enabled.json()).toEqual(await read());
+  expect((await change(review, { postcode: "02108" })).status).toBe(409);
+  expect((await change((await read()).review, { postcode: "02108" })).status).toBe(200);
+  const prior = await read();
+  await f.restart();
+  const current = await read();
+  expect(current).toMatchObject({ postcode: "02108", sources: { bestbuy: { keySaved: true, enabled: true }, ebay: { keySaved: false, enabled: false } } });
+  expect((await change(prior.review, { postcode: "" })).status).toBe(409);
+  expect((await change(current.review, { postcode: "" })).status).toBe(200);
+  expect(await f.json("/api/shopping")).toMatchObject({ postcode: "", sources: { bestbuy: { keySaved: true, enabled: true } } });
+  const last = await read();
+  const file = join(f.host.paths.profiles, f.host.profile.id, "vm/state/shopping.json");
+  expect(JSON.parse(await readFile(file, "utf8")).sources.bestbuy.key).toBe("retail-fixture-2");
+  await writeFile(file, "{broken");
+  expect((await f.api(storeReviewPath)).status).toBe(503);
+  expect((await change(last.review, { postcode: "90001" })).status).toBe(503);
+  expect(await readFile(file, "utf8")).toBe("{broken");
+}, browserTrial, { browser: false }), 35_000);
+
+test.if(process.platform === "darwin")("NXW-493/499 paired Browser choices match a peer without changing policy, setup or model", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    for (const mode of ["off", "search", "both"]) await fixture(async f => {
+      const model = await useModel(f);
+      const before = await f.json("/api/permissions"), choice = (await f.json("/api/settings")).defaultModel;
+      if (mode === "both") await f.json("/api/shopping", "PUT", { sources: { ebay: { clientId: "test-id", clientSecret: "test-only", enabled: true } } });
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.profile.id, work, action: "browser-"+mode };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 40_000 });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output.trim()).toBe(input.action);
+      expect((await f.json("/api/web-search")).engine).toBe(mode === "off" ? "auto" : "browser");
+      if (mode === "both") expect(await f.json("/api/shopping")).toMatchObject({ postcode: "02108", sources: { ebay: { keySaved: true, enabled: false } } });
+      else expect((await f.api(storeReviewPath)).status).toBe(404);
+      expect(await f.json("/api/permissions")).toEqual(before);
+      expect((await f.json("/api/settings")).defaultModel).toEqual(choice);
+      expect(model.requests).toHaveLength(0);
+      expect(f.opened).toEqual([]);
+    }, { ...browserTrial, OPENOX_BROWSER_SETTINGS: mode === "off" ? "0" : "1", OPENOX_SHOPPING: mode === "both" ? "1" : "0" }, { browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
