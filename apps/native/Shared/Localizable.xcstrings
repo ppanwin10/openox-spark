@@ -2115,6 +2115,54 @@
         }
       }
     },
+    "Notifications on this device": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此设备的通知" } } }
+    },
+    "Notifications": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "通知" } } }
+    },
+    "Stay notified": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "及时了解动态" } } }
+    },
+    "This app can’t send system notifications for this workspace.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此 App 暂不支持这个工作区的系统通知。" } } }
+    },
+    "Check Activity for updates.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "可在「活动」中查看最新动态。" } } }
+    },
+    "Default reminder time": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "默认提醒时间" } } }
+    },
+    "Ask each time": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每次询问" } } }
+    },
+    "For new plans in this workspace with a date but no time. Leave blank to ask each time.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "在这个工作区新建计划时，如果只说了日期，就用这个时间提醒。留空则每次询问。" } } }
+    },
+    "Enter a 24-hour time, for example 08:45.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入 24 小时制时间，例如 08:45。" } } }
+    },
+    "Check current setting": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "核对当前设置" } } }
+    },
+    "Saving…": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在保存…" } } }
+    },
+    "Couldn’t check the reminder time. Reconnect and try again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法核对提醒时间，请重新连接后再试。" } } }
+    },
+    "This setting changed. Check the current time before saving.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置已更改。请先核对当前时间，再决定是否保存。" } } }
+    },
+    "Reminder setting saved.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已保存提醒设置。" } } }
+    },
+    "Current setting: %@. Your unsaved value is kept.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前设置为 %@，你尚未保存的内容仍保留。" } } }
+    },
+    "Current setting checked.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已核对当前设置。" } } }
+    },
     "Check that the original file is still available, supported and no larger than 32 MiB.": {
       "localizations": {
         "zh-Hans": {

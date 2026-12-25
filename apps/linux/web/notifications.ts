@@ -108,9 +108,12 @@ export async function closeReadNotifications(ids?: readonly string[]) {
   } catch (error) { console.warn("Local notification cleanup is unavailable", error); }
 }
 
-export function openNotifications() {
+type ReminderScope = { connection: string; device: string; epoch: number };
+type ReminderPreference = { defaultReminderTime: string | null; scope?: ReminderScope };
+
+export function openNotifications(currentScope?: (scope: ReminderScope) => boolean) {
   let savingPreference = false, preferenceDirty = false;
-  const view = sheet({ testID: "notifications", className: "notifications-sheet", label: t("notifications"),
+  const view = sheet({ testID: "notifications", className: `notifications-sheet${currentScope ? " checked-notifications" : ""}`, label: t("notifications"),
     canClose: async () => !savingPreference && (!preferenceDirty
       || await ask({ title: t("discardChanges"), message: t("todoCloseBody"), confirm: t("discard"), destructive: true }) === "confirm") });
   const body = h("div", { className: "stay-notified" });
@@ -119,53 +122,76 @@ export function openNotifications() {
       onclick: () => void view.attempt() }, icon("close", 20)))), body);
   if (document.documentElement.hasAttribute("data-proactive")) {
     clearInfoToasts();
-    let baseline: string | null | undefined, uncertain = false;
-    const time = h("input", { type: "time", className: "field", disabled: true, "aria-label": t("pfDefaultTime"), "data-testid": "reminder-default-time" });
+    const path = currentScope ? "/api/todos/preferences?review=1" : "/api/todos/preferences";
+    let baseline: ReminderPreference | undefined, uncertain = false;
+    const time = h("input", { type: "time", name: "reminder-time", className: "field", disabled: true, "aria-label": t("pfDefaultTime"), "data-testid": "reminder-default-time" });
     const status = h("p", { className: "personal-note", role: "status", "data-testid": "reminder-default-status" });
     const error = h("p", { className: "form-error", role: "alert", hidden: true, "data-testid": "reminder-default-error" });
     const lock = (busy: boolean) => {
-      savingPreference = busy; preferenceDirty = baseline !== undefined && (time.value || null) !== baseline;
+      savingPreference = busy; preferenceDirty = baseline !== undefined && ((time.value || null) !== baseline.defaultReminderTime || time.validity.badInput);
       time.disabled = busy || baseline === undefined;
-      save.disabled = busy || baseline === undefined || !preferenceDirty || uncertain;
+      save.disabled = busy || baseline === undefined || !preferenceDirty || uncertain || !time.validity.valid;
+      save.formNoValidate = !time.value && time.validity.valid;
+      clear.disabled = time.disabled || (!time.value && !time.validity.badInput);
       check.disabled = busy;
+      form.setAttribute("aria-busy", String(busy));
     };
+    const valid = (value: ReminderPreference) => {
+      if (!value || value.defaultReminderTime !== null && (typeof value.defaultReminderTime !== "string" ||
+          !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.defaultReminderTime)) ||
+          currentScope && (!value.scope || !currentScope(value.scope))) throw new Error(t("pfDefaultUnavailable"));
+      return value;
+    };
+    const latest = async () => valid(await api<ReminderPreference>(path, { signal: AbortSignal.timeout(10_000),
+      ...(currentScope && { live: true, cache: "no-store", redirect: "error" }) }));
     const read = async (initial: boolean) => {
-      lock(true); error.hidden = true;
+      lock(true); error.hidden = true; status.textContent = "";
       try {
-        const current = await api<{ defaultReminderTime: string | null }>("/api/todos/preferences", { signal: AbortSignal.timeout(10_000) });
+        const current = await latest();
         if (!view.open()) return;
-        if (current.defaultReminderTime !== null && (typeof current.defaultReminderTime !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(current.defaultReminderTime))) throw new Error(t("personalDataInvalid"));
-        baseline = current.defaultReminderTime;
-        if (initial) time.value = baseline ?? "";
+        baseline = current;
+        if (initial) time.value = current.defaultReminderTime ?? "";
         uncertain = false; check.hidden = true;
-        status.textContent = initial ? "" : (time.value || null) === baseline ? t("pfDefaultChecked") : t("pfDefaultDifferent", { time: baseline || t("todoNoReminder") });
+        status.textContent = initial ? "" : (time.value || null) === current.defaultReminderTime ? t("pfDefaultChecked") :
+          t("pfDefaultDifferent", { time: current.defaultReminderTime ?? t("pfAskEachTime") });
       } catch (failure) {
-        if (view.open()) { error.textContent = hostText(failure instanceof Error ? failure.message : String(failure)); error.hidden = false; check.hidden = false; }
+        if (view.open()) {
+          error.textContent = currentScope ? t("pfDefaultUnavailable") : hostText(failure instanceof Error ? failure.message : String(failure));
+          error.hidden = false; check.hidden = false;
+        }
       } finally { if (view.open()) lock(false); }
     };
     const check = h("button", { type: "button", className: "button secondary", hidden: true, "data-testid": "reminder-default-check",
       onclick: () => void read(baseline === undefined) }, t("pfDefaultCheck"));
-    const save = h("button", { type: "submit", className: "button secondary", disabled: true, "data-testid": "reminder-default-save" }, t("save"));
+    const save = h("button", { type: "submit", className: currentScope ? "button primary" : "button secondary", disabled: true, "data-testid": "reminder-default-save" }, t("save"));
+    const edited = () => { if (!savingPreference) { status.textContent = ""; lock(false); } };
+    const clear = h("button", { type: "button", className: "button secondary", disabled: true, "data-testid": "reminder-default-clear",
+      onclick: () => { time.value = ""; edited(); } }, t("pfAskEachTime"));
     const form = h("form", { className: "reminder-preferences", onsubmit: async (event: Event) => {
       event.preventDefault();
-      if (savingPreference || !preferenceDirty || uncertain) return;
+      if (savingPreference || !preferenceDirty || uncertain || !baseline || !time.validity.valid) return;
       lock(true); error.hidden = true; status.textContent = "";
       try {
         const value = time.value || null;
-        const current = await api<{ defaultReminderTime: string | null }>("/api/todos/preferences",
-          { method: "PATCH", json: { defaultReminderTime: value }, signal: AbortSignal.timeout(10_000) });
+        if (currentScope) valid(baseline);
+        const receipt = valid(await api<ReminderPreference>(path, { method: "PATCH", signal: AbortSignal.timeout(10_000),
+          json: { defaultReminderTime: value, ...(currentScope && { review: baseline }) }, ...(currentScope && { redirect: "error" }) }));
         if (!view.open()) return;
-        baseline = current.defaultReminderTime; check.hidden = true;
-        status.textContent = baseline === value ? t("saved") : t("pfDefaultDifferent", { time: baseline || t("todoNoReminder") });
+        if (currentScope && receipt.defaultReminderTime !== value) throw new Error(t("pfDefaultSaveUnknown"));
+        const current = currentScope ? await latest() : receipt;
+        if (!view.open()) return;
+        baseline = current; check.hidden = true;
+        status.textContent = current.defaultReminderTime === value ? t("saved") : t("pfDefaultDifferent", { time: current.defaultReminderTime ?? t("pfAskEachTime") });
       } catch (failure) {
         if (!view.open()) return;
-        uncertain = !(failure instanceof APIError) || failure.status >= 500 || failure.status === 408;
-        error.textContent = uncertain ? t("pfDefaultSaveUnknown") : hostText(failure instanceof Error ? failure.message : String(failure));
+        uncertain = !!currentScope || !(failure instanceof APIError) || failure.status >= 500 || failure.status === 408;
+        error.textContent = currentScope && failure instanceof APIError && failure.status === 409 ? t("pfDefaultChanged") :
+          uncertain ? t("pfDefaultSaveUnknown") : hostText(failure instanceof Error ? failure.message : String(failure));
         error.hidden = false; check.hidden = !uncertain;
       } finally { if (view.open()) lock(false); }
     } }, h("label", { className: "stack" }, h("span", { className: "label" }, t("pfDefaultTime")), time),
-    h("p", { className: "personal-note" }, t("pfDefaultHint")), h("div", { className: "button-row" }, save, check), status, error);
-    time.addEventListener("input", () => lock(false));
+    h("p", { className: "personal-note" }, t(currentScope ? "pfDefaultWorkspace" : "pfDefaultHint")), h("div", { className: "button-row" }, currentScope ? clear : null, save, check), status, error);
+    time.addEventListener("input", edited);
     view.dialog.insertBefore(form, body);
     void read(true);
   }
@@ -175,6 +201,10 @@ export function openNotifications() {
   const note = (text: string) => h("p", { className: "stay-notified-state", "data-testid": "notifications-state" }, text);
   const render = async (error = "") => {
     const support = pushSupport();
+    if (currentScope && support === "app") {
+      show(t("notifyPaired"), note(t("notifyActivity")));
+      return;
+    }
     if (support !== "ready") {
       show(t("notifyIntro"), note(support === "app" ? t("notifyApp") : support === "homeScreen" ? t("notifyHomeScreen") : support === "insecure" ? t("notifyInsecure") : t("notifyUnsupported")));
       return;
@@ -184,7 +214,7 @@ export function openNotifications() {
     if (!view.open()) return;
     if (Notification.permission === "granted" && state?.subscribed) { show(t("notifyOn"), note(t("notifyAlreadyOn"))); return; }
     let busy = false;
-    const allow: HTMLButtonElement = h("button", { type: "button", className: "permission-allow", "aria-label": t("allowNotifications"), "data-testid": "notifications-allow",
+    const allow: HTMLButtonElement = h("button", { type: "button", className: currentScope ? "button primary" : "permission-allow", "aria-label": t("allowNotifications"), "data-testid": "notifications-allow",
       onclick: async () => {
         if (busy) return;
         busy = true;
@@ -195,7 +225,8 @@ export function openNotifications() {
         } catch (failure) {
           if (view.open()) await render(t("notifyFailed", { message: failure instanceof Error ? failure.message : String(failure) }));
         }
-      } }, t("allow"));
+      } }, t(currentScope ? "allowNotifications" : "allow"));
+    if (currentScope) { show(t("notifyIntro"), allow, error); return; }
     show(t("notifyIntro"), h("div", { className: "permission-prompt" },
       h("div", { className: "permission-card" }, h("p", { className: "permission-title" }, t("notifyPromptTitle")),
         h("div", { className: "permission-actions" }, h("span", { className: "permission-deny", "aria-hidden": "true" }, t("dontAllow")), allow)),

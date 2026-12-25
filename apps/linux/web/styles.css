@@ -1318,6 +1318,13 @@ button.link-row { width: 100%; border: 0; background: transparent; color: inheri
 .reminder-preferences { padding: 16px 24px; border-bottom: 1px solid var(--outline); }
 .reminder-preferences .field { max-width: 180px; }
 .reminder-preferences .button-row { flex-wrap: wrap; margin-top: 12px; }
+.dialog.sheet.checked-notifications { overflow-y: auto; overscroll-behavior: contain; }
+.checked-notifications .sheet-head { flex: none; }
+.checked-notifications .stay-notified { flex: none; gap: 12px; overflow: visible; }
+.checked-notifications .stay-notified-title { font-size: 20px; line-height: 26px; }
+.checked-notifications :is(.button, .field, .sheet-tools .icon-button) { min-height: 44px; }
+.checked-notifications .sheet-tools .icon-button { min-width: 44px; }
+.checked-notifications .reminder-preferences :is([role="status"], [role="alert"]):empty { display: none; }
 @media (max-width: 899px), (pointer: coarse) {
   .proactive-card .button, .proactive-alert .button, .reminder-preferences .button { min-height: 44px; }
   .reminder-preferences { padding-inline: 16px; }

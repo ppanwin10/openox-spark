@@ -270,6 +270,7 @@ export const nativeRerunsEnabled = () => process.env.OPENOX_NATIVE_RERUNS === "1
 export const nativeRerunInputsEnabled = () => process.env.OPENOX_NATIVE_RERUN_INPUTS === "1" && nativeRerunsEnabled();
 export const nativeReadAloudEnabled = () => process.env.OPENOX_NATIVE_READ_ALOUD === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const readingVoicesEnabled = () => process.env.OPENOX_READING_VOICES === "1" && nativeReadAloudEnabled() && uiPolishEnabled();
+export const notificationSettingsEnabled = () => process.env.OPENOX_NOTIFICATION_SETTINGS === "1" && nativeAppsEnabled() && uiPolishEnabled() && !phoneHostEnabled();
 export const nativeChatServicesEnabled = () => process.env.OPENOX_NATIVE_CHAT_SERVICES === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
 export const nativeConnectorReviewEnabled = () => process.env.OPENOX_NATIVE_CONNECTOR_REVIEW === "1" && nativeAppsEnabled() && chatSettingsEnabled();
 export const nativeSkillSheetEnabled = () => process.env.OPENOX_NATIVE_SKILL_SHEET === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();

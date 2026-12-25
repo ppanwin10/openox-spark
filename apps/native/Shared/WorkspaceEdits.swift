@@ -349,6 +349,56 @@ extension WorkspaceClient {
         return latest
     }
 
+    nonisolated struct ReminderPreference: Codable, Equatable, Sendable {
+        let scope: NativeScope
+        let time: String?
+
+        static func valid(_ time: String) -> Bool {
+            time.utf8.count == 5 && time.range(of: #"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"#, options: .regularExpression) != nil
+        }
+
+        private enum Field: CodingKey { case scope, defaultReminderTime }
+
+        init(from decoder: Decoder) throws {
+            let data = try decoder.container(keyedBy: Field.self)
+            scope = try data.decode(NativeScope.self, forKey: .scope)
+            time = try data.decode(String?.self, forKey: .defaultReminderTime)
+            guard time.map(Self.valid) != false else { throw Issue.incompatible }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var data = encoder.container(keyedBy: Field.self)
+            try data.encode(scope, forKey: .scope)
+            try data.encode(time, forKey: .defaultReminderTime)
+        }
+    }
+
+    nonisolated func reminderPreference() async throws -> ReminderPreference {
+        let value: ReminderPreference = try await get("todos/preferences?review=1")
+        try checkScope(value.scope)
+        return value
+    }
+
+    nonisolated func setReminderTime(_ time: String?, replacing original: ReminderPreference) async throws -> ReminderPreference {
+        struct Change: Encodable {
+            let review: ReminderPreference
+            let time: String?
+            enum Field: CodingKey { case review, defaultReminderTime }
+            func encode(to encoder: Encoder) throws {
+                var data = encoder.container(keyedBy: Field.self)
+                try data.encode(review, forKey: .review)
+                try data.encode(time, forKey: .defaultReminderTime)
+            }
+        }
+        try checkScope(original.scope)
+        guard time != original.time, time.map(ReminderPreference.valid) != false else { throw Issue.incompatible }
+        let updated: ReminderPreference = try await write("PATCH", "todos/preferences?review=1", Change(review: original, time: time))
+        guard updated.scope == original.scope, updated.time == time else { throw Issue.unconfirmed }
+        let verified = try await reminderPreference()
+        guard verified == updated else { throw Issue.unconfirmed }
+        return verified
+    }
+
     nonisolated struct Preferences: Sendable {
         var finishedLine: Bool?
         var minutes: Int?

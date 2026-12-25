@@ -6813,7 +6813,7 @@ function settingsLocation() {
 }
 
 const settingsHost: SettingsHost = {
-  readingDevice: () => state.paired && !offlineStart() && !hostAway() && !readOnly() ? state.deviceID : undefined,
+  currentDevice: () => state.paired && !offlineStart() && !hostAway() && !readOnly() ? state.deviceID : undefined,
   changeLanguage: value => {
     const settings = state.settings;
     if (!settings || !state.deviceID || settings.contentEpoch === undefined) return false;

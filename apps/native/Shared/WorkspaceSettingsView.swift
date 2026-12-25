@@ -75,6 +75,7 @@ struct WorkspaceSettingsHeader: View {
     var list = false
     var back: (() -> Void)?
     var closeID = "settings-close"
+    var targetSize: CGFloat = 44
     let close: () -> Void
     @ScaledMetric(relativeTo: .headline) private var heading: CGFloat = 18
 
@@ -82,7 +83,7 @@ struct WorkspaceSettingsHeader: View {
         HStack(spacing: 4) {
             if let back {
                 button(ui("Back"), icon: "chevron.left", id: "settings-back", action: back)
-            } else if !wide && !list { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
+            } else if !wide && !list { Color.clear.frame(width: targetSize, height: targetSize).accessibilityHidden(true) }
             Text(verbatim: title).font(.system(size: min(heading, 26), weight: .semibold))
                 .multilineTextAlignment(wide || list ? .leading : .center)
                 .frame(maxWidth: .infinity, alignment: wide || list ? .leading : .center)
@@ -99,7 +100,7 @@ struct WorkspaceSettingsHeader: View {
             Image(systemName: icon).font(.system(size: 15, weight: .medium))
                 .frame(width: wide ? 28 : 44, height: wide ? 28 : 44)
                 .background(list ? Color.clear : Theme.settingsCard, in: Circle())
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+                .frame(width: targetSize, height: targetSize).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).accessibilityLabel(title).help(title).accessibilityIdentifier("workspace.\(id)")
     }
@@ -160,6 +161,7 @@ struct WorkspaceSettingsView: View {
     let index: WorkspaceClient.Index
     @State private var pane: Pane?
     @State private var choosingModel = false
+    @State private var notifying = false
     @State private var access: WorkspaceAccessView.Page?
     #if os(macOS)
     @State private var help: WorkspaceRailHelp?
@@ -207,6 +209,7 @@ struct WorkspaceSettingsView: View {
         .accessibilityIdentifier("workspace.settings-panel").accessibilityAction(.escape, close)
         .interactiveDismissDisabled(busy)
         .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
+        .sheet(isPresented: $notifying) { WorkspaceNotificationSettings(client: client, session: session) { notifying = false } }
         .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
         #if os(macOS)
         .sheet(item: $help) { WorkspaceRailHelpView(item: $0) }
@@ -398,6 +401,13 @@ struct WorkspaceSettingsView: View {
                 readingHelp = false
             }
         }
+        if index.notificationSettings {
+            WorkspaceSettingsCard {
+                WorkspaceSettingLink(title: ui("Notifications on this device"), id: "settings-notifications") {
+                    if current, !busy, session.index?.notificationSettings == true { notifying = true }
+                }
+            }
+        }
         if index.finishedLine || index.runLimits {
             WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $saving, polished: true)
         }
@@ -557,6 +567,198 @@ struct WorkspaceSettingsView: View {
             } catch {
                 guard !Task.isCancelled, current else { return }
                 readingName = ui("Unavailable")
+                session.accessFailed(error, from: client)
+            }
+        }
+    }
+}
+
+private struct WorkspaceNotificationSettings: View {
+    private enum Status {
+        case editing, reading, saving, saved, checked, unavailable, unconfirmed, conflict
+        var busy: Bool { self == .reading || self == .saving }
+        var needsCheck: Bool { self == .unavailable || self == .unconfirmed || self == .conflict }
+    }
+
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    let dismiss: () -> Void
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var focused: Bool
+    @State private var original: WorkspaceClient.ReminderPreference?
+    @State private var status = Status.editing
+    @State private var text = ""
+    @State private var discard = false
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 15
+
+    private var eligible: Bool {
+        session.settingsPresented && session.uses(client) && session.index?.notificationSettings == true
+    }
+    private var planning: Bool { eligible && session.index?.proactiveAgent == true }
+    private var dirty: Bool { original != nil && text != (original?.time ?? "") }
+    private var valid: Bool { text.isEmpty || WorkspaceClient.ReminderPreference.valid(text) }
+    private var canSave: Bool { planning && dirty && valid && !status.busy && !status.needsCheck }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkspaceSettingsHeader(title: ui("Notifications"), closeID: "notice-close", targetSize: 48) {
+                if dirty { discard = true } else { dismiss() }
+            }
+            .disabled(status.busy)
+            ScrollView {
+                VStack(spacing: 20) {
+                    if planning {
+                        form
+                        Theme.settingsRule.frame(height: 1).accessibilityHidden(true)
+                    }
+                    VStack(spacing: 12) {
+                        Text(ui("Stay notified")).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Text(ui("This app can’t send system notifications for this workspace."))
+                            .accessibilityIdentifier("workspace.notice-device")
+                        Text(ui("Check Activity for updates.")).foregroundStyle(Theme.workspaceSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity).padding(.horizontal, 24).padding(.bottom, 24)
+            }
+        }
+        .font(.system(size: size)).foregroundStyle(Theme.text)
+        .background(Theme.settingsBackground)
+        .interactiveDismissDisabled(dirty || status.busy)
+        .alert(ui("Discard changes?"), isPresented: $discard) {
+            Button(ui("Discard"), role: .destructive, action: dismiss).accessibilityIdentifier("workspace.reminder-discard")
+            Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.reminder-keep")
+        }
+        .task(id: planning) {
+            if !planning {
+                focused = false
+                if status.busy { status = .unavailable }
+            } else if original == nil { await load() }
+        }
+        #if os(macOS)
+        .frame(width: 560, height: planning ? 448 : 228)
+        #else
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible).presentationCornerRadius(24)
+        .presentationBackground(Theme.settingsBackground)
+        #endif
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(ui("Default reminder time")).fontWeight(.medium)
+            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                TextField("HH:mm", text: $text, prompt: Text(verbatim: "HH:mm").foregroundStyle(Theme.workspaceSecondary))
+                    .textFieldStyle(.plain).monospacedDigit().focused($focused)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.numbersAndPunctuation)
+                    #endif
+                    .onSubmit { focused = false }
+                    .onChange(of: text) { _, _ in if status == .saved || status == .checked { status = .editing } }
+                    .padding(.horizontal, 14).frame(maxWidth: typeSize >= .xxLarge ? .infinity : 180, minHeight: 48)
+                    .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle()).onTapGesture { focused = true }
+                    .overlay {
+                        if focused { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.workspaceAccent, lineWidth: 2).allowsHitTesting(false) }
+                    }
+                    .disabled(original == nil || status.busy)
+                    .accessibilityLabel(ui("Default reminder time")).accessibilityIdentifier("workspace.reminder-time")
+                Button(action: clear) {
+                    Text(ui("Ask each time")).fontWeight(.medium).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.vertical, 8)
+                        .frame(minHeight: 48).background(Theme.settingsCard, in: Capsule()).contentShape(Capsule())
+                }
+                .buttonStyle(WorkspacePress()).disabled(status.busy || text.isEmpty)
+                .foregroundStyle(text.isEmpty ? Theme.workspaceSecondary : Theme.text)
+                .accessibilityIdentifier("workspace.reminder-clear")
+            }
+            Text(ui("For new plans in this workspace with a date but no time. Leave blank to ask each time."))
+                .fixedSize(horizontal: false, vertical: true).foregroundStyle(Theme.workspaceSecondary)
+            if !valid {
+                Text(ui("Enter a 24-hour time, for example 08:45."))
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.reminder-invalid")
+            }
+            feedback
+            if status.needsCheck {
+                Button(action: check) { actionLabel(ui("Check current setting"), enabled: true) }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.reminder-check")
+            } else {
+                Button(action: save) { actionLabel(ui("Save"), enabled: canSave) }
+                    .buttonStyle(WorkspacePress()).disabled(!canSave).accessibilityIdentifier("workspace.reminder-save")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func actionLabel(_ label: String, enabled: Bool) -> some View {
+        Text(verbatim: label).fontWeight(.semibold).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(enabled ? Color.workspaceBackground : Theme.workspaceSecondary)
+            .background(enabled ? Theme.text : Theme.settingsCard, in: Capsule()).contentShape(Capsule())
+    }
+
+    @ViewBuilder private var feedback: some View {
+        switch status {
+        case .reading: ProgressView(ui("Checking…"))
+        case .saving: ProgressView(ui("Saving…"))
+        case .unavailable: Text(ui("Couldn’t check the reminder time. Reconnect and try again."))
+        case .conflict: Text(ui("This setting changed. Check the current time before saving."))
+        case .unconfirmed: Text(ui("Save not confirmed. Check the result before making another change."))
+        case .saved: Text(ui("Reminder setting saved.")).accessibilityIdentifier("workspace.reminder-saved")
+        case .checked:
+            if dirty {
+                let current = original?.time ?? ui("Ask each time")
+                Text(ui("Current setting: \(current). Your unsaved value is kept."))
+            } else { Text(ui("Current setting checked.")) }
+        case .editing: EmptyView()
+        }
+    }
+
+    private func clear() {
+        focused = false
+        text = ""
+    }
+
+    private func check() {
+        guard planning, !status.busy else { return }
+        focused = false
+        Task { await load() }
+    }
+
+    private func load() async {
+        guard planning, !status.busy else { return }
+        status = .reading
+        do {
+            let latest = try await client.reminderPreference()
+            guard !Task.isCancelled, planning else { return }
+            let initial = original == nil
+            original = latest
+            if initial { text = latest.time ?? "" }
+            status = initial ? .editing : .checked
+        } catch {
+            guard !Task.isCancelled, planning else { return }
+            status = .unavailable
+            session.accessFailed(error, from: client)
+        }
+    }
+
+    private func save() {
+        guard canSave, let previous = original else { return }
+        let next = text.isEmpty ? nil : text
+        focused = false
+        status = .saving
+        Task {
+            do {
+                let confirmed = try await client.setReminderTime(next, replacing: previous)
+                guard planning else { return }
+                original = confirmed
+                status = .saved
+            } catch {
+                guard planning else { return }
+                status = (error as? ComputerAPI.Failure)?.status == 409 ? .conflict : .unconfirmed
                 session.accessFailed(error, from: client)
             }
         }

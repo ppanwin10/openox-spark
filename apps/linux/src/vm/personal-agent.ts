@@ -1,6 +1,6 @@
 import { noticeConversationID, noticeTask, OxError, todoDeleteSchema, todoInput, type FunctionCall, type InboxNotice, type InboxStore } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { editOrderEnabled, museParityEnabled, nativeUpdatesEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
+import { editOrderEnabled, museParityEnabled, nativeUpdatesEnabled, notificationSettingsEnabled, personalAgentEnabled, proactiveAgentEnabled } from "../config";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { Approvals } from "./approvals";
 import type { VMContext, VMFactory, VMRoute } from "./context";
@@ -11,6 +11,36 @@ import { isObject } from "./services/support";
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 const statuses: Record<string, number> = { not_found: 404, conflict: 409, unavailable: 503, not_supported: 503, limit_exceeded: 409 };
 const unread = (notice: InboxNotice) => notice.readAt === null && notice.cancelledAt === null;
+const reminderTime = (value: unknown): value is string | null =>
+  value === null || typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+async function reviewedPreference(context: VMContext, request: Request, owner?: string) {
+  const current = async () => {
+    if (!notificationSettingsEnabled()) throw new HTTPError(404, "Not found");
+    if (!owner || requestChannels.has(request) || !sameOrigin(request) || !encryptedTransport(request) ||
+        !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use the direct paired workspace for reminders.");
+    const epoch = context.contentEpoch?.();
+    if (request.signal.aborted || context.contentBlocked?.() || epoch === undefined) throw new HTTPError(409, "Reopen the original workspace.");
+    return { scope: { connection: context.profile().id, device: owner, epoch }, defaultReminderTime: context.settings().defaultReminderTime ?? null };
+  };
+  if (request.method === "GET") return json(await current());
+  if (request.method !== "PATCH" || !notificationSettingsEnabled()) throw new HTTPError(404, "Not found");
+  const input = await payload<unknown>(request, 2048);
+  if (!isObject(input) || Object.keys(input).length !== 2 || !reminderTime(input.defaultReminderTime) ||
+      !isObject(input.review) || Object.keys(input.review).length !== 2 || !reminderTime(input.review.defaultReminderTime) ||
+      !isObject(input.review.scope) || Object.keys(input.review.scope).length !== 3)
+    throw new HTTPError(400, "Choose HH:mm or clear the reviewed reminder time.");
+  const expected = input.review.scope, previous = input.review.defaultReminderTime, next = input.defaultReminderTime;
+  const verify = async (time: string | null) => {
+    const value = await current(), scope = value.scope;
+    if (scope.connection !== expected.connection || scope.device !== expected.device || scope.epoch !== expected.epoch ||
+        value.defaultReminderTime !== time) throw new HTTPError(409, "Check the current reminder setting.");
+    return value;
+  };
+  if (previous !== next) await context.updateSettings({ defaultReminderTime: next }, async () => { await verify(previous); });
+  return json(await verify(next));
+}
+
 function reminderDisclosure(value: unknown) {
   if (!isObject(value) || Object.hasOwn(value, "completed")) return;
   const { title, dueAt, timeZone, plannedFor } = value;
@@ -180,7 +210,7 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
       ...(planning ? { "ox.todo.preferences": async (call: FunctionCall) => {
         if (!Object.hasOwn(call.args, "defaultReminderTime")) return preferences();
         const time = call.args.defaultReminderTime;
-        if (time !== null && (typeof time !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))) throw new OxError("invalid_argument", "Choose HH:mm or clear the permanent reminder default.");
+        if (!reminderTime(time)) throw new OxError("invalid_argument", "Choose HH:mm or clear the permanent reminder default.");
         return write(call, "Set default reminder time", async () => {
           await context.updateSettings({ defaultReminderTime: time });
           return preferences();
@@ -188,14 +218,18 @@ export const personalAgentModule: VMFactory = (context: VMContext) => {
       } } : {}),
     } : undefined,
     routes: {
-      todos: route(async (request, url, parts) => {
+      todos: route(async (request, url, parts, owner) => {
         if (parts.length === 1 && parts[0] === "preferences") {
           if (!planning) throw new HTTPError(503, "Conversational planning is disabled on this Host.");
+          if (url.searchParams.has("review")) {
+            if (url.search !== "?review=1") throw new HTTPError(400, "Check the original reminder setting.");
+            return reviewedPreference(context, request, owner);
+          }
           if (request.method === "GET") return json(preferences());
           if (request.method === "PATCH") {
             const value = await payload<Record<string, unknown>>(request);
             if (!value || Array.isArray(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, "defaultReminderTime")
-              || value.defaultReminderTime !== null && (typeof value.defaultReminderTime !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.defaultReminderTime))) {
+              || !reminderTime(value.defaultReminderTime)) {
               throw new HTTPError(400, "Choose HH:mm or clear the permanent reminder default.");
             }
             await context.updateSettings({ defaultReminderTime: value.defaultReminderTime });

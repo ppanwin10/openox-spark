@@ -66,6 +66,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     nativeBrowserTasks?: boolean;
     nativeLinkPress?: boolean;
     readingVoices?: boolean;
+    notificationSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -97,7 +98,7 @@ type Served = { machines: ServedMachine[]; media: { reachable: boolean; memAvail
 type Approval = { action: string; policy: string; kind: string; label: string; target: string | null };
 
 export interface SettingsHost {
-  readingDevice(): string | undefined;
+  currentDevice(): string | undefined;
   changeLanguage?(value: string): boolean;
   reviewAvailable?(): boolean;
   automationsAvailable?(): boolean;
@@ -588,6 +589,18 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
+function notificationSettings() {
+  const original = host.settings();
+  if (!original?.features?.notificationSettings) return openNotifications();
+  const device = host.currentDevice();
+  openNotifications(scope => {
+    const active = host.settings();
+    return !!device && device === scope.device && host.currentDevice() === device && active?.features?.notificationSettings === true &&
+      scope.connection === original.profile.id && active.profile.id === scope.connection &&
+      scope.epoch === original.contentEpoch && active.contentEpoch === scope.epoch;
+  });
+}
+
 async function museGeneral(target: HTMLElement, settings: Settings, live: () => boolean) {
   const phone = settings.features?.phone === true;
   const preview = !target.childElementCount && (settings.proactiveMessages || settings.features?.runLimits) ? pagePreview("settings", t("previewLoading")) : undefined;
@@ -627,7 +640,7 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
       control: button(t(settings.quietDiscovery ? "quietPause" : "quietEnable"), "setting-quiet-discovery", () => void saved_(
         api("/api/settings/quiet-discovery", { method: "PUT", json: { enabled: !settings.quietDiscovery } }), live)) })) : null,
     // Decision 0082: on This iPhone, browser notifications and repositories need a computer.
-    richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", () => openNotifications(), "notifications-row")) : null,
+    richSettings() && !phone ? group(null, drill(t("notificationsThisDevice"), "", notificationSettings, "notifications-row")) : null,
     ...(routines ?? []).map(routine => routineGroup(routine, { live, rerender: renderBody })),
     proactive?.finishedLine ? finishedTasks(proactive.finishedLine, { live, rerender: renderBody }) : null,
     longRun ? longRuns(longRun.minutes, live) : null,
@@ -815,7 +828,7 @@ async function museVoiceInput(target: HTMLElement, settings: Settings, live: () 
 
 function currentVoiceReview(review: VoiceReview) {
   const settings = host.settings(), scope = review?.scope;
-  return settings?.features?.readingVoices === true && !!scope?.device && scope.device === host.readingDevice() &&
+  return settings?.features?.readingVoices === true && !!scope?.device && scope.device === host.currentDevice() &&
     scope.connection === settings.profile.id && Number.isSafeInteger(scope.epoch) && scope.epoch === settings.contentEpoch &&
     typeof review.revision === "string" && /^[a-f0-9]{64}$/.test(review.revision);
 }
