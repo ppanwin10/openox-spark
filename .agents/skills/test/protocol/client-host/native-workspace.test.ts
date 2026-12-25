@@ -5818,6 +5818,111 @@ test("NXW-563/567 sign-out protects the page and explains the wait until the dev
   } finally { held.resolve(); await page.context().close(); }
 }, exitFlags), 30_000);
 
+const joinedSettings = { ...exitFlags, ...voiceTrial, ...accessOptions, ...browserTrial, ...notificationTrial,
+  OPENOX_NATIVE_SIDE_CHATS: "1", OPENOX_NATIVE_CONNECTOR_REVIEW: "1", OPENOX_NATIVE_MODEL_SETTINGS: "1", OPENOX_MODEL_USAGE: "1",
+  OPENOX_CONNECTOR_SETTINGS: "1", OPENOX_STORE_SETTINGS: "1", OPENOX_DATA_SETTINGS: "1", OPENOX_SETUP_SETTINGS: "1",
+  OPENOX_ROUTINE_SETTINGS: "1", OPENOX_FOLDER_ACCESS: "1", OPENOX_BROWSER_JOBS: "1" };
+
+for (const [tab, choice, path, retry, target, focus] of [
+  ["websearch", "search-choice-browser", engineReviewPath, "browser-setting-check", "?review=logout", "muse-settings-logout"],
+  ["voice", "voice-choose-park", selectPath, "voice-choice-check", "/security?review=pair", "pair-device"],
+  ["general", "daily-note-switch", "/api/routines/morning-note?review=1", "daily-note-check", "/about?review=storage", "about-storage-copy"],
+  ["voiceinput", "voice-input-browser", "/api/voice-input", "voice-input-check", "?review=logout", "muse-settings-logout"],
+] as const) test(`NXW-570–572 a display request cannot replace an unfinished ${tab} check`, () => fixture(async f => {
+  const model = await useModel(f), media = reader(f), touch = tab === "voice" || tab === "voiceinput";
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1280, { touch, dark: touch, language: touch ? "zh" : "en" });
+  const id = (key: string) => page.getByTestId(key);
+  const go = (suffix: string) => page.evaluate(value => { location.hash = "#/settings" + value; }, suffix);
+  const writes: string[] = [];
+  try {
+    page.setDefaultTimeout(5500);
+    await id("composer-input").fill("Only in this conversation");
+    await go("/" + tab);
+    if (tab === "voice") await id("voice-row").click();
+    await id(choice).waitFor();
+    page.on("request", request => {
+      if (request.method() !== "GET" && !request.url().endsWith("/api/presence")) writes.push(request.url().slice(f.origin.length));
+    });
+    await page.route(f.origin + path, async route => {
+      if (route.request().method() === "GET") return route.continue();
+      expect((await route.fetch()).ok()).toBeTrue();
+      await route.abort();
+    });
+    await id(choice).click();
+    await id(retry).waitFor();
+    await go(target);
+    await page.waitForFunction(() => !location.hash.includes("?"));
+    expect(await id(retry).isVisible()).toBeTrue();
+    expect(new URL(page.url()).hash).toBe("#/settings/" + tab);
+    await shot(page, "joined-held-" + tab);
+    await id(retry).click();
+    if (tab === "voice") await page.locator('[data-testid="voice-choose-park"][aria-checked=true]').waitFor();
+    else if (tab === "general") await id("daily-note-edit").waitFor();
+    else await page.locator(`[data-testid="${choice}"] input:checked`).waitFor();
+    expect(new URL(page.url()).hash).toBe("#/settings/" + tab);
+    await go(target);
+    await page.waitForFunction(key => document.activeElement?.getAttribute("data-testid") === key, focus);
+    expect(await id("dialog").count()).toBe(0);
+    await id(touch && target.startsWith("?") ? "muse-settings-list-close" : "settings-close").click();
+    await id("settings").waitFor({ state: "detached" });
+    expect(await id("composer-input").inputValue()).toBe("Only in this conversation");
+    expect(writes).toEqual([path]);
+    expect(model.requests).toHaveLength(0);
+    expect(media.spoken).toHaveLength(0);
+    expect((await f.json("/api/schedules")).schedules).toHaveLength(tab === "general" ? 1 : 0);
+  } finally { await page.context().close(); }
+}, joinedSettings), 35_000);
+
+for (const touch of [false, true]) test(`NXW-569/573/577 all ten Settings sections share one ${touch ? "phone" : "desktop"} draft`, () => fixture(async f => {
+  const model = await useModel(f), media = reader(f);
+  f.on("https://reader.invalid/v1/audio/voices", () => Response.json({ data: samples }));
+  const initial = await f.json("/api/settings"), policy = await f.json("/api/permissions");
+  for (const key of ["readingVoices", "notificationSettings", "routineSettings", "browserSettings", "connectorSettings",
+    "storeSettings", "accessPanels", "dataSettings", "setupSettings", "signOutReview"]) expect(initial.features[key]).toBeTrue();
+  const page = await f.open(touch ? f.phone : f.mac, touch ? 390 : 1280, { touch, language: touch ? "zh" : "en", dark: touch });
+  const id = (key: string) => page.getByTestId(key);
+  const sections = { general: "wrap-up-switch", browser: "browser-search", services: "connector-directory", secrets: "muse-password-add",
+    permissions: "permission-default-web", security: "pair-device", data: "muse-data-archived", voice: "voice-row",
+    help: "muse-help-center", legal: "muse-license" };
+  const writes: string[] = [];
+  try {
+    page.setDefaultTimeout(6000);
+    await id("composer-input").fill("Unsent across all sections");
+    page.on("request", request => {
+      if (request.method() !== "GET" && !request.url().endsWith("/api/presence")) writes.push(new URL(request.url()).pathname);
+    });
+    await page.evaluate(() => { location.hash = "#/settings"; });
+    await id("settings").waitFor();
+    const tabs = id("settings").locator(".settings-tabs button.settings-tab");
+    expect(await tabs.evaluateAll(list => list.map(n => n.getAttribute("data-testid")))).toEqual(Object.keys(sections).map(name => "settings-tab-" + name));
+    for (const [name, control] of Object.entries(sections)) {
+      const row = id("settings-tab-" + name);
+      await row.click();
+      await id(control).waitFor();
+      await page.locator(".settings-main").evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)).then(() => {}));
+      expect(await row.getAttribute("aria-current")).toBe("page");
+      expect(await noSideScroll(page)).toBeTrue();
+      expect(await id("muse-settings-error").count()).toBe(0);
+      await shot(page, `joined-${name}-${touch}`);
+      if (touch) await id("settings-back").click();
+    }
+    await id("muse-settings-logout").click();
+    await id("signout-held").waitFor();
+    await id(touch ? "muse-settings-list-close" : "settings-close").click();
+    await id("settings").waitFor({ state: "detached" });
+    expect(await id("composer-input").inputValue()).toBe("Unsent across all sections");
+    expect(writes).toEqual([]);
+    expect(await f.json("/api/permissions")).toEqual(policy);
+    expect((await f.json("/api/settings")).defaultModel).toEqual(initial.defaultModel);
+    expect((await f.json("/api/schedules")).schedules).toEqual([]);
+    expect(await f.host.devices.list()).toHaveLength(3);
+    expect(f.opened).toEqual([]);
+    expect(media.spoken).toEqual([]);
+    expect(model.requests).toEqual([]);
+  } finally { await page.context().close(); }
+}, joinedSettings), 55_000);
+
 test("NXW-75d: after sign-out a short phone can scroll to both pairing actions above the keyboard", async () => {
   await fixture(async f => {
     f.host.localWorkspaceOrigin = null;
