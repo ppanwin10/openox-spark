@@ -6,6 +6,7 @@ struct WatchTalkJourney {
         let origin: URL
         let cookie, connection, words, queued: String
         let chat: Int
+        let live: Bool
     }
 
     static func main() async throws {
@@ -30,8 +31,20 @@ struct WatchTalkJourney {
             let first = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer)
             let withdrawn = try await client.withdrawTalk(first)
             precondition(withdrawn.state == .cancelled)
-            let turn = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer)
-            let waiting = try await client.sendTalk(input.words, turn: turn)
+            let turn = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer, live: input.live)
+            let waiting: WorkspaceClient.TalkTurn
+            if input.live {
+                guard turn.live == true, turn.watched == true,
+                      case .clear(let phrase) = WorkspaceClient.LivePhrase.assess(input.words, final: true, confidence: 0.99, overlap: false, echo: nil)
+                else { throw WorkspaceClient.Issue.incompatible }
+                do {
+                    try await client.stopLiveTalk(turn)
+                    preconditionFailure("Watch-only Talk attempted to stop the task")
+                } catch WorkspaceClient.Issue.incompatible {}
+                waiting = try await client.sendLiveTalk(phrase, turn: turn)
+            } else {
+                waiting = try await client.sendTalk(input.words, turn: turn)
+            }
             precondition(waiting.state == .waiting && waiting.chat == input.chat && waiting.checkedFor == target.task)
             try Data().write(to: file, options: .withoutOverwriting)
             let deadline = ContinuousClock.now + .seconds(16)

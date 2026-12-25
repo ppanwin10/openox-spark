@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Fixture } from "./fixtures/model-browser";
 import { completions, native } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 import { callTool, deepseekChat, newChat, textOf, view, type Wire } from "./fixtures/held-model";
 import { handleAPI } from "../../../../../apps/linux/src/api";
 import { requestChannels } from "../../../../../apps/linux/src/auth";
@@ -244,6 +246,68 @@ test("VT-17a an automatic phrase does not authorize unlocking or a later schedul
   }, { ...liveSpeech, OPENOX_COMPUTER_USE: "1", OPENOX_MAC_UNLOCK: "1", OPENOX_FOLLOW_THROUGH: "1", OPENOX_FOLLOW_THROUGH_UNTIL_DONE: "1",
     OPENOX_PROACTIVE_AGENT: "1" }, alone);
 }, 60_000);
+
+test.if(process.platform === "darwin")("VT-16c–18c/20c Swift uses only a qualified live turn, recovers once and distinguishes withdrawal from Stop", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-conversation-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-live-talk");
+    for (const enabled of [false, true]) await fixture(async f => {
+      const model = await useRouted(f), chat = await newChat(f);
+      const route = f.host.talk.route.bind(f.host.talk);
+      const starts: number[] = [], texts: string[] = [];
+      let interrupted: string | undefined, checks = 0;
+      f.host.talk.route = async (request, parts, ...args) => {
+        if (request.method === "POST" && parts.length <= 1) {
+          const body = await request.clone().json();
+          if (!parts.length) starts.push(body.version);
+          else {
+            expect(body).toEqual({ version: 2, final: true, quality: "clear", text: expect.any(String) });
+            texts.push(body.text);
+          }
+        }
+        const response = await route(request, parts, ...args);
+        if (request.method === "POST" && parts.length === 1 && texts.length === 1) {
+          expect(response.status).toBe(202);
+          interrupted = parts[0];
+          return Response.json({ error: "Lost receipt" }, { status: 503 });
+        }
+        if (request.method === "GET" && interrupted && parts[0] === interrupted && ++checks === 1)
+          return Response.json({ ...await response.json(), live: false });
+        return response;
+      };
+      const run = async (action: string, id: number) => {
+        const input = { action, origin: f.origin, cookie: f.phone, connection: f.host.profile.id, chat: id };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "ignore", stderr: "inherit", timeout: 25_000 });
+        expect(await child.exited).toBe(0);
+      };
+      if (!enabled) {
+        await run("older", chat);
+        expect(starts).toEqual([3]);
+        expect(model.requests).toHaveLength(0);
+        return;
+      }
+      await run("idle", chat);
+      expect(checks).toBe(2);
+      const done = await idle(f, chat);
+      expect(done.busy).toBeFalse();
+      expect(said(done)).toEqual(["Show me the route."]);
+      expect(answers(done)).toHaveLength(1);
+      const id = await working(f, model, "Plan a short trip");
+      try {
+        await run("withdraw", id);
+        expect(f.host.profile.busy(id)).toBeTrue();
+        expect(f.host.queue.list(id)).toEqual([]);
+        await run("stop", id);
+        expect((await idle(f, id)).busy).toBeFalse();
+        expect(said(await view(f, id))).toEqual(["Plan a short trip"]);
+        expect(starts).toEqual([3, 5, 5, 5]);
+        expect(texts).toEqual(["Show me the route.", "Use the morning train."]);
+        await f.host.queue.flush();
+        expect(await readFile(join(f.host.paths.data, "queued-messages.json"), "utf8")).not.toContain("Use the morning train.");
+      } finally { model.release(); }
+    }, enabled ? liveSpeech : nativeSpeech, alone);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 145_000);
 
 test("VT-33/34 native Talk checks the visible route and activity, then steers the exact admitted request once", async () => {
   await fixture(async f => {
