@@ -182,6 +182,24 @@ test("SH-02/04: a Best Buy key adds its offers and never leaves the Host; no sho
   expect(off.tools).not.toContain("ox_shop_search");
 }, 90_000);
 
+test("NXW-491/492 a reviewed search choice, ZIP and store switch reach the existing shopping tool", async () => {
+  const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1", OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1",
+    OPENOX_ASSISTANT_VOICE: "1", OPENOX_RICH_ANSWERS: "1", OPENOX_MUSE_APP_SHELL: "1", OPENOX_BROWSER_SETTINGS: "1" }, shop, {
+    before: async api => {
+      const search = "/api/web-search?review=1", shopping = "/api/shopping?review=1";
+      await api("/api/shopping", "PUT", { sources: { bestbuy: { enabled: false, key: "bb-secret-key" } } });
+      expect((await api(search, "PATCH", { review: (await api(search)).review, engine: "gemini" })).engine).toBe("gemini");
+      const code = await api(shopping, "PATCH", { review: (await api(shopping)).review, postcode: "02108" });
+      const saved = await api(shopping, "PATCH", { review: code.review, store: "bestbuy", enabled: true });
+      expect(saved).toMatchObject({ postcode: "02108", sources: { bestbuy: { enabled: true, keySaved: true } } });
+    },
+  });
+  expect(run.prompts).toHaveLength(1);
+  expect(run.prompts[0]).toContain("US postcode 02108");
+  expect(run.result!.offers).toContainEqual(expect.objectContaining({ name: "Court Shoe Lite", checked: "retailer" }));
+  expect(run.requests.join("\n")).not.toContain("bb-secret-key");
+}, 60_000);
+
 test("SH-05: evidence-only Hosts offer shopping search as ox_evidence_shop", async () => {
   const run = await journey({ OPENOX_SEARCH_ENGINES: "1", OPENOX_SHOPPING: "1", OPENOX_EVIDENCE_ONLY: "1" }, { name: "ox_evidence_route", arguments: { language: "en", kind: "public" } }).catch(error => ({ error }));
   if ("error" in run) throw run.error;

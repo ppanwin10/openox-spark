@@ -1431,6 +1431,148 @@ test.if(process.platform === "darwin")("NXW-493/499 paired Browser choices match
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+for (const compact of [false, true]) test(`NXW-494/497/498 Browser keeps its children, original rules and draft on ${compact ? "touch web" : "desktop"}`, () => fixture(async f => {
+  const model = await useModel(f), rules = await f.json("/api/permissions");
+  await f.json("/api/shopping", "PUT", { sources: { bestbuy: { key: "store-fixture", enabled: false } } });
+  const page = await f.open(compact ? f.phone : f.mac, compact ? 375 : 1280, { language: compact ? "zh" : "en", touch: compact, dark: compact });
+  const id = (key: string) => page.getByTestId(key), back = page.locator('[data-testid="settings-back"]:visible');
+  const writes: string[] = [];
+  try {
+    const draft = id("composer-input");
+    await draft.fill("Unsent browser draft");
+    page.on("request", request => {
+      if (request.method() !== "GET" && /\/api\/(web-search|shopping|permissions|browser-data)/.test(request.url()))
+        writes.push(request.method() + " " + request.url().slice(f.origin.length));
+    });
+    await page.evaluate(() => { location.hash = "#/settings/browser"; });
+    const label = id("browser-search-engine");
+    await label.filter({ hasText: compact ? "自动" : "Automatic" }).waitFor();
+    await page.locator(".browser-permissions .permission-row").first().waitFor();
+    await shot(page, `checked-browser-${compact}`);
+    await id("browser-clear-cookies").click();
+    await id("dialog").getByTestId("dialog-cancel").click();
+    expect(writes).toEqual([]);
+    await id("browser-search").click();
+    const fallback = id("search-choice-browser").locator("input");
+    expect(await id("search-choice-brave").locator("input").isDisabled()).toBeTrue();
+    await fallback.press("Space");
+    await page.locator('[data-testid="search-choice-browser"] input:enabled:checked').waitFor({ timeout: 4500 });
+    expect(await f.until(async () => (await f.json<SearchChoice>("/api/web-search")).engine, engine => engine === "browser")).toBe("browser");
+    expect(writes).toEqual(["PATCH " + engineReviewPath]);
+    expect(await noSideScroll(page)).toBeTrue();
+    await shot(page, `checked-engine-${compact}`);
+    await back.click();
+    await label.filter({ hasText: "DuckDuckGo" }).waitFor();
+    await id("browser-shopping").click();
+    await id("shop-setup-ebay").waitFor();
+    expect(await id("shop-toggle-ebay").count()).toBe(0);
+    await id("shop-toggle-bestbuy").click();
+    await page.locator('[data-testid="shop-toggle-bestbuy"]:enabled:checked').waitFor();
+    expect((await f.json("/api/shopping")).sources.bestbuy.enabled).toBeTrue();
+    const code = id("shop-postcode"), open = id("shop-postcode-edit"), editor = id("shop-postcode-editor");
+    const save = editor.getByTestId("dialog-confirm");
+    await open.click();
+    await code.fill("123456");
+    await save.click();
+    await editor.getByRole("alert").waitFor();
+    expect(await code.inputValue()).toBe("123456");
+    expect(writes).toHaveLength(2);
+    await editor.getByTestId("dialog-cancel").click();
+    await id("dialog").getByTestId("dialog-confirm").click();
+    await open.click();
+    expect(await code.inputValue()).toBe("");
+    await code.fill("02108");
+    await shot(page, `checked-zip-${compact}`);
+    await save.click();
+    await open.filter({ hasText: "02108" }).waitFor();
+    expect((await f.json("/api/shopping")).postcode).toBe("02108");
+    expect(await noSideScroll(page)).toBeTrue();
+    await shot(page, `checked-stores-${compact}`);
+    await open.click();
+    await code.fill("");
+    await save.click();
+    await editor.waitFor({ state: "hidden" });
+    expect(await f.json("/api/shopping")).toMatchObject({ postcode: "", sources: { bestbuy: { enabled: true, keySaved: true } } });
+    await back.click();
+    await label.filter({ hasText: "DuckDuckGo" }).waitFor();
+    await id("settings-close").click();
+    expect(writes).toEqual([engineReviewPath, storeReviewPath, storeReviewPath, storeReviewPath].map(path => "PATCH " + path));
+    expect(await draft.inputValue()).toBe("Unsent browser draft");
+    expect(await f.json("/api/permissions")).toEqual(rules);
+    expect(model.requests).toHaveLength(0);
+    expect(f.opened).toEqual([]);
+  } finally { await page.context().close(); }
+}, browserTrial), 60_000);
+
+test("NXW-495 lost Browser replies and a peer ZIP edit require readback without repeating writes", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280, { hash: "#/settings/websearch" });
+  const id = (key: string) => page.getByTestId(key), writes: string[] = [];
+  try {
+    await id("web-search-settings").waitFor();
+    await page.route(/\/api\/(web-search|shopping)(\?.*)?$/, async route => {
+      if (route.request().method() === "GET") return route.continue();
+      writes.push(route.request().method());
+      const response = await route.fetch();
+      if (response.status() === 409) return route.fulfill({ response });
+      await route.abort();
+    });
+    await id("search-choice-browser").click();
+    const check = id("browser-setting-check");
+    await check.waitFor({ timeout: 4500 });
+    expect((await f.json("/api/web-search")).engine).toBe("browser");
+    expect(await id("search-choice-browser").locator("input").isChecked()).toBeFalse();
+    expect(await id("search-choice-auto").locator("input").isDisabled()).toBeTrue();
+    await shot(page, "checked-engine-unknown");
+    await check.click();
+    await page.locator('[data-testid="search-choice-browser"] input:enabled:checked').waitFor();
+    await page.locator('[data-testid="settings-back"]:visible').click();
+    await id("browser-shopping").click();
+    const code = id("shop-postcode"), open = id("shop-postcode-edit"), editor = id("shop-postcode-editor");
+    const save = editor.getByTestId("dialog-confirm"), recheck = editor.getByRole("button", { name: "Check result" });
+    await open.click();
+    await code.fill("02108");
+    await f.json("/api/shopping", "PUT", { postcode: "98052" });
+    await save.click();
+    await recheck.click();
+    await editor.getByRole("alert").filter({ hasText: "98052" }).waitFor();
+    expect(await code.inputValue()).toBe("02108");
+    expect((await f.json("/api/shopping")).postcode).toBe("98052");
+    expect(writes).toEqual(["PATCH", "PATCH"]);
+    await shot(page, "checked-zip-peer");
+    await save.click();
+    await recheck.waitFor();
+    expect(await code.inputValue()).toBe("02108");
+    await recheck.click();
+    await open.filter({ hasText: "02108" }).waitFor();
+    expect(writes).toEqual(["PATCH", "PATCH", "PATCH"]);
+  } finally { await page.context().close(); }
+}, browserTrial), 50_000);
+
+test("NXW-495/499 a malformed search offer does not enable an earlier choice or invent Shopping", () => fixture(async f => {
+  const page = await f.open(f.phone, 375, { touch: true });
+  try {
+    await page.getByTestId("composer-input").waitFor();
+    let broken = true;
+    await page.route("**/api/web-search?review=1", async route => {
+      if (!broken) return route.continue();
+      const response = await route.fetch(), data = await response.json();
+      data.engines[1] = data.engines[0];
+      return route.fulfill({ json: data });
+    });
+    await page.evaluate(() => { location.hash = "#/settings/websearch"; });
+    const retry = page.getByTestId("muse-settings-retry");
+    await retry.waitFor({ timeout: 4500 });
+    expect(await page.getByRole("radio").count()).toBe(0);
+    broken = false;
+    await retry.click();
+    await page.getByTestId("search-choice-auto").waitFor();
+    await page.locator('[data-testid="settings-back"]:visible').click();
+    await page.getByTestId("browser-search").waitFor();
+    expect(await page.getByTestId("browser-shopping").count()).toBe(0);
+    expect((await f.json("/api/web-search")).engine).toBe("auto");
+  } finally { await page.context().close(); }
+}, { ...browserTrial, OPENOX_SHOPPING: "0" }), 30_000);
+
 test.if(process.platform === "darwin")("NXW-484 paired Apple routines use the original schedules, check a peer and run one wrap-up", async () => {
   const work = await mkdtemp(join(tmpdir(), "native-agent-"));
   try {
