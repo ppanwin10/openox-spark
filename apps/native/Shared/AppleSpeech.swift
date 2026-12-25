@@ -50,6 +50,22 @@ final class AppleSpeech {
         return try active.append(data)
     }
 
+    func listen(_ id: UUID, language: String, event: @escaping (WorkspaceConversation.Event) -> Void) async throws {
+        guard active == nil else { throw Failure.busy }
+        let plan = await Self.languages(language, mixed: false)
+        try Task.checkCancellation()
+        guard active == nil, plan.status == "ready", plan.locales.count == 1 else { throw Failure.unavailable }
+        let capture = Capture(id: id)
+        active = capture
+        do {
+            try await capture.begin(plan.locales, event: event)
+            guard active === capture else { throw Failure.interrupted }
+        } catch {
+            if active === capture { cancel() }
+            throw error
+        }
+    }
+
     func handle(_ body: [String: String]) async throws -> String {
         guard let action = body["action"] else { throw Failure.invalid }
         let mixed = body["mode"] == "mixed"
@@ -111,20 +127,40 @@ final class AppleSpeech {
 
         init(id: UUID) { self.id = id }
 
-        func begin(_ locales: [Locale]) async throws {
+        private static func confidence(_ text: AttributedString, in range: CMTimeRange, after lastEnd: CMTime) -> Double {
+            guard range.start.isNumeric, range.end.isNumeric, range.start >= lastEnd, range.end > range.start else { return 0 }
+            var end = range.start
+            var lowest: Double?
+            for run in text.runs where text[run.range].characters.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+                guard let time = run.audioTimeRange, time.start.isNumeric, time.end.isNumeric, time.start >= end,
+                      time.end > time.start, time.end <= range.end,
+                      let score = run.transcriptionConfidence, (0...1).contains(score) else { return 0 }
+                lowest = min(lowest ?? 1, score)
+                end = time.end
+            }
+            return lowest ?? 0
+        }
+
+        func begin(_ locales: [Locale], event: ((WorkspaceConversation.Event) -> Void)? = nil) async throws {
             let mixed = locales.count == 2
             let modules = locales.map { locale in
-                mixed ? SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
-                                          attributeOptions: [.audioTimeRange, .transcriptionConfidence])
-                      : SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+                mixed || event != nil
+                    ? SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+                                        attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+                    : SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
             }
-            let analyzer = SpeechAnalyzer(modules: modules)
+            let detector = event.map { _ in SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: true) }
+            var inputs: [any SpeechModule] = modules
+            if let detector { inputs.append(detector) }
+            let analyzer = SpeechAnalyzer(modules: inputs)
             self.analyzer = analyzer
             guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false) else {
                 throw Failure.unavailable
             }
             readers = modules.enumerated().map { index, module in
                 Task { [weak self] in
+                    var certainty = 1.0
+                    var lastEnd = CMTime.zero
                     do {
                         for try await result in module.results {
                             try Task.checkCancellation()
@@ -135,13 +171,39 @@ final class AppleSpeech {
                             } else {
                                 self.preview = self.single + String(result.text.characters)
                                 if result.isFinal { self.single = self.preview }
+                                if let event {
+                                    if result.isFinal {
+                                        certainty = min(certainty, Self.confidence(result.text, in: result.range, after: lastEnd))
+                                        lastEnd = result.range.end
+                                    }
+                                    event(.words(self.preview, final: result.isFinal, confidence: certainty))
+                                }
                             }
                         }
+                        if !Task.isCancelled { event?(.interrupted) }
                     } catch {
                         self?.failed = true
+                        if !Task.isCancelled { event?(.interrupted) }
                         throw error
                     }
                 }
+            }
+            if let detector, let event {
+                readers.append(Task {
+                    var speaking = false
+                    do {
+                        for try await result in detector.results {
+                            try Task.checkCancellation()
+                            guard speaking != result.speechDetected else { continue }
+                            speaking = result.speechDetected
+                            event(speaking ? .began : .ended)
+                        }
+                        if !Task.isCancelled { event(.interrupted) }
+                    } catch {
+                        if !Task.isCancelled { event(.interrupted) }
+                        throw error
+                    }
+                })
             }
             try await analyzer.prepareToAnalyze(in: format)
             guard self.analyzer != nil else { throw Failure.interrupted }

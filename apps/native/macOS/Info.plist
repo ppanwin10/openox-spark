@@ -46,6 +46,8 @@
 	<string>$(OX_LOCAL_SPEECH)</string>
 	<key>OXMixedSpeech</key>
 	<string>$(OX_MIXED_SPEECH)</string>
+	<key>OXNativeLiveTalk</key>
+	<string>$(OX_NATIVE_LIVE_TALK)</string>
 	<key>OXNativeWorkspace</key>
 	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXNativeWorkspaceLanguage</key>

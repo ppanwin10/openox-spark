@@ -4484,6 +4484,7 @@ button.away-banner-text { cursor: pointer; }
 .talk-strip[data-duplex] .talk-heading { flex-wrap: wrap; }
 .talk-strip[data-duplex] .talk-heading strong { flex-basis: 90px; }
 .talk-strip[data-duplex] .talk-actions .button { white-space: normal; }
+.talk-strip[data-duplex][data-state="live"] [role="status"] > span { display: block; max-block-size: 3lh; overflow: auto; }
 .talk-strip[data-duplex] [data-testid="talk-end"] { color: var(--danger); }
 .talk-strip textarea { resize: vertical; width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--outline);
   padding: 10px 12px; background: var(--bg); border-radius: 12px; color: var(--text); font: 400 16px/22px var(--font); }

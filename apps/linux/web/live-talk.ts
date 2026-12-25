@@ -5,7 +5,7 @@ import { recognizer, type Recognition, type SpeechChoice } from "./local-speech"
 import type { ModelChoice } from "./settings";
 import { claimMicrophone } from "./voice";
 
-export type SpeechTarget = { chat: number; title: string; model: ModelChoice; activity: number | null; task?: string; input?: string; answer?: string };
+export type SpeechTarget = { chat: number; title: string; model: ModelChoice; activity: number | null; task?: string; input?: string; inputID?: string; answer?: string };
 type Source = Exclude<SpeechChoice, { kind: "unavailable" }>;
 type Ticket = { id: string; live: true; engine: "auto"; chat: number; target: "chat" | "task"; checkedFor?: string;
   state: "ready" | "waiting" | "sending" | "sent" | "read" | "review" | "cancelled" | "unknown" };
@@ -22,7 +22,10 @@ type Panel = {
 const path = (turn: Ticket) => `/api/talk/${encodeURIComponent(turn.id)}`;
 const match = (a: SpeechTarget, b: SpeechTarget) => a.chat === b.chat && a.model.connectionId === b.model.connectionId &&
   a.model.provider === b.model.provider && a.model.modelId === b.model.modelId && (a.model.thinkingLevel ?? "off") === (b.model.thinkingLevel ?? "off");
-export const sameSpeechTarget = (a: SpeechTarget, b?: SpeechTarget) => !!b && match(a, b) && a.task === b.task && (!!a.task || a.activity === b.activity);
+export const sameSpeechTarget = (a: SpeechTarget, b?: SpeechTarget) => !!b && match(a, b) && a.task === b.task &&
+  a.inputID === b.inputID && (!!a.task || a.activity === b.activity);
+const completes = (before: SpeechTarget, now: SpeechTarget) => !!before.task && !now.task && match(before, now) &&
+  !!before.inputID && before.inputID === now.inputID && before.input === now.input && !!now.answer;
 export const speechTargetBody = ({ chat, model, task, activity }: SpeechTarget) =>
   ({ chat, expectedModel: model, ...task ? { task } : { activity } });
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]/gu, "");
@@ -138,7 +141,7 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     const displayed = panel.read();
     if (!eligible() || !displayed || !match(first, displayed)) { hold(t("talkChanged"), transcript); return; }
     if (!sameSpeechTarget(target, displayed)) {
-      if (target.task && !displayed.task && !speaking && !transcript) { await rearm(); return; }
+      if (completes(target, displayed) && !speaking && !transcript) { await rearm(); return; }
       hold(t("talkChanged"), transcript); return;
     }
     const ticket = armed;
@@ -174,10 +177,12 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     if (!active(rev)) return;
     const displayed = panel.read();
     if (!eligible() || performance.now() - awaitingSince > 6000 || displayed && !match(first, displayed)) { hold(t("talkChanged")); return; }
-    if (!displayed || displayed.input !== accepted || !target.task && sameSpeechTarget(target, displayed)) {
+    if (!displayed || displayed.input !== accepted || !displayed.inputID || displayed.inputID === target.inputID) {
       poll = setTimeout(() => void resumeWhenShown(rev), 150);
       return;
     }
+    if (target.task && displayed.task && target.task !== displayed.task) { hold(t("talkChanged")); return; }
+    target = displayed;
     if (muted) showMuted();
     else await rearm();
   }
@@ -241,11 +246,12 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     const current = () => active(rev) && mic === input && !muted;
     const finish = () => {
       clearTimeout(settle);
-      if (!speaking) settle = setTimeout(() => {
+      settle = setTimeout(() => {
         if (!current()) return;
-        clear = clear && began && ended && !ambiguous;
+        clear = clear && began && ended && !speaking && !ambiguous;
+        speaking = false;
         void deliver();
-      }, final ? 900 : 2400);
+      }, final && !speaking ? 900 : 2400);
     };
     input.onspeechstart = () => {
       if (!current()) return;
@@ -256,7 +262,11 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
       if (!preview.isConnected) showReady();
       clearTimeout(settle); cutOutput();
     };
-    input.onspeechend = () => { if (current()) { ended = true; speaking = false; finish(); } };
+    input.onspeechend = () => {
+      if (!current()) return;
+      if (!speaking) ambiguous = true;
+      ended = true; speaking = false; finish();
+    };
     input.onresult = event => {
       if (!current()) return;
       if (!eligible()) { panel.close(); return; }
@@ -266,6 +276,7 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
       clear = parts.every(part => part.length === 1 && !!part[0]?.transcript.trim() &&
         (part[0].confidence ?? 0) >= 0.9 && (part[0].confidence ?? 0) <= 1);
       preview.textContent = ` ${transcript}`;
+      preview.scrollTop = preview.scrollHeight;
       finish();
     };
     input.onstart = () => { if (current()) showReady(); };
@@ -279,6 +290,14 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     }, 27_000);
     schedule(rev, 1500);
   }
+  function followReply(rev: number, deadline: number) {
+    if (!active(rev)) return;
+    const shown = panel.read();
+    if (!eligible() || !shown) { hold(t("talkChanged")); return; }
+    if (completes(target, shown)) { void rearm(); return; }
+    if (!sameSpeechTarget(target, shown) || performance.now() >= deadline) { hold(t("talkChanged")); return; }
+    poll = setTimeout(() => followReply(rev, deadline), 100);
+  }
   async function rearm() {
     if (closed || muted) return;
     const rev = ++revision;
@@ -290,13 +309,16 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
       if (previous) await discard(previous);
       if (!active(rev)) return;
       const shown = panel.read();
-      if (!eligible() || !shown || !match(first, shown) || target.task && shown.task && target.task !== shown.task) { hold(t("talkChanged")); return; }
+      if (!eligible() || !shown || !sameSpeechTarget(target, shown) && !completes(target, shown)) { hold(t("talkChanged")); return; }
       target = shown;
       panel.name(target.title);
       const ticket = await api<Ticket>("/api/talk", { method: "POST", live: true, signal: AbortSignal.timeout(5000), json: { version: 5, ...speechTargetBody(target) } });
       if (!active(rev)) { await discard(ticket); return; }
       armed = ticket;
-      if (!valid(ticket, target) || ticket.state !== "ready" || !eligible() || !sameSpeechTarget(target, panel.read())) { hold(t("talkChanged")); return; }
+      if (!valid(ticket, target) || ticket.state !== "ready" || !eligible()) { hold(t("talkChanged")); return; }
+      const after = panel.read();
+      if (after && completes(target, after)) { await rearm(); return; }
+      if (!sameSpeechTarget(target, after)) { hold(t("talkChanged")); return; }
       if (!track) {
         release = claimMicrophone(panel.close);
         if (!release) { hold(t("talkBusy")); return; }
@@ -318,7 +340,11 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
         play(target.answer);
       }
     } catch (error) {
-      if (active(rev)) hold(t(error instanceof APIError ? "talkChanged" : "talkLiveUnavailable"), transcript);
+      if (!active(rev)) return;
+      if (error instanceof APIError && error.status === 409 && error.code === "talk_changed" && !armed &&
+        target.task && accepted && target.input === accepted) {
+        followReply(rev, performance.now() + 2000);
+      } else hold(t(error instanceof APIError ? "talkChanged" : "talkLiveUnavailable"), transcript);
     }
   }
   async function stop() {

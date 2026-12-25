@@ -3900,11 +3900,12 @@ function chatTalk() {
         settingsOpen() || state.drawer || view.busy && !view.queueTarget || view.modelChanged) return;
       const { provider, connectionId, modelId, thinkingLevel } = choice;
       const last = view.blocks.at(-1)?.kind;
-      const input = view.blocks.findLast(block => block.kind.type === "userText")?.kind.text;
+      const latest = view.blocks.findLast(block => block.kind.type === "userText");
+      const input = latest?.kind.text;
       const answer = !view.busy && !view.error && last?.type === "agentContent" && !last.failure
         ? (last.items as Item[] | undefined)?.at(-1)?.text : undefined;
       return { chat: id, title: view.summary.title || t("untitled"), model: { provider, connectionId, modelId, thinkingLevel }, activity: view.summary.lastActivity,
-        task: view.busy ? view.queueTarget : undefined, input: typeof input === "string" ? input : undefined, answer };
+        task: view.busy ? view.queueTarget : undefined, input: typeof input === "string" ? input : undefined, inputID: latest?.id, answer };
     } : undefined);
     return;
   }

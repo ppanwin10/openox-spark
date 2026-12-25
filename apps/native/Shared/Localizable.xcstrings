@@ -10317,6 +10317,66 @@
         }
       }
     },
+    "Talk to this task without taking control. Choose how to send after checking the task.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无需接管电脑。请先核对任务，再选择语音发送方式。" } } }
+    },
+    "Hands-free sends completed phrases automatically. Mute or end the call to stop listening. Your draft stays separate.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "开启连续对话后，说完一句就会自动发送。静音或结束通话即可停止收音。不会发送聊天框里的草稿。" } } }
+    },
+    "Start hands-free": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "开启连续对话" } } }
+    },
+    "Review one phrase": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "逐句核对" } } }
+    },
+    "Your reply is ready in chat.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "回复已发到对话里。" } } }
+    },
+    "Preparing hands-free…": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在准备连续对话…" } } }
+    },
+    "Still listening. Muting in 15 seconds.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "还在收音，15 秒后将自动静音。" } } }
+    },
+    "Listening · Hands-free": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "连续对话 · 正在听" } } }
+    },
+    "Muted · Your task can keep running.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已静音，任务仍可继续。" } } }
+    },
+    "Checking delivery…": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在确认是否送达…" } } }
+    },
+    "Review these words before sending. Listening has stopped.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "已停止收音。请先核对这句话，再决定是否发送。" } } }
+    },
+    "Hands-free audio was interrupted. Use reviewed Talk or type instead.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "连续对话已中断。请改用逐句核对或打字。" } } }
+    },
+    "Task stopped.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "任务已停止。" } } }
+    },
+    "Couldn’t confirm the stop. Check the task in chat.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法确认任务是否已停止。请返回对话查看。" } } }
+    },
+    "The call reached its time limit. Open Talk to start again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "本次通话已达时长上限。请重新打开语音对话。" } } }
+    },
+    "Call ended.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "通话已结束。" } } }
+    },
+    "Review before sending": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "发送前核对" } } }
+    },
+    "Mute": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "静音" } } }
+    },
+    "Unmute": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消静音" } } }
+    },
+    "End call": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "结束通话" } } }
+    },
     "The microphone is unavailable.": {
       "localizations": {
         "zh-Hans": {

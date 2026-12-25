@@ -17,6 +17,8 @@ enum WorkspaceRecognition {
         guard #available(macOS 26, iOS 26, *) else { return false }
         return (Bundle.main.object(forInfoDictionaryKey: "OXLocalSpeech") as? String)?.uppercased() == "YES"
     }
+    static let liveTalk = AppModel.nativeWorkspace && enabled &&
+        (Bundle.main.object(forInfoDictionaryKey: "OXNativeLiveTalk") as? String)?.uppercased() == "YES"
 
     static func mixedMessage(_ ui: WorkspaceStrings) -> String { ui("You can mix Mandarin and English. Audio stays on this device.") }
 
@@ -79,7 +81,9 @@ struct WorkspaceVoiceView: View {
             }
             if let watch, !confirmed, session.page != nil || session.chatID != watch.target.chat {
                 if watch.current() {
-                    Text(ui("Talk to this task without taking control. You’ll review your words before sending."))
+                    Text(WorkspaceRecognition.liveTalk && session.index?.liveTalk == true
+                         ? ui("Talk to this task without taking control. Choose how to send after checking the task.")
+                         : ui("Talk to this task without taking control. You’ll review your words before sending."))
                     VoiceAction(title: ui("Use this task"), id: "use-task") {
                         if watch.current() { confirmed = true }
                     }
@@ -105,6 +109,7 @@ struct WorkspaceVoiceView: View {
 private struct VoiceAction: View {
     let title, id: String
     var icon: String?
+    var callControl = false
     let action: () -> Void
 
     var body: some View {
@@ -117,6 +122,7 @@ private struct VoiceAction: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 8)
+            .frame(minHeight: callControl || id.hasPrefix("live-") ? 44 : nil)
         }
         .buttonStyle(PillButtonStyle(kind: .secondary))
         .accessibilityIdentifier("workspace.voice-\(id)")
@@ -126,13 +132,14 @@ private struct VoiceAction: View {
 @available(macOS 26, iOS 26, *)
 private struct LocalVoiceReview: View {
     @Environment(\.workspaceStrings) private var ui
-    enum Stage { case checking, ready, starting, listening, finishing, review, sending, waiting, read, unknown, unsent, unavailable }
+    enum Stage { case checking, ready, starting, listening, finishing, review, sending, waiting, read, unknown, unsent, unavailable, conversation }
     let mode: WorkspaceVoiceMode
     let session: WorkspaceSession
     let watch: WorkspaceVoiceView.Watch?
     @Binding var submitting: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var stage = Stage.checking
     @State private var speech = AppleSpeech()
     @State private var microphone: WorkspaceMicrophone?
@@ -153,6 +160,8 @@ private struct LocalVoiceReview: View {
     @State private var selection: WorkspaceSession.Selection?
     @State private var correcting = false
     @State private var mixed = false
+    @State private var handsFree = false
+    @State private var conversation: WorkspaceConversation?
     private let language = WorkspaceRecognition.language
 
     private var currentChat: Bool {
@@ -172,7 +181,7 @@ private struct LocalVoiceReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if selection != nil {
+            if selection != nil, stage != .conversation {
                 let purpose = mode == .dictation ? ui("Add to your draft") :
                     correcting ? ui("Correction to the current task") : ui("New instruction")
                 Label(purpose, systemImage: mode == .dictation ? "text.cursor" : correcting ? "arrow.triangle.branch" : "bubble.left")
@@ -184,11 +193,17 @@ private struct LocalVoiceReview: View {
                 ProgressView().frame(maxWidth: .infinity)
             case .ready:
                 if mixed { Text(WorkspaceRecognition.mixedMessage(ui)).accessibilityIdentifier("workspace.voice-languages") }
-                Text(instruction)
-                VoiceAction(title: ui("Start"), id: "start") {
+                if handsFree {
+                    Text(ui("Hands-free sends completed phrases automatically. Mute or end the call to stop listening. Your draft stays separate."))
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.voice-live-notice")
+                    VoiceAction(title: ui("Start hands-free"), id: "live-start", icon: "waveform", action: startConversation)
+                } else { Text(instruction) }
+                VoiceAction(title: handsFree ? ui("Review one phrase") : ui("Start"), id: "start", callControl: handsFree) {
                     stage = .starting
                     recording = Task { await listen() }
                 }
+            case .conversation:
+                if let conversation { callControls(conversation) }
             case .listening:
                 Label(ui("Listening on this device…"), systemImage: "waveform")
                 Text(verbatim: words).lineLimit(4).accessibilityIdentifier("workspace.voice-partial")
@@ -269,6 +284,8 @@ private struct LocalVoiceReview: View {
                     return
                 }
                 mixed = plan.mixed
+                handsFree = mode == .talk && checked && !mixed && WorkspaceRecognition.liveTalk && session.index?.liveTalk == true &&
+                    liveTarget(client) != nil && WorkspaceCallAudio.available(language)
                 stage = .ready
             } catch {
                 guard !Task.isCancelled, stage == .checking else { return }
@@ -279,14 +296,147 @@ private struct LocalVoiceReview: View {
         .task(id: phase == .active ? stage : nil) { if phase == .active { await checkWhileOpen() } }
         .onDisappear { cancel() }
         .onChange(of: watch?.current()) { _, valid in
-            if valid == false, !submitted { destinationChanged() }
+            if valid == false, !submitted {
+                if let conversation { conversation.interrupt() } else { destinationChanged() }
+            }
         }
+        .onChange(of: session.text) { _, _ in conversation?.mute() }
+        .onChange(of: session.chat?.pendingPrompt != nil) { _, pending in if pending && watch == nil { conversation?.interrupt() } }
+        .onChange(of: session.index?.liveTalk) { _, offered in if offered != true { conversation?.interrupt() } }
         .onChange(of: phase) { _, value in
+            if value != .active { conversation?.interrupt() }
             if value != .active && [.starting, .listening, .finishing].contains(stage) {
                 cancel()
                 unavailable(AppleSpeech.Failure.interrupted)
             }
         }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in conversation?.interrupt() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               raw != AVAudioSession.RouteChangeReason.categoryChange.rawValue { conversation?.interrupt() }
+        }
+        #else
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in conversation?.interrupt() }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: .init("com.apple.screenIsLocked"))) { _ in conversation?.interrupt() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)) { _ in conversation?.interrupt() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in conversation?.interrupt() }
+        #endif
+    }
+
+    private func liveTarget(_ client: WorkspaceClient) -> WorkspaceConversation.Target? {
+        let app = AppModel.shared
+        guard phase == .active, session.uses(client), session.index?.liveTalk == true, client.matchesAccessHost(session.host),
+              currentDestination, let model, !app.fullControl, app.hostSwitch == nil, app.popup == nil,
+              app.webView?.microphoneCaptureState != .active, session.reader.playback == nil else { return nil }
+        if let watch { return .init(watch: watch.target, model: model) }
+        guard session.page == nil, session.outbox == nil, session.delivery == nil, !session.sending, !session.saving,
+              session.messageEdit == nil, session.pendingRerun == nil, session.routeReady,
+              !session.needsServiceCheck, session.stagedServices.isEmpty, session.chatProblem == nil, session.problem == nil,
+              let chat = session.chat, chat.summary.id == target, chat.summary.model == model else { return nil }
+        return WorkspaceConversation.Target(chat)
+    }
+
+    private func startConversation() {
+        guard stage == .ready, handsFree, let client = session.client, let shown = liveTarget(client),
+              shown.task == task, shown.activity == (task == nil ? activity : nil), !shown.queued else {
+            destinationChanged()
+            return
+        }
+        let call = WorkspaceConversation(client: client, target: shown, audio: WorkspaceCallAudio(language: language),
+                                         fallback: ui("Your reply is ready in chat."), displayed: { liveTarget(client) },
+                                         received: { session.finishTalk($0) })
+        conversation = call
+        stage = .conversation
+        call.start()
+    }
+
+    private func callStatus(_ call: WorkspaceConversation) -> String {
+        switch call.phase {
+        case .idle, .preparing: ui("Preparing hands-free…")
+        case .listening: call.mutingSoon ? ui("Still listening. Muting in 15 seconds.") : ui("Listening · Hands-free")
+        case .muted: ui("Muted · Your task can keep running.")
+        case .submitting: ui("Checking delivery…")
+        case .waiting: ui("Waiting for the task to read this")
+        case .review: ui("Review these words before sending. Listening has stopped.")
+        case .unknown: ui("Delivery is unconfirmed. Check the original message before sending again.")
+        case .delivered: ui("Voice message sent.")
+        case .read: ui("The task read your correction.")
+        case .withdrawn: ui("Withdrawn.")
+        case .changed: ui("The destination changed. Close Talk and open it again to review the current task.")
+        case .unavailable: ui("Hands-free audio was interrupted. Use reviewed Talk or type instead.")
+        case .stopping: ui("Stopping…")
+        case .stopped: ui("Task stopped.")
+        case .stopUnknown: ui("Couldn’t confirm the stop. Check the task in chat.")
+        case .limit: ui("The call reached its time limit. Open Talk to start again.")
+        case .ended: ui("Call ended.")
+        }
+    }
+
+    @ViewBuilder private func callControls(_ call: WorkspaceConversation) -> some View {
+        let hearing = call.phase == .listening
+        let preview = Text(verbatim: call.words).font(.body).textSelection(.enabled)
+            .lineLimit(hearing || call.phase == .review ? 2 : nil).truncationMode(.head)
+            .fixedSize(horizontal: false, vertical: true).privacySensitive()
+            .accessibilityIdentifier("workspace.voice-live-words")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: hearing ? "waveform" : "mic.slash").foregroundStyle(Theme.text)
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .frame(width: 32, height: 32).background(Theme.settingsBackground, in: Circle()).accessibilityHidden(true)
+                Text(verbatim: callStatus(call)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("workspace.voice-live-status")
+            }
+            if !hearing && !call.words.isEmpty { preview }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 18))
+        if call.phase == .review {
+            VoiceAction(title: ui("Review before sending"), id: "live-review") { Task { await reviewConversation(call) } }
+        }
+        if call.phase == .unknown {
+            VoiceAction(title: ui("Check delivery"), id: "live-check", action: call.checkDelivery)
+        }
+        if call.canWithdraw {
+            VoiceAction(title: ui("Withdraw"), id: "live-withdraw", action: call.withdraw)
+        }
+        let layout = textSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            if hearing {
+                VoiceAction(title: ui("Mute"), id: "live-mute", icon: "mic.slash", action: call.mute)
+            } else if call.phase == .muted {
+                VoiceAction(title: ui("Unmute"), id: "live-unmute", icon: "mic", action: call.unmute)
+            }
+            VoiceAction(title: ui("End call"), id: "live-end", icon: "phone.down.fill") { call.end(); dismiss() }
+        }
+        if call.canStop {
+            VoiceAction(title: ui("Stop task"), id: "live-stop", icon: "stop.circle", action: call.stopTask)
+        }
+        if hearing && !call.words.isEmpty { preview }
+    }
+
+    private func reviewConversation(_ call: WorkspaceConversation) async {
+        guard conversation === call, call.phase == .review, !submitting, let client = session.client,
+              let shown = liveTarget(client), call.target.matches(shown), !shown.queued else { destinationChanged(); return }
+        submitting = true
+        defer { submitting = false }
+        words = call.words
+        call.end()
+        conversation = nil
+        stage = .checking
+        do {
+            let reviewed = try await client.startTalk(in: shown.chat, model: shown.model, task: shown.task,
+                                                       activity: shown.activity, viewer: shown.viewer)
+            turn = reviewed
+            guard stage == .checking, !Task.isCancelled, liveTarget(client).map(shown.matches) == true else {
+                destinationChanged()
+                return
+            }
+            task = shown.task
+            activity = shown.activity
+            correcting = task != nil
+            stage = .review
+        } catch { destinationChanged() }
     }
 
     private func prepareDestination(_ client: WorkspaceClient) async throws {
@@ -332,6 +482,8 @@ private struct LocalVoiceReview: View {
     }
 
     private func cancel() {
+        conversation?.end()
+        conversation = nil
         timeout?.cancel()
         recording?.cancel()
         microphone?.stop()
@@ -524,7 +676,7 @@ private struct LocalVoiceReview: View {
     }
 }
 
-private final class WorkspaceMicrophone {
+final class WorkspaceMicrophone {
     enum Failure: WorkspaceLocalizedError {
         case permission, unavailable
         var resource: LocalizedStringResource {
@@ -533,20 +685,34 @@ private final class WorkspaceMicrophone {
     }
 
     private let engine = AVAudioEngine()
+    private static weak var owner: WorkspaceMicrophone?
+    static var available: Bool { owner == nil }
+    private var duplex = false
+    private var configurationChange: NSObjectProtocol?
     private let frames = AsyncThrowingStream<Data, any Error>.makeStream(bufferingPolicy: .bufferingOldest(16))
     private var installed = false
     #if os(iOS)
     private var original: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     #endif
 
-    func start() throws -> AsyncThrowingStream<Data, any Error> {
+    func start(duplex: Bool = false) throws -> AsyncThrowingStream<Data, any Error> {
+        if WorkspaceRecognition.liveTalk {
+            guard Self.available else { throw Failure.unavailable }
+            Self.owner = self
+        }
+        self.duplex = duplex
         #if os(iOS)
         let audio = AVAudioSession.sharedInstance()
         original = (audio.category, audio.mode, audio.categoryOptions)
-        try audio.setCategory(.record, mode: .measurement)
+        try audio.setCategory(duplex ? .playAndRecord : .record, mode: duplex ? .voiceChat : .measurement)
         try audio.setActive(true)
         #endif
         let input = engine.inputNode
+        if duplex {
+            try input.setVoiceProcessingEnabled(true)
+            guard input.isVoiceProcessingEnabled, !input.isVoiceProcessingBypassed,
+                  engine.outputNode.isVoiceProcessingEnabled else { throw Failure.unavailable }
+        }
         let source = input.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
               let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false),
@@ -554,7 +720,26 @@ private final class WorkspaceMicrophone {
         input.installTap(onBus: 0, bufferSize: 1024, format: source, block: Self.convert(convert, target: target, into: frames.continuation))
         installed = true
         try engine.start()
+        if duplex {
+            let sink = frames.continuation
+            configurationChange = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                                                          object: engine, queue: nil) { _ in
+                sink.finish(throwing: Failure.unavailable)
+            }
+        }
         return frames.stream
+    }
+
+    var duplexActive: Bool {
+        guard duplex, installed, engine.isRunning, engine.inputNode.isVoiceProcessingEnabled,
+              !engine.inputNode.isVoiceProcessingBypassed, engine.outputNode.isVoiceProcessingEnabled else { return false }
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        return session.category == .playAndRecord && session.mode == .voiceChat &&
+            session.currentRoute.inputs.count == 1 && session.currentRoute.outputs.count == 1
+        #else
+        return true
+        #endif
     }
 
     nonisolated private static func convert(_ converter: AVAudioConverter, target: AVAudioFormat,
@@ -584,6 +769,11 @@ private final class WorkspaceMicrophone {
     }
 
     func stop() {
+        if Self.owner === self { Self.owner = nil }
+        if let configurationChange {
+            NotificationCenter.default.removeObserver(configurationChange)
+            self.configurationChange = nil
+        }
         if installed {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
