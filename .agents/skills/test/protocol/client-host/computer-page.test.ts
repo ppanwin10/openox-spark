@@ -1258,7 +1258,7 @@ const talkGates = { ...takeOverGates, OPENOX_CLEAR_STATUS: "1", OPENOX_SEND_WHIL
   OPENOX_VOICE_STEER: "1", OPENOX_VOICE_INPUT: "1", OPENOX_DEVICE_CONTINUITY: "1", OPENOX_FULL_COPY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_OFFLINE_EDITS: "1" };
 const watchGates = { ...talkGates, OPENOX_LOCAL_SPEECH: "1", OPENOX_RUN_SIGNALS: "1", OPENOX_NATIVE_WATCH_TALK: "1" };
 
-test("VT-37/38: a native correction cannot move to another viewer of the same task", async () => {
+for (const live of [false, true]) test(`VT-37/38: a ${live ? "live" : "reviewed"} native correction cannot move to another viewer of the same task`, async () => {
   await fixture(true, async ({ host, phone, pair, open, api, as, hold, chat, inputs }) => {
     const other = await titled(api, "Chart"), actual = await titled(api, "Chart");
     const page = await open(phone.cookie, 390, { touch: true, native: "ios", hash: `#/c/${other}` });
@@ -1289,7 +1289,8 @@ test("VT-37/38: a native correction cannot move to another viewer of the same ta
       };
       const task = shown.queueTarget, expectedModel = shown.summary.model;
       if (!task) throw Error("Missing task on the paired conversation");
-      const body = { version: 4, chat: actual, task, expectedModel };
+      const body = { version: live ? 6 : 4, chat: actual, task, expectedModel };
+      const phrase = (text: string) => live ? { version: 2, final: true, quality: "clear", text } : { version: 1, text };
       expect((await (await as(phone.cookie, "/api/computer")).json() as { watchTalk?: unknown }).watchTalk).toBeUndefined();
       expect((await watch(false)).watchTalk).toBeUndefined();
       await close();
@@ -1315,7 +1316,7 @@ test("VT-37/38: a native correction cannot move to another viewer of the same ta
       const replacement = await watch(true);
       expect(replacement.viewer).not.toBe(original.viewer);
       expect(replacement.watchTalk).toEqual(original.watchTalk);
-      expect((await as(phone.cookie, `/api/talk/${result.id}`, "POST", { version: 1, text: "Must stay unsent." })).status).toBe(409);
+      expect((await as(phone.cookie, `/api/talk/${result.id}`, "POST", phrase("Must stay unsent."))).status).toBe(409);
       expect(await (await as(phone.cookie, `/api/talk/${result.id}`)).json()).toMatchObject({ state: "review" });
       const interrupted = await start(page, replacement.viewer, body);
       expect(interrupted.status).toBe(201);
@@ -1325,12 +1326,12 @@ test("VT-37/38: a native correction cannot move to another viewer of the same ta
       expect((await as(second.cookie, "/api/computer/hand-back", "POST")).status).toBe(200);
       await close(peer);
       expect((await agentOf(api))?.state).toBe("working");
-      expect((await as(phone.cookie, `/api/talk/${interrupted.result.id}`, "POST", { version: 1, text: "Interrupted speech" })).status).toBe(409);
+      expect((await as(phone.cookie, `/api/talk/${interrupted.result.id}`, "POST", phrase("Interrupted speech"))).status).toBe(409);
       await close();
       const fresh = await watch(true);
       const pending = await start(page, fresh.viewer, body);
       expect(pending.status).toBe(201);
-      expect((await as(phone.cookie, `/api/talk/${pending.result.id}`, "POST", { version: 1, text: "Late correction" })).status).toBe(202);
+      expect((await as(phone.cookie, `/api/talk/${pending.result.id}`, "POST", phrase("Late correction"))).status).toBe(202);
       await close();
       const last = await watch(true);
       expect(last.viewer).not.toBe(fresh.viewer);
@@ -1346,7 +1347,7 @@ test("VT-37/38: a native correction cannot move to another viewer of the same ta
       release();
       await Promise.all([run, page.context().close(), peer.context().close()]);
     }
-  }, true, watchGates);
+  }, true, { ...watchGates, OPENOX_LIVE_TALK: live ? "1" : "0" });
 }, 95_000);
 
 test.if(process.platform === "darwin")("VT-39: the Swift watch corrects only its own chart task, without viewer input", async () => {

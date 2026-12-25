@@ -187,7 +187,7 @@ test("VT-17a/20a only a fresh clear final on a qualified route can submit; old c
     const turn = await listen(f, chat);
     for (const fields of [{ final: false }, { quality: "echo" }, { quality: "overlap" }, { quality: "unknown" }, { files: [] }, { answer: "Approve" }])
       expect((await finalPhrase(f, turn, "Hold this", fields)).status).toBe(400);
-    for (const text of ["Yes.", "允许一次", "Approve this action", "手动输入验证码", "/clear"])
+    for (const text of ["Yes.", "允许一次", "Approve this action", "手动输入验证码", "/clear", "Turn on automatic help.", "请关闭主动建议"])
       expect((await finalPhrase(f, turn, text)).status).toBe(400);
     expect((await speechState(f, turn)).state).toBe("ready");
     await chooseSpeech(f);

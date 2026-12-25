@@ -9,6 +9,7 @@ import { expectedModelSchema, messageSubmission } from "./message-actions";
 import { queueID, queueRouteKey, type QueuedMessage } from "./message-queue";
 import { needsSpeechReview } from "./speech-text";
 import { Approvals } from "./vm/approvals";
+import { automaticHelpChoice } from "./vm/discovery";
 
 type State = "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown";
 type Turn = {
@@ -192,7 +193,7 @@ export class TalkTurns {
     const body = await payload<{ version?: unknown; text?: unknown; final?: unknown; quality?: unknown }>(request, 20_000);
     if (turn.live) {
       if (body?.version !== 2 || Object.keys(body).length !== 4 || body.final !== true || body.quality !== "clear" ||
-        typeof body.text !== "string" || body.text.length > 4000 || needsSpeechReview(body.text))
+        typeof body.text !== "string" || body.text.length > 4000 || needsSpeechReview(body.text) || automaticHelpChoice(body.text))
         throw new HTTPError(400, "Review these words before sending.", "talk_review");
     } else if (body?.version !== 1 || Object.keys(body).length !== 2 || typeof body.text !== "string" || !body.text.trim() || body.text.length > 4_000)
       throw new HTTPError(400, "Send only the reviewed phrase.");

@@ -119,7 +119,7 @@ type Kind = { type: string; [key: string]: unknown };
 type Block = { id: string; createdAt: number; kind: Kind };
 type Prompt = { id: string; prompt: string; options: string[]; handedOff?: true };
 type View = { summary: Summary; blocks: Block[]; busy: boolean; pendingPrompt?: Prompt; follow: { label: string; message: string }[]; error: string | null; messageActions?: MessageActionsView; proactive?: ProactiveConversation;
-  modelIssue?: string; modelChanged?: boolean;
+  modelIssue?: string; modelChanged?: boolean; queueTarget?: string;
   /** Decision 0098: what the person sent while the chat worked, oldest first; `held` after a stop. Decision 0120: `steer` is meant for the run. */ queued?: { id: string; text: string; files: string[]; at: number; held?: true; steer?: true; manual?: true }[];
   /** Decision 0120: the chat works on the person's own request, so a message can go to the run. */ steerable?: true;
   /** Decision 0099: when the request now working began (epoch ms), if the Host started it. */ runStartedAt?: number };
@@ -3885,7 +3885,22 @@ function canOpenChatTalk() {
 function chatTalk() {
   const wrap = main?.querySelector<HTMLElement>(".composer-wrap"), id = shownId();
   if (!wrap || id === null || !canOpenChatTalk()) return;
-  if (id !== PENDING) { void openTalk(wrap, id); return; }
+  if (id !== PENDING) {
+    void openTalk(wrap, id, undefined, state.settings?.features?.liveTalk ? () => {
+      const view = state.view, choice = view?.summary.model;
+      if (shownId() !== id || !canOpenChatTalk() || !state.settings?.features?.liveTalk || !choice?.connectionId ||
+        !view || view.summary.id !== id || view.summary.temporary || view.summary.archived || view.summary.background ||
+        settingsOpen() || state.drawer || view.busy && !view.queueTarget || view.modelChanged) return;
+      const { provider, connectionId, modelId, thinkingLevel } = choice;
+      const last = view.blocks.at(-1)?.kind;
+      const input = view.blocks.findLast(block => block.kind.type === "userText")?.kind.text;
+      const answer = !view.busy && !view.error && last?.type === "agentContent" && !last.failure
+        ? (last.items as Item[] | undefined)?.at(-1)?.text : undefined;
+      return { chat: id, title: view.summary.title || t("untitled"), model: { provider, connectionId, modelId, thinkingLevel }, activity: view.summary.lastActivity,
+        task: view.busy ? view.queueTarget : undefined, input: typeof input === "string" ? input : undefined, answer };
+    } : undefined);
+    return;
+  }
   const origin = state.route, model = draftChoice(), settings = state.settings;
   if (!settings || origin.name !== "chat" || !model || !offered(settings, model)) { toast(t("modelUnavailableBody"), "error"); return; }
   void openTalk(wrap, {

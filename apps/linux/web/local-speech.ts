@@ -1,9 +1,10 @@
 import { nativeShell, type NativeSpeech } from "./client";
 import { locale, t } from "./i18n";
 
-export type Recognition = { lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void; abort(): void;
+export type Recognition = { lang: string; continuous: boolean; interimResults: boolean; start(track?: MediaStreamTrack): void; stop(): void; abort(): void;
   onstart?: (() => void) | null; processLocally?: boolean;
-  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onspeechstart?: (() => void) | null; onspeechend?: (() => void) | null;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string; confidence?: number }> & { isFinal: boolean }> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null; onend: (() => void) | null };
 type Engine = { new(): Recognition; available?(options: { langs: string[]; processLocally: true }): Promise<string> };
 type SpeechWindow = Window & { SpeechRecognition?: Engine; webkitSpeechRecognition?: Engine };

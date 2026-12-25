@@ -3,6 +3,7 @@ import { h, icon } from "./dom";
 import { t } from "./i18n";
 import { automaticSpeech, localSpeech, recognizer, type Recognition, type SpeechChoice } from "./local-speech";
 import { claimMicrophone } from "./voice";
+import { foregroundConversation, localOutput, sameSpeechTarget, speechTargetBody, type SpeechTarget } from "./live-talk";
 
 type Receipt = { id: string; chat: number; title: string; host: string; engine: "browser" | "auto"; target: "chat" | "task";
   state: "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown" };
@@ -17,7 +18,7 @@ export const talkAvailable = () => document.documentElement.hasAttribute("data-v
 
 type FirstChat = { title: string; host: string; reserve(): Promise<number | null> };
 
-export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, guide?: (label: string) => void) {
+export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, guide?: (label: string) => void, displayed?: () => SpeechTarget | undefined) {
   if (!talkAvailable() || !parent.isConnected) return;
   if (current) { current.root.querySelector<HTMLElement>("textarea:not([hidden]),button")?.focus(); return; }
   const before = document.activeElement, lifetime = new AbortController(), options = { signal: lifetime.signal };
@@ -29,7 +30,8 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     h("button", { type: "button", className: `button ${primary ? "primary" : "secondary"}`, "data-testid": `talk-${id}`, onclick: run }, label);
   const closeButton = h("button", { type: "button", className: "icon-button", "aria-label": t("close"), "data-testid": "talk-close",
     onclick: () => close() }, icon("close", 18));
-  const stopButton = button("stop-task", t("browserStopTask"), () => void stopTask());
+  let conversation: ReturnType<typeof foregroundConversation> | undefined;
+  const stopButton = button("stop-task", t("browserStopTask"), () => void (conversation ? conversation.stop() : stopTask()));
   stopButton.hidden = true;
   const root = h("section", { className: "talk-strip", role: "region", "aria-label": t("talk"), "data-testid": "talk-strip" },
     h("div", { className: "talk-heading" }, icon("mic", 17), title, stopButton, closeButton), status, words, actions);
@@ -52,6 +54,7 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
   function close() {
     if (lifetime.signal.aborted) return;
     lifetime.abort(); clearTimeout(poll); cut();
+    conversation?.end();
     current = undefined;
     root.remove();
     if (turn && !submitted && turn.state === "ready") void cancel(turn).catch(unconfirmed);
@@ -63,7 +66,7 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     actions.replaceChildren(...buttons);
   }
   function interrupt() {
-    if (words.hidden || !turn || stopping || !live()) { close(); return; }
+    if (conversation || words.hidden || !turn || stopping || !live()) { close(); return; }
     revision++;
     clearTimeout(poll);
     cut();
@@ -147,6 +150,44 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     changed();
     state("review", message, button("cancel", t("cancel"), close),
       ...guide ? [button("guide", t("talkGuide"), () => { const label = words.value.trim(); if (label) { close(); guide(label); } })] : [], submit);
+  }
+  async function reviewLive(text: string, original: SpeechTarget) {
+    if (!live()) return;
+    conversation = undefined;
+    words.value = text; words.hidden = false; words.readOnly = true;
+    if (!sameSpeechTarget(original, displayed?.())) { state("review", t("talkChanged")); return; }
+    state("checking", t("previewLoading"));
+    try {
+      const receipt = await api<Receipt & { checkedFor?: string }>("/api/talk", { method: "POST", live: true,
+        json: { version: 3, ...speechTargetBody(original) }, signal: AbortSignal.timeout(5000) });
+      if (!live() || !talkAvailable() || !sameSpeechTarget(original, displayed?.()) || receipt.state !== "ready" ||
+        receipt.chat !== original.chat || receipt.checkedFor !== original.task || receipt.engine !== "auto") {
+        await cancel(receipt);
+        if (live()) state("review", t("talkChanged"));
+        return;
+      }
+      turn = receipt;
+      stopButton.hidden = turn.target !== "task";
+      words.readOnly = false;
+      review(t("talkReview"));
+      poll = setTimeout(() => void check(), 1500);
+    } catch { if (live()) state("review", t("talkChanged")); }
+  }
+  async function startLive(choice: Exclude<SpeechChoice, { kind: "unavailable" }>, output: SpeechSynthesisVoice, original: SpeechTarget) {
+    if (!live() || !turn || !displayed || root.dataset.state !== "ready" || !talkAvailable()) return;
+    revision++; clearTimeout(poll);
+    const previous = turn;
+    turn = undefined;
+    stopButton.hidden = true;
+    state("checking", t("speechPreparing"));
+    try { await cancel(previous); }
+    catch { if (live()) state("failed", t("speechCheckFailed")); return; }
+    if (!live()) return;
+    if (!sameSpeechTarget(original, displayed())) { state("failed", t("talkChanged")); return; }
+    conversation = foregroundConversation({ read: displayed, current: live, close, draw: state, button, status, words, stop: stopButton,
+      name: value => title.replaceChildren(value, h("span", {}, previous.host)),
+      review: (text, target) => void reviewLive(text, target) }, original, choice, output);
+    await conversation.start();
   }
   async function bind(id?: number, expected?: Receipt["engine"]) {
     const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: trial ? 2 : 1,
@@ -258,7 +299,14 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     if (choice.kind === "unavailable") { state("unavailable", choice.message); return; }
     const once = engine === "auto" && choice.kind === "service";
     const begin = button(once ? "service" : "start", t(once ? "speechServiceOnce" : "talkStart"), () => void start(choice, engine), true);
-    state("ready", engine === "auto" ? `${choice.message} ${t("talkReviewHint")}` : choice.message, begin);
+    const original = turn && engine === "auto" ? displayed?.() : undefined;
+    const voice = original && localOutput(choice);
+    if (original && voice) {
+      root.dataset.duplex = "";
+      begin.textContent = t("talkLiveReview");
+      state("ready", `${choice.message} ${t("talkLiveNotice")}`, begin,
+        button("handsfree", t("talkLiveStart"), () => void startLive(choice, voice, original)));
+    } else state("ready", engine === "auto" ? `${choice.message} ${t("talkReviewHint")}` : choice.message, begin);
     if (turn) poll = setTimeout(() => void check(), 1500);
     begin.focus({ preventScroll: true });
   } catch (error) { failed(error); }
