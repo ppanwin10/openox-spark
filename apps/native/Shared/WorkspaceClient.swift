@@ -299,6 +299,15 @@ nonisolated struct WorkspaceClient: Sendable {
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
         }
+
+        func reference(for section: SettingsSection) -> URL? {
+            guard settingsSections.contains(section) else { return nil }
+            return switch section {
+            case .help: URL(string: "https://github.com/ppanwin10/openox-spark#readme")
+            case .legal: URL(string: "https://github.com/ppanwin10/openox-spark/blob/main/LICENSE")
+            default: nil
+            }
+        }
     }
 
     private struct Settings: Decodable {

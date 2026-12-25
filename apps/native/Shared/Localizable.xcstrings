@@ -5595,6 +5595,21 @@
         }
       }
     },
+    "Help center": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "帮助中心" } }
+      }
+    },
+    "Open-source license": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开源许可证" } }
+      }
+    },
+    "AI responses can be inaccurate. Check important information before acting on it.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "AI 回答可能有误，采取行动前请核实重要信息。" } }
+      }
+    },
     "Help & support": {
       "localizations": {
         "zh-Hans": {

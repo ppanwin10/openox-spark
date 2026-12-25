@@ -50,6 +50,8 @@
 	<string>$(OX_NATIVE_WORKSPACE)</string>
 	<key>OXNativeWorkspaceLanguage</key>
 	<string>$(OX_NATIVE_WORKSPACE_LANGUAGE)</string>
+	<key>OXNativeSettingsSupport</key>
+	<string>$(OX_NATIVE_SETTINGS_SUPPORT)</string>
 	<key>OXNativeAccessSettings</key>
 	<string>$(OX_NATIVE_ACCESS_SETTINGS)</string>
 	<key>OXNativeRichContent</key>

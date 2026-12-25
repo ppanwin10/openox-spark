@@ -25,6 +25,31 @@ struct WorkspaceSettingsCard<Content: View>: View {
     }
 }
 
+private struct WorkspaceSettingLabel: View {
+    let title: String
+    var value: String?
+    let symbol: String
+    var symbolSize: CGFloat = 12
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            let stacked = typeSize >= .xxLarge
+            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                Text(verbatim: title).layoutPriority(1)
+                if !stacked { Spacer(minLength: 0) }
+                if let value, !value.isEmpty { Text(verbatim: value).foregroundStyle(Theme.workspaceSecondary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: symbol).font(.system(size: symbolSize, weight: .medium))
+                .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+        }
+        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 12).padding(.horizontal, 18).frame(minHeight: 56).contentShape(Rectangle())
+    }
+}
+
 struct WorkspaceSettingLink: View {
     @Environment(\.workspaceStrings) private var ui
     let title: String
@@ -32,24 +57,10 @@ struct WorkspaceSettingLink: View {
     var value: String?
     var external = false
     let action: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                let stacked = typeSize >= .xxLarge
-                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
-                layout {
-                    Text(verbatim: title).layoutPriority(1)
-                    if !stacked { Spacer(minLength: 0) }
-                    if let value, !value.isEmpty { Text(verbatim: value).foregroundStyle(Theme.workspaceSecondary) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: external ? "arrow.up.forward" : "chevron.right")
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-            }
-            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 12).padding(.horizontal, 18).frame(minHeight: 56).contentShape(Rectangle())
+            WorkspaceSettingLabel(title: title, value: value, symbol: external ? "arrow.up.forward" : "chevron.right")
         }
         .buttonStyle(WorkspacePress())
         .accessibilityHint(external ? ui("Open full workspace") : "")
@@ -114,13 +125,15 @@ private extension WorkspaceClient.SettingsSection {
 struct WorkspaceSettingsView: View {
     @Environment(\.workspaceStrings) private var ui
     private typealias Section = WorkspaceClient.SettingsSection
-    private enum Pane {
+    private enum Pane: Hashable {
         case general, language, voice, input
+        case reference(Section, URL)
 
         var section: Section {
             switch self {
             case .general, .language: .general
             case .voice, .input: .voice
+            case .reference(let section, _): section
             }
         }
 
@@ -128,7 +141,7 @@ struct WorkspaceSettingsView: View {
             switch self {
             case .language: .general
             case .input: .voice
-            case .general, .voice: nil
+            case .general, .voice, .reference: nil
             }
         }
 
@@ -136,7 +149,7 @@ struct WorkspaceSettingsView: View {
             switch self {
             case .input: ui("Voice input")
             case .language: ui("Language")
-            case .general, .voice: section.title(ui)
+            case .general, .voice, .reference: section.title(ui)
             }
         }
     }
@@ -147,6 +160,11 @@ struct WorkspaceSettingsView: View {
     @State private var pane: Pane?
     @State private var choosingModel = false
     @State private var access: WorkspaceAccessView.Page?
+    #if os(macOS)
+    @State private var help: WorkspaceRailHelp?
+    #else
+    @State private var reporting = false
+    #endif
     @State private var readingHelp = true
     @State private var saving = false
     @State private var voiceName: String?
@@ -171,7 +189,8 @@ struct WorkspaceSettingsView: View {
                         Color.black.opacity(scheme == .dark ? 0.4 : 0.1).ignoresSafeArea().contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityHidden(true).disabled(busy)
-                    layout(wide: bounds.size.width >= 900 && !typeSize.isAccessibilitySize)
+                    layout(wide: bounds.size.width >= 900 && !typeSize.isAccessibilitySize,
+                           shortcuts: index.desktopShell && bounds.size.width >= 768)
                         .frame(width: min(800, max(1, bounds.size.width - 32)), height: min(600, max(1, bounds.size.height - 40)))
                         .background(Theme.settingsBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 32, style: .circular))
@@ -187,6 +206,15 @@ struct WorkspaceSettingsView: View {
         .interactiveDismissDisabled(busy)
         .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
         .sheet(item: $access) { WorkspaceAccessView(page: $0, client: client, session: session) }
+        #if os(macOS)
+        .sheet(item: $help) { WorkspaceRailHelpView(item: $0) }
+        #else
+        .alert(ui("Report an issue"), isPresented: $reporting) {
+            Button(ui("OK"), role: .cancel) {}.accessibilityIdentifier("workspace.report-close")
+        } message: {
+            Text(ui("A support submission channel is not configured for this preview. Nothing will be sent."))
+        }
+        #endif
     }
 
     private func close() {
@@ -199,7 +227,7 @@ struct WorkspaceSettingsView: View {
         session.openFull(path)
     }
 
-    private func layout(wide: Bool) -> some View {
+    private func layout(wide: Bool, shortcuts: Bool = false) -> some View {
         let page = pane ?? (wide ? .general : nil)
         return HStack(spacing: 0) {
             if wide || page == nil {
@@ -219,7 +247,9 @@ struct WorkspaceSettingsView: View {
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: page == .voice ? 24 : 20) {
-                                if page == .language { language }
+                                if case .reference(let section, let url) = page {
+                                    reference(section, url: url, shortcuts: shortcuts)
+                                } else if page == .language { language }
                                 else if page == .voice { voice }
                                 else { general(wide: wide) }
                             }
@@ -239,15 +269,21 @@ struct WorkspaceSettingsView: View {
         AppModel.nativeAccessSettings && client.device != nil ? WorkspaceAccessView.Page(rawValue: section.path) : nil
     }
 
+    private func detail(_ section: Section) -> Pane? {
+        switch section {
+        case .general: return .general
+        case .voice where index.voiceInput: return .voice
+        default:
+            guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }
+            return .reference(section, url)
+        }
+    }
+
     private func choose(_ section: Section) {
         guard current, !busy else { return }
-        switch section {
-        case .general: pane = .general
-        case .voice where index.voiceInput: pane = .voice
-        default:
-            if let page = accessPage(section) { access = page }
-            else { full(section.path) }
-        }
+        if let page = detail(section) { pane = page }
+        else if let page = accessPage(section) { access = page }
+        else { full(section.path) }
     }
 
     private func navigation(wide: Bool, page: Pane?) -> some View {
@@ -263,7 +299,7 @@ struct WorkspaceSettingsView: View {
                 VStack(spacing: wide ? 4 : 0) {
                     ForEach(index.settingsSections) { section in
                         let selected = page?.section == section
-                        let external = section != .general && !(section == .voice && index.voiceInput) && accessPage(section) == nil
+                        let external = detail(section) == nil && accessPage(section) == nil
                         Button { choose(section) } label: {
                             HStack(spacing: wide ? 11 : 12) {
                                 Image(systemName: section.symbol).font(.system(size: 15))
@@ -375,6 +411,47 @@ struct WorkspaceSettingsView: View {
         WorkspaceSettingLink(title: title, id: "destination.settings/\(key)", value: value, external: true) {
             full("settings/" + key)
         }
+    }
+
+    private func reference(_ section: Section, url: URL, shortcuts: Bool) -> some View {
+        let legal = section == .legal
+        return VStack(alignment: .leading, spacing: legal ? 20 : 24) {
+            if legal {
+                Text(ui("AI responses can be inaccurate. Check important information before acting on it."))
+                    .font(.system(size: caption)).fixedSize(horizontal: false, vertical: true).frame(minHeight: 20)
+                    .accessibilityIdentifier("workspace.legal-warning")
+            }
+            WorkspaceSettingsCard(verticalInset: legal ? 0 : 6) {
+                Link(destination: url) {
+                    WorkspaceSettingLabel(title: legal ? ui("Open-source license") : ui("Help center"), symbol: "arrow.up.forward")
+                }
+                .buttonStyle(WorkspacePress()).foregroundStyle(Theme.text)
+                .accessibilityHint(ui("Open in browser"))
+                .accessibilityIdentifier(legal ? "workspace.license" : "workspace.help-center")
+                .modifier(WorkspaceLinkReview())
+                #if os(macOS)
+                if !legal && shortcuts {
+                    Theme.settingsDivider
+                    WorkspaceSettingLink(title: WorkspaceRailHelp.shortcuts.title(ui), id: "settings-shortcuts") { help = .shortcuts }
+                }
+                #endif
+            }
+            if !legal {
+                WorkspaceSettingsCard(verticalInset: 6) {
+                    Button {
+                        #if os(macOS)
+                        help = .report
+                        #else
+                        reporting = true
+                        #endif
+                    } label: {
+                        WorkspaceSettingLabel(title: ui("Report an issue"), symbol: "ladybug", symbolSize: 16)
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.report")
+                }
+            }
+        }
+        .disabled(!current)
     }
 
     @ViewBuilder private var language: some View {

@@ -73,6 +73,7 @@ final class AppModel {
     let store = HostStore()
     static let nativeWorkspace = (Bundle.main.object(forInfoDictionaryKey: "OXNativeWorkspace") as? String)?.uppercased() == "YES"
     static let nativeWorkspaceLanguage = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeWorkspaceLanguage") as? String)?.uppercased() == "YES"
+    static let nativeSettingsSupport = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeSettingsSupport") as? String)?.uppercased() == "YES"
     static let nativeAccessSettings = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeAccessSettings") as? String)?.uppercased() == "YES"
     static let nativeRichContent = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeRichContent") as? String)?.uppercased() == "YES"
     static let nativeFilePlayback = nativeWorkspace && (Bundle.main.object(forInfoDictionaryKey: "OXNativeFilePlayback") as? String)?.uppercased() == "YES"

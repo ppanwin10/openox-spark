@@ -110,7 +110,7 @@ struct WorkspaceLinkReview: ViewModifier {
             }
         } else {
             reviewed.alert(ui("Open link?"), isPresented: Binding(get: { link != nil }, set: { if !$0 { link = nil } }), presenting: link) { destination in
-                Button(ui("Cancel"), role: .cancel) {}
+                Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.cancel-link")
                 if HostAddress.origin(of: destination.url) != nil {
                     Button(ui("Open in browser")) { openURL(destination.url) }
                         .accessibilityIdentifier("workspace.open-link")
