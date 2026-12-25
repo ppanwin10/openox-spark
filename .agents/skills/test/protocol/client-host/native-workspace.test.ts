@@ -1468,6 +1468,13 @@ for (const compact of [false, true]) test(`NXW-494/497/498 Browser keeps its chi
     await id("browser-shopping").click();
     await id("shop-setup-ebay").waitFor();
     expect(await id("shop-toggle-ebay").count()).toBe(0);
+    const hit = await id("shop-toggle-bestbuy").evaluate(node => {
+      const frame = (node.closest("label") ?? node).getBoundingClientRect();
+      const more = document.querySelector('[data-testid="shop-menu-bestbuy"]')!.getBoundingClientRect();
+      return { side: Math.min(frame.width, frame.height), gap: frame.left - more.right };
+    });
+    expect(hit.side).toBeGreaterThanOrEqual(44);
+    expect(hit.gap).toBeGreaterThanOrEqual(0);
     await id("shop-toggle-bestbuy").click();
     await page.locator('[data-testid="shop-toggle-bestbuy"]:enabled:checked').waitFor();
     expect((await f.json("/api/shopping")).sources.bestbuy.enabled).toBeTrue();
@@ -1546,6 +1553,14 @@ test("NXW-495 lost Browser replies and a peer ZIP edit require readback without 
     expect(await code.inputValue()).toBe("02108");
     await recheck.click();
     await open.filter({ hasText: "02108" }).waitFor();
+    await open.click();
+    await code.fill("10001");
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/settings");
+    await f.json("/api/shopping", "PUT", { postcode: "30301" });
+    await refreshed;
+    await editor.getByTestId("dialog-cancel").click();
+    await id("dialog").getByTestId("dialog-confirm").click();
+    await open.filter({ hasText: "30301" }).waitFor({ timeout: 4000 });
     expect(writes).toEqual(["PATCH", "PATCH", "PATCH"]);
   } finally { await page.context().close(); }
 }, browserTrial), 50_000);
