@@ -309,6 +309,34 @@ test.if(process.platform === "darwin")("VT-16c–18c/20c Swift uses only a quali
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 145_000);
 
+test.if(process.platform === "darwin")("VT-16d–20d native conversation uses one complete phrase, cuts playback and never resumes after interruption", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-foreground-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-live-talk");
+    await fixture(async f => {
+      const model = await useRouted(f, () => undefined);
+      const route = f.host.talk.route.bind(f.host.talk);
+      const texts: string[] = [];
+      f.host.talk.route = async (request, parts, ...args) => {
+        if (request.method === "POST" && parts.length === 1) texts.push((await request.clone().json()).text);
+        return route(request, parts, ...args);
+      };
+      for (const action of ["interruption", "conversation"]) {
+        const chat = await newChat(f), input = { origin: f.origin, cookie: f.phone, connection: f.host.profile.id, chat, action };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "ignore", stderr: "inherit", timeout: 28_000 });
+        expect(await child.exited).toBe(0);
+        const expected = action === "interruption" ? [] : ["What time is the train?"];
+        const result = await idle(f, chat);
+        expect(result.busy).toBeFalse();
+        expect(texts).toEqual(expected);
+        expect(said(result)).toEqual(expected);
+        expect(f.host.queue.list(chat)).toEqual([]);
+        expect(model.work).toHaveLength(expected.length);
+      }
+    }, liveSpeech, alone);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 135_000);
+
 test("VT-33/34 native Talk checks the visible route and activity, then steers the exact admitted request once", async () => {
   await fixture(async f => {
     const model = await useRouted(f), chat = await newChat(f);

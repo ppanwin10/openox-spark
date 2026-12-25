@@ -1,5 +1,25 @@
 import Foundation
 
+@MainActor
+private final class ControlledConversation: WorkspaceConversation.Audio {
+    var listener: ((WorkspaceConversation.Event) -> Void)?
+    var heard: [String] = []
+    var playing = false
+
+    func listen(_ receive: @escaping (WorkspaceConversation.Event) -> Void) async throws {
+        precondition(listener == nil)
+        listener = receive
+    }
+
+    func speak(_ text: String) {
+        heard.append(text)
+        playing = true
+    }
+
+    func interrupt() { playing = false }
+    func stop() { listener = nil; interrupt() }
+}
+
 @main
 struct ConversationJourney {
     struct Input: Decodable {
@@ -18,6 +38,10 @@ struct ConversationJourney {
         let index = try await client.index(), chat = try await client.chat(input.chat)
         guard let model = chat.summary.model, index.checkedTalk, index.liveTalk == (input.action != "older") else {
             throw WorkspaceClient.Issue.incompatible
+        }
+        if input.action == "conversation" || input.action == "interruption" {
+            try await conversation(client, chat: chat, interrupt: input.action == "interruption")
+            return
         }
         func begin(live: Bool) async throws -> WorkspaceClient.TalkTurn {
             try await client.startTalk(in: input.chat, model: model, task: chat.queueTarget,
@@ -85,5 +109,82 @@ struct ConversationJourney {
             let result = try await client.withdrawTalk(held)
             precondition(result.state == .cancelled)
         }
+    }
+
+    @MainActor
+    static func conversation(_ client: WorkspaceClient, chat: WorkspaceClient.Chat, interrupt: Bool) async throws {
+        let audio = ControlledConversation()
+        var visible = true, shown = chat, accepted = 0
+        guard let target = WorkspaceConversation.Target(chat) else { throw WorkspaceClient.Issue.route }
+        let call = WorkspaceConversation(client: client, target: target, audio: audio, fallback: "Read the result in chat.",
+            displayed: { visible ? WorkspaceConversation.Target(shown) : nil }, received: { _ in accepted += 1 })
+        func until(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(7)
+            while !ready() {
+                guard ContinuousClock.now < deadline else { throw WorkspaceClient.Issue.checkUnavailable }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        precondition(audio.listener == nil)
+        call.start()
+        try await until { call.phase == .listening }
+        let first = audio.listener!
+        first(.began)
+        first(.words("Not finished", final: false, confidence: 1))
+        first(.ended)
+        if interrupt {
+            visible = false
+            first(.words("Too late.", final: true, confidence: 1))
+            try await until { audio.listener == nil }
+            visible = true
+            try await Task.sleep(for: .milliseconds(1100))
+            precondition(audio.listener == nil && accepted == 0 && !audio.playing)
+            call.end()
+            return
+        }
+        try await Task.sleep(for: .milliseconds(1010))
+        precondition(accepted == 0 && call.words == "Not finished")
+        call.mute()
+        try await until { call.phase == .muted }
+        precondition(audio.listener == nil && call.words.isEmpty)
+        first(.words("Late result.", final: true, confidence: 1))
+        call.unmute()
+        try await until { call.phase == .listening }
+        let active = audio.listener!
+        first(.began)
+        first(.words("Earlier capture.", final: true, confidence: 1))
+        first(.ended)
+        active(.began)
+        active(.words("What time", final: false, confidence: 1))
+        active(.ended)
+        try await Task.sleep(for: .milliseconds(330))
+        active(.began)
+        active(.words("What time is the train?", final: true, confidence: 0.96))
+        active(.ended)
+        try await until { accepted == 1 }
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            guard ContinuousClock.now < deadline else { throw WorkspaceClient.Issue.checkUnavailable }
+            try await Task.sleep(for: .milliseconds(60))
+            shown = try await client.chat(chat.summary.id)
+        } while shown.busy || shown.blocks.isEmpty
+        try await until { call.phase == .listening && audio.playing }
+        precondition(audio.heard == ["Answer 1"])
+        let fresh = audio.listener!
+        fresh(.began)
+        precondition(!audio.playing)
+        fresh(.words("Answer 1", final: true, confidence: 1))
+        fresh(.ended)
+        try await until { call.phase == .listening && call.words.isEmpty }
+        let last = audio.listener!
+        last(.began)
+        last(.began)
+        last(.words("Check the route.", final: true, confidence: 1))
+        last(.ended)
+        try await until { call.phase == .review }
+        precondition(call.words == "Check the route." && accepted == 1 && audio.listener == nil)
+        call.end()
+        last(.words("Do not send.", final: true, confidence: 1))
+        precondition(!audio.playing && audio.listener == nil && accepted == 1)
     }
 }
