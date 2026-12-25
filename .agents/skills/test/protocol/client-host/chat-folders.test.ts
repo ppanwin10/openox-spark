@@ -874,6 +874,7 @@ for (const compact of [false, true]) test(`NXW-506/507/511 original connector di
       expect(await query.inputValue()).toBe("github.com");
       await id("folder-add").click();
       await id("folder-entry").filter({hasText:"Documents"}).click();
+      await id("folder-access-readWrite").check();
       await id("folder-entry").filter({hasText:"Trail notes"}).click();
       await id("folder-where").filter({hasText:folder}).waitFor();
       expect(await id("folder-access-readOnly").isChecked()).toBeTrue();
@@ -950,7 +951,12 @@ test("NXW-506/510 missing list, stale directory and lost reply stay recoverable 
     await id("folder-check").waitFor();
     expect((await f.json(inventory)).folders).toHaveLength(1);
     await shot(page,"share-lost");
+    broken = true;
     await id("folder-check").click();
+    await id("folders-retry").waitFor({timeout:4000});
+    expect(changes).toEqual(["PATCH"]);
+    broken = false;
+    await id("folders-retry").click();
     await id("folder-row").filter({hasText:folder}).waitFor();
     expect(changes).toEqual(["PATCH"]);
     await id("folder-menu").click();
