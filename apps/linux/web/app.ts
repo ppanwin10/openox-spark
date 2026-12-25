@@ -16,7 +16,7 @@ import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUp
 import { phoneKit } from "./overlay-kit";
 import { avatar, cachedSchedules, cachedSkills, importServiceFile, loadSchedules, loadSkills, openSkillDetails, renderSchedules, scheduleCard, skillCard, type PageHost } from "./capabilities";
 import { applyMuseAccent, applyTheme, clearSignOutCheck, closeSettings, focusModelConnection, museSettingsTabs, richSettingsTabs, openSettings, refreshSettings, settingsOpen, settingsTab, settingsTabs, showAdvancedServices, type Device, type ModelChoice, type Settings,
-  pendingSettingsVerification, settingsHeading, showConnector, workspaceAppearance, type SettingsHost, type SettingsTab, type Provider } from "./settings";
+  pendingSettingsVerification, reflowSettings, settingsHeading, showConnector, workspaceAppearance, type SettingsHost, type SettingsTab, type Provider } from "./settings";
 import { answeredCard, answerNote, approvalCard, formCard, pageHandoffCard, pageItem, refreshSignIns, type PageCard, type PromptContext, type PromptKind } from "./prompts";
 import { closeViewerIn, isPageOpen, openViewer, pagesChanged, refreshOpenPages, retireViewerHandoff, type MuseViewer } from "./viewer";
 import { mountBrowserPanel, mountComputerView, type BrowserPanel } from "./browser-panel";
@@ -7051,6 +7051,7 @@ function route() {
     if (!state.paired) return;
     if (!app.querySelector(".shell")) { settingsReplace = true; state.route = { name: "chat", id: null }; renderShell(); }
     else if (!settingsOpen()) settingsReplace = false;
+    else if (target.review !== undefined || target.advanced || target.setup) settingsReplace = true;
     closeDrawer();
     if (!target.tab && wide.matches) history.replaceState(null, "", "#/settings/general");
     if (target.connector) showConnector(target.connector, target.setup);
@@ -7395,7 +7396,7 @@ function updateDesktopLayout() {
   refreshAppShell(true);
   syncDrawer();
   resizeComposer();
-  if (settingsOpen()) openSettings(settingsHost, settingsTab());
+  reflowSettings();
 }
 for (const size of [railWidth, listWidth, finePointer]) size.addEventListener("change", updateDesktopLayout);
 wide.addEventListener("change", () => {
@@ -7404,7 +7405,7 @@ wide.addEventListener("change", () => {
   if (!wide.matches && proactiveMode()) { automaticAgentPanel = false; state.agent = null; closeMuseAgent(); }
   state.drawer = false;
   if (contextRoute() || state.route.name === "space") syncDrawer(); else renderShell();
-  if (settingsOpen()) openSettings(settingsHost, settingsTab());
+  reflowSettings();
 });
 window.addEventListener("ox-files", () => { if (museMode()) { refreshLibrary(); refreshDiscovery(); } });
 document.addEventListener("keydown", event => { if (event.key === "Escape" && state.drawer) closeDrawer(); });

@@ -366,6 +366,22 @@ function setupInput() {
   return !!body?.hasAttribute("data-name-edit") || !!body?.querySelector<HTMLInputElement>('[data-testid="repository-url"]')?.value;
 }
 
+function pendingChoice() {
+  return !!(current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue")) ||
+    current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]')) ||
+    current === "general" && body?.querySelector("[data-routine-hold]") ||
+    (current === "websearch" || current === "shopping") && body?.querySelector("[data-browser-hold]"));
+}
+
+function unfinishedSettings() {
+  return pendingChoice() || setupInput() || passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() ||
+    dataPage?.pending() || !!body?.querySelector(".device-revoke[aria-busy=true]");
+}
+
+export function reflowSettings() {
+  if (dialog?.open && !unfinishedSettings()) openSettings(host, current);
+}
+
 function focusSetup() {
   if (!setupFocus || !dialog?.open || !body || !host.currentDevice()) return;
   const entry = body.querySelector<HTMLElement>(`[data-testid="${setupFocus}"]`);
@@ -378,26 +394,23 @@ function focusSetup() {
 export function openSettings(context: SettingsHost, tab: SettingsTab | null, review?: string) {
   storeRequest = undefined;
   let request: string | undefined;
-  if (review !== undefined) {
+  if (review !== undefined || pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) {
     const settings = context.settings();
     const verifying = settings && pendingSettingsVerification(settings);
-    if (setupInput() || passwordPage?.busy() || connectorPage?.pending() || permissionPage?.pending() || dataPage?.pending() ||
-        body?.querySelector(".device-revoke[aria-busy=true]") || document.querySelector("dialog[open]:not(.settings-dialog)") ||
-        dialog?.open && verifying && (current !== tab || !tab)) {
+    if (unfinishedSettings() || document.querySelector("dialog[open]:not(.settings-dialog)") || dialog?.open && verifying && (current !== tab || !tab)) {
+      pendingConnector = undefined;
+      pendingAdvanced = false;
       history.replaceState(null, "", current ? "#/settings/" + current : "#/settings");
       return;
     }
-    history.replaceState(null, "", tab ? "#/settings/" + tab : "#/settings");
-    if (settings && privateConnection() && !verifying) {
-      if (tab === "secrets" && settings.features?.storeSettings) storeRequest = storeDestination(review);
-      if (!tab ? settings.features?.signOutReview : tab === "data" ? settings.features?.dataSettings : tab === "security" || tab === "permissions" ?
-          settings.features?.accessPanels : settings.features?.setupSettings) request = review;
+    if (review !== undefined) {
+      history.replaceState(null, "", tab ? "#/settings/" + tab : "#/settings");
+      if (settings && privateConnection() && !verifying) {
+        if (tab === "secrets" && settings.features?.storeSettings) storeRequest = storeDestination(review);
+        if (!tab ? settings.features?.signOutReview : tab === "data" ? settings.features?.dataSettings : tab === "security" || tab === "permissions" ?
+            settings.features?.accessPanels : settings.features?.setupSettings) request = review;
+      }
     }
-  }
-  if ((pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) && connectorPage?.pending()) {
-    pendingConnector = undefined;
-    pendingAdvanced = false;
-    return;
   }
   stopVoicePreview();
   voiceList = false;
@@ -486,13 +499,9 @@ export function refreshSettings(tab?: SettingsTab) {
     entry.href = personal ? "#/activity" : "#/schedules";
     entry.querySelector("span")!.textContent = t(personal ? "personalActivity" : "schedules");
   }
-  if (!dialog?.open || !current || (tab && tab !== current) || dialog.querySelector(".menu") || setupInput()) return;
+  if (!dialog?.open || !current || (tab && tab !== current) || dialog.querySelector(".menu") || setupInput() || pendingChoice()) return;
   if (museSettings() && current === "services" && body?.getAttribute("aria-busy") === "true") return;
-  if (current === "voiceinput" && (voiceSave || body?.querySelector(".voice-input-issue"))) return;
-  if (current === "voice" && (readingSave || body?.querySelector('[data-testid="voice-choice-check"]'))) return;
-  if (current === "general" && body?.querySelector("[data-routine-hold]")) return;
   if (current === "security" && body?.querySelector(".device-revoke[aria-busy=true]")) return;
-  if ((current === "websearch" || current === "shopping") && body?.querySelector("[data-browser-hold]")) return;
   if (current === "secrets" && passwordPage && passwordPage.target === body) { passwordPage.refresh(); return; }
   if (current === "data" && dataPage && dataPage.target === body) { dataPage.refresh(); return; }
   if (current === "services" && connectorPage && connectorPage.target === body) { connectorPage.refresh(); return; }
@@ -523,9 +532,8 @@ function signOutControl() {
         return;
       }
       if (entry.disabled) return;
-      const idle = () => dialog?.open && dialog.contains(entry) && !voiceSave && !readingSave && !setupInput() &&
-        !passwordPage?.busy() && !permissionPage?.pending() && !connectorPage?.pending() && !dataPage?.pending() &&
-        !body?.querySelector('[aria-busy="true"],[data-browser-hold],[data-routine-hold],[data-testid="voice-choice-check"]');
+      const idle = () => dialog?.open && dialog.contains(entry) && !voiceSave && !readingSave && !unfinishedSettings() &&
+        !body?.querySelector('[aria-busy="true"]');
       const clear = async () => !!scope && current?.(scope) && idle() && await host.clearForSignOut() && idle() && current(scope);
       entry.disabled = true;
       status.hidden = true;
