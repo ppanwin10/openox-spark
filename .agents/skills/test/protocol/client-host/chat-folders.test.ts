@@ -752,7 +752,9 @@ test("NXW-502/504 saving publishes only one current folder and never publishes a
   const file = join(f.host.paths.profiles, f.host.profile.id, "vm/state/folders.json");
   await mkdir(file);
   try {
-    expect((await change(first)).ok).toBeFalse();
+    const failure = await change(first);
+    expect(failure.ok).toBeFalse();
+    expect(await failure.text()).not.toContain(f.host.paths.data);
     expect((await f.json("/api/folders")).folders).toEqual([]);
   } finally { await rm(file, { recursive: true }); }
   const race = await Promise.all([change(first), change({ ...first, access: "readWrite" })]);
@@ -804,14 +806,13 @@ test("NXW-503 a saved folder changes actual file access and Stop leaves the file
     };
     expect(await begin(f,chat)).toBeUndefined();
     await finish(f,chat);
-    return result;
+    return JSON.parse(result);
   };
-  const readOnly = await attempt();
-  expect(readOnly).toContain(marker);
-  expect(readOnly).toContain('"saved":false');
+  expect(await attempt()).toEqual({ contents: marker, saved: false });
   expect((await access("readWrite")).folders[0]).toMatchObject({id,access:"readWrite"});
-  expect(await attempt()).toContain('"saved":true');
+  expect(await attempt()).toEqual({ contents: marker, saved: true });
   expect((await access("readOnly")).folders[0]).toMatchObject({id,access:"readOnly"});
+  expect(await attempt()).toEqual({ contents: marker, saved: false });
   await f.restart();
   const checked = await f.json(inventory);
   expect(checked.folders[0]).toMatchObject({id,display:folder,access:"readOnly"});
