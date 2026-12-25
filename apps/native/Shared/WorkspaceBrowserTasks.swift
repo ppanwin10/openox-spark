@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceBrowserTasks: View {
+    @Environment(\.workspaceStrings) private var ui
     private typealias Item = WorkspaceClient.BrowserTask
     let client: WorkspaceClient
     let session: WorkspaceSession
@@ -44,7 +45,7 @@ struct WorkspaceBrowserTasks: View {
                 if let desktop { computer(desktop) }
                 else if desktopFailed {
                     Button { retry += 1 } label: {
-                        Label(String(localized: "Check computer status again"), systemImage: "arrow.clockwise")
+                        Label(ui("Check computer status again"), systemImage: "arrow.clockwise")
                             .frame(minHeight: 44)
                     }
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.browser-computer-retry")
@@ -55,13 +56,13 @@ struct WorkspaceBrowserTasks: View {
             }
             if let problem {
                 Text(verbatim: problem).font(.callout)
-                Button(String(localized: "Try Again")) { retry += 1 }
+                Button(ui("Try Again")) { retry += 1 }
                     .buttonStyle(PillButtonStyle(kind: .secondary))
                     .accessibilityIdentifier("workspace.browser-list-retry")
             } else if let pages {
                 heading(pages.count)
                 if pages.isEmpty {
-                    Text(String(localized: "No browsers open. Start one with +, or ask your agent to look something up."))
+                    Text(ui("No browsers open. Start one with +, or ask your agent to look something up."))
                         .font(.callout).foregroundStyle(Theme.workspaceSecondary)
                         .accessibilityIdentifier("workspace.browsers-empty")
                 } else {
@@ -92,11 +93,11 @@ struct WorkspaceBrowserTasks: View {
         .onChange(of: phase) { _, value in
             if value != .active { request = nil; closing = nil; pages = nil }
         }
-        .alert(String(localized: "Close “\(closing?.name ?? "")”?"),
+        .alert(ui("Close “\(closing?.name(ui) ?? "")”?"),
                isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }), presenting: closing) { item in
-            Button(String(localized: "Close browser"), role: .destructive) { request = .close(item) }
+            Button(ui("Close browser"), role: .destructive) { request = .close(item) }
                 .accessibilityIdentifier("workspace.browser-confirm-close")
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(ui("Cancel"), role: .cancel) {}
         }
         .workspaceScreen(isPresented: $watching, client: client, session: session)
         #if os(iOS)
@@ -114,19 +115,19 @@ struct WorkspaceBrowserTasks: View {
 
     private func heading(_ count: Int) -> some View {
         HStack(spacing: 12) {
-            Text(count == 1 ? String(localized: "1 browser task") : String(localized: "\(count.formatted()) browser tasks"))
+            Text(count == 1 ? ui("1 browser task") : ui("\(count.formatted()) browser tasks"))
                 .font(.system(size: siteSize)).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace.browsers-count")
             Spacer(minLength: 0)
             if request != nil { ProgressView().controlSize(.small) }
-            WorkspaceAction(title: String(localized: "New browser"), icon: "plus", id: "browser-new") { request = .create }
+            WorkspaceAction(title: ui("New browser"), icon: "plus", id: "browser-new") { request = .create }
                 .background { Circle().fill(Theme.surface).frame(width: 36, height: 36) }
         }
     }
 
     private func computer(_ status: WorkspaceScreenClient.Status) -> some View {
-        let detail = !status.enabled ? String(localized: "Remote control is off") :
-            status.bridge ? String(localized: "Remote control is on") : String(localized: "Not available")
+        let detail = !status.enabled ? ui("Remote control is off") :
+            status.bridge ? ui("Remote control is on") : ui("Not available")
         return layout {
             Button {
                 guard current, !session.holdsHostSwitch else { return }
@@ -140,7 +141,7 @@ struct WorkspaceBrowserTasks: View {
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.browser-computer")
             if session.host.kind == .remote && status.canWatch {
-                Button(String(localized: "Watch screen")) { watching = true }
+                Button(ui("Watch screen")) { watching = true }
                     .font(.callout.weight(.medium)).frame(minHeight: 44).buttonStyle(WorkspacePress())
                     .accessibilityIdentifier("workspace.browser-watch")
             }
@@ -154,7 +155,7 @@ struct WorkspaceBrowserTasks: View {
     private func row(_ item: Item) -> some View {
         layout {
             Button { request = .open(item) } label: {
-                rowLabel(item.name, detail: item.subtitle) {
+                rowLabel(item.name(ui), detail: item.subtitle(ui)) {
                     if viewer == nil && current { BrowserThumbnail(client: client, session: session, item: item).id(refresh) }
                     else { Color.clear }
                 }
@@ -163,14 +164,14 @@ struct WorkspaceBrowserTasks: View {
             .accessibilityIdentifier("workspace.browser-open.\(item.key)")
             HStack(spacing: 8) {
                 if !item.readOnly {
-                    WorkspaceAction(title: String(localized: "Ask the agent to take over"), icon: "bubble.left",
+                    WorkspaceAction(title: ui("Ask the agent to take over"), icon: "bubble.left",
                                     id: "browser-ask.\(item.key)", glyph: 16) { request = .draft(item) }
-                        .accessibilityValue(item.name)
+                        .accessibilityValue(item.name(ui))
                         .disabled(session.holdsHostSwitch || session.loading || session.recoveryText != nil)
                 }
-                WorkspaceAction(title: String(localized: "Close browser"), icon: "xmark",
+                WorkspaceAction(title: ui("Close browser"), icon: "xmark",
                                 id: "browser-close.\(item.key)", glyph: 14) { closing = item }
-                    .accessibilityValue(item.name)
+                    .accessibilityValue(item.name(ui))
             }
         }
         .frame(minHeight: 64)
@@ -203,7 +204,7 @@ struct WorkspaceBrowserTasks: View {
         } catch {
             guard current, !Task.isCancelled else { return }
             pages = nil
-            problem = String(localized: "Couldn’t load browser tasks.")
+            problem = ui("Couldn’t load browser tasks.")
             session.accessFailed(error, from: client)
         }
     }
@@ -231,10 +232,10 @@ struct WorkspaceBrowserTasks: View {
             guard current, !Task.isCancelled else { return }
             let failure = error as? ComputerAPI.Failure
             if error is DecodingError || failure?.deliveryUncertain == true {
-                notice = WorkspaceClient.Issue.browserUnconfirmed.localizedDescription
+                notice = ui.error(WorkspaceClient.Issue.browserUnconfirmed)
             } else if failure?.status == 404 || failure?.status == 409 {
-                notice = WorkspaceClient.Issue.browserChanged.localizedDescription
-            } else { notice = error.localizedDescription }
+                notice = ui.error(WorkspaceClient.Issue.browserChanged)
+            } else { notice = ui.error(error) }
             session.accessFailed(error, from: client)
             retry += 1
         }

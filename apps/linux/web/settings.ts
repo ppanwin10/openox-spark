@@ -4,7 +4,7 @@ import { api, APIError, ask, closeOnBackdrop, download, failed, formDialog, host
 import { h, icon, pagePreview, type IconName } from "./dom";
 import { appShellOn, dragToClose, slideAway } from "./app-shell";
 import { polished } from "./overlay-kit";
-import { hostText, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
+import { hostText, isLanguage, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { accountName, accountRank, openGeminiSheet, openSignInSheet, type LocalServer, type Revocation } from "./model-sign-in";
 import { usageLink, usageOpened, usagePage } from "./model-usage";
 import { finishedTasks, routineGroup, routinesNow } from "./routines";
@@ -94,6 +94,7 @@ type Served = { machines: ServedMachine[]; media: { reachable: boolean; memAvail
 type Approval = { action: string; policy: string; kind: string; label: string; target: string | null };
 
 export interface SettingsHost {
+  changeLanguage?(value: string): boolean;
   reviewAvailable?(): boolean;
   automationsAvailable?(): boolean;
   settings(): Settings | null;
@@ -249,19 +250,24 @@ const modes: readonly Theme[] = ["light", "dark", "system"];
 const isMode = (value: string): value is Theme => modes.some(mode => mode === value);
 const isAccent = (value: string) => accents.some(accent => accent.id === value);
 
-export function workspaceAppearance(edit?: { field: "mode" | "accent"; before: string; value: string }) {
+export function workspaceAppearance(edit?: { field: "mode" | "accent" | "language"; before: string; value: string }) {
   const read = () => {
     const mode = localStorage.getItem("ox.theme") ?? "system";
     const accent = localStorage.getItem("ox.muse-accent") ?? "auto";
     const language = localStorage.getItem("ox.language") ?? "auto";
-    if (!isMode(mode) || !isAccent(accent) || !["auto", "en", "zh-Hans"].includes(language)) return null;
+    if (!isMode(mode) || !isAccent(accent) || !isLanguage(language)) return null;
     return { mode, accent, language };
   };
   try {
     const previous = read();
     if (!previous || edit === undefined) return previous;
-    if (!edit || (edit.field !== "mode" && edit.field !== "accent") || previous[edit.field] !== edit.before) return null;
-    if (edit.field === "mode") {
+    if (!edit || (edit.field !== "mode" && edit.field !== "accent" && edit.field !== "language") || previous[edit.field] !== edit.before) return null;
+    if (edit.field === "language") {
+      if (nativeShell()?.workspaceLanguage !== true || !isLanguage(edit.value)) return null;
+      if (edit.value === previous.language) return previous;
+      if (edit.value === "auto") localStorage.removeItem("ox.language");
+      else localStorage.setItem("ox.language", edit.value);
+    } else if (edit.field === "mode") {
       if (!isMode(edit.value)) return null;
       if (edit.value === "system") localStorage.removeItem("ox.theme");
       else localStorage.setItem("ox.theme", edit.value);
@@ -271,6 +277,7 @@ export function workspaceAppearance(edit?: { field: "mode" | "accent"; before: s
     }
     const result = read();
     if (!result || result[edit.field] !== edit.value) return null;
+    if (edit.field === "language") return result;
     applyTheme(result.mode);
     applyMuseAccent(true);
     refreshSettings("general");
@@ -405,6 +412,7 @@ export function refreshSettings(tab?: SettingsTab) {
 
 function render() {
   if (!dialog) return;
+  dialog.setAttribute("aria-label", t("settings"));
   dialog.dataset.view = current ? "tab" : "list";
   const depth = !current ? 0 : advanced(current) || subPageParents[current] ? 2 : 1;
   dialog.dataset.move = shownDepth === undefined || depth === shownDepth ? "" : depth > shownDepth ? "push" : "pop";
@@ -597,7 +605,12 @@ async function museGeneral(target: HTMLElement, settings: Settings, live: () => 
     !phone && nativeShell()?.previewWorkspace ? group(null, drill(t(nativeShell()?.platform === "macos" && nativeShell()?.nativeMain ? "openNativeWorkspace" : "nativePreview"),
       "", () => nativeShell()?.previewWorkspace?.(), "open-native-workspace")) : null,
     group(null, row({ title: t("language"), control: choice([["auto", t("languageAuto")], ["en", "English"], ["zh-Hans", "简体中文"]],
-      languagePreference, t("language"), "setting-language", value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })),
+      languagePreference, t("language"), "setting-language", value => {
+        if (polished() && !phone && settings.features?.nativeApps && settings.features.permissions &&
+            nativeShell()?.workspaceLanguage === true && host.changeLanguage) {
+          if (!host.changeLanguage(value)) { renderBody(); toast(t("languageNotChanged"), "error"); }
+        } else { store("ox.language", value === "auto" ? null : value); location.reload(); }
+      }) })),
     group(t("appearance"), row({ title: t("museMode"), control: mode }), row({ title: t("museThemeColor"), control: colors })),
     settings.features?.personalInitiative && typeof settings.quietDiscovery === "boolean" ? automaticHelp(settings.quietDiscovery, live)
     : typeof settings.quietDiscovery === "boolean" ? group(null, row({ title: t("quietDiscovery"), description: t("quietDiscoveryScope"),

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceDrawerLayer: ViewModifier {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     let width: CGFloat
@@ -27,7 +28,7 @@ struct WorkspaceDrawerLayer: ViewModifier {
                     Button(action: close) {
                         Color.clear.contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).accessibilityLabel(String(localized: "Close sidebar"))
+                    .buttonStyle(.plain).accessibilityLabel(ui("Close sidebar"))
                     .accessibilityIdentifier("workspace.close-list")
                     .keyboardShortcut(.cancelAction)
                     .disabled(session.sideEditor != nil)
@@ -81,6 +82,7 @@ struct WorkspaceDrawerLayer: ViewModifier {
 }
 
 struct WorkspacePreviewMenu: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let leave: (WorkspaceChatList.Return) -> Void
     var moves: Binding<Bool>?
@@ -89,24 +91,25 @@ struct WorkspacePreviewMenu: View {
         Menu {
             if let moves {
                 Text(verbatim: session.title + " · " + session.host.name)
-                Button(moves.wrappedValue ? String(localized: "Done") : String(localized: "Arrange tabs")) {
+                Button(moves.wrappedValue ? ui("Done") : ui("Arrange tabs")) {
                     moves.wrappedValue.toggle()
                 }.accessibilityIdentifier("workspace.arrange")
             }
             WorkspaceRefresh(session: session)
-            Button(String(localized: "Open full workspace")) { leave(.full(session.page?.path ?? session.fullPath)) }
+            Button(ui("Open full workspace")) { leave(.full(session.page?.path ?? session.fullPath)) }
                 .disabled(session.holdsHostSwitch).accessibilityIdentifier("workspace.full")
-            Button(String(localized: "Close preview")) { leave(.done) }
+            Button(ui("Close preview")) { leave(.done) }
                 .disabled(session.sending || session.saving).accessibilityIdentifier("workspace.done")
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18)).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .workspaceValueMenu().fixedSize()
-        .accessibilityLabel(String(localized: "More")).accessibilityIdentifier("workspace.menu")
+        .accessibilityLabel(ui("More")).accessibilityIdentifier("workspace.menu")
     }
 }
 
 struct WorkspacePhoneDrawer<SideChats: View>: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     let drawer: WorkspaceChatList.Drawer
@@ -128,18 +131,18 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                 }
                 .padding(.leading, 10).padding(.top, 20)
                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
-                heading(String(localized: "Tabs"))
+                heading(ui("Tabs"))
                 main
                 pages
                 Button {
                     drawer.close()
                     session.openFull(WorkspaceDestination.create)
                 } label: {
-                    row(String(localized: "Create a space"), symbol: "plus").foregroundStyle(Theme.secondaryText)
+                    row(ui("Create a space"), symbol: "plus").foregroundStyle(Theme.secondaryText)
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.create")
                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
-                heading(String(localized: "Side chats"), divided: true)
+                heading(ui("Side chats"), divided: true)
                 sideChats().listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
             .listStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.hidden)
@@ -154,7 +157,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                 }
             }
             if let problem = session.orderProblem {
-                Text(verbatim: problem).font(.callout)
+                Text(ui(problem)).font(.callout)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .accessibilityIdentifier("workspace.order-problem")
@@ -183,7 +186,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
             drawer.close()
         } label: {
             HStack(spacing: 0) {
-                row(String(localized: "Main chat"), key: "chat")
+                row(ui("Main chat"), key: "chat")
                 if let id = index.main, let count = session.updateCounts?[id] {
                     WorkspaceUnreadCount(count: count).padding(.trailing, 10)
                 }
@@ -198,7 +201,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
 
     private var pages: some View {
         ForEach(index.order.all, id: \.self) { key in
-            let item = WorkspaceDestination(key, in: index)
+            let item = WorkspaceDestination(key, in: index, ui: ui)
             let selected = item.selected(on: session.page)
             VStack(spacing: 0) {
                 if key == index.order.others.first { Divider().padding(.vertical, 10) }
@@ -217,7 +220,7 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
                             Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .workspaceValueMenu().fixedSize()
-                        .accessibilityLabel(String(localized: "More: \(item.title)"))
+                        .accessibilityLabel(ui("More: \(item.title)"))
                         .accessibilityIdentifier("workspace.moves.\(key)")
                     }
                 }
@@ -247,21 +250,21 @@ struct WorkspacePhoneDrawer<SideChats: View>: View {
 
     private var actions: some View {
         HStack(spacing: 10) {
-            button(String(localized: "Settings"), symbol: "gearshape", id: "settings") {
+            button(ui("Settings"), symbol: "gearshape", id: "settings") {
                 drawer.close()
                 session.navigate("settings")
             }
             Button(action: drawer.search) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                    Text(String(localized: "Search")).lineLimit(1)
+                    Text(ui("Search")).lineLimit(1)
                 }
                 .font(.callout).foregroundStyle(Theme.secondaryText)
                 .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background { ChatHeaderSurface(shape: Capsule()) }.contentShape(Capsule())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.search")
-            button(String(localized: "New chat"), symbol: "square.and.pencil", id: "new") {
+            button(ui("New chat"), symbol: "square.and.pencil", id: "new") {
                 session.select(.new)
                 drawer.close()
             }

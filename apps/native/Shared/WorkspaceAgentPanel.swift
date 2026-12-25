@@ -1,15 +1,15 @@
 import SwiftUI
 
 private extension WorkspaceClient.Tab {
-    func title(in index: WorkspaceClient.Index) -> String {
+    func title(in index: WorkspaceClient.Index, ui: WorkspaceStrings) -> String {
         switch self {
-        case .activity: String(localized: "Activity")
-        case .approvals: String(localized: "Approvals")
+        case .activity: ui("Activity")
+        case .approvals: ui("Approvals")
         case .browsers:
-            if !index.browserDesktop { String(localized: "Browsers") }
-            else if index.computerPath == "computer" { String(localized: "Computer and browsers") }
-            else { String(localized: "Desktop and browsers") }
-        case .identity: String(localized: "Identity")
+            if !index.browserDesktop { ui("Browsers") }
+            else if index.computerPath == "computer" { ui("Computer and browsers") }
+            else { ui("Desktop and browsers") }
+        case .identity: ui("Identity")
         }
     }
     var symbol: String {
@@ -23,6 +23,7 @@ private extension WorkspaceClient.Tab {
 }
 
 struct WorkspaceAgentPanel: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let index: WorkspaceClient.Index
     let session: WorkspaceSession
@@ -55,7 +56,7 @@ struct WorkspaceAgentPanel: View {
         case loading
         case activity(WorkspaceClient.ActivityInbox)
         case identity([WorkspaceClient.PanelItem])
-        case error(String)
+        case error(LocalizedStringResource)
     }
 
     var body: some View {
@@ -80,10 +81,10 @@ struct WorkspaceAgentPanel: View {
             ScrollView {
                 VStack(spacing: 12) {
                     if session.index?.portraitMissing == true {
-                        Text(String(localized: "The original portrait is missing.")).font(.callout)
+                        Text(ui("The original portrait is missing.")).font(.callout)
                     } else if let problem = session.portraitProblem {
-                        Text(verbatim: problem).font(.callout)
-                        Button(String(localized: "Try Again")) { Task { await session.loadPortrait(using: client) } }
+                        Text(ui(problem)).font(.callout)
+                        Button(ui("Try Again")) { Task { await session.loadPortrait(using: client) } }
                             .accessibilityIdentifier("workspace.retry-portrait")
                     }
                     if selected == .activity {
@@ -133,9 +134,9 @@ struct WorkspaceAgentPanel: View {
                 } else {
                     VStack(spacing: 12) {
                         HStack {
-                            Text(String(localized: "Skills")).font(.headline)
+                            Text(ui("Skills")).font(.headline)
                             Spacer()
-                            WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-skills", size: 44) { showingSkills = false }
+                            WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-skills", size: 44) { showingSkills = false }
                         }.padding(.horizontal, 16).padding(.top, 8)
                         WorkspaceCollectionView(page: .skills, client: client, session: session, index: index, identitySheet: true)
                     }
@@ -179,9 +180,9 @@ struct WorkspaceAgentPanel: View {
                 guard !Task.isCancelled, selected == current, session.uses(client) else { return }
                 if current == .activity, index.polishedIdentity,
                    error as? WorkspaceClient.Issue == .incompatible || error is DecodingError {
-                    page = .error(String(localized: "Couldn’t load activity updates."))
+                    page = .error("Couldn’t load activity updates.")
                 } else {
-                    page = .error(error.localizedDescription)
+                    page = .error(WorkspaceStrings.failure(error))
                 }
                 session.accessFailed(error, from: client)
             }
@@ -189,11 +190,11 @@ struct WorkspaceAgentPanel: View {
     }
 
     private var closeButton: some View {
-        WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-agent", glyph: 14, action: close)
+        WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-agent", glyph: 14, action: close)
     }
 
     private func editPortrait(_ agent: WorkspaceClient.AgentProfile) -> some View {
-        WorkspaceAction(title: String(localized: "Edit portrait"), icon: "pencil", id: "edit-portrait",
+        WorkspaceAction(title: ui("Edit portrait"), icon: "pencil", id: "edit-portrait",
                         selected: !index.polishedIdentity, glyph: 16) { editingAgent = agent }
             .background {
                 if index.polishedIdentity { Circle().fill(Theme.surface).frame(width: 36, height: 36) }
@@ -217,7 +218,7 @@ struct WorkspaceAgentPanel: View {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.circle.fill").font(.system(size: 14))
                     .foregroundStyle(.green).accessibilityHidden(true)
-                Text(session.chat?.busy == true ? String(localized: "Working…") : String(localized: "Connected"))
+                Text(session.chat?.busy == true ? ui("Working…") : ui("Connected"))
                     .font(.system(size: 16)).foregroundStyle(Theme.secondaryText)
             }
             .frame(minHeight: polished ? 22 : nil)
@@ -307,7 +308,7 @@ struct WorkspaceAgentPanel: View {
         return HStack(spacing: 0) {
             ForEach(availableTabs) { tab in
                 let active = selected == tab
-                let title = tab.title(in: index)
+                let title = tab.title(in: index, ui: ui)
                 Button {
                     choose(tab)
                 } label: {
@@ -348,9 +349,9 @@ struct WorkspaceAgentPanel: View {
         switch page {
         case .loading: ProgressView().padding(24)
         case .error(let message):
-            Text(verbatim: message).font(.callout)
+            Text(ui(message)).font(.callout)
             Button { retry += 1 } label: {
-                Text(String(localized: "Try Again")).fontWeight(.medium)
+                Text(ui("Try Again")).fontWeight(.medium)
                     .padding(.horizontal, 20).frame(minHeight: 50)
                     .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
             }
@@ -363,11 +364,11 @@ struct WorkspaceAgentPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
                 layout {
-                    Text(String(localized: "Updates")).font(polished ? .system(size: sectionSize) : .body.weight(.medium))
+                    Text(ui("Updates")).font(polished ? .system(size: sectionSize) : .body.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.section.updates")
                     if let count = inbox.unreadCount, polished || !entries.isEmpty {
-                        Text(polished ? String(localized: "Unread notifications: \(count.formatted())") : String(localized: "Unread updates: \(count.formatted())"))
+                        Text(polished ? ui("Unread notifications: \(count.formatted())") : ui("Unread updates: \(count.formatted())"))
                             .font(polished ? .system(size: noteSize) : .footnote)
                             .foregroundStyle(polished ? Theme.workspaceSecondary : Theme.secondaryText)
                             .accessibilityIdentifier("workspace.updates-count")
@@ -375,7 +376,7 @@ struct WorkspaceAgentPanel: View {
                 }
                 .frame(minHeight: polished ? 36 : nil)
                 if entries.isEmpty {
-                    Text(String(localized: "No activity updates yet."))
+                    Text(ui("No activity updates yet."))
                         .font(polished ? .system(size: noteSize) : .callout)
                         .foregroundStyle(polished ? Theme.workspaceSecondary : Theme.secondaryText)
                         .accessibilityIdentifier("workspace.updates-empty")
@@ -383,7 +384,7 @@ struct WorkspaceAgentPanel: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(entries.prefix(visibleUpdates)) { entry in
                         if let item = entry.update {
-                            WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle, opening: openingChat?.id == item.id,
+                            WorkspaceUpdateRow(item: item, sourceTitle: entry.sourceTitle.map { ui($0) }, opening: openingChat?.id == item.id,
                                                sending: session.sending, openChat: entry.linkedChat == nil ? nil : {
                                 unavailableChat = nil
                                 openingChat = item
@@ -393,7 +394,7 @@ struct WorkspaceAgentPanel: View {
                             }
                             .disabled(openingChat != nil)
                             if unavailableChat == item.id {
-                                Text(String(localized: "Original chat unavailable")).font(.callout)
+                                Text(ui("Original chat unavailable")).font(.callout)
                                     .padding(.bottom, 8).accessibilityIdentifier("workspace.update-unavailable.\(item.id)")
                             }
                         } else { row(entry).padding(.vertical, 8) }
@@ -401,7 +402,7 @@ struct WorkspaceAgentPanel: View {
                     }
                     if entries.count > visibleUpdates {
                         Button { visibleUpdates += 30 } label: {
-                            Text(String(localized: "Load more"))
+                            Text(ui("Load more"))
                                 .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                         }
                         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.updates-more")
@@ -419,7 +420,7 @@ struct WorkspaceAgentPanel: View {
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: entry.title).font(.body.weight(.medium))
+                Text(ui(entry.title)).font(.body.weight(.medium))
                     .accessibilityIdentifier("workspace.panel.\(entry.id)")
                 Text(verbatim: entry.detail).font(.callout).foregroundStyle(Theme.secondaryText)
             }.textSelection(.enabled)
@@ -431,7 +432,7 @@ struct WorkspaceAgentPanel: View {
         let editInset = polished ? max(0, (Theme.buttonHeight - 44) / 2) : 0
         return VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(String(localized: "Shape how your Agent shows up."))
+                Text(ui("Shape how your Agent shows up."))
                     .font(polished ? .system(size: noteSize) : nil)
                     .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                     .foregroundStyle(Color(light: 0x666666, dark: 0xB6B8BC))
@@ -443,19 +444,19 @@ struct WorkspaceAgentPanel: View {
                                 HStack(spacing: 8) {
                                     TabGlyph(key: "pencil").stroke(style: .navigation(16))
                                         .frame(width: 16, height: 16).accessibilityHidden(true)
-                                    Text(String(localized: "Edit")).font(.system(size: sectionSize))
+                                    Text(ui("Edit")).font(.system(size: sectionSize))
                                 }
-                            } else { Label(String(localized: "Edit"), systemImage: "pencil") }
+                            } else { Label(ui("Edit"), systemImage: "pencil") }
                         }
                         .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                         .background { Capsule().fill(Color(light: 0xD5D5D5, dark: 0x434445)).padding(.vertical, editInset) }
                         .contentShape(Capsule())
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Edit agent identity"))
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Edit agent identity"))
                     .accessibilityIdentifier("workspace.edit-agent")
                     .padding(.vertical, -editInset)
                 } else {
-                    Text(String(localized: "Edit the name and portrait in the full workspace."))
+                    Text(ui("Edit the name and portrait in the full workspace."))
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -467,12 +468,12 @@ struct WorkspaceAgentPanel: View {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(entries) { entry in
                     if entry.revision != nil {
-                        Button { editing = entry } label: { IdentityCard(entry: entry, polished: polished) }
+                        Button { editing = entry } label: { IdentityCard(entry: entry, polished: polished, ui: ui) }
                             .buttonStyle(WorkspacePress())
-                            .accessibilityHint(String(localized: "Edit \(entry.title)"))
+                            .accessibilityHint(ui("Edit \(ui(entry.title))"))
                             .accessibilityIdentifier("workspace.edit.\(entry.id)")
                     } else {
-                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry, polished: polished) }
+                        DisclosureGroup { Text(verbatim: entry.detail).textSelection(.enabled) } label: { IdentityCard(entry: entry, polished: polished, ui: ui) }
                             .accessibilityIdentifier("workspace.identity.\(entry.id)")
                     }
                 }
@@ -486,7 +487,7 @@ struct WorkspaceAgentPanel: View {
                     showingSkills = true
                 }
             } label: {
-                IdentityCard(skills: skills, polished: polished)
+                IdentityCard(skills: skills, polished: polished, ui: ui)
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.agent.skills")
             .disabled(polished && skills.isLoading)
@@ -527,13 +528,13 @@ private struct IdentityCard: View {
     @ScaledMetric(relativeTo: .caption2) private var captionSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var note: CGFloat = 11
 
-    init(entry: WorkspaceClient.PanelItem, polished: Bool) {
+    init(entry: WorkspaceClient.PanelItem, polished: Bool, ui: WorkspaceStrings) {
         self.polished = polished
         let memory = entry.id == "memory"
         title = memory ? "MEMORY" : "SOUL"
-        caption = String(localized: "ACCESS WITH CARE")
-        let empty = memory ? String(localized: "No saved memories") :
-            entry.revision == "missing" ? String(localized: "No SOUL.md yet") : String(localized: "No guidance yet")
+        caption = ui("ACCESS WITH CARE")
+        let empty = memory ? ui("No saved memories") :
+            entry.revision == "missing" ? ui("No SOUL.md yet") : ui("No guidance yet")
         preview = entry.detail.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(maxSplits: 1, whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? empty
         center = UnitPoint(x: memory ? 0.6 : 0.7, y: 0.9)
@@ -548,20 +549,20 @@ private struct IdentityCard: View {
         skills = false
     }
 
-    init(skills state: SkillsPreview, polished: Bool) {
+    init(skills state: SkillsPreview, polished: Bool, ui: WorkspaceStrings) {
         self.polished = polished
-        title = String(localized: "Skills").localizedUppercase
+        title = ui("Skills").localizedUppercase
         switch state {
         case .ready(let rows):
-            let count = rows.count == 1 ? String(localized: "1 skill") : String(localized: "\(rows.count) skills")
+            let count = rows.count == 1 ? ui("1 skill") : ui("\(rows.count) skills")
             let learned = rows.filter(\.learned).count
-            caption = learned == 0 ? count : count + " · " + String(localized: "\(learned) learned")
-            preview = rows.isEmpty ? String(localized: "What your agent knows how to do") : rows.prefix(5).map(\.title).joined(separator: ", ")
+            caption = learned == 0 ? count : count + " · " + ui("\(learned) learned")
+            preview = rows.isEmpty ? ui("What your agent knows how to do") : rows.prefix(5).map(\.title).joined(separator: ", ")
         case .failed:
-            caption = String(localized: "Couldn’t load skills.")
-            preview = polished ? String(localized: "Try Again") : ""
+            caption = ui("Couldn’t load skills.")
+            preview = polished ? ui("Try Again") : ""
         case .loading:
-            caption = String(localized: "Loading skills…")
+            caption = ui("Loading skills…")
             preview = ""
         }
         center = UnitPoint(x: 0.75, y: 1)

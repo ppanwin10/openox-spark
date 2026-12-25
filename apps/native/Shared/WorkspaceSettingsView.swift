@@ -14,16 +14,19 @@ extension Theme {
 }
 
 struct WorkspaceSettingsCard<Content: View>: View {
+    var verticalInset: CGFloat = 0
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0, content: content)
+            .padding(.vertical, verticalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.settingsCard, in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
 struct WorkspaceSettingLink: View {
+    @Environment(\.workspaceStrings) private var ui
     let title: String
     let id: String
     var value: String?
@@ -49,12 +52,13 @@ struct WorkspaceSettingLink: View {
             .padding(.vertical, 12).padding(.horizontal, 18).frame(minHeight: 56).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress())
-        .accessibilityHint(external ? String(localized: "Open full workspace") : "")
+        .accessibilityHint(external ? ui("Open full workspace") : "")
         .accessibilityIdentifier("workspace.\(id)")
     }
 }
 
 struct WorkspaceSettingsHeader: View {
+    @Environment(\.workspaceStrings) private var ui
     let title: String
     var wide = false
     var list = false
@@ -66,13 +70,13 @@ struct WorkspaceSettingsHeader: View {
     var body: some View {
         HStack(spacing: 4) {
             if let back {
-                button(String(localized: "Back"), icon: "chevron.left", id: "settings-back", action: back)
+                button(ui("Back"), icon: "chevron.left", id: "settings-back", action: back)
             } else if !wide && !list { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
             Text(verbatim: title).font(.system(size: min(heading, 26), weight: .semibold))
                 .multilineTextAlignment(wide || list ? .leading : .center)
                 .frame(maxWidth: .infinity, alignment: wide || list ? .leading : .center)
                 .accessibilityAddTraits(.isHeader)
-            button(String(localized: "Close"), icon: "xmark", id: closeID, action: close)
+            button(ui("Close"), icon: "xmark", id: closeID, action: close)
                 .keyboardShortcut(.cancelAction)
         }
         .padding(.leading, list ? 12 : wide && back == nil ? 24 : 8).padding(.trailing, list ? 12 : 8)
@@ -108,8 +112,34 @@ private extension WorkspaceClient.SettingsSection {
 }
 
 struct WorkspaceSettingsView: View {
+    @Environment(\.workspaceStrings) private var ui
     private typealias Section = WorkspaceClient.SettingsSection
-    private enum Pane { case general, voice, input }
+    private enum Pane {
+        case general, language, voice, input
+
+        var section: Section {
+            switch self {
+            case .general, .language: .general
+            case .voice, .input: .voice
+            }
+        }
+
+        var parent: Pane? {
+            switch self {
+            case .language: .general
+            case .input: .voice
+            case .general, .voice: nil
+            }
+        }
+
+        func title(_ ui: WorkspaceStrings) -> String {
+            switch self {
+            case .input: ui("Voice input")
+            case .language: ui("Language")
+            case .general, .voice: section.title(ui)
+            }
+        }
+    }
 
     let client: WorkspaceClient
     let session: WorkspaceSession
@@ -179,9 +209,8 @@ struct WorkspaceSettingsView: View {
             }
             if let page {
                 VStack(spacing: 0) {
-                    WorkspaceSettingsHeader(title: page == .input ? String(localized: "Voice input") :
-                            page == .voice ? Section.voice.title : Section.general.title, wide: wide,
-                        back: page == .input || !wide ? { pane = page == .input ? .voice : nil } : nil, close: close)
+                    WorkspaceSettingsHeader(title: page.title(ui), wide: wide,
+                        back: page.parent != nil || !wide ? { pane = page.parent } : nil, close: close)
                         .disabled(busy)
                     if page == .input {
                         WorkspaceVoiceOptions(client: client, session: session, saving: $saving, polished: true) {
@@ -190,7 +219,9 @@ struct WorkspaceSettingsView: View {
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: page == .voice ? 24 : 20) {
-                                if page == .voice { voice } else { general(wide: wide) }
+                                if page == .language { language }
+                                else if page == .voice { voice }
+                                else { general(wide: wide) }
                             }
                             .padding(.horizontal, wide ? 24 : 20).padding(.bottom, 24)
                         }
@@ -222,22 +253,22 @@ struct WorkspaceSettingsView: View {
     private func navigation(wide: Bool, page: Pane?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if wide {
-                Text(String(localized: "Settings")).font(.system(size: 18, weight: .semibold))
+                Text(ui("Settings")).font(.system(size: 18, weight: .semibold))
                     .padding(.leading, 24).frame(height: 60).accessibilityAddTraits(.isHeader)
             } else {
-                WorkspaceSettingsHeader(title: String(localized: "Settings"), list: true, close: close)
+                WorkspaceSettingsHeader(title: ui("Settings"), list: true, close: close)
                     .padding(.bottom, 6)
             }
             ScrollView {
                 VStack(spacing: wide ? 4 : 0) {
                     ForEach(index.settingsSections) { section in
-                        let selected = page == .general && section == .general || (page == .voice || page == .input) && section == .voice
+                        let selected = page?.section == section
                         let external = section != .general && !(section == .voice && index.voiceInput) && accessPage(section) == nil
                         Button { choose(section) } label: {
                             HStack(spacing: wide ? 11 : 12) {
                                 Image(systemName: section.symbol).font(.system(size: 15))
                                     .frame(width: 16).accessibilityHidden(true)
-                                Text(verbatim: section.title).multilineTextAlignment(.leading)
+                                Text(verbatim: section.title(ui)).multilineTextAlignment(.leading)
                                     .font(.system(size: wide ? rowSize : compactSize))
                                 Spacer(minLength: 0)
                                 if external {
@@ -264,7 +295,7 @@ struct WorkspaceSettingsView: View {
                         .onHover { hover = $0 ? section : nil }
                         .animation(reduced ? nil : .easeOut(duration: 0.1), value: hover == section)
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityHint(external ? String(localized: "Open full workspace") : "")
+                        .accessibilityHint(external ? ui("Open full workspace") : "")
                         .accessibilityIdentifier("workspace.destination.\(section.path)")
                     }
                 }
@@ -282,7 +313,7 @@ struct WorkspaceSettingsView: View {
 
     private func fullWorkspace(wide: Bool) -> some View {
         Button { full("settings") } label: {
-            Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+            Label(ui("Open full workspace"), systemImage: "arrow.up.forward")
                 .font(.system(size: wide ? 13 : rowSize)).multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, wide ? 10 : 12)
@@ -295,17 +326,17 @@ struct WorkspaceSettingsView: View {
     }
 
     @ViewBuilder private func general(wide: Bool) -> some View {
-        if let notice = session.notice { Text(verbatim: notice).font(.callout) }
-        WorkspaceAppearance.Controls(client: client, session: session, wide: wide) {
+        if let notice = session.notice { Text(ui(notice)).font(.callout) }
+        WorkspaceAppearance.Controls(client: client, session: session, wide: wide, language: { pane = .language }) {
             full("settings/general")
         }
         if let enabled = session.index?.automaticHelp {
             WorkspaceSettingsCard {
                 Toggle(isOn: Binding(get: { session.index?.automaticHelp ?? enabled }, set: session.changeAutomaticHelp)) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(String(localized: "Automatic help"))
-                        Text(enabled ? String(localized: "Get relevant updates when something changes. Your reminders and schedules are separate.") :
-                                String(localized: "Automatic suggestions are paused. Reminders and scheduled tasks still run."))
+                        Text(ui("Automatic help"))
+                        Text(enabled ? ui("Get relevant updates when something changes. Your reminders and schedules are separate.") :
+                                ui("Automatic suggestions are paused. Reminders and scheduled tasks still run."))
                             .font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -324,17 +355,17 @@ struct WorkspaceSettingsView: View {
             WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $saving, polished: true)
         }
         VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "Advanced local setup")).font(.system(size: rowSize))
+            Text(ui("Advanced local setup")).font(.system(size: rowSize))
                 .foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
             WorkspaceSettingsCard {
-                WorkspaceSettingLink(title: String(localized: "Models"), id: "destination.settings/models",
+                WorkspaceSettingLink(title: ui("Models"), id: "destination.settings/models",
                                      value: index.defaultModel?.modelId, external: !index.modelChoice) {
                     if index.modelChoice { choosingModel = true } else { full("settings/models") }
                 }
-                setupLink(String(localized: "Host and connections"), "connections", session.host.name)
-                setupLink(String(localized: "Workspace"), "profile")
-                setupLink(String(localized: "Repositories"), "repositories")
-                setupLink(String(localized: "About"), "about")
+                setupLink(ui("Host and connections"), "connections", session.host.name)
+                setupLink(ui("Workspace"), "profile")
+                setupLink(ui("Repositories"), "repositories")
+                setupLink(ui("About"), "about")
             }
         }
     }
@@ -346,9 +377,62 @@ struct WorkspaceSettingsView: View {
         }
     }
 
+    @ViewBuilder private var language: some View {
+        Text(ui("Applies only on this device. Your messages won’t be translated."))
+            .fixedSize(horizontal: false, vertical: true).frame(minHeight: 20)
+        if let appearance = session.appearance, appearance.offersLanguage {
+            WorkspaceSettingsCard(verticalInset: 6) {
+                ForEach(WorkspaceAppearance.Language.allCases, id: \.self) { option in
+                    let selected = appearance.language == option
+                    Button {
+                        guard !selected else { return }
+                        Task {
+                            guard current, pane == .language, session.appearance == appearance else { return }
+                            await session.checkAppearance(using: client, choosing: .language(option))
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(verbatim: option.title(ui)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Circle().strokeBorder(selected ? Theme.text : Theme.workspaceSecondary, lineWidth: selected ? 6 : 2)
+                                .frame(width: 24, height: 24)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(WorkspacePress()).accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("workspace.language.\(option.rawValue)")
+                }
+            }
+            .disabled(session.appearanceStatus != .idle || session.loading)
+        }
+        if session.appearanceStatus == .checking {
+            ProgressView(ui("Checking…")).frame(minHeight: 44)
+        } else if session.appearanceStatus == .unavailable || session.appearance?.offersLanguage != true {
+            WorkspaceSettingsCard {
+                Text(ui("Couldn’t confirm the language. Return to the chat, finish any edits and check again."))
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.top, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { Task { await session.checkAppearance(using: client) } } label: {
+                    HStack(spacing: 12) {
+                        Text(ui("Check result")).fontWeight(.medium)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 18).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.language-check")
+                Theme.settingsDivider
+                WorkspaceSettingLink(title: ui("Open full workspace"), id: "language-full", external: true) {
+                    full("settings/general")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var voice: some View {
         WorkspaceSettingsCard {
-            WorkspaceSettingLink(title: String(localized: "Voice input"), id: "destination.settings/voiceinput", value: voiceName) {
+            WorkspaceSettingLink(title: ui("Voice input"), id: "destination.settings/voiceinput", value: voiceName) {
                 if current, index.voiceInput { pane = .input }
             }
         }
@@ -357,15 +441,15 @@ struct WorkspaceSettingsView: View {
             do {
                 let choice = try await client.voiceSettings().checked()
                 guard !Task.isCancelled, current else { return }
-                voiceName = WorkspaceVoiceOptions.name(choice.engine)
+                voiceName = WorkspaceVoiceOptions.name(choice.engine, ui: ui)
             } catch {
                 guard !Task.isCancelled, current else { return }
-                voiceName = String(localized: "Unavailable")
+                voiceName = ui("Unavailable")
                 session.accessFailed(error, from: client)
             }
         }
         WorkspaceSettingsCard {
-            WorkspaceSettingLink(title: String(localized: "Read aloud"), id: "settings-voices", external: true) {
+            WorkspaceSettingLink(title: ui("Read aloud"), id: "settings-voices", external: true) {
                 full("settings/voice")
             }
         }

@@ -91,13 +91,13 @@ extension WorkspaceClient {
             let entry: Int
             let kind: String
 
-            var title: String? {
+            var title: LocalizedStringResource? {
                 switch kind {
-                case "files": String(localized: "Reuse the original files?")
-                case "quote": String(localized: "Reuse the original quote?")
-                case "quoteFiles": String(localized: "Reuse the quote and files?")
-                case "skill": String(localized: "Run the same skill again?")
-                case "skillFiles": String(localized: "Repeat the skill with files?")
+                case "files": "Reuse the original files?"
+                case "quote": "Reuse the original quote?"
+                case "quoteFiles": "Reuse the quote and files?"
+                case "skill": "Run the same skill again?"
+                case "skillFiles": "Repeat the skill with files?"
                 default: nil
                 }
             }
@@ -364,21 +364,21 @@ extension WorkspaceClient {
 }
 
 private extension WorkspaceClient.Step {
-    nonisolated func statusLabel(signals: Bool) -> String {
+    nonisolated func statusLabel(signals: Bool, ui: WorkspaceStrings) -> String {
         let operation = name.replacingOccurrences(of: "_", with: ".")
         let tool = operation.hasPrefix("ox.") ? String(operation.dropFirst(3)) : operation
-        if signals && tool.hasPrefix("code.") { return String(localized: "Running a command") }
-        if tool.hasPrefix("web.browser") || tool.hasPrefix("browser.") { return String(localized: "Using the browser") }
-        if tool.hasPrefix("computer.") { return String(localized: "Using the Mac") }
-        if tool.contains("search") { return String(localized: "Searching the web") }
-        if tool.contains("fetch") || tool.contains("read") || tool.contains("evidence.page") { return String(localized: "Reading pages") }
-        if tool.contains("answer") || tool.contains("voice") || tool.contains("reply") { return String(localized: "Writing a reply") }
-        if ["todo", "goal", "schedule", "plan", "reminder"].contains(where: { tool.contains($0) }) { return String(localized: "Setting it up") }
-        if ["memory", "review", "identity"].contains(where: { tool.contains($0) }) { return String(localized: "Updating memory") }
+        if signals && tool.hasPrefix("code.") { return ui("Running a command") }
+        if tool.hasPrefix("web.browser") || tool.hasPrefix("browser.") { return ui("Using the browser") }
+        if tool.hasPrefix("computer.") { return ui("Using the Mac") }
+        if tool.contains("search") { return ui("Searching the web") }
+        if tool.contains("fetch") || tool.contains("read") || tool.contains("evidence.page") { return ui("Reading pages") }
+        if tool.contains("answer") || tool.contains("voice") || tool.contains("reply") { return ui("Writing a reply") }
+        if ["todo", "goal", "schedule", "plan", "reminder"].contains(where: { tool.contains($0) }) { return ui("Setting it up") }
+        if ["memory", "review", "identity"].contains(where: { tool.contains($0) }) { return ui("Updating memory") }
         if tool.split(separator: ".").contains(where: { ["file", "files", "write", "edit", "canvas", "pages"].contains($0) }) {
-            return String(localized: "Working on files")
+            return ui("Working on files")
         }
-        return String(localized: "Thinking")
+        return ui("Thinking")
     }
 }
 
@@ -421,10 +421,10 @@ extension WorkspaceClient.Chat {
         return paths
     }
 
-    nonisolated func presence(in index: WorkspaceClient.Index) -> (label: String, start: Date?)? {
+    nonisolated func presence(in index: WorkspaceClient.Index, ui: WorkspaceStrings = .system) -> (label: String, start: Date?)? {
         guard index.richPages else { return nil }
         if index.clearStatus, let pendingPrompt, !busy || pendingPrompt.handedOff != true {
-            return (String(localized: "Waiting for you"), nil)
+            return (ui("Waiting for you"), nil)
         }
         guard busy else { return nil }
         let start = index.clearStatus && index.runSignals ? runStartedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } : nil
@@ -432,10 +432,10 @@ extension WorkspaceClient.Chat {
             if block.kind.run != nil || block.kind.type == "userText" && block.kind.steer != true { break }
             guard let entries = block.kind.trace?.entries else { continue }
             if let step = entries.last(where: { $0.invocation?.state == .running })?.invocation {
-                return (step.statusLabel(signals: index.clearStatus && index.runSignals), start)
+                return (step.statusLabel(signals: index.clearStatus && index.runSignals, ui: ui), start)
             }
         }
-        return (String(localized: "Thinking"), start)
+        return (ui("Thinking"), start)
     }
 
     nonisolated var requests: [WorkspaceClient.Request] {
@@ -524,16 +524,16 @@ extension WorkspaceClient.Chat {
         case chat = "Approve for this chat", always = "Always approve", myself = "I'll do it myself"
         case takeOver = "I'll do it", cancel = "Cancel"
 
-        func label(site: Bool) -> String {
+        func label(site: Bool, ui: WorkspaceStrings) -> String {
             switch self {
-            case .approve: String(localized: "Approve")
-            case .deny: String(localized: "Deny")
-            case .once: String(localized: "Approve once")
-            case .task: String(localized: "Approve for this task")
-            case .chat: String(localized: "Approve for this chat")
-            case .always: site ? String(localized: "Always allow for this site") : String(localized: "Always approve")
-            case .myself, .takeOver: String(localized: "I’ll do it myself")
-            case .cancel: String(localized: "Cancel")
+            case .approve: ui("Approve")
+            case .deny: ui("Deny")
+            case .once: ui("Approve once")
+            case .task: ui("Approve for this task")
+            case .chat: ui("Approve for this chat")
+            case .always: site ? ui("Always allow for this site") : ui("Always approve")
+            case .myself, .takeOver: ui("I’ll do it myself")
+            case .cancel: ui("Cancel")
             }
         }
     }

@@ -2,25 +2,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension WorkspaceClient.SkillListing {
-    var usage: String {
+    func usage(_ ui: WorkspaceStrings) -> String {
         if let learned {
             let when = try? Date.ISO8601FormatStyle(includingFractionalSeconds: learned.at.contains(".")).parse(learned.at)
             let source: String
-            if let site = learned.site { source = String(localized: "Reads \(site)") }
+            if let site = learned.site { source = ui("Reads \(site)") }
             else if let uses = learned.uses {
-                source = uses == 0 ? String(localized: "Not used yet") :
-                    uses == 1 ? String(localized: "Used once") : String(localized: "Used \(uses) times")
-            } else { source = String(localized: "Learned from your chats") }
+                source = uses == 0 ? ui("Not used yet") :
+                    uses == 1 ? ui("Used once") : ui("Used \(uses) times")
+            } else { source = ui("Learned from your chats") }
             guard let when else { return source }
-            return source + " · " + String(localized: "Learned \(when.formatted(.relative(presentation: .named)))")
+            return source + " · " + ui("Learned \(when.formatted(.relative(presentation: .named).locale(ui.formatLocale)))")
         }
-        guard let lastUsedAt else { return String(localized: "Not used yet") }
-        let when = Date(timeIntervalSince1970: lastUsedAt / 1000).formatted(.relative(presentation: .named))
-        return String(localized: "Used \(when)")
+        guard let lastUsedAt else { return ui("Not used yet") }
+        let when = Date(timeIntervalSince1970: lastUsedAt / 1000).formatted(.relative(presentation: .named).locale(ui.formatLocale))
+        return ui("Used \(when)")
     }
 }
 
 struct WorkspaceSkillsView: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Listing = WorkspaceClient.SkillListing
     typealias Catalog = WorkspaceClient.SkillCatalog
     let client: WorkspaceClient
@@ -46,10 +47,10 @@ struct WorkspaceSkillsView: View {
         case upload(WorkspaceClient.SkillFile)
         case remove(Listing)
 
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .upload(let file): String(localized: "Upload \(file.name)?")
-            case .remove(let item): String(localized: "Delete \(item.name)?")
+            case .upload(let file): ui("Upload \(file.name)?")
+            case .remove(let item): ui("Delete \(item.name)?")
             }
         }
     }
@@ -61,18 +62,18 @@ struct WorkspaceSkillsView: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
-                Text(String(localized: "Skills")).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(ui("Skills")).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
-                WorkspaceAction(title: String(localized: "Search"), icon: "magnifyingglass", id: "skills-search", selected: finding, size: 44) {
+                WorkspaceAction(title: ui("Search"), icon: "magnifyingglass", id: "skills-search", selected: finding, size: 44) {
                     finding.toggle()
                     if !finding { query = "" }
                 }
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-skills", size: 44, action: close)
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-skills", size: 44, action: close)
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             if finding {
-                TextField(String(localized: "Search"), text: $query)
+                TextField(ui("Search"), text: $query)
                     .focused($filtering).autocorrectionDisabled().textFieldStyle(.plain)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -81,14 +82,14 @@ struct WorkspaceSkillsView: View {
                     .onAppear { filtering = true }.accessibilityIdentifier("workspace.filter")
             }
             ScrollView {
-                if !current { Text(WorkspaceClient.Issue.replaced.localizedDescription) }
+                if !current { Text(ui.error(WorkspaceClient.Issue.replaced)) }
                 else {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         if let problem {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: problem).font(.callout)
                                 Button { self.problem = nil; retry += 1 } label: {
-                                    Text(String(localized: "Refresh")).frame(minHeight: 44).contentShape(Rectangle())
+                                    Text(ui("Refresh")).frame(minHeight: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.skills-retry")
                             }
@@ -97,7 +98,7 @@ struct WorkspaceSkillsView: View {
                         if let catalog {
                             let groups = catalog.groups(matching: query)
                             introduction
-                            if groups.isEmpty { Text(String(localized: "No matches")).foregroundStyle(Theme.workspaceSecondary) }
+                            if groups.isEmpty { Text(ui("No matches")).foregroundStyle(Theme.workspaceSecondary) }
                             ForEach(groups) { group in section(group) }
                         } else if problem == nil { ProgressView().padding() }
                     }
@@ -125,30 +126,30 @@ struct WorkspaceSkillsView: View {
                     guard current else { throw WorkspaceClient.Issue.replaced }
                     review = .upload(file)
                 }
-            case .failure(let error): problem = error.localizedDescription
+            case .failure(let error): problem = ui.error(error)
             }
         }
-        .alert(review?.title ?? "", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { choice in
+        .alert(review?.title(ui) ?? "", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { choice in
             switch choice {
             case .remove(let item):
-                Button(String(localized: "Delete skill"), role: .destructive) {
+                Button(ui("Delete skill"), role: .destructive) {
                     run { try await client.deleteSkill(item); retry += 1 }
                 }.accessibilityIdentifier("workspace.confirm-delete-skill")
             case .upload(let file):
-                Button(String(localized: "Upload")) {
+                Button(ui("Upload")) {
                     run {
                         let name = try await client.importSkill(file)
-                        notice = String(localized: "Added \(name)")
+                        notice = ui("Added \(name)")
                         query = ""
                         retry += 1
                     }
                 }.accessibilityIdentifier("workspace.skills-confirm-upload")
             }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(ui("Cancel"), role: .cancel) {}
         } message: { choice in
             switch choice {
-            case .remove: Text(String(localized: "This removes the personal skill and its files from this workspace."))
-            case .upload: Text(String(localized: "This adds a skill to this workspace. It won’t send a chat message or grant any permissions."))
+            case .remove: Text(ui("This removes the personal skill and its files from this workspace."))
+            case .upload: Text(ui("This adds a skill to this workspace. It won’t send a chat message or grant any permissions."))
             }
         }
     }
@@ -160,20 +161,20 @@ struct WorkspaceSkillsView: View {
         let header = AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
         #endif
         return header {
-            Text(String(localized: "Your agent uses a skill when a request matches its description. Turn it off to stop using it."))
+            Text(ui("Your agent uses a skill when a request matches its description. Turn it off to stop using it."))
                 .font(.system(size: labelSize)).foregroundStyle(Theme.workspaceSecondary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
                 Button { choosing = true } label: {
-                    Label(String(localized: "Upload"), systemImage: "square.and.arrow.up")
+                    Label(ui("Upload"), systemImage: "square.and.arrow.up")
                         .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: actionHeight)
                         .background(card, in: RoundedRectangle(cornerRadius: actionHeight / 2)).contentShape(Rectangle())
                 }
                 .frame(minHeight: 44).contentShape(Rectangle())
                 .accessibilityIdentifier("workspace.skills-upload")
                 Button { creating = true } label: {
-                    Label(String(localized: "New skill"), systemImage: "plus")
+                    Label(ui("New skill"), systemImage: "plus")
                         .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: actionHeight)
                         .foregroundStyle(session.palette == .auto ? Color.workspaceBackground : session.palette.ink)
                         .background(session.palette.fill, in: RoundedRectangle(cornerRadius: actionHeight / 2))
@@ -201,23 +202,23 @@ struct WorkspaceSkillsView: View {
 
     private func section(_ group: Catalog.Group) -> some View {
         let title = switch group.id {
-        case "learned": String(localized: "Learned from your chats")
-        case "profile": String(localized: "Your skills")
-        case "system": String(localized: "Built-in skills")
-        case "local": String(localized: "Local")
+        case "learned": ui("Learned from your chats")
+        case "profile": ui("Your skills")
+        case "system": ui("Built-in skills")
+        case "local": ui("Local")
         default: group.id
         }
         return VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: title).font(.system(size: labelSize, weight: .medium)).foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace.skill-section.\(group.id)")
             if group.id == "learned" {
-                note(String(localized: "Saved from your requests and the sites read for you. Turn a skill off or delete it at any time."))
+                note(ui("Saved from your requests and the sites read for you. Turn a skill off or delete it at any time."))
             } else if group.id == "system" {
-                note(String(localized: "Included with the app. You can turn these off, but not delete them."))
+                note(ui("Included with the app. You can turn these off, but not delete them."))
             }
             LazyVStack(spacing: 0) {
                 if group.items.isEmpty {
-                    note(String(localized: "No skills yet. Ask your agent to create one for a task you repeat."))
+                    note(ui("No skills yet. Ask your agent to create one for a task you repeat."))
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(group.items) { skill in
@@ -241,26 +242,26 @@ struct WorkspaceSkillsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: skill.title).font(.system(size: labelSize))
                     if !skill.description.isEmpty { note(skill.description).lineLimit(stacked ? nil : 2) }
-                    note(skill.usage)
+                    note(skill.usage(ui))
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.item.\(skill.name)")
             HStack(spacing: 10) {
-                Toggle(String(localized: "Use \(skill.name)"), isOn: Binding(get: { skill.enabled }, set: { value in
+                Toggle(ui("Use \(skill.name)"), isOn: Binding(get: { skill.enabled }, set: { value in
                     run { try await client.setSkill(skill, enabled: value); retry += 1 }
                 }))
                 .toggleStyle(WorkspaceSwitch(showsLabel: false, accent: session.palette))
                 .accessibilityIdentifier("workspace.skill-use.\(skill.name)")
                 if skill.removable {
                     Menu {
-                        Button(String(localized: "Delete skill"), role: .destructive) { review = .remove(skill) }
+                        Button(ui("Delete skill"), role: .destructive) { review = .remove(skill) }
                             .accessibilityIdentifier("workspace.skill-remove.\(skill.name)")
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .workspaceValueMenu().fixedSize()
-                    .accessibilityLabel(Text(verbatim: String(localized: "More options") + ": " + skill.name))
+                    .accessibilityLabel(Text(verbatim: ui("More options") + ": " + skill.name))
                     .accessibilityIdentifier("workspace.skill-menu.\(skill.name)")
                 } else if !stacked { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
             }
@@ -278,7 +279,7 @@ struct WorkspaceSkillsView: View {
         } catch {
             guard !Task.isCancelled, current, !saving else { return }
             catalog = nil
-            problem = error.localizedDescription
+            problem = ui.error(error)
             session.accessFailed(error, from: client)
         }
     }
@@ -296,9 +297,9 @@ struct WorkspaceSkillsView: View {
             } catch {
                 guard current else { return }
                 let failure = error as? ComputerAPI.Failure
-                if failure?.deliveryUncertain == true || error is DecodingError { problem = WorkspaceClient.Issue.skillUnconfirmed.localizedDescription }
-                else if failure?.status == 409 { problem = WorkspaceClient.Issue.skillChanged.localizedDescription }
-                else { problem = error.localizedDescription }
+                if failure?.deliveryUncertain == true || error is DecodingError { problem = ui.error(WorkspaceClient.Issue.skillUnconfirmed) }
+                else if failure?.status == 409 { problem = ui.error(WorkspaceClient.Issue.skillChanged) }
+                else { problem = ui.error(error) }
                 session.accessFailed(error, from: client)
                 retry += 1
             }

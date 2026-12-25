@@ -6,7 +6,9 @@ nonisolated struct WorkspaceScreenClient: Sendable {
     struct WatchTalk: Identifiable, Equatable, Sendable {
         let viewer, task, title: String
         let chat: Int
+        let mainChat: Bool
         var id: String { viewer + ":" + task }
+        func displayTitle(_ ui: WorkspaceStrings) -> String { mainChat ? ui("Main chat") : title }
     }
 
     struct Guide: Identifiable, Equatable, Sendable {
@@ -54,7 +56,7 @@ nonisolated struct WorkspaceScreenClient: Sendable {
                   let agent, agent.state == "working", let watchTalk, watchTalk.chat > 0, UUID(uuidString: watchTalk.task) != nil else { return nil }
             let title = agent.mainChat == true ? String(localized: "Main chat") : agent.chat
             guard !title.isEmpty else { return nil }
-            return WatchTalk(viewer: viewer, task: watchTalk.task, title: title, chat: watchTalk.chat)
+            return WatchTalk(viewer: viewer, task: watchTalk.task, title: title, chat: watchTalk.chat, mainChat: agent.mainChat == true)
         }
 
         var guideTarget: Guide? {

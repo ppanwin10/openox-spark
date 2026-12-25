@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceModelFailure: View {
+    @Environment(\.workspaceStrings) private var ui
     enum Action { case choose, settings, newChat, full }
 
     let issue: WorkspaceClient.ModelIssue
@@ -14,31 +15,31 @@ struct WorkspaceModelFailure: View {
     @State private var expanded = false
 
     private var title: String {
-        guard changed else { return issue.title }
-        return forUpdates ? String(localized: "The default model has changed") : String(localized: "This chat now uses a different model")
+        guard changed else { return issue.title(ui) }
+        return forUpdates ? ui("The default model has changed") : ui("This chat now uses a different model")
     }
 
     private var advice: String {
         switch issue {
-        case .policy: String(localized: "Choose a model your organization allows. Only an administrator can enable this one.")
-        case .access: String(localized: "Choose a different model or use a connection that has access.")
-        case .credits: String(localized: "Check the service’s billing or available credits, or choose a different connection.")
-        case .context: forUpdates ? String(localized: "Choose a model that can handle more text.") :
-            String(localized: "Shorten the message or start a new chat with the key points. This chat will stay here.")
-        case .busy, .limit: String(localized: "Give the service a little time, or choose another model.")
-        case .missing: String(localized: "Add an AI service in Models, then try again.")
-        case .auth: String(localized: "Open Models to sign in again or update the key for that service.")
-        case .offline: String(localized: "Check that the computer or service running the model is available, then try again.")
-        case .unknown: String(localized: "Open the full workspace to review this request.")
+        case .policy: ui("Choose a model your organization allows. Only an administrator can enable this one.")
+        case .access: ui("Choose a different model or use a connection that has access.")
+        case .credits: ui("Check the service’s billing or available credits, or choose a different connection.")
+        case .context: forUpdates ? ui("Choose a model that can handle more text.") :
+            ui("Shorten the message or start a new chat with the key points. This chat will stay here.")
+        case .busy, .limit: ui("Give the service a little time, or choose another model.")
+        case .missing: ui("Add an AI service in Models, then try again.")
+        case .auth: ui("Open Models to sign in again or update the key for that service.")
+        case .offline: ui("Check that the computer or service running the model is available, then try again.")
+        case .unknown: ui("Open the full workspace to review this request.")
         }
     }
 
     private var action: (Action, String) {
         switch issue {
-        case .unknown: (.full, String(localized: "Open full workspace"))
-        case .missing, .auth, .offline, .credits: (.settings, String(localized: "Open Models"))
-        case .context where !forUpdates: (.newChat, String(localized: "New chat"))
-        default: (.choose, forUpdates ? String(localized: "Choose default model") : String(localized: "Choose another model"))
+        case .unknown: (.full, ui("Open full workspace"))
+        case .missing, .auth, .offline, .credits: (.settings, ui("Open Models"))
+        case .context where !forUpdates: (.newChat, ui("New chat"))
+        default: (.choose, forUpdates ? ui("Choose default model") : ui("Choose another model"))
         }
     }
 
@@ -48,11 +49,11 @@ struct WorkspaceModelFailure: View {
                 .accessibilityIdentifier("workspace.failure.\(id)")
             if current {
                 if changed {
-                    Text(forUpdates ? String(localized: "The failed update wasn’t repeated.") :
-                        String(localized: "Your last message wasn’t sent again. Send a message when you’re ready to continue.")).font(.callout)
+                    Text(forUpdates ? ui("The failed update wasn’t repeated.") :
+                        ui("Your last message wasn’t sent again. Send a message when you’re ready to continue.")).font(.callout)
                 } else { Text(verbatim: advice).font(.callout) }
                 if forUpdates && issue != .unknown {
-                    Text(String(localized: "The default model applies to future updates and new chats. Existing chats keep their model."))
+                    Text(ui("The default model applies to future updates and new chats. Existing chats keep their model."))
                         .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
             }
@@ -71,13 +72,13 @@ struct WorkspaceModelFailure: View {
                 Button { expanded.toggle() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
-                        Text(String(localized: "Technical details"))
+                        Text(ui("Technical details"))
                     }
                     .font(.footnote.weight(.medium)).foregroundStyle(Theme.secondaryText)
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress())
-                .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+                .accessibilityValue(expanded ? ui("Expanded") : ui("Collapsed"))
                 .accessibilityIdentifier("workspace.details.\(id)")
                 if expanded {
                     Text(verbatim: detail).font(.footnote.monospaced()).textSelection(.enabled)
@@ -91,6 +92,7 @@ struct WorkspaceModelFailure: View {
 }
 
 struct WorkspaceModelPicker: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let forNewChats: Bool
     var recovering = false
@@ -139,17 +141,17 @@ struct WorkspaceModelPicker: View {
     private var picker: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Text(forNewChats ? String(localized: "Default for new chats") : String(localized: "Model for this chat"))
+                Text(forNewChats ? ui("Default for new chats") : ui("Model for this chat"))
                     .font(.headline)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "model-close", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "model-close", size: 44) { dismiss() }
                     .disabled(saving)
             }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             if let catalog, recovering && !catalog.choices.contains(where: { !$0.unavailable && !$0.matches(original) }) {
                 ScrollView {
-                    Text(String(localized: "No other models are available. Open Models to connect another service."))
+                    Text(ui("No other models are available. Open Models to connect another service."))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(String(localized: "Open Models"), action: openFull)
+                    Button(ui("Open Models"), action: openFull)
                         .buttonStyle(PillButtonStyle()).accessibilityIdentifier("workspace.model-setup")
                 }
             } else if let catalog {
@@ -159,7 +161,7 @@ struct WorkspaceModelPicker: View {
             } else { Spacer() }
             if let problem {
                 Text(verbatim: problem).font(.callout)
-                Button(String(localized: "Refresh")) { reload += 1 }.accessibilityIdentifier("workspace.model-refresh")
+                Button(ui("Refresh")) { reload += 1 }.accessibilityIdentifier("workspace.model-refresh")
             }
             HStack {
                 Button {
@@ -168,7 +170,7 @@ struct WorkspaceModelPicker: View {
                         managing = true
                     } else { openFull() }
                 } label: {
-                    Text(String(localized: "Manage connections")).frame(minHeight: 50).contentShape(Rectangle())
+                    Text(ui("Manage connections")).frame(minHeight: 50).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(saving || catalog == nil && problem == nil)
                 .accessibilityIdentifier("workspace.manage-models")
@@ -178,7 +180,7 @@ struct WorkspaceModelPicker: View {
                 Button {
                     if needsConsent { confirming = true } else { save() }
                 } label: {
-                    Text(String(localized: "Save")).fontWeight(.medium)
+                    Text(ui("Save")).fontWeight(.medium)
                         .padding(.horizontal, 18).frame(minHeight: 44).fixedSize()
                         .foregroundStyle(disabled ? Theme.secondaryText : Color.workspaceBackground)
                         .background(disabled ? Theme.surface : Theme.text, in: Capsule())
@@ -189,13 +191,13 @@ struct WorkspaceModelPicker: View {
         }
         .padding(20)
         .interactiveDismissDisabled(saving)
-        .confirmationDialog(String(localized: "Change the model for this chat?"), isPresented: $confirming, titleVisibility: .visible) {
-            Button(String(localized: "New chat")) { save(fresh: true) }.accessibilityIdentifier("workspace.model-fresh")
-            Button(String(localized: "Continue here")) { save() }.accessibilityIdentifier("workspace.model-continue")
-            Button(String(localized: "Cancel"), role: .cancel) {}
+        .confirmationDialog(ui("Change the model for this chat?"), isPresented: $confirming, titleVisibility: .visible) {
+            Button(ui("New chat")) { save(fresh: true) }.accessibilityIdentifier("workspace.model-fresh")
+            Button(ui("Continue here")) { save() }.accessibilityIdentifier("workspace.model-continue")
+            Button(ui("Cancel"), role: .cancel) {}
         } message: {
             if let selected {
-                Text(String(localized: "If you continue here, your next message can share this chat’s history and draft with \(selected.connection). A new chat leaves them here."))
+                Text(ui("If you continue here, your next message can share this chat’s history and draft with \(selected.connection). A new chat leaves them here."))
             }
         }
     }
@@ -208,7 +210,7 @@ struct WorkspaceModelPicker: View {
                 if selected.levels.contains(where: { $0 != "off" }) {
                     Menu {
                         ForEach(["off"] + selected.levels.filter { $0 != "off" }, id: \.self) { level in
-                            let label = WorkspaceClient.modelLevelName(level, levels: selected.levels)
+                            let label = WorkspaceClient.modelLevelName(level, levels: selected.levels, ui: ui)
                             Button { choice = selected.model(level: level) } label: {
                                 if (choice?.thinkingLevel ?? "off") == level { Label(label, systemImage: "checkmark") }
                                 else { Text(label) }
@@ -217,9 +219,9 @@ struct WorkspaceModelPicker: View {
                         }
                     } label: {
                         HStack {
-                            Text(String(localized: "Reasoning"))
+                            Text(ui("Reasoning"))
                             Spacer()
-                            Text(WorkspaceClient.modelLevelName(choice?.thinkingLevel ?? "off", levels: selected.levels))
+                            Text(WorkspaceClient.modelLevelName(choice?.thinkingLevel ?? "off", levels: selected.levels, ui: ui))
                             Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
                         }
                         .frame(minHeight: 44).contentShape(Rectangle())
@@ -231,11 +233,11 @@ struct WorkspaceModelPicker: View {
                 }
             }
         } else if let choice {
-            Text(verbatim: choice.modelId + " · " + String(localized: "This model isn’t available. Choose another."))
+            Text(verbatim: choice.modelId + " · " + ui("This model isn’t available. Choose another."))
                 .font(.callout)
         }
         if !forNewChats && !session.canChooseModel {
-            Text(String(localized: "Wait for the current task or delivery check to finish.")).font(.callout)
+            Text(ui("Wait for the current task or delivery check to finish.")).font(.callout)
         }
     }
 
@@ -248,7 +250,7 @@ struct WorkspaceModelPicker: View {
         return VStack {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-                TextField(String(localized: "Search models"), text: $query)
+                TextField(ui("Search models"), text: $query)
                     .textFieldStyle(.plain).autocorrectionDisabled().focused($searching)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -265,7 +267,7 @@ struct WorkspaceModelPicker: View {
                         VStack(alignment: .leading, spacing: 6) { currentChoice }
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .padding(.vertical, 12).id("selection")
-                        if filtered.isEmpty { Text(String(localized: "No matches")).foregroundStyle(Theme.secondaryText) }
+                        if filtered.isEmpty { Text(ui("No matches")).foregroundStyle(Theme.secondaryText) }
                         ForEach(filtered.filter { groups[$0.connectionId]?.first?.id == $0.id }, id: \.connectionId) { first in
                             Text(verbatim: first.connection)
                                 .font(.headline).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -281,7 +283,7 @@ struct WorkspaceModelPicker: View {
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(verbatim: row.name)
                                             if row.name != row.modelId { Text(verbatim: row.modelId).font(.caption).foregroundStyle(Theme.secondaryText) }
-                                            if row.unavailable { Text(String(localized: "This item is unavailable.")).font(.caption) }
+                                            if row.unavailable { Text(ui("This item is unavailable.")).font(.caption) }
                                         }
                                         Spacer()
                                         if row.matches(choice) { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
@@ -314,7 +316,7 @@ struct WorkspaceModelPicker: View {
             original = forNewChats ? result.current : session.route
             choice = original
             catalog = result
-        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        } catch { if !Task.isCancelled { problem = ui.error(error) } }
     }
 
     private func save(fresh: Bool = false) {
@@ -325,7 +327,7 @@ struct WorkspaceModelPicker: View {
             do {
                 try await session.chooseModel(choice, replacing: original, in: target, id: chatID, fresh: fresh)
                 dismiss()
-            } catch { problem = error.localizedDescription }
+            } catch { problem = ui.error(error) }
         }
     }
 }

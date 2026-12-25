@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceFeedPictures: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Picture = WorkspaceClient.Discovery.Picture
     let entry: WorkspaceClient.Discovery
     let session: WorkspaceSession
@@ -9,7 +10,7 @@ struct WorkspaceFeedPictures: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let pictures = entry.pictures
+        let pictures = entry.pictures(ui)
         let sources = pictures.filter { $0.id != "file" }
         VStack(alignment: .leading, spacing: 8) {
             if !sources.isEmpty {
@@ -26,7 +27,7 @@ struct WorkspaceFeedPictures: View {
                 button(file, expanded: true)
             }
             if entry.item.imageMissing == true || pictures.isEmpty {
-                Text(String(localized: "This image is unavailable. Refresh Feed to check the post."))
+                Text(ui("This image is unavailable. Refresh Feed to check the post."))
                     .font(.callout).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("workspace.feed-picture-missing.\(entry.id)")
             }
@@ -77,7 +78,7 @@ struct WorkspaceFeedPictures: View {
         }
         .buttonStyle(WorkspacePress())
         .accessibilityLabel("\(picture.title) · \(picture.source) · \(entry.item.name)")
-        .accessibilityHint(String(localized: "Show image"))
+        .accessibilityHint(ui("Show image"))
         .accessibilityIdentifier("workspace.feed-picture.\(entry.id).\(picture.id)")
         .help(picture.source)
     }
@@ -92,6 +93,7 @@ struct WorkspaceFeedPictures: View {
 }
 
 private struct FeedPictureViewer: View {
+    @Environment(\.workspaceStrings) private var ui
     let entry: WorkspaceClient.Discovery
     let picture: WorkspaceClient.Discovery.Picture
     let session: WorkspaceSession
@@ -110,27 +112,27 @@ private struct FeedPictureViewer: View {
                         .foregroundStyle(Theme.secondaryText)
                 }
                 Spacer(minLength: 0)
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "feed-picture-close", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "feed-picture-close", size: 44) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge).padding(.leading, 20).padding(.trailing, 12)
             switch phase {
             case .loading:
-                ProgressView(String(localized: "Loading media…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(ui("Loading media…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready(let image):
                 WorkspaceDocumentView.WorkspacePictureView(image: image, name: entry.item.name, doubleTap: true)
             case .failed, .unavailable:
                 VStack(spacing: 16) {
                     if case .failed = phase {
-                        Text(String(localized: "Couldn’t load this image."))
+                        Text(ui("Couldn’t load this image."))
                         Button { attempt += 1 } label: {
-                            Text(String(localized: "Try Again")).fontWeight(.medium).padding(.horizontal, 20)
+                            Text(ui("Try Again")).fontWeight(.medium).padding(.horizontal, 20)
                                 .frame(minHeight: 44).foregroundStyle(Color.workspaceBackground)
                                 .background(Theme.text, in: Capsule()).contentShape(Rectangle())
                         }
                         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.feed-picture-retry")
                     } else {
-                        Text(String(localized: "This image is unavailable. Refresh Feed to check the post."))
+                        Text(ui("This image is unavailable. Refresh Feed to check the post."))
                             .accessibilityIdentifier("workspace.feed-picture-unavailable")
                     }
                 }

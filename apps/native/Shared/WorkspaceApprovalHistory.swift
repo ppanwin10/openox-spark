@@ -1,27 +1,27 @@
 import SwiftUI
 
 private extension WorkspaceClient.ApprovalRecord {
-    var title: String { Bundle.main.localizedString(forKey: label, value: label, table: nil) }
+    func title(_ ui: WorkspaceStrings) -> String { ui.catalog(label) }
 
-    var outcome: String {
+    func outcome(_ ui: WorkspaceStrings) -> String {
         switch decision {
-        case .approved: String(localized: "Approved")
-        case .alwaysApproved: String(localized: "Always approved")
-        case .allowedByPolicy: String(localized: "Allowed by policy")
-        case .denied: String(localized: "Denied")
-        case .cancelled: String(localized: "Cancelled")
-        case .blockedByPolicy: String(localized: "Blocked by policy")
+        case .approved: ui("Approved")
+        case .alwaysApproved: ui("Always approved")
+        case .allowedByPolicy: ui("Allowed by policy")
+        case .denied: ui("Denied")
+        case .cancelled: ui("Cancelled")
+        case .blockedByPolicy: ui("Blocked by policy")
         }
     }
 
-    var scopeLabel: String {
+    func scopeLabel(_ ui: WorkspaceStrings) -> String {
         switch scope {
-        case .action: String(localized: "Action policy")
-        case .source: String(localized: "Source policy")
-        case .default: String(localized: "Default policy")
-        case .fallback: String(localized: "Built-in default")
-        case .once: String(localized: "This call only")
-        case .task: chatGrant ? String(localized: "This chat only") : String(localized: "This task only")
+        case .action: ui("Action policy")
+        case .source: ui("Source policy")
+        case .default: ui("Default policy")
+        case .fallback: ui("Built-in default")
+        case .once: ui("This call only")
+        case .task: chatGrant ? ui("This chat only") : ui("This task only")
         }
     }
 
@@ -34,8 +34,9 @@ private extension WorkspaceClient.ApprovalRecord {
 }
 
 private struct DecisionNote: View {
+    @Environment(\.workspaceStrings) private var ui
     var body: some View {
-        Text(String(localized: "An authorization decision doesn’t confirm that the action ran. Permission rules and history are separate."))
+        Text(ui("An authorization decision doesn’t confirm that the action ran. Permission rules and history are separate."))
             #if os(macOS)
             .font(.system(size: 12))
             #else
@@ -47,6 +48,7 @@ private struct DecisionNote: View {
 }
 
 struct WorkspaceApprovalHistory: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
@@ -58,7 +60,7 @@ struct WorkspaceApprovalHistory: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(String(localized: "Approval history"))
+            Text(ui("Approval history"))
                 #if os(macOS)
                 .font(.system(size: 16))
                 #else
@@ -69,7 +71,7 @@ struct WorkspaceApprovalHistory: View {
             if index.approvalHistory {
                 if let history {
                     if history.records.isEmpty {
-                        Text(String(localized: "No decisions recorded yet. Existing permission rules aren’t added to history."))
+                        Text(ui("No decisions recorded yet. Existing permission rules aren’t added to history."))
                             .font(.callout).accessibilityIdentifier("workspace.history-empty")
                     } else {
                         LazyVStack(spacing: 0) {
@@ -84,13 +86,13 @@ struct WorkspaceApprovalHistory: View {
                     ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("workspace.history-loading")
                 } else if let problem {
                     Text(verbatim: problem).font(.callout).accessibilityIdentifier("workspace.history-error")
-                    more(String(localized: "Try Again"), id: "retry")
+                    more(ui("Try Again"), id: "retry")
                 } else if let history, history.cursor != nil {
-                    more(String(localized: "Show more (\(history.records.count.formatted()) of \(history.total.formatted()))"), id: "more")
+                    more(ui("Show more (\(history.records.count.formatted()) of \(history.total.formatted()))"), id: "more")
                 }
                 DecisionNote()
             } else {
-                Text(String(localized: "This Host doesn’t provide approval history. Manage permission rules separately in Settings."))
+                Text(ui("This Host doesn’t provide approval history. Manage permission rules separately in Settings."))
                     .font(.callout).accessibilityIdentifier("workspace.history-unavailable")
             }
         }
@@ -108,9 +110,9 @@ struct WorkspaceApprovalHistory: View {
                 session.accessFailed(error, from: client)
                 if (error as? ComputerAPI.Failure)?.status == 409 {
                     history = nil
-                    problem = String(localized: "Approval history changed. Reload the latest decisions.")
+                    problem = ui("Approval history changed. Reload the latest decisions.")
                 } else {
-                    problem = String(localized: "Couldn’t load approval history.")
+                    problem = ui("Couldn’t load approval history.")
                 }
             }
         }
@@ -128,19 +130,19 @@ struct WorkspaceApprovalHistory: View {
     }
 
     private func row(_ record: WorkspaceClient.ApprovalRecord) -> some View {
-        let context = record.context(in: index).label
+        let context = record.context(in: index, ui: ui).label
         return Button { show(record) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "shield").foregroundStyle(record.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: record.title)
+                    Text(verbatim: record.title(ui))
                         #if os(macOS)
                         .font(.system(size: 13, weight: .medium))
                         #else
                         .font(.subheadline.weight(.medium))
                         #endif
                         .foregroundStyle(Theme.text)
-                    Text(verbatim: record.outcome + " · " + record.recordedAt.formatted(.relative(presentation: .named)))
+                    Text(verbatim: record.outcome(ui) + " · " + record.recordedAt.formatted(.relative(presentation: .named).locale(ui.formatLocale)))
                     Text(verbatim: [context, record.source].compactMap { $0 }.joined(separator: " · "))
                 }
                 #if os(macOS)
@@ -160,6 +162,7 @@ struct WorkspaceApprovalHistory: View {
 }
 
 struct WorkspaceApprovalDetail: View {
+    @Environment(\.workspaceStrings) private var ui
     let record: WorkspaceClient.ApprovalRecord
     let client: WorkspaceClient
     let session: WorkspaceSession
@@ -171,12 +174,12 @@ struct WorkspaceApprovalDetail: View {
     @State private var unavailable = false
 
     var body: some View {
-        let context = session.index.map { record.context(in: $0) }
+        let context = session.index.map { record.context(in: $0, ui: ui) }
         VStack(spacing: 0) {
             HStack {
-                Text(String(localized: "Authorization decision")).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(ui("Authorization decision")).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "history-close", size: 44) {
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "history-close", size: 44) {
                     opening = false
                     dismiss()
                 }.keyboardShortcut(.cancelAction)
@@ -185,18 +188,18 @@ struct WorkspaceApprovalDetail: View {
             ScrollView {
                 if let context {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text(verbatim: record.title).font(.title3.weight(.semibold))
-                        field(String(localized: "Decision"), record.outcome, id: "decision")
-                        field(String(localized: "Recorded at"), record.recordedAt.formatted(date: .abbreviated, time: .standard), id: "time")
-                        field(String(localized: "Action"), record.action, id: "action")
-                        field(String(localized: "Source"), record.source ?? String(localized: "Built in"), id: "source")
-                        field(String(localized: "Policy scope"), record.scopeLabel, id: "scope")
-                        field(String(localized: "Context"), context.label, id: "context")
+                        Text(verbatim: record.title(ui)).font(.title3.weight(.semibold))
+                        field(ui("Decision"), record.outcome(ui), id: "decision")
+                        field(ui("Recorded at"), record.recordedAt.formatted(date: .abbreviated, time: .standard), id: "time")
+                        field(ui("Action"), record.action, id: "action")
+                        field(ui("Source"), record.source ?? ui("Built in"), id: "source")
+                        field(ui("Policy scope"), record.scopeLabel(ui), id: "scope")
+                        field(ui("Context"), context.label, id: "context")
                         DecisionNote()
                         if context.chat != nil {
-                            if unavailable { Text(String(localized: "Original chat unavailable")).font(.callout) }
+                            if unavailable { Text(ui("Original chat unavailable")).font(.callout) }
                             Button { unavailable = false; opening = true } label: {
-                                Label(String(localized: "Open original chat"), systemImage: "bubble.left")
+                                Label(ui("Open original chat"), systemImage: "bubble.left")
                                     .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                             }
                             .buttonStyle(WorkspacePress()).background(Theme.surface, in: Capsule())
@@ -218,7 +221,7 @@ struct WorkspaceApprovalDetail: View {
             do {
                 let chat = try await client.approvalChat(record)
                 guard !Task.isCancelled, opening, phase == .active, session.uses(client), !session.sending else { return }
-                guard let chat, let index = session.index, record.context(in: index).chat == chat else {
+                guard let chat, let index = session.index, record.context(in: index, ui: ui).chat == chat else {
                     unavailable = true
                     return
                 }

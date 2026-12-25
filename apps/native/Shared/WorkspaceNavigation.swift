@@ -218,16 +218,16 @@ struct WorkspaceDestination {
     let path: String
     var artwork: WorkspaceClient.Artwork?
 
-    init(_ key: String, in index: WorkspaceClient.Index) {
+    init(_ key: String, in index: WorkspaceClient.Index, ui: WorkspaceStrings) {
         switch key {
-        case "feed": (title, icon, path) = (String(localized: "Feed"), "newspaper", "feed")
-        case "ideas": (title, icon, path) = (String(localized: "Ideas"), "lightbulb", "ideas")
-        case "goals": (title, icon, path) = (String(localized: "Goals"), "checkmark.square", "goals")
-        case "computer": (title, icon, path) = (String(localized: "Computer"), "desktopcomputer", index.computerPath)
-        case "connectors": (title, icon, path) = (String(localized: "Connectors"), "square.grid.2x2", "connectors")
-        case "library": (title, icon, path) = (String(localized: "Library"), "square.on.square", "library/spaces")
+        case "feed": (title, icon, path) = (ui("Feed"), "newspaper", "feed")
+        case "ideas": (title, icon, path) = (ui("Ideas"), "lightbulb", "ideas")
+        case "goals": (title, icon, path) = (ui("Goals"), "checkmark.square", "goals")
+        case "computer": (title, icon, path) = (ui("Computer"), "desktopcomputer", index.computerPath)
+        case "connectors": (title, icon, path) = (ui("Connectors"), "square.grid.2x2", "connectors")
+        case "library": (title, icon, path) = (ui("Library"), "square.on.square", "library/spaces")
         default:
-            title = index.spaces[key]?.name ?? String(localized: "Space")
+            title = index.spaces[key]?.name ?? ui("Space")
             icon = "globe"
             artwork = index.spaces[key]?.icon
             path = "spaces/" + ComputerAPI.segment(String(key.dropFirst("space:".count)))
@@ -248,6 +248,7 @@ struct WorkspaceDestination {
 }
 
 struct WorkspaceMoves: View {
+    @Environment(\.workspaceStrings) private var ui
     let key: String
     let order: WorkspaceClient.Order
     let session: WorkspaceSession
@@ -256,15 +257,15 @@ struct WorkspaceMoves: View {
         let top = order.tabs.contains(key)
         let section = top ? order.tabs : order.others
         if let position = section.firstIndex(of: key) {
-            Button(top ? String(localized: "Remove from Tabs") : String(localized: "Move to Tabs")) {
+            Button(top ? ui("Remove from Tabs") : ui("Move to Tabs")) {
                 session.move(order.moving(key, toTabs: !top, at: top ? 0 : order.tabs.count))
             }.accessibilityIdentifier("workspace.section.\(key)")
             if position > 0 {
-                Button(String(localized: "Move up")) { session.move(order.moving(key, toTabs: top, at: position - 1)) }
+                Button(ui("Move up")) { session.move(order.moving(key, toTabs: top, at: position - 1)) }
                     .accessibilityIdentifier("workspace.up.\(key)")
             }
             if position + 1 < section.count {
-                Button(String(localized: "Move down")) { session.move(order.moving(key, toTabs: top, at: position + 1)) }
+                Button(ui("Move down")) { session.move(order.moving(key, toTabs: top, at: position + 1)) }
                     .accessibilityIdentifier("workspace.down.\(key)")
             }
         }
@@ -283,6 +284,7 @@ extension WorkspaceSession {
 }
 
 struct WorkspaceHostPicker: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let close: () -> Void
     var menuAvailable: (() -> Bool)?
@@ -294,7 +296,7 @@ struct WorkspaceHostPicker: View {
     }
 
     var body: some View {
-        let title = String(localized: "Switch computer")
+        let title = ui("Switch computer")
         Button {
             guard available else { return }
             close()
@@ -312,28 +314,29 @@ struct WorkspaceHostPicker: View {
 enum WorkspaceRailHelp: String, Identifiable {
     case shortcuts, report
     var id: String { rawValue }
-    var title: String { self == .shortcuts ? String(localized: "Keyboard shortcuts") : String(localized: "Report an issue") }
+    func title(_ ui: WorkspaceStrings) -> String { self == .shortcuts ? ui("Keyboard shortcuts") : ui("Report an issue") }
 }
 
 struct WorkspaceRailHelpView: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceRailHelp
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(item.title).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text(item.title(ui)).font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
             if item == .shortcuts {
                 VStack(spacing: 0) {
-                    row(String(localized: "Search"), "⌘K")
-                    row(String(localized: "Settings"), "⌘,")
-                    row(WorkspaceRailHelp.shortcuts.title, "⌘/")
-                    row(String(localized: "Close"), String(localized: "Escape"))
+                    row(ui("Search"), "⌘K")
+                    row(ui("Settings"), "⌘,")
+                    row(WorkspaceRailHelp.shortcuts.title(ui), "⌘/")
+                    row(ui("Close"), ui("Escape"))
                 }
             } else {
-                Text(String(localized: "A support submission channel is not configured for this preview. Nothing will be sent."))
+                Text(ui("A support submission channel is not configured for this preview. Nothing will be sent."))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(String(localized: "OK")) { dismiss() }
+            Button(ui("OK")) { dismiss() }
                 .keyboardShortcut(.defaultAction).accessibilityIdentifier("workspace.rail-help-close")
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -353,6 +356,7 @@ struct WorkspaceRailHelpView: View {
 }
 
 struct WorkspaceRailOptions: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let client: WorkspaceClient
     let available: () -> Bool
@@ -367,19 +371,19 @@ struct WorkspaceRailOptions: View {
     }
 
     var body: some View {
-        Button(WorkspaceRailHelp.shortcuts.title, systemImage: "keyboard") { if ready { help(.shortcuts) } }
+        Button(WorkspaceRailHelp.shortcuts.title(ui), systemImage: "keyboard") { if ready { help(.shortcuts) } }
             .keyboardShortcut("/").accessibilityIdentifier("workspace.rail-shortcuts")
-        Button(WorkspaceRailHelp.report.title, systemImage: "ladybug") { if ready { help(.report) } }
+        Button(WorkspaceRailHelp.report.title(ui), systemImage: "ladybug") { if ready { help(.report) } }
             .accessibilityIdentifier("workspace.rail-report")
         if localConsole {
-            Button(String(localized: "Open Host console"), systemImage: "desktopcomputer") {
+            Button(ui("Open Host console"), systemImage: "desktopcomputer") {
                 Task {
                     guard ready, localConsole else { return }
                     do {
                         if case .console(let url) = try await model.hostConsoleTarget("open"), ready, localConsole {
                             model.showConsole(url)
                         }
-                    } catch { model.show(error.localizedDescription) }
+                    } catch { model.show(ui.error(error)) }
                 }
             }
             .accessibilityIdentifier("workspace.rail-console")
@@ -388,7 +392,7 @@ struct WorkspaceRailOptions: View {
             WorkspaceHostPicker(session: session, close: {}, menuAvailable: { ready })
         }
         Divider()
-        Button(String(localized: "Settings"), systemImage: "gearshape") { if ready { session.navigate("settings") } }
+        Button(ui("Settings"), systemImage: "gearshape") { if ready { session.navigate("settings") } }
             .keyboardShortcut(",").accessibilityIdentifier("workspace.settings")
     }
 }
@@ -408,6 +412,7 @@ private struct RailPress: ButtonStyle {
 }
 
 struct WorkspaceRail: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let client: WorkspaceClient
     let index: WorkspaceClient.Index
@@ -504,7 +509,7 @@ struct WorkspaceRail: View {
                     .offset(y: y).animation(motion, value: y).allowsHitTesting(false)
             }
             ForEach(Array(order.all.enumerated()), id: \.element) { position, key in
-                let item = WorkspaceDestination(key, in: index)
+                let item = WorkspaceDestination(key, in: index, ui: ui)
                 let lifted = drag?.key == key && !cancelled
                 action(item.title, key: key, icon: item.icon, id: "page.\(key)", selected: item.selected(on: session.page), mark: item.mark(client)) {
                     if drag == nil { session.navigate(item.path) }
@@ -578,18 +583,18 @@ struct WorkspaceRail: View {
     }
 
     private var chat: some View {
-        action(String(localized: "Chat"), key: "chat", icon: "bubble.left", id: "chat", selected: session.page == nil) {
+        action(ui("Chat"), key: "chat", icon: "bubble.left", id: "chat", selected: session.page == nil) {
             if !desktop { session.showChat() }
             else if session.page != nil || session.selection != .main || session.chatProblem != nil { session.select(.main) }
         }
     }
 
     private var find: some View {
-        action(String(localized: "Search"), key: "search", icon: "magnifyingglass", id: "search", perform: search)
+        action(ui("Search"), key: "search", icon: "magnifyingglass", id: "search", perform: search)
     }
 
     private var create: some View {
-        action(String(localized: "Create a space"), key: "create", icon: "plus.square", id: "create") {
+        action(ui("Create a space"), key: "create", icon: "plus.square", id: "create") {
             session.openFull(WorkspaceDestination.create)
         }
     }
@@ -602,7 +607,7 @@ struct WorkspaceRail: View {
                 .foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .menuStyle(.button).menuIndicator(.hidden).menuOrder(.fixed).fixedSize()
-        return decorate(menu, String(localized: "More options"), "rail-menu", selected: session.page == .settings)
+        return decorate(menu, ui("More options"), "rail-menu", selected: session.page == .settings)
     }
 
     var body: some View {
@@ -614,7 +619,7 @@ struct WorkspaceRail: View {
                     WorkspaceWindowHandle().frame(height: layout.spacer(height, portrait: session.page != nil))
                         .overlay(alignment: .top) {
                             if session.page != nil {
-                                action(String(localized: "Open Agent"), key: "agent", icon: "person.crop.circle",
+                                action(ui("Open Agent"), key: "agent", icon: "person.crop.circle",
                                        id: "rail-agent", perform: agent).padding(.top, 40)
                             }
                         }
@@ -640,7 +645,7 @@ struct WorkspaceRail: View {
                 if desktop {
                     options.padding(.top, 6).padding(.bottom, 10)
                 } else {
-                    WorkspaceAction(title: String(localized: "Settings"), icon: "line.3.horizontal", id: "settings", selected: session.page == .settings, size: 44, glyph: 20) {
+                    WorkspaceAction(title: ui("Settings"), icon: "line.3.horizontal", id: "settings", selected: session.page == .settings, size: 44, glyph: 20) {
                         session.navigate("settings")
                     }.padding(.bottom, 12)
                 }
@@ -666,6 +671,7 @@ struct WorkspaceRail: View {
 }
 #else
 struct WorkspacePhoneTabs: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -675,16 +681,16 @@ struct WorkspacePhoneTabs: View {
 
     private var current: String? {
         if session.page == nil && session.selection == .main { return "chat" }
-        return index.order.tabs.first { WorkspaceDestination($0, in: index).selected(on: session.page) }
+        return index.order.tabs.first { WorkspaceDestination($0, in: index, ui: ui).selected(on: session.page) }
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            tab("chat", title: String(localized: "Main chat")) {
+            tab("chat", title: ui("Main chat")) {
                 if session.page != nil || session.selection != .main { session.select(.main) }
             }
             ForEach(index.order.tabs, id: \.self) { key in
-                let item = WorkspaceDestination(key, in: index)
+                let item = WorkspaceDestination(key, in: index, ui: ui)
                 Spacer(minLength: 1)
                 tab(key, title: item.title, mark: item.mark(session.client)) {
                     session.navigate(item.path)
@@ -917,6 +923,7 @@ struct TabGlyph: Shape {
 
 #if os(iOS)
 struct WorkspacePhonePages: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     let search: () -> Void
@@ -926,19 +933,19 @@ struct WorkspacePhonePages: View {
         Section {
             Button { dismiss(); session.select(.main) } label: {
                 HStack {
-                    Label(String(localized: "Main chat"), systemImage: "bubble.left")
+                    Label(ui("Main chat"), systemImage: "bubble.left")
                     if let id = index.main, let count = session.updateCounts?[id] {
                         Spacer(minLength: 8)
                         WorkspaceUnreadCount(count: count)
                     }
                 }
             }.accessibilityIdentifier("workspace.main")
-            Button(action: search) { Label(String(localized: "Search"), systemImage: "magnifyingglass") }
+            Button(action: search) { Label(ui("Search"), systemImage: "magnifyingglass") }
                 .accessibilityIdentifier("workspace.search")
         }
-        Section(String(localized: "Tabs")) {
+        Section(ui("Tabs")) {
             ForEach(index.order.all, id: \.self) { key in
-                let item = WorkspaceDestination(key, in: index)
+                let item = WorkspaceDestination(key, in: index, ui: ui)
                 VStack(spacing: 0) {
                     if key == index.order.others.first { Divider() }
                     HStack {
@@ -968,9 +975,9 @@ struct WorkspacePhonePages: View {
             .disabled(session.saving || session.loading)
         }
         Section {
-            Button { session.openFull(WorkspaceDestination.create) } label: { Label(String(localized: "Create a space"), systemImage: "plus.square") }
+            Button { session.openFull(WorkspaceDestination.create) } label: { Label(ui("Create a space"), systemImage: "plus.square") }
                 .accessibilityIdentifier("workspace.create")
-            Button { dismiss(); session.navigate("settings") } label: { Label(String(localized: "Settings"), systemImage: "gearshape") }
+            Button { dismiss(); session.navigate("settings") } label: { Label(ui("Settings"), systemImage: "gearshape") }
                 .accessibilityIdentifier("workspace.settings")
         }
     }

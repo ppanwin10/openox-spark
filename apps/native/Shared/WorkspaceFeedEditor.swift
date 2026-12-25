@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceFeedEditor: View {
+    @Environment(\.workspaceStrings) private var ui
     private enum Mode { case edit, check, conflict }
     private enum Confirmation { case discard, reload }
     let session: WorkspaceSession
@@ -26,11 +27,11 @@ struct WorkspaceFeedEditor: View {
     private var busy: Bool { working || (disconnected && session.loading) }
     private var canApply: Bool { disconnected || mode != .edit || original.canSave(text) }
     private var action: String {
-        if disconnected { return String(localized: "Reconnect") }
+        if disconnected { return ui("Reconnect") }
         return switch mode {
-        case .edit: String(localized: "Save")
-        case .check: String(localized: "Check result")
-        case .conflict: String(localized: "Reload")
+        case .edit: ui("Save")
+        case .check: ui("Check result")
+        case .conflict: ui("Reload")
         }
     }
 
@@ -38,16 +39,16 @@ struct WorkspaceFeedEditor: View {
         form
             .foregroundStyle(Theme.text)
             .disabled(busy).interactiveDismissDisabled(busy || dirty)
-            .alert(confirm == .reload ? String(localized: "Discard changes and reload?") : String(localized: "Discard changes?"),
+            .alert(confirm == .reload ? ui("Discard changes and reload?") : ui("Discard changes?"),
                    isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { choice in
                 if choice == .reload {
-                    Button(String(localized: "Reload"), role: .destructive) { perform(.conflict) }
+                    Button(ui("Reload"), role: .destructive) { perform(.conflict) }
                         .accessibilityIdentifier("workspace.feed-reload")
                 } else {
-                    Button(String(localized: "Discard"), role: .destructive) { dismiss() }
+                    Button(ui("Discard"), role: .destructive) { dismiss() }
                         .accessibilityIdentifier("workspace.feed-discard")
                 }
-                Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.feed-keep")
+                Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.feed-keep")
             }
     }
 
@@ -58,7 +59,7 @@ struct WorkspaceFeedEditor: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Button(action: cancel) {
-                Text(String(localized: "Cancel"))
+                Text(ui("Cancel"))
                     .frame(minWidth: 44, minHeight: 44)
                     #if os(macOS)
                     .frame(maxWidth: .infinity).font(.system(size: 14, weight: .medium))
@@ -96,15 +97,15 @@ struct WorkspaceFeedEditor: View {
 
     @ViewBuilder private var guidance: some View {
         if dirty && !original.canSave(text) {
-            Text(String(localized: "Enter up to 2,000 characters. The prompt can’t be blank."))
+            Text(ui("Enter up to 2,000 characters. The prompt can’t be blank."))
         }
-        Text(String(localized: "Saving updates your Feed instructions only. It doesn’t generate posts."))
+        Text(ui("Saving updates your Feed instructions only. It doesn’t generate posts."))
             .foregroundStyle(Theme.secondaryText)
     }
 
     @ViewBuilder private var feedback: some View {
         if disconnected {
-            Text(String(localized: "Connection lost. Your edits are still here. Reconnect to continue."))
+            Text(ui("Connection lost. Your edits are still here. Reconnect to continue."))
                 .font(.callout).accessibilityIdentifier("workspace.feed-disconnected")
         } else if let problem {
             Text(verbatim: problem).font(.callout).textSelection(.enabled)
@@ -116,10 +117,10 @@ struct WorkspaceFeedEditor: View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(String(localized: "Feed instructions")).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(ui("Feed instructions")).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if busy { ProgressView().controlSize(.small) }
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "feed-close", size: 44, glyph: 13, action: cancel)
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "feed-close", size: 44, glyph: 13, action: cancel)
                     .background(Theme.text.opacity(0.1).frame(width: 28, height: 28).clipShape(Circle()))
             }
             .padding(.trailing, -8)
@@ -128,7 +129,7 @@ struct WorkspaceFeedEditor: View {
             TextEditor(text: $text)
                 .font(.system(size: 14)).scrollContentBackground(.hidden)
                 .focused($focused).disabled(disconnected || mode != .edit)
-                .accessibilityLabel(String(localized: "Your feed prompt"))
+                .accessibilityLabel(ui("Your feed prompt"))
                 .accessibilityIdentifier("workspace.feed-text")
                 .padding(.horizontal, 8).padding(.vertical, 12)
                 .background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -149,14 +150,14 @@ struct WorkspaceFeedEditor: View {
             actions.padding(.horizontal, 20).padding(.top, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(String(localized: "Feed instructions")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(ui("Feed instructions")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     feedback
-                    TextField(String(localized: "Your feed prompt"), text: $text, axis: .vertical)
+                    TextField(ui("Your feed prompt"), text: $text, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(6...12).focused($focused).disabled(disconnected || mode != .edit)
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .contentShape(Rectangle()).onTapGesture { if !disconnected && mode == .edit { focused = true } }
-                        .accessibilityLabel(String(localized: "Your feed prompt"))
+                        .accessibilityLabel(ui("Your feed prompt"))
                         .accessibilityIdentifier("workspace.feed-text")
                     guidance.font(.callout)
                 }
@@ -173,7 +174,7 @@ struct WorkspaceFeedEditor: View {
     private func perform(_ request: Mode) {
         guard !busy, mode == request, session.index != nil, let client = session.client, session.uses(client),
               client.matchesAccessHost(session.host), client.chatScope == original.scope else {
-            problem = WorkspaceClient.Issue.replaced.localizedDescription
+            problem = ui.error(WorkspaceClient.Issue.replaced)
             return
         }
         focused = false
@@ -192,7 +193,7 @@ struct WorkspaceFeedEditor: View {
                     case .matches: break
                     case .unchanged:
                         mode = .edit
-                        problem = String(localized: "The saved instructions are unchanged. Your edits are still here.")
+                        problem = ui("The saved instructions are unchanged. Your edits are still here.")
                         return
                     case .changed:
                         conflict()
@@ -217,16 +218,16 @@ struct WorkspaceFeedEditor: View {
                 else if request == .edit && (failure?.deliveryUncertain == true ||
                     error is DecodingError || error as? WorkspaceClient.Issue == .unconfirmed) {
                     mode = .check
-                    problem = String(localized: "Save not confirmed. Check the result before making another change.")
+                    problem = ui("Save not confirmed. Check the result before making another change.")
                 } else if request != .edit {
-                    problem = String(localized: "Couldn’t read the latest instructions. Your edits are still here.")
-                } else { problem = error.localizedDescription }
+                    problem = ui("Couldn’t read the latest instructions. Your edits are still here.")
+                } else { problem = ui.error(error) }
             }
         }
     }
 
     private func conflict() {
         mode = .conflict
-        problem = String(localized: "The Feed instructions changed elsewhere. Reload to see the latest version.")
+        problem = ui("The Feed instructions changed elsewhere. Reload to see the latest version.")
     }
 }

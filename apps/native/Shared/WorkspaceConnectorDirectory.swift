@@ -3,6 +3,7 @@ import OSLog
 import UniformTypeIdentifiers
 
 struct WorkspaceConnectorDirectory: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Row = WorkspaceClient.Collection.Row
     typealias Category = WorkspaceClient.Connector.Category
     let rows: [Row]
@@ -34,22 +35,22 @@ struct WorkspaceConnectorDirectory: View {
         VStack(alignment: .leading, spacing: 18) {
             if let category {
                 Button { self.category = nil } label: {
-                    Label(category.title, systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
+                    Label(category.title(ui), systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
                 }
-                .buttonStyle(WorkspacePress()).accessibilityHint(String(localized: "Back"))
+                .buttonStyle(WorkspacePress()).accessibilityHint(ui("Back"))
                 .accessibilityIdentifier("workspace.connector.back")
             }
             HStack(spacing: 0) {
-                segment(String(localized: "Available"), connected: false)
-                segment(String(localized: "Connected"), connected: true)
+                segment(ui("Available"), connected: false)
+                segment(ui("Connected"), connected: true)
             }
             .padding(.horizontal, 4).background(Self.surface, in: Capsule())
             if items.isEmpty {
                 VStack(spacing: 12) {
-                    Text(connected ? String(localized: "Nothing connected yet.") : String(localized: "No matching connectors."))
+                    Text(connected ? ui("Nothing connected yet.") : ui("No matching connectors."))
                         .foregroundStyle(Theme.secondaryText)
                     if connected && needle.isEmpty {
-                        Button(String(localized: "Browse connectors")) { connected = false }
+                        Button(ui("Browse connectors")) { connected = false }
                             .buttonStyle(PillButtonStyle(kind: .secondary))
                             .accessibilityIdentifier("workspace.connector.browse")
                     }
@@ -62,7 +63,7 @@ struct WorkspaceConnectorDirectory: View {
                 }
                 if !featured.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(String(localized: "Featured")).font(.subheadline.weight(.medium))
+                        Text(ui("Featured")).font(.subheadline.weight(.medium))
                         #if os(iOS)
                         ScrollView(.horizontal) {
                             HStack(spacing: 12) {
@@ -81,27 +82,27 @@ struct WorkspaceConnectorDirectory: View {
                     let entries = items.filter { $0.connector?.category == group }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text(group.title).font(.subheadline.weight(.medium))
+                            Text(group.title(ui)).font(.subheadline.weight(.medium))
                             Spacer()
                             Button { category = group } label: {
                                 HStack(spacing: 4) {
-                                    Text(String(localized: "See all"))
+                                    Text(ui("See all"))
                                     Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
                                 }.frame(minHeight: 44).contentShape(Rectangle())
                             }
                             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.all.\(group.rawValue)")
                         }
                         if entries.isEmpty {
-                            Text(String(localized: "No matching connectors.")).foregroundStyle(Theme.secondaryText)
+                            Text(ui("No matching connectors.")).foregroundStyle(Theme.secondaryText)
                         } else { list(Array(entries.prefix(5))) }
                     }
                 }
             }
             if category == nil {
-                Text(String(localized: "Connections belong to this Host. Saved preferences and chat attachments do not prove account access."))
+                Text(ui("Connections belong to this Host. Saved preferences and chat attachments do not prove account access."))
                     .font(.callout).foregroundStyle(Theme.secondaryText)
                 Button { session.openFull("settings/services") } label: {
-                    Label(String(localized: "Manage connections in full workspace"), systemImage: "arrow.up.forward")
+                    Label(ui("Manage connections in full workspace"), systemImage: "arrow.up.forward")
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.manage")
@@ -145,7 +146,7 @@ struct WorkspaceConnectorDirectory: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: item.name)
             if item.available && item.status.state != "unknown" {
-                Text(item.status.label).font(.caption).foregroundStyle(Self.secondary)
+                Text(item.status.label(ui)).font(.caption).foregroundStyle(Self.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -153,7 +154,7 @@ struct WorkspaceConnectorDirectory: View {
 
     private func controls(_ row: Row, item: WorkspaceClient.Connector.Listing) -> some View {
         let setup = item.status.opensSetup
-        let label = !item.available ? String(localized: "Unavailable") : setup ? String(localized: "Connect") : String(localized: "View")
+        let label = !item.available ? ui("Unavailable") : setup ? ui("Connect") : ui("View")
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
@@ -203,8 +204,8 @@ struct WorkspaceConnectorDirectory: View {
                 layout {
                     name(item)
                     let view = item.status.connected || ["configured", "authorizationRequired"].contains(item.status.state)
-                    Text(!item.available ? String(localized: "Unavailable") :
-                         view ? String(localized: "View") : String(localized: "Connect"))
+                    Text(!item.available ? ui("Unavailable") :
+                         view ? ui("View") : ui("Connect"))
                         .foregroundStyle(item.available ? action : Self.secondary)
                 }
             }

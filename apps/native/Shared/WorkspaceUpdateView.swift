@@ -1,25 +1,26 @@
 import SwiftUI
 
 extension WorkspaceClient.AgentUpdate {
-    var status: String {
-        if cancelled { return String(localized: "Cancelled") }
-        return unread ? String(localized: "Unread") : String(localized: "Read")
+    func status(_ ui: WorkspaceStrings) -> String {
+        if cancelled { return ui("Cancelled") }
+        return unread ? ui("Unread") : ui("Read")
     }
 
-    fileprivate var handoff: String {
+    fileprivate func handoff(_ ui: WorkspaceStrings) -> String {
         switch delivery {
-        case .pending: String(localized: "Waiting for notification handoff")
-        case .sending: String(localized: "Submitting to the push service")
-        case .accepted: String(localized: "The push service accepted this update. Display on the device isn’t confirmed.")
-        case .failed: String(localized: "The push service didn’t accept this update.")
-        case .unknown: String(localized: "Push outcome unknown. It won’t be retried automatically.")
-        case .inApp: String(localized: "Saved here. No push delivery requested.")
-        case .suppressed: String(localized: "Push skipped")
+        case .pending: ui("Waiting for notification handoff")
+        case .sending: ui("Submitting to the push service")
+        case .accepted: ui("The push service accepted this update. Display on the device isn’t confirmed.")
+        case .failed: ui("The push service didn’t accept this update.")
+        case .unknown: ui("Push outcome unknown. It won’t be retried automatically.")
+        case .inApp: ui("Saved here. No push delivery requested.")
+        case .suppressed: ui("Push skipped")
         }
     }
 }
 
 struct WorkspaceUpdateRow: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceClient.AgentUpdate
     let sourceTitle: String?
     let opening, sending: Bool
@@ -28,7 +29,7 @@ struct WorkspaceUpdateRow: View {
 
     private var subtitle: String {
         let date = item.saved.formatted(date: Calendar.current.isDateInToday(item.saved) ? .omitted : .abbreviated, time: .shortened)
-        return [item.cancelled ? item.status : nil, sourceTitle, date].compactMap { $0 }.joined(separator: " · ")
+        return [item.cancelled ? item.status(ui) : nil, sourceTitle, date].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -62,11 +63,11 @@ struct WorkspaceUpdateRow: View {
                 }
                 .multilineTextAlignment(.leading).padding(.vertical, 10).frame(minHeight: 50).contentShape(Rectangle())
             }
-            .buttonStyle(WorkspacePress()).accessibilityValue(item.status)
+            .buttonStyle(WorkspacePress()).accessibilityValue(item.status(ui))
             .disabled(sending && openChat != nil)
-            .accessibilityHint(openChat == nil ? String(localized: "Update details") : String(localized: "Open original chat"))
+            .accessibilityHint(openChat == nil ? ui("Update details") : ui("Open original chat"))
             .accessibilityIdentifier("workspace.update.\(item.id)")
-            WorkspaceAction(title: String(localized: "Update details"), icon: "ellipsis", id: "update-detail.\(item.id)",
+            WorkspaceAction(title: ui("Update details"), icon: "ellipsis", id: "update-detail.\(item.id)",
                             glyph: 16, action: inspect)
                 .accessibilityHint(Text(verbatim: "\(item.title) · \(item.body)"))
         }
@@ -74,6 +75,7 @@ struct WorkspaceUpdateRow: View {
 }
 
 struct WorkspaceUpdateView: View {
+    @Environment(\.workspaceStrings) private var ui
     private enum ReadState { case ready, sending, uncertain, checking, manual }
     let original: WorkspaceClient.AgentUpdate
     let client: WorkspaceClient
@@ -109,10 +111,10 @@ struct WorkspaceUpdateView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(String(localized: "Update details")).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(ui("Update details")).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "update-close", size: 50) {
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "update-close", size: 50) {
                     closing = true
                     dismiss()
                 }
@@ -136,7 +138,7 @@ struct WorkspaceUpdateView: View {
                             Divider()
                             evidence(item)
                             if !item.cancelled {
-                                action(fromChat ? String(localized: "Open full workspace") : String(localized: "Open related item"),
+                                action(fromChat ? ui("Open full workspace") : ui("Open related item"),
                                        icon: fromChat ? "arrow.up.forward" : "arrow.right", id: "source") { reveal(item) }
                                     .disabled(session.sending)
                                 if let sourceProblem { Text(verbatim: sourceProblem).font(.callout) }
@@ -146,23 +148,23 @@ struct WorkspaceUpdateView: View {
                             }
                             if item.unread && (visible == false || state == .manual || unconfirmed) {
                                 if unconfirmed {
-                                    action(String(localized: "Check read state"), icon: "arrow.clockwise", id: "verify") {
+                                    action(ui("Check read state"), icon: "arrow.clockwise", id: "verify") {
                                         acknowledge(item, checking: true)
                                     }
                                 } else {
-                                    action(String(localized: "Mark as read"), icon: "checkmark", id: "mark") {
+                                    action(ui("Mark as read"), icon: "checkmark", id: "mark") {
                                         acknowledge(item, checking: false)
                                     }
                                 }
                             } else if original.unread && item.readAt != nil && visible == false {
-                                actionLabel(String(localized: "Mark as read"), icon: "checkmark")
+                                actionLabel(ui("Mark as read"), icon: "checkmark")
                                     .hidden()
                                     .overlay {
-                                        Label(String(localized: "Read"), systemImage: "checkmark.circle")
+                                        Label(ui("Read"), systemImage: "checkmark.circle")
                                             .accessibilityIdentifier("workspace.update-receipt")
                                     }
                             }
-                            Text(String(localized: "Read status is shared. Reading an update doesn’t approve an action or complete a task."))
+                            Text(ui("Read status is shared. Reading an update doesn’t approve an action or complete a task."))
                                 .font(.footnote).foregroundStyle(Theme.secondaryText)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,18 +174,18 @@ struct WorkspaceUpdateView: View {
                 }
             } else if let problem {
                 ContentUnavailableView {
-                    Label(String(localized: "Update unavailable"), systemImage: "tray")
+                    Label(ui("Update unavailable"), systemImage: "tray")
                 } description: {
                     Text(verbatim: problem)
                 } actions: {
                     Button { retry += 1 } label: {
-                        Text(String(localized: "Try Again")).fontWeight(.medium)
+                        Text(ui("Try Again")).fontWeight(.medium)
                             .padding(.horizontal, 20).frame(minHeight: 50)
                             .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
                     }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.update-retry")
                 }
             } else {
-                ProgressView(String(localized: "Loading update…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(ui("Loading update…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Color.workspaceBackground)
@@ -202,13 +204,13 @@ struct WorkspaceUpdateView: View {
 
     private func evidence(_ item: WorkspaceClient.AgentUpdate) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: unconfirmed ? String(localized: "Read status unknown") : item.status)
+            Text(verbatim: unconfirmed ? ui("Read status unknown") : item.status(ui))
                 .fontWeight(.medium).accessibilityIdentifier("workspace.update-state")
-            Text(String(localized: "Saved: \(item.saved.formatted(date: .abbreviated, time: .shortened))"))
+            Text(ui("Saved: \(item.saved.formatted(date: .abbreviated, time: .shortened))"))
             if item.target.hasPrefix("/#/todos/") {
-                Text(String(localized: "Original reminder: \(item.occurred.formatted(date: .abbreviated, time: .shortened))"))
+                Text(ui("Original reminder: \(item.occurred.formatted(date: .abbreviated, time: .shortened))"))
             }
-            Text(verbatim: item.handoff).accessibilityIdentifier("workspace.update-delivery")
+            Text(verbatim: item.handoff(ui)).accessibilityIdentifier("workspace.update-delivery")
         }
         .font(.callout).fixedSize(horizontal: false, vertical: true)
     }
@@ -235,7 +237,7 @@ struct WorkspaceUpdateView: View {
             item = result
             adoptRead(latest())
         } catch {
-            if !Task.isCancelled { problem = error.localizedDescription }
+            if !Task.isCancelled { problem = ui.error(error) }
         }
     }
 
@@ -256,16 +258,16 @@ struct WorkspaceUpdateView: View {
                 guard !Task.isCancelled, !closing, session.uses(client) else { return }
                 item = result
                 state = .manual
-                if result.unread { problem = String(localized: "Still unread. You can mark it as read now.") }
+                if result.unread { problem = ui("Still unread. You can mark it as read now.") }
             } catch {
                 guard !Task.isCancelled else { return }
                 let status = (error as? ComputerAPI.Failure)?.status
                 if checking || status == nil || status == 0 || status == 408 || (status ?? 0) >= 500 {
                     state = .uncertain
-                    problem = String(localized: "Read status wasn’t confirmed. Check it before trying again.")
+                    problem = ui("Read status wasn’t confirmed. Check it before trying again.")
                 } else {
                     state = .manual
-                    problem = error.localizedDescription
+                    problem = ui.error(error)
                 }
             }
         }
@@ -287,7 +289,7 @@ struct WorkspaceUpdateView: View {
                 closing = true
                 dismiss()
             } catch {
-                if !Task.isCancelled { sourceProblem = String(localized: "The original item isn’t available. Nothing was recreated.") }
+                if !Task.isCancelled { sourceProblem = ui("The original item isn’t available. Nothing was recreated.") }
             }
         }
     }

@@ -33,13 +33,13 @@ final class WorkspaceReader {
         } catch {
             guard !Task.isCancelled, session.uses(client) else { return }
             session.accessFailed(error, from: client)
-            session.notice = String(localized: "Couldn’t check Read aloud. Refresh to try again.")
+            session.notice = "Couldn’t check Read aloud. Refresh to try again."
         }
     }
 
-    func title(for target: WorkspaceClient.MessageTarget) -> String? {
+    func title(for target: WorkspaceClient.MessageTarget, ui: WorkspaceStrings) -> String? {
         guard offer != nil, target.role == "assistant" else { return nil }
-        return source == target.ref ? String(localized: "Stop reading") : String(localized: "Read aloud")
+        return source == target.ref ? ui("Stop reading") : ui("Read aloud")
     }
 
     func toggle(_ target: WorkspaceClient.MessageTarget, answer: String, in session: WorkspaceSession) {
@@ -49,7 +49,7 @@ final class WorkspaceReader {
         guard let offer, let client = session.client, session.uses(client), session.index?.nativeReadAloud == true,
               session.page == nil, session.chatID == target.ref.conversationId, session.pendingRerun == nil,
               target.role == "assistant", session.chat?.messageActions?.targets[target.ref.source]?.ref == target.ref else {
-            session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+            session.notice = "The original item isn’t available. Nothing was recreated."
             return
         }
         let request = Reading(target: target, answer: answer, client: client, offer: offer)
@@ -74,7 +74,7 @@ final class WorkspaceReader {
         guard playback === item, let reading else { return }
         if failed || position + 1 >= total {
             stop()
-            if failed { session.notice = String(localized: "Couldn’t read this reply aloud. Try again.") }
+            if failed { session.notice = "Couldn’t read this reply aloud. Try again." }
             return
         }
         position += 1
@@ -109,13 +109,14 @@ final class WorkspaceReader {
                 stop()
                 guard let session, session.uses(request.client) else { return }
                 session.accessFailed(error, from: request.client)
-                session.notice = String(localized: "Couldn’t read this reply aloud. Try again.")
+                session.notice = "Couldn’t read this reply aloud. Try again."
             }
         }
     }
 }
 
 struct WorkspaceReadingBar: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     @State private var playing = false
 
@@ -123,13 +124,13 @@ struct WorkspaceReadingBar: View {
         let reader = session.reader
         HStack(spacing: 8) {
             if playing {
-                Image(systemName: "waveform").accessibilityLabel(String(localized: "Reading aloud"))
+                Image(systemName: "waveform").accessibilityLabel(ui("Reading aloud"))
                     .accessibilityIdentifier("workspace.reading-playing")
             } else {
                 ProgressView().controlSize(.small).accessibilityIdentifier("workspace.reading-loading")
             }
             Button { reader.stop() } label: {
-                Label(String(localized: "Stop reading"), systemImage: "stop.fill")
+                Label(ui("Stop reading"), systemImage: "stop.fill")
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.reading-stop")
@@ -187,6 +188,7 @@ final class WorkspacePlayback {
 }
 
 struct WorkspacePlaybackView: View {
+    @Environment(\.workspaceStrings) private var ui
     let playback: WorkspacePlayback
     let name: String
     let failed: () -> Void
@@ -201,8 +203,8 @@ struct WorkspacePlaybackView: View {
     private var player: AVPlayer { playback.player }
     private var length: Double { playback.media.duration }
     private var title: String {
-        if ended { return String(localized: "Play again") }
-        return running ? String(localized: "Pause") : String(localized: "Play")
+        if ended { return ui("Play again") }
+        return running ? ui("Pause") : ui("Play")
     }
 
     var body: some View {
@@ -276,7 +278,7 @@ struct WorkspacePlaybackView: View {
             VStack(spacing: 0) {
                 Slider(value: Binding(get: { position }, set: seek), in: 0...length)
                     .tint(Theme.text).frame(minHeight: 44)
-                    .accessibilityLabel(String(localized: "Playback position"))
+                    .accessibilityLabel(ui("Playback position"))
                     .accessibilityValue(time(position) + " / " + time(length))
                     .accessibilityIdentifier("workspace.media-position")
                 HStack {

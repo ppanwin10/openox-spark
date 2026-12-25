@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceChatHeader<More: View>: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
     let width: CGFloat
@@ -34,7 +35,7 @@ struct WorkspaceChatHeader<More: View>: View {
                    session.stagedServices.isEmpty, !session.needsServiceCheck,
                    session.chatID != nil || index.localSpeech {
                     Button(action: talk) {
-                        Label(String(localized: "Talk"), systemImage: "mic")
+                        Label(ui("Talk"), systemImage: "mic")
                             .font(.system(size: 14, weight: .medium)).lineLimit(1)
                             .padding(.horizontal, 14).frame(height: 36)
                             .background(Color.workspaceBackground, in: Capsule())
@@ -70,12 +71,12 @@ struct WorkspaceChatHeader<More: View>: View {
 
     private var sidebar: some View {
         #if os(iOS)
-        let label = String(localized: "Open sidebar")
+        let label = ui("Open sidebar")
         let size: CGFloat = 44
         let glyph: CGFloat = 20
         #else
-        let label = width < 1024 ? String(localized: "Chats") :
-            listVisible ? String(localized: "Hide sidebar") : String(localized: "Show sidebar")
+        let label = width < 1024 ? ui("Chats") :
+            listVisible ? ui("Hide sidebar") : ui("Show sidebar")
         let size: CGFloat = 36
         let glyph: CGFloat = index.desktopShell && (768..<1024).contains(width) ? 16 : 20
         #endif
@@ -99,16 +100,16 @@ struct WorkspaceChatHeader<More: View>: View {
             #endif
         }
         .buttonStyle(WorkspacePress()).help(label)
-        .accessibilityLabel(label).accessibilityValue((session.page?.title ?? session.title) + " · " + session.host.name)
+        .accessibilityLabel(label).accessibilityValue((session.page?.title(ui) ?? session.title) + " · " + session.host.name)
         .accessibilityIdentifier("workspace.chats")
     }
 
     @ViewBuilder private var presence: some View {
-        if session.page == nil, let status = session.chat?.presence(in: index) {
+        if session.page == nil, let status = session.chat?.presence(in: index, ui: ui) {
             if let start = status.start {
                 TimelineView(.periodic(from: start, by: 60)) { tick in
                     let minutes = max(0, Int(tick.date.timeIntervalSince(start) / 60))
-                    let duration = Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+                    let duration = Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated).locale(ui.formatLocale))
                     identity(minutes > 0 ? status.label + " · " + duration : status.label)
                 }
             } else {
@@ -150,9 +151,9 @@ struct WorkspaceChatHeader<More: View>: View {
         }
         .buttonStyle(WorkspacePress())
         .accessibilityLabel(index.agentName).accessibilityValue(status ?? "")
-        .accessibilityHint(String(localized: "Open Agent"))
+        .accessibilityHint(ui("Open Agent"))
         .accessibilityIdentifier("workspace.agent")
-        .help(String(localized: "Open Agent"))
+        .help(ui("Open Agent"))
     }
 }
 

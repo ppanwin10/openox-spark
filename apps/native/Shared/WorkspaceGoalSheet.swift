@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceGoalSheet: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Goal = WorkspaceClient.TrackedGoal
     let review: WorkspaceSession.GoalReview
     let session: WorkspaceSession
@@ -33,7 +34,7 @@ struct WorkspaceGoalSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let issue = session.goalIssue {
-                GoalProblem(message: issue.localizedDescription) {
+                GoalProblem(message: ui.error(issue)) {
                     if dirty { discard = true } else { session.reloadGoals() }
                 }
             }
@@ -46,7 +47,7 @@ struct WorkspaceGoalSheet: View {
                             .accessibilityIdentifier("workspace.goal-title")
                         GoalMenu(goal: goal, session: session) { title = goal.goal.title; renaming = true }
                             .disabled(session.goalIssue != nil)
-                        WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "goal-close", size: 44) {
+                        WorkspaceAction(title: ui("Close"), icon: "xmark", id: "goal-close", size: 44) {
                             session.goalReview = nil
                         }.keyboardShortcut(.cancelAction)
                     }
@@ -57,18 +58,18 @@ struct WorkspaceGoalSheet: View {
                             .sheet(isPresented: $editing) {
                                 WorkspaceRecordEditor(.goal(goal.goal), client: client, session: session) { session.reloadGoals() }
                             }
-                    } else { Text(String(localized: "Couldn’t load this list.")) }
+                    } else { Text(ui("Couldn’t load this list.")) }
                 }
             } else if case .area(let area) = review { introduction(area) }
         }
         .padding(.horizontal, 20).padding(.vertical, 18).disabled(locked)
         .overlay { if session.saving { ProgressView().controlSize(.small) } }
         .interactiveDismissDisabled(dirty || session.saving)
-        .alert(String(localized: "Discard changes?"), isPresented: $discard) {
-            Button(String(localized: "Discard"), role: .destructive) {
+        .alert(ui("Discard changes?"), isPresented: $discard) {
+            Button(ui("Discard"), role: .destructive) {
                 if session.goalIssue != nil { session.reloadGoals() } else { finishRename() }
             }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(ui("Cancel"), role: .cancel) {}
         }
         #if os(macOS)
         .frame(width: 600, height: current != nil && !renaming ? 510 : nil)
@@ -81,17 +82,17 @@ struct WorkspaceGoalSheet: View {
 
     private func introduction(_ area: GoalArea) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(verbatim: area.heading).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(verbatim: area.heading(ui)).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("workspace.goal-intro")
             ScrollView {
-                Text(String(localized: "First, we’ll refine the goal together in chat. I’ll ask a few questions to understand what you want. Once it’s set, I’ll track your progress here."))
+                Text(ui("First, we’ll refine the goal together in chat. I’ll ask a few questions to understand what you want. Once it’s set, I’ll track your progress here."))
                     .fixedSize(horizontal: false, vertical: true).foregroundStyle(Theme.secondaryText)
             }
             #if os(macOS)
             .frame(height: 84)
             #endif
-            actions(String(localized: "Let’s do it"), enabled: session.goalIssue == nil, cancel: { session.goalReview = nil }) {
-                Task { await session.draftGoal(area.draft, subject: area.title) }
+            actions(ui("Let’s do it"), enabled: session.goalIssue == nil, cancel: { session.goalReview = nil }) {
+                Task { await session.draftGoal(area.draft(ui), subject: area.title(ui)) }
             }
         }
     }
@@ -104,12 +105,12 @@ struct WorkspaceGoalSheet: View {
     private func rename(_ goal: Goal) -> some View {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 14) {
-            Text(String(localized: "Rename goal")).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            TextField(String(localized: "Title"), text: $title, axis: .vertical).lineLimit(1...3)
+            Text(ui("Rename goal")).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            TextField(ui("Title"), text: $title, axis: .vertical).lineLimit(1...3)
                 .textFieldStyle(.plain).focused($focused).padding(12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityIdentifier("workspace.goal-name").onAppear { focused = true }
-            if name.utf16.count > 200 { Text(String(localized: "Check required fields and text length before saving.")).font(.callout) }
-            actions(String(localized: "Save"), enabled: session.goalIssue == nil && name != goal.goal.title && (1...200).contains(name.utf16.count),
+            if name.utf16.count > 200 { Text(ui("Check required fields and text length before saving.")).font(.callout) }
+            actions(ui("Save"), enabled: session.goalIssue == nil && name != goal.goal.title && (1...200).contains(name.utf16.count),
                     cancel: { if dirty { discard = true } else { finishRename() } }) {
                 Task {
                     await session.changeGoal(.rename(name), on: goal) { updated in
@@ -125,7 +126,7 @@ struct WorkspaceGoalSheet: View {
         HStack(spacing: 12) {
             Spacer(minLength: 0)
             Button(action: cancel) {
-                Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
+                Text(ui("Cancel")).padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
             }.keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.goal-cancel")
             Button(action: perform) {
                 Text(verbatim: label).fontWeight(.semibold).padding(.horizontal, 18).padding(.vertical, 8)
@@ -139,6 +140,7 @@ struct WorkspaceGoalSheet: View {
 }
 
 private struct GoalDetail: View {
+    @Environment(\.workspaceStrings) private var ui
     let goal: WorkspaceClient.TrackedGoal
     let session: WorkspaceSession
     let client: WorkspaceClient
@@ -157,7 +159,7 @@ private struct GoalDetail: View {
                 else if let tasks {
                     if !tasks.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(tasks.contains(where: { $0.state == "paused" }) ? String(localized: "Linked tasks") : String(localized: "Active"))
+                            Text(tasks.contains(where: { $0.state == "paused" }) ? ui("Linked tasks") : ui("Active"))
                                 .font(.caption.weight(.semibold)).textCase(.uppercase)
                                 .foregroundStyle(Theme.secondaryText).padding(14).accessibilityAddTraits(.isHeader)
                             ForEach(tasks) { item in
@@ -169,7 +171,7 @@ private struct GoalDetail: View {
                                             .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(verbatim: item.name).font(.body.weight(.medium))
-                                            Text(verbatim: item.caption).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                                            Text(verbatim: item.caption(ui)).font(.subheadline).foregroundStyle(Theme.secondaryText)
                                         }
                                     }.padding(12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 }
@@ -181,10 +183,10 @@ private struct GoalDetail: View {
                 } else { ProgressView().controlSize(.small) }
                 GoalActivity(goal: goal)
                 Button(action: edit) {
-                    Label(String(localized: "Edit goal"), systemImage: "pencil").frame(minHeight: 44).contentShape(Rectangle())
+                    Label(ui("Edit goal"), systemImage: "pencil").frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.goal-edit")
                 Button(action: handoff) {
-                    Label(String(localized: "Open full workspace"), systemImage: "arrow.up.forward")
+                    Label(ui("Open full workspace"), systemImage: "arrow.up.forward")
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.goal-full")
             }
@@ -203,7 +205,7 @@ private struct GoalDetail: View {
                 tasks = nil
                 task = nil
                 if let issue = error as? WorkspaceClient.GoalIssue { session.goalIssue = issue }
-                else { problem = String(localized: "Couldn’t load the linked tasks.") }
+                else { problem = ui("Couldn’t load the linked tasks.") }
             }
         }
         .sheet(item: $task) { item in
@@ -213,29 +215,29 @@ private struct GoalDetail: View {
 }
 
 extension WorkspaceClient.ScheduledTask.Run {
-    var label: String {
+    func label(_ ui: WorkspaceStrings) -> String {
         switch outcome {
-        case "failed": String(localized: "Failed")
-        case "cancelled": String(localized: "Cancelled")
-        case "succeeded": String(localized: "Completed")
+        case "failed": ui("Failed")
+        case "cancelled": ui("Cancelled")
+        case "succeeded": ui("Completed")
         default: outcome
         }
     }
 }
 
 extension WorkspaceClient.ScheduledTask {
-    var stateTitle: String {
+    func stateTitle(_ ui: WorkspaceStrings) -> String {
         switch state {
-        case "paused": String(localized: "Paused")
-        case "running": String(localized: "Running")
-        case "completed": String(localized: "Completed")
-        case "expired": String(localized: "Expired")
-        case "pending", "active": String(localized: "Scheduled")
+        case "paused": ui("Paused")
+        case "running": ui("Running")
+        case "completed": ui("Completed")
+        case "expired": ui("Expired")
+        case "pending", "active": ui("Scheduled")
         default: state
         }
     }
-    var time: String {
-        guard let when else { return stateTitle }
+    func time(_ ui: WorkspaceStrings) -> String {
+        guard let when else { return stateTitle(ui) }
         var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
         if let timeZone, let zone = TimeZone(identifier: timeZone) {
             style.timeZone = zone
@@ -243,18 +245,19 @@ extension WorkspaceClient.ScheduledTask {
         }
         return when.formatted(style)
     }
-    var caption: String {
-        let type = reminder ? String(localized: "Reminder") : String(localized: "Scheduled task")
-        return "\(type) · \(state == "paused" || state == "running" ? stateTitle : time)"
+    func caption(_ ui: WorkspaceStrings) -> String {
+        let type = reminder ? ui("Reminder") : ui("Scheduled task")
+        return "\(type) · \(state == "paused" || state == "running" ? stateTitle(ui) : time(ui))"
     }
 }
 
 struct GoalActivity: View {
+    @Environment(\.workspaceStrings) private var ui
     let goal: WorkspaceClient.TrackedGoal
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(String(localized: "Activity")).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(ui("Activity")).font(.headline).accessibilityAddTraits(.isHeader)
             ForEach(goal.events.indices, id: \.self) { index in
                 let event = goal.events[index]
                 if let date = try? WorkspaceClient.TrackedGoal.date(event.at), beginsDay(index, date) {
@@ -264,7 +267,7 @@ struct GoalActivity: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "checkmark.circle").font(.system(size: 16)).foregroundStyle(.green).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: event.kind == .created ? String(localized: "Added \(goal.goal.title)") :
+                        Text(verbatim: event.kind == .created ? ui("Added \(goal.goal.title)") :
                                 event.headline.isEmpty ? event.detail : event.headline)
                             .font(.subheadline.weight(.semibold))
                         if !event.detail.isEmpty && (event.kind == .created || !event.headline.isEmpty) {

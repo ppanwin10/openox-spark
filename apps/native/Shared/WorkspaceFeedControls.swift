@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceFeedControls: View {
+    @Environment(\.workspaceStrings) private var ui
     let prompt: WorkspaceClient.FeedPrompt
     let session: WorkspaceSession
     let edit: (WorkspaceClient.FeedPrompt) -> Void
@@ -18,31 +19,31 @@ struct WorkspaceFeedControls: View {
                 recovery(attempt)
             } else {
                 if let model, model.matches(prompt.review?.model) {
-                    let level = prompt.review?.model?.thinkingLevel.map { WorkspaceClient.modelLevelName($0, levels: model.levels) }
+                    let level = prompt.review?.model?.thinkingLevel.map { WorkspaceClient.modelLevelName($0, levels: model.levels, ui: ui) }
                     Text(verbatim: [model.name, model.connection, level].compactMap { $0 }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("workspace.feed-model")
                 } else if modelProblem {
-                    Text(String(localized: "Couldn’t verify the default model.")).font(.callout)
+                    Text(ui("Couldn’t verify the default model.")).font(.callout)
                 }
                 generationActions {
-                    WorkspaceAction(title: String(localized: "Open full workspace"), icon: "arrow.up.forward", id: "feed-prompt", size: 44) {
+                    WorkspaceAction(title: ui("Open full workspace"), icon: "arrow.up.forward", id: "feed-prompt", size: 44) {
                         session.openFull("feed")
                     }
-                    generationButton("edit", String(localized: "Edit")) { edit(prompt) }
+                    generationButton("edit", ui("Edit")) { edit(prompt) }
                     if working {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(String(localized: "Generating…"))
+                            Text(ui("Generating…"))
                         }
                         .frame(minHeight: 44).accessibilityIdentifier("workspace.feed-running")
                     } else if run?.awaitingDecision != true && run?.status != .unavailable {
                         if prompt.review?.model == nil || modelProblem {
                             if run?.modelFailure == nil || run?.modelFailure == .unknown {
-                                generationButton("models", String(localized: "Choose a model"), primary: true) { choosing = true }
+                                generationButton("models", ui("Choose a model"), primary: true) { choosing = true }
                             }
                         } else {
-                            generationButton("generate", run?.status == .unknown ? String(localized: "Start again") : String(localized: "Generate"), primary: true) {
+                            generationButton("generate", run?.status == .unknown ? ui("Start again") : ui("Generate"), primary: true) {
                                 if run?.status == .unknown { confirming = true } else { perform(.generate) }
                             }
                             .disabled(model?.matches(prompt.review?.model) != true)
@@ -58,11 +59,11 @@ struct WorkspaceFeedControls: View {
         .sheet(isPresented: $choosing, onDismiss: { session.reload += 1 }) {
             WorkspaceModelPicker(session: session, forNewChats: true)
         }
-        .alert(String(localized: "Start another Feed request?"), isPresented: $confirming) {
-            Button(String(localized: "Start again")) { perform(.generate) }.accessibilityIdentifier("workspace.feed-again")
-            Button(String(localized: "Cancel"), role: .cancel) {}
+        .alert(ui("Start another Feed request?"), isPresented: $confirming) {
+            Button(ui("Start again")) { perform(.generate) }.accessibilityIdentifier("workspace.feed-again")
+            Button(ui("Cancel"), role: .cancel) {}
         } message: {
-            Text(String(localized: "The previous request may have run. Starting again may use more of your model allowance."))
+            Text(ui("The previous request may have run. Starting again may use more of your model allowance."))
         }
     }
 
@@ -85,18 +86,18 @@ struct WorkspaceFeedControls: View {
 
     private func recovery(_ attempt: WorkspaceSession.FeedAttempt) -> some View {
         let message = switch attempt.recovery {
-        case .check: String(localized: "The request may already be running. Checking won’t start another one.")
-        case .failed: String(localized: "Couldn’t check this request. Try checking again.")
-        case .missing: String(localized: "No receipt yet. You can check again or retry the same request.")
+        case .check: ui("The request may already be running. Checking won’t start another one.")
+        case .failed: ui("Couldn’t check this request. Try checking again.")
+        case .missing: ui("No receipt yet. You can check again or retry the same request.")
         }
         return VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: message).font(.callout).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("workspace.feed-recovery")
             generationActions {
-                generationButton("check", String(localized: "Check result"), primary: true) { perform(.check) }
+                generationButton("check", ui("Check result"), primary: true) { perform(.check) }
                 if attempt.recovery == .missing {
-                    generationButton("retry", String(localized: "Retry request")) { perform(.retry) }
-                    generationButton("cancel-request", String(localized: "Cancel")) { perform(.cancel) }
+                    generationButton("retry", ui("Retry request")) { perform(.retry) }
+                    generationButton("cancel-request", ui("Cancel")) { perform(.cancel) }
                 }
             }
         }
@@ -129,6 +130,7 @@ private func generationButton(_ id: String, _ title: String, page: WorkspaceClie
 }
 
 struct WorkspaceGenerationControls: View {
+    @Environment(\.workspaceStrings) private var ui
     let source: WorkspaceClient.Generation
     let session: WorkspaceSession
     var showsProgress = true
@@ -162,14 +164,14 @@ struct WorkspaceGenerationControls: View {
             }
             generationActions {
                 if run.awaitingDecision == true {
-                    generationButton("review", String(localized: "Review request"), page: run.kind, primary: true) { perform(.review) }
+                    generationButton("review", ui("Review request"), page: run.kind, primary: true) { perform(.review) }
                 } else if run.status == .unavailable {
-                    generationButton("refresh", String(localized: "Refresh"), page: run.kind) { session.reload += 1 }
+                    generationButton("refresh", ui("Refresh"), page: run.kind) { session.reload += 1 }
                 } else if run.conversationId != nil {
-                    generationButton("open", String(localized: "Open generation chat"), page: run.kind) { perform(.open) }
+                    generationButton("open", ui("Open generation chat"), page: run.kind) { perform(.open) }
                 }
                 if run.status == .running {
-                    generationButton("stop", String(localized: "Stop"), page: run.kind) { perform(.stop) }
+                    generationButton("stop", ui("Stop"), page: run.kind) { perform(.stop) }
                 }
             }
         }
@@ -179,18 +181,18 @@ struct WorkspaceGenerationControls: View {
     }
 
     private var status: String? {
-        if run.awaitingDecision == true { return String(localized: "Needs your decision") }
+        if run.awaitingDecision == true { return ui("Needs your decision") }
         return switch run.status {
-        case .preparing, .running: showsProgress ? String(localized: "Generating…") : nil
-        case .completed: run.kind == .feed ? String(localized: "Feed updated") : nil
-        case .noUpdate: String(localized: "No items published this time.")
-        case .incomplete: run.kind == .ideas ? String(localized: "The request ended without saving any ideas.") :
-            String(localized: "The request ended without publishing any posts.")
-        case .failed: run.kind == .ideas ? String(localized: "Couldn’t update Ideas.") : String(localized: "Feed update failed.")
-        case .cancelled: String(localized: "Generation stopped")
-        case .unknown: run.conversationId == nil ? String(localized: "The request wasn’t confirmed. There’s no linked chat.") :
-            String(localized: "The request wasn’t confirmed. Check the original chat before starting again.")
-        case .unavailable: String(localized: "The generation chat is unavailable.")
+        case .preparing, .running: showsProgress ? ui("Generating…") : nil
+        case .completed: run.kind == .feed ? ui("Feed updated") : nil
+        case .noUpdate: ui("No items published this time.")
+        case .incomplete: run.kind == .ideas ? ui("The request ended without saving any ideas.") :
+            ui("The request ended without publishing any posts.")
+        case .failed: run.kind == .ideas ? ui("Couldn’t update Ideas.") : ui("Feed update failed.")
+        case .cancelled: ui("Generation stopped")
+        case .unknown: run.conversationId == nil ? ui("The request wasn’t confirmed. There’s no linked chat.") :
+            ui("The request wasn’t confirmed. Check the original chat before starting again.")
+        case .unavailable: ui("The generation chat is unavailable.")
         }
     }
 
@@ -200,6 +202,7 @@ struct WorkspaceGenerationControls: View {
 }
 
 struct WorkspaceGenerationDecision: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let decision: WorkspaceClient.Generation.Decision
     @Environment(\.dismiss) private var dismiss
@@ -208,16 +211,16 @@ struct WorkspaceGenerationDecision: View {
         let page = decision.source.run.kind.id
         VStack(spacing: 8) {
             HStack {
-                Text(String(localized: "Review request")).font(.headline)
+                Text(ui("Review request")).font(.headline)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "\(page)-close-review", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "\(page)-close-review", size: 44) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             ScrollView {
                 if let pending = decision.chat.pendingPrompt, let block = decision.chat.decision {
                     WorkspaceDecisionCard(session: session, chat: decision.chat, prompt: pending, block: block, review: decision)
                 } else {
-                    Button(String(localized: "Open generation chat")) {
+                    Button(ui("Open generation chat")) {
                         session.generationDecision = nil
                         Task { await session.updateGeneration(.open, from: decision.source) }
                     }

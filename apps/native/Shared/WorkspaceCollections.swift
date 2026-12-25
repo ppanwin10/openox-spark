@@ -236,18 +236,18 @@ extension WorkspaceClient {
         case general, browser, services, secrets, permissions, security, data, voice, help, legal
         var id: String { rawValue }
         var path: String { "settings/" + rawValue }
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .general: String(localized: "General")
-            case .browser: String(localized: "Browser")
-            case .services: String(localized: "Connectors")
-            case .secrets: String(localized: "Secure store")
-            case .permissions: String(localized: "Permissions")
-            case .security: String(localized: "Devices")
-            case .data: String(localized: "Data controls")
-            case .voice: String(localized: "Settings voice section", defaultValue: "Voice and avatar")
-            case .help: String(localized: "Help & support")
-            case .legal: String(localized: "Legal info")
+            case .general: ui("General")
+            case .browser: ui("Browser")
+            case .services: ui("Connectors")
+            case .secrets: ui("Secure store")
+            case .permissions: ui("Permissions")
+            case .security: ui("Devices")
+            case .data: ui("Data controls")
+            case .voice: ui(.init("Settings voice section", defaultValue: "Voice and avatar"))
+            case .help: ui("Help & support")
+            case .legal: ui("Legal info")
             }
         }
     }
@@ -264,21 +264,21 @@ extension WorkspaceClient {
             default: rawValue
             }
         }
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .feed: String(localized: "Feed")
-            case .ideas: String(localized: "Ideas")
-            case .goals: String(localized: "Goals")
-            case .library: String(localized: "Spaces")
-            case .documents: String(localized: "Documents")
-            case .images: String(localized: "Images")
-            case .videos: String(localized: "Videos")
-            case .podcasts: String(localized: "Podcasts")
-            case .system: String(localized: "System files")
-            case .connectors: String(localized: "Connectors")
-            case .skills: String(localized: "Skills")
-            case .settings: String(localized: "Settings")
-            case .computer: String(localized: "Computer")
+            case .feed: ui("Feed")
+            case .ideas: ui("Ideas")
+            case .goals: ui("Goals")
+            case .library: ui("Spaces")
+            case .documents: ui("Documents")
+            case .images: ui("Images")
+            case .videos: ui("Videos")
+            case .podcasts: ui("Podcasts")
+            case .system: ui("System files")
+            case .connectors: ui("Connectors")
+            case .skills: ui("Skills")
+            case .settings: ui("Settings")
+            case .computer: ui("Computer")
             }
         }
     }
@@ -299,6 +299,12 @@ extension WorkspaceClient {
             var learned = false
             var missing = false
             var discovery: Discovery?
+
+            func displayBody(_ ui: WorkspaceStrings) -> String {
+                if let connector { return connector.status.label(ui) + "\n" + body }
+                if goal?.completed == true { return body.isEmpty ? ui("Completed") : ui("Completed") + "\n\n" + body }
+                return body
+            }
 
             func recentSpaceDate(at now: Date) -> Date? {
                 guard !missing, let spaceModified, now.timeIntervalSince(spaceModified) <= 7 * 86_400 else { return nil }
@@ -432,11 +438,12 @@ extension WorkspaceClient {
                       let originId, let id = Int(originId), (0...9_007_199_254_740_991).contains(id), String(id) == originId else { return nil }
                 return id
             }
-            var discussion: String {
+            var discussion: String { discussion(.system) }
+            func discussion(_ ui: WorkspaceStrings) -> String {
                 if kind == .ideas { return action ?? body }
                 let links = sources.map { "\($0.name): \($0.url.absoluteString)" }.joined(separator: "\n")
-                let text = String(localized: "Discuss this update: \(name)\n\n\(body)")
-                return links.isEmpty ? text : text + "\n\n" + String(localized: "Sources:\n\(links)")
+                let text = ui("Discuss this update: \(name)\n\n\(body)")
+                return links.isEmpty ? text : text + "\n\n" + ui("Sources:\n\(links)")
             }
         }
 
@@ -452,27 +459,29 @@ extension WorkspaceClient {
             rich && !item.hidden && item.kind == .feed && item.provenance == .modelProvided &&
                 (item.actionKind == "do" || item.actionKind == "discuss")
         }
-        var moreLikeThis: String? {
+        var moreLikeThis: String? { moreLikeThis(.system) }
+        func moreLikeThis(_ ui: WorkspaceStrings) -> String? {
             guard rich, !item.hidden, item.kind == .ideas else { return nil }
-            return String(localized: "Give me more ideas like this one: \(item.name)")
+            return ui("Give me more ideas like this one: \(item.name)")
         }
 
         struct Picture: Identifiable, Sendable {
             let id, title, source: String
         }
 
-        var pictures: [Picture] {
+        var pictures: [Picture] { pictures(.system) }
+        func pictures(_ ui: WorkspaceStrings) -> [Picture] {
             guard rich, !item.hidden, item.kind == .feed, item.provenance == .modelProvided,
                   let ref = item.pictureRef, ref.utf8.count == 64, ref.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   (item.images?.count ?? 0) <= 3 else { return [] }
             var result: [Picture] = []
             if let path = item.imagePath, item.imageMissing == false, Document.validPath(path) {
-                result.append(Picture(id: "file", title: String(localized: "Saved image"), source: (path as NSString).lastPathComponent))
+                result.append(Picture(id: "file", title: ui("Saved image"), source: (path as NSString).lastPathComponent))
             }
             for (index, value) in (item.images ?? []).enumerated() {
                 guard value.utf16.count <= 2_048, let url = URL(string: value), let origin = HostAddress.origin(of: url),
                       let domain = origin.host() else { continue }
-                result.append(Picture(id: String(index), title: String(localized: "Image \(index + 1)"), source: domain))
+                result.append(Picture(id: String(index), title: ui("Image \(index + 1)"), source: domain))
             }
             return result
         }
@@ -754,8 +763,8 @@ extension WorkspaceClient {
             struct Goals: Decodable { let goals: [Goal] }
             let list: Goals = try await get("goals")
             return Collection(rows: list.goals.map { goal in
-                Row(id: goal.id, title: goal.title, body: [goal.completed == true ? String(localized: "Completed") : nil, goal.outcome, goal.notes]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"), path: "goals/" + ComputerAPI.segment(goal.id), goal: goal)
+                Row(id: goal.id, title: goal.title, body: [goal.outcome, goal.notes].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    path: "goals/" + ComputerAPI.segment(goal.id), goal: goal)
             })
         case .connectors:
             struct Directory: Decodable {
@@ -771,7 +780,7 @@ extension WorkspaceClient {
                           (!item.status.connected || item.available && ["verified", "authorized", "signedIn", "notRequired"].contains(item.status.state))
                   }) else { throw Issue.incompatible }
             return Collection(rows: list.connectors.map { item in
-                Row(id: item.id, title: item.name, body: item.status.label + "\n" + item.description,
+                Row(id: item.id, title: item.name, body: item.description,
                     path: "settings/services?connector=" + ComputerAPI.segment(item.domain), connector: item, missing: !item.available)
             }, incomplete: list.coverage != "complete")
         case .skills:

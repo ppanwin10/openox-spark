@@ -94,6 +94,7 @@ final class WorkspaceServiceMenu {
 }
 
 struct WorkspaceServiceBar: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Service = WorkspaceClient.ChatService
     let menu: WorkspaceServiceMenu
     let session: WorkspaceSession
@@ -119,13 +120,13 @@ struct WorkspaceServiceBar: View {
         VStack(spacing: 4) {
             if session.needsServiceCheck || menu.phase == .failed {
                 HStack(spacing: 12) {
-                    Text(session.needsServiceCheck ? String(localized: "Service change not confirmed.") : String(localized: "Couldn’t load this list."))
+                    Text(session.needsServiceCheck ? ui("Service change not confirmed.") : ui("Couldn’t load this list."))
                     Button {
                         if session.needsServiceCheck {
                             Task { await menu.read(session, choosing: false, checking: true) }
                         } else { retry += 1 }
                     } label: {
-                        Text(session.needsServiceCheck ? String(localized: "Check now") : String(localized: "Try Again"))
+                        Text(session.needsServiceCheck ? ui("Check now") : ui("Try Again"))
                             .fontWeight(.medium).frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress()).disabled(menu.phase == .loading)
@@ -153,17 +154,17 @@ struct WorkspaceServiceBar: View {
         return VStack(spacing: 0) {
             HStack {
                 Button { session.openFull("settings/services") } label: {
-                    Label(String(localized: "Services"), systemImage: "powerplug")
+                    Label(ui("Services"), systemImage: "powerplug")
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.service-settings")
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "service-dismiss", size: 44, glyph: 13) {
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "service-dismiss", size: 44, glyph: 13) {
                     _ = menu.dismiss(in: session)
                 }
             }
             .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.secondaryText).padding(.leading, 16)
             if options.isEmpty {
-                Text(String(localized: "No services found")).font(.callout).foregroundStyle(Theme.secondaryText)
+                Text(ui("No services found")).font(.callout).foregroundStyle(Theme.secondaryText)
                     .frame(minHeight: 58).accessibilityIdentifier("workspace.service-empty")
             } else {
                 ScrollViewReader { proxy in
@@ -213,7 +214,7 @@ struct WorkspaceServiceBar: View {
                 Button { session.cancelEdit() } label: {
                     HStack(spacing: 6) {
                         Image("ChatEdit").resizable().frame(width: 14, height: 14)
-                        Text(String(localized: "Editing message")).font(.subheadline.weight(.medium))
+                        Text(ui("Editing message")).font(.subheadline.weight(.medium))
                         Image(systemName: "xmark").font(.system(size: 12))
                     }
                     .padding(.horizontal, 14).frame(minHeight: Theme.buttonHeight)
@@ -222,7 +223,7 @@ struct WorkspaceServiceBar: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(WorkspacePress())
-                .accessibilityLabel(String(localized: "Cancel editing"))
+                .accessibilityLabel(ui("Cancel editing"))
                 .accessibilityIdentifier("workspace.cancel-edit")
                 .disabled(covered || session.sending || session.pendingRerun != nil)
             }
@@ -230,7 +231,7 @@ struct WorkspaceServiceBar: View {
                 HStack(spacing: 6) {
                     avatar(entry)
                     Text(verbatim: entry.name).lineLimit(1).font(.footnote.weight(.semibold)).frame(maxWidth: 160)
-                    WorkspaceAction(title: String(localized: "Remove \(entry.name)"), icon: "xmark",
+                    WorkspaceAction(title: ui("Remove \(entry.name)"), icon: "xmark",
                                     id: "service.remove.\(entry.domain)", size: 44, glyph: 12) {
                         if entry.conversation == nil { session.removeStagedService(entry) }
                         else { menu.change(entry, in: session) {} }

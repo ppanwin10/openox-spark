@@ -1,7 +1,7 @@
 import SwiftUI
 
 @MainActor extension WorkspacePressedMessage {
-    var rerunTitle: String { mine ? String(localized: "Edit message") : String(localized: "Regenerate reply") }
+    func rerunTitle(_ ui: WorkspaceStrings) -> String { mine ? ui("Edit message") : ui("Regenerate reply") }
     var rerunIcon: String { mine ? "ChatEdit" : "ChatRegenerate" }
     var rerunAction: String { mine ? "edit" : "regenerate" }
 
@@ -20,7 +20,7 @@ import SwiftUI
     func reply(in session: WorkspaceSession) {
         Task {
             guard current(in: session) else {
-                session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+                session.notice = "The original item isn’t available. Nothing was recreated."
                 return
             }
             await session.reply(to: target)
@@ -30,7 +30,7 @@ import SwiftUI
     func react(_ emoji: String, in session: WorkspaceSession) {
         Task {
             guard current(in: session), let chat = session.chat else {
-                session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+                session.notice = "The original item isn’t available. Nothing was recreated."
                 return
             }
             await session.react(emoji, to: target, in: chat)
@@ -147,16 +147,17 @@ struct WorkspaceReplyProse: View {
 
 #if os(macOS)
 private struct WorkspaceMessageContext: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let item: WorkspacePressedMessage
     @Binding var selecting: WorkspacePressedMessage?
     var beforeReview: (() -> Void)?
 
     var body: some View {
-        Button { item.reply(in: session) } label: { Label(String(localized: "Reply"), image: "ChatReply") }
+        Button { item.reply(in: session) } label: { Label(ui("Reply"), image: "ChatReply") }
             .disabled(session.destination == nil)
             .accessibilityIdentifier("workspace.reply.\(item.id)")
-        Menu(String(localized: "React")) { WorkspaceMessageReactions(session: session, item: item, dismiss: beforeReview) }
+        Menu(ui("React")) { WorkspaceMessageReactions(session: session, item: item, dismiss: beforeReview) }
             .disabled(session.sending).accessibilityIdentifier("workspace.reactions.\(item.id)")
         WorkspaceMessageCommands(session: session, item: item, select: { selecting = item }, beforeReview: beforeReview)
     }
@@ -164,6 +165,7 @@ private struct WorkspaceMessageContext: View {
 #endif
 
 private struct WorkspaceMessageReactions: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let item: WorkspacePressedMessage
     var dismiss: (() -> Void)?
@@ -171,7 +173,7 @@ private struct WorkspaceMessageReactions: View {
     var body: some View {
         ForEach(Array(WorkspaceClient.reactions.enumerated()), id: \.offset) { index, emoji in
             Button { dismiss?(); item.react(emoji, in: session) } label: {
-                if item.target.emoji == emoji { Label(String(localized: "Remove \(emoji)"), systemImage: "minus.circle") }
+                if item.target.emoji == emoji { Label(ui("Remove \(emoji)"), systemImage: "minus.circle") }
                 else { Text(verbatim: emoji) }
             }
             .accessibilityIdentifier("workspace.react.\(index)")
@@ -180,6 +182,7 @@ private struct WorkspaceMessageReactions: View {
 }
 
 struct WorkspaceMessageRow: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let block: WorkspaceClient.Block
     let message: String
@@ -207,7 +210,7 @@ struct WorkspaceMessageRow: View {
                     .overlay { Capsule().strokeBorder(Color.workspaceBackground, lineWidth: 2) }
                     .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
                     .padding(.trailing, 3).padding(.top, -8)
-                    .accessibilityLabel(String(localized: "Agent reaction: \(agent)"))
+                    .accessibilityLabel(ui("Agent reaction: \(agent)"))
             }
             #if os(macOS)
             if actions || item?.target.emoji != nil { controls }
@@ -258,10 +261,10 @@ struct WorkspaceMessageRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .accessibilityAction(named: String(localized: "Message actions")) { revealed = true }
+            .accessibilityAction(named: ui("Message actions")) { revealed = true }
         } else {
             label.textSelection(.enabled).onTapGesture { revealed.toggle() }
-                .accessibilityAction(named: String(localized: "Copy")) { session.copyMessage(message) }
+                .accessibilityAction(named: ui("Copy")) { session.copyMessage(message) }
         }
         #else
         label
@@ -277,7 +280,7 @@ struct WorkspaceMessageRow: View {
                     .frame(width: actionSize, height: actionSize).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.copy.\(block.id)")
-            .accessibilityLabel(String(localized: "Copy")).help(String(localized: "Copy"))
+            .accessibilityLabel(ui("Copy")).help(ui("Copy"))
         }
     }
 
@@ -294,21 +297,21 @@ struct WorkspaceMessageRow: View {
                 }
                 .frame(width: actionSize, height: actionSize).contentShape(Rectangle())
             }
-            .workspaceValueMenu().fixedSize().accessibilityLabel(String(localized: "React"))
+            .workspaceValueMenu().fixedSize().accessibilityLabel(ui("React"))
             .accessibilityValue(item.target.emoji ?? "").accessibilityIdentifier("workspace.message-react.\(item.id)")
-            .help(String(localized: "React"))
+            .help(ui("React"))
             if actions {
                 Button { revealed = false; item.reply(in: session) } label: {
                     Image("ChatReply").resizable().frame(width: 18, height: 18).frame(width: actionSize, height: actionSize).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(session.destination == nil)
-                .accessibilityLabel(String(localized: "Reply")).accessibilityIdentifier("workspace.message-reply.\(item.id)")
-                .help(String(localized: "Reply"))
+                .accessibilityLabel(ui("Reply")).accessibilityIdentifier("workspace.message-reply.\(item.id)")
+                .help(ui("Reply"))
                 Menu { more } label: {
                     Image(systemName: "ellipsis").frame(width: actionSize, height: actionSize).contentShape(Rectangle())
                 }
-                .workspaceValueMenu().fixedSize().accessibilityLabel(String(localized: "Message actions"))
-                .accessibilityIdentifier("workspace.actions.\(item.id)").help(String(localized: "Message actions"))
+                .workspaceValueMenu().fixedSize().accessibilityLabel(ui("Message actions"))
+                .accessibilityIdentifier("workspace.actions.\(item.id)").help(ui("Message actions"))
             }
         }
         .font(.system(size: 17)).foregroundStyle(Theme.secondaryText)
@@ -327,34 +330,35 @@ struct WorkspaceMessageRow: View {
         if let item {
             WorkspaceMessageCommands(session: session, item: item, select: { selecting = item }, beforeReview: { revealed = false })
         } else {
-            Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), image: "ChatCopy") }
+            Button { session.copyMessage(message) } label: { Label(ui("Copy"), image: "ChatCopy") }
                 .accessibilityIdentifier("workspace.copy.\(block.id)")
         }
     }
 }
 
 struct WorkspaceMessageCommands: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let item: WorkspacePressedMessage
     let select: (() -> Void)?
     var beforeReview: (() -> Void)?
 
     var body: some View {
-        Button { session.copyMessage(item.export) } label: { Label(String(localized: "Copy"), image: "ChatCopy") }
+        Button { session.copyMessage(item.export) } label: { Label(ui("Copy"), image: "ChatCopy") }
             .accessibilityIdentifier("workspace.copy.\(item.id)")
         WorkspaceReadAction(session: session, target: item.target, answer: item.export, id: item.id)
         if let select {
-            Button(action: select) { Label(String(localized: "Select"), image: "ChatSelect") }
+            Button(action: select) { Label(ui("Select"), image: "ChatSelect") }
                 .accessibilityIdentifier("workspace.select.\(item.id)")
         }
-        ShareLink(item: item.export) { Label(String(localized: "Share"), image: "ChatShare") }
+        ShareLink(item: item.export) { Label(ui("Share"), image: "ChatShare") }
             .accessibilityIdentifier("workspace.share.\(item.id)")
         if let branch = item.branch {
             Button {
                 beforeReview?()
                 session.branchReview = branch
             } label: {
-                Label(String(localized: "Branch from this reply"), image: "ChatBranch")
+                Label(ui("Branch from this reply"), image: "ChatBranch")
             }
             .disabled(!session.canBranch(branch))
             .accessibilityIdentifier("workspace.branch.\(item.id)")
@@ -364,7 +368,7 @@ struct WorkspaceMessageCommands: View {
                 beforeReview?()
                 session.reviewRequest(choice, editing: item.mine ? item.text : nil)
             } label: {
-                Label(item.rerunTitle, image: item.rerunIcon)
+                Label(item.rerunTitle(ui), image: item.rerunIcon)
             }
             .disabled(session.messageEdit != nil || session.pendingRerun != nil || session.sending)
             .accessibilityIdentifier("workspace.\(item.rerunAction).\(item.id)")
@@ -373,6 +377,7 @@ struct WorkspaceMessageCommands: View {
 }
 
 struct WorkspaceTextSelection: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspacePressedMessage
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
@@ -381,9 +386,9 @@ struct WorkspaceTextSelection: View {
         let text = item.mine ? item.text : WorkspaceText.visibleText(item.text)
         VStack(spacing: 12) {
             HStack {
-                Text(String(localized: "Select text")).font(.headline)
+                Text(ui("Select text")).font(.headline)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "selection-close", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "selection-close", size: 44) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             ScrollView {
@@ -391,7 +396,7 @@ struct WorkspaceTextSelection: View {
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("workspace.selection-text")
             }
             Button { session.copyMessage(text); dismiss() } label: {
-                Label(String(localized: "Copy"), systemImage: "doc.on.doc")
+                Label(ui("Copy"), systemImage: "doc.on.doc")
                     .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                     .background(Theme.surface, in: Capsule()).contentShape(Capsule())
             }
@@ -424,6 +429,7 @@ private struct WorkspaceMessageShare: UIViewControllerRepresentable {
 }
 
 struct WorkspaceMessagePress: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspacePressedMessage
     let session: WorkspaceSession
     let dismiss, select: () -> Void
@@ -451,7 +457,7 @@ struct WorkspaceMessagePress: View {
                     Color.black.opacity(presented ? (scheme == .dark ? 0.5 : 0.32) : 0).ignoresSafeArea().contentShape(Rectangle())
                 }
                     .buttonStyle(.plain).keyboardShortcut(sharing ? nil : .cancelAction)
-                    .accessibilityLabel(String(localized: "Close")).accessibilityIdentifier("workspace.press-dismiss")
+                    .accessibilityLabel(ui("Close")).accessibilityIdentifier("workspace.press-dismiss")
                 Group {
                     if room < preview {
                         ScrollView { content(preview: preview, width: width) }.frame(height: available)
@@ -471,7 +477,7 @@ struct WorkspaceMessagePress: View {
         .disabled(sharing)
         .sheet(isPresented: $sharing, onDismiss: dismiss) {
             WorkspaceMessageShare(text: item.export) { message in
-                if item.current(in: session) { session.notice = message }
+                if item.current(in: session) { session.notice = "\(message)" }
             }
             .presentationDetents([.medium, .large])
         }
@@ -522,7 +528,7 @@ struct WorkspaceMessagePress: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityAddTraits(active ? .isSelected : [])
-                .accessibilityLabel(active ? String(localized: "Remove \(emoji)") : emoji)
+                .accessibilityLabel(active ? ui("Remove \(emoji)") : emoji)
                 .accessibilityIdentifier("workspace.press-reaction.\(index)")
             }
         }
@@ -531,30 +537,30 @@ struct WorkspaceMessagePress: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
-            choice(String(localized: "Reply"), icon: Image("ChatReply"), id: "reply") {
+            choice(ui("Reply"), icon: Image("ChatReply"), id: "reply") {
                 dismiss()
                 item.reply(in: session)
             }.disabled(session.destination == nil)
-            choice(String(localized: "Copy"), icon: Image("ChatCopy"), id: "copy") { session.copyMessage(item.export); dismiss() }
-            choice(String(localized: "Select"), icon: Image("ChatSelect"), id: "select", action: select)
-            choice(String(localized: "Share"), icon: Image("ChatShare"), id: "share") {
+            choice(ui("Copy"), icon: Image("ChatCopy"), id: "copy") { session.copyMessage(item.export); dismiss() }
+            choice(ui("Select"), icon: Image("ChatSelect"), id: "select", action: select)
+            choice(ui("Share"), icon: Image("ChatShare"), id: "share") {
                 guard item.current(in: session), !session.sending else { dismiss(); return }
                 sharing = true
             }
-            if let title = session.reader.title(for: item.target) {
+            if let title = session.reader.title(for: item.target, ui: ui) {
                 choice(title, icon: Image("ChatSpeaker"), id: "reading") {
                     dismiss()
                     session.reader.toggle(item.target, answer: item.export, in: session)
                 }
             }
             if let branch = item.branch {
-                choice(String(localized: "Branch from this reply"), icon: Image("ChatBranch"), id: "branch") {
+                choice(ui("Branch from this reply"), icon: Image("ChatBranch"), id: "branch") {
                     dismiss()
                     session.branchReview = branch
                 }.disabled(!session.canBranch(branch))
             }
             if let rerun = item.rerun {
-                choice(item.rerunTitle, icon: Image(item.rerunIcon), id: item.rerunAction) {
+                choice(item.rerunTitle(ui), icon: Image(item.rerunIcon), id: item.rerunAction) {
                     dismiss()
                     session.reviewRequest(rerun, editing: item.mine ? item.text : nil)
                 }.disabled(session.messageEdit != nil || session.pendingRerun != nil)

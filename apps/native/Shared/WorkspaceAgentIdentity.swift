@@ -180,6 +180,6 @@ extension WorkspaceClient {
         guard result.path == "Identity.md", result.exists == (result.text != nil), (result.text?.utf16.count ?? 0) <= 8000,
               result.revision == (result.text.map { Self.digest(Data($0.utf8)) } ?? "missing") else { throw Issue.incompatible }
         try await verifyAccessScope(permissions: false)
-        return PanelItem(id: "description", title: result.path, detail: result.text ?? "", revision: result.revision)
+        return PanelItem(id: "description", title: "\(result.path)", detail: result.text ?? "", revision: result.revision)
     }
 }

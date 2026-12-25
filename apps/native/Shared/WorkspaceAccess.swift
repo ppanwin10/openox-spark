@@ -21,13 +21,13 @@ extension WorkspaceClient {
                 label == "Run a command in a shared folder · this chat" && (decision == .approved || decision == .allowedByPolicy)
         }
 
-        func context(in index: Index) -> (label: String, chat: Int?) {
-            guard let id = conversationId else { return (String(localized: "Page"), nil) }
+        func context(in index: Index, ui: WorkspaceStrings = .system) -> (label: String, chat: Int?) {
+            guard let id = conversationId else { return (ui("Page"), nil) }
             guard let row = index.chats.first(where: { $0.id == id && $0.visible }) else {
-                return (String(localized: "Original chat unavailable"), nil)
+                return (ui("Original chat unavailable"), nil)
             }
-            if id == index.main { return (String(localized: "Main chat"), id) }
-            return (row.title.isEmpty ? String(localized: "Untitled") : row.title, id)
+            if id == index.main { return (ui("Main chat"), id) }
+            return (row.title.isEmpty ? ui("Untitled") : row.title, id)
         }
     }
 

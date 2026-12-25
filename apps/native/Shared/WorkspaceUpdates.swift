@@ -196,23 +196,23 @@ extension WorkspaceClient {
         }
         guard let scope = page.nativeUpdates else {
             let entries = try page.notifications.filter { $0.cancelledAt == nil }.map {
-                try PanelItem(id: $0.id, title: $0.text($0.title), detail: $0.text($0.body))
+                try PanelItem(id: $0.id, title: "\($0.text($0.title))", detail: $0.text($0.body))
             }
             return ActivityInbox(entries: entries, unreadCount: includingCount ? page.unreadCount : nil)
         }
         let entries = try page.notifications.map { notice in
             let update = try notice.update(scope)
-            let context: String?
+            let context: LocalizedStringResource?
             var linkedChat: Int?
             if let chat = update.chat {
                 if let source = page.chats?[String(chat)] {
                     if !update.cancelled && source.temporary != true { linkedChat = chat }
-                    if source.mainChat == true { context = String(localized: "Main chat") }
-                    else if source.temporary == true { context = String(localized: "Temporary conversation") }
-                    else { context = source.title.isEmpty ? String(localized: "Untitled") : source.title }
-                } else { context = String(localized: "Original chat unavailable") }
+                    if source.mainChat == true { context = "Main chat" }
+                    else if source.temporary == true { context = "Temporary conversation" }
+                    else { context = source.title.isEmpty ? "Untitled" : "\(source.title)" }
+                } else { context = "Original chat unavailable" }
             } else { context = nil }
-            return PanelItem(id: update.id, title: update.title, detail: update.body, update: update,
+            return PanelItem(id: update.id, title: "\(update.title)", detail: update.body, update: update,
                              sourceTitle: context, linkedChat: linkedChat)
         }
         return ActivityInbox(entries: entries, unreadCount: page.unreadCount)

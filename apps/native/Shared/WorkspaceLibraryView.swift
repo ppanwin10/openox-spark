@@ -14,6 +14,7 @@ private extension WorkspaceClient.Page {
 }
 
 private struct LibraryField: View {
+    @Environment(\.workspaceStrings) private var ui
     let page: WorkspaceClient.Page
     let session: WorkspaceSession
     @Binding var finding: Bool
@@ -32,7 +33,7 @@ private struct LibraryField: View {
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 10) {
-                TextField(String(localized: "Search"), text: query)
+                TextField(ui("Search"), text: query)
                     .font(.system(size: sidebar ? 14 : size)).textFieldStyle(.plain)
                     .autocorrectionDisabled().submitLabel(.search)
                     #if os(iOS)
@@ -45,7 +46,7 @@ private struct LibraryField: View {
                             .foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true).allowsHitTesting(false)
                     }
                     .frame(minHeight: sidebar ? 36 : 44).contentShape(Rectangle()).onTapGesture { editing = true }
-                    .accessibilityLabel(String(localized: "Search Library names and paths"))
+                    .accessibilityLabel(ui("Search Library names and paths"))
                     .accessibilityIdentifier("workspace.filter")
                 if !query.wrappedValue.isEmpty {
                     Button {
@@ -56,7 +57,7 @@ private struct LibraryField: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.workspaceSecondary)
                             .frame(width: sidebar ? 32 : 44, height: sidebar ? 36 : 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Clear search"))
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Clear search"))
                     .accessibilityIdentifier("workspace.library-clear")
                 }
             }
@@ -69,7 +70,7 @@ private struct LibraryField: View {
                     finding = false
                     query.wrappedValue = ""
                 } label: {
-                    Text(String(localized: "Cancel")).font(.system(size: cancelSize, weight: .medium))
+                    Text(ui("Cancel")).font(.system(size: cancelSize, weight: .medium))
                         .padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44).fixedSize(horizontal: true, vertical: false)
                         .background(Color(light: 0xEAEAEA, dark: 0x333435), in: Capsule()).contentShape(Rectangle())
                 }
@@ -82,6 +83,7 @@ private struct LibraryField: View {
 }
 
 private struct LibrarySectionButton: View {
+    @Environment(\.workspaceStrings) private var ui
     let page: WorkspaceClient.Page
     let current: WorkspaceClient.Page
     let choose: () -> Void
@@ -92,7 +94,7 @@ private struct LibrarySectionButton: View {
             HStack(spacing: 8) {
                 TabGlyph(key: page.libraryGlyph).stroke(style: .navigation(18))
                     .frame(width: 18, height: 18).accessibilityHidden(true)
-                Text(verbatim: page.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: page.title(ui)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 #if os(iOS)
                 if page == current { Image(systemName: "checkmark").accessibilityHidden(true) }
@@ -115,6 +117,7 @@ private struct LibrarySectionButton: View {
 
 #if os(macOS)
 struct WorkspaceLibrarySidebar: View {
+    @Environment(\.workspaceStrings) private var ui
     let page: WorkspaceClient.Page
     let session: WorkspaceSession
 
@@ -125,10 +128,10 @@ struct WorkspaceLibrarySidebar: View {
             GeometryReader { bounds in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        title(String(localized: "Files"))
+                        title(ui("Files"))
                         section(.library)
                         section(.documents)
-                        title(String(localized: "Media")).padding(.top, 44)
+                        title(ui("Media")).padding(.top, 44)
                         section(.images)
                         section(.videos)
                         section(.podcasts)
@@ -141,7 +144,7 @@ struct WorkspaceLibrarySidebar: View {
             }
         }
         .focusSection()
-        .accessibilityElement(children: .contain).accessibilityLabel(String(localized: "Library"))
+        .accessibilityElement(children: .contain).accessibilityLabel(ui("Library"))
         .accessibilityIdentifier("workspace.library-sidebar")
     }
 
@@ -160,6 +163,7 @@ struct WorkspaceLibrarySidebar: View {
 #endif
 
 struct WorkspaceLibraryView: View {
+    @Environment(\.workspaceStrings) private var ui
     enum Layout {
         case sidebar, collapsed, compactDesktop, compact
 
@@ -250,14 +254,14 @@ struct WorkspaceLibraryView: View {
                 .workspaceValueMenu().accessibilityIdentifier("workspace.library")
             #endif
         } else {
-            Text(verbatim: page.title).font(.system(size: 34, weight: .semibold)).tracking(-0.35)
+            Text(verbatim: page.title(ui)).font(.system(size: 34, weight: .semibold)).tracking(-0.35)
                 .frame(minHeight: 42).accessibilityAddTraits(.isHeader).accessibilityIdentifier("workspace.library-title")
         }
     }
 
     private var choice: some View {
         HStack(spacing: 6) {
-            Text(verbatim: page.title).font(.system(size: titleSize, weight: .semibold)).tracking(-0.35)
+            Text(verbatim: page.title(ui)).font(.system(size: titleSize, weight: .semibold)).tracking(-0.35)
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             TabGlyph(key: "chevron").stroke(style: .navigation(20)).rotationEffect(.degrees(90))
                 .frame(width: 20, height: 20).foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
@@ -268,7 +272,7 @@ struct WorkspaceLibraryView: View {
         .frame(minHeight: 44)
         #endif
         .contentShape(Rectangle())
-        .accessibilityHint(String(localized: "Choose a library section"))
+        .accessibilityHint(ui("Choose a library section"))
     }
 
     private var sections: some View {
@@ -284,12 +288,12 @@ struct WorkspaceLibraryView: View {
         HStack(spacing: 12) {
             Menu {
                 if layout != .sidebar {
-                    Button(String(localized: "Search"), systemImage: "magnifyingglass") {
+                    Button(ui("Search"), systemImage: "magnifyingglass") {
                         if current { finding = true }
                     }.accessibilityIdentifier("workspace.library-find")
                 }
                 ForEach(Filter.Sort.allCases, id: \.self) { sort in
-                    let name = sort == .modified ? String(localized: "Recently modified") : String(localized: "Name A-Z")
+                    let name = sort == .modified ? ui("Recently modified") : ui("Name A-Z")
                     Button {
                         guard current else { return }
                         session.libraryFilters[page, default: .init()].sort = sort
@@ -299,9 +303,9 @@ struct WorkspaceLibraryView: View {
                     }
                     .accessibilityIdentifier("workspace.library-sort.\(sort.rawValue)")
                 }
-                Button(String(localized: "Reload"), systemImage: "arrow.clockwise") { load() }
+                Button(ui("Reload"), systemImage: "arrow.clockwise") { load() }
                     .accessibilityIdentifier("workspace.library-reload")
-                Button(String(localized: "Open full workspace"), systemImage: "arrow.up.forward") {
+                Button(ui("Open full workspace"), systemImage: "arrow.up.forward") {
                     if current { session.openFull(page.path) }
                 }.accessibilityIdentifier("workspace.library-full")
             } label: {
@@ -314,7 +318,7 @@ struct WorkspaceLibraryView: View {
             }
             .workspaceValueMenu().fixedSize()
             .background(Color(light: 0xEAEAEA, dark: 0x333435), in: Circle())
-            .accessibilityLabel(String(localized: "Library options")).help(String(localized: "Library options"))
+            .accessibilityLabel(ui("Library options")).help(ui("Library options"))
             .accessibilityIdentifier("workspace.library-options")
             Button {
                 if current && !session.saving && !session.sending { session.openFull(WorkspaceDestination.create) }
@@ -325,13 +329,13 @@ struct WorkspaceLibraryView: View {
                 #else
                 HStack(spacing: 8) {
                     TabGlyph(key: "plus").stroke(style: .navigation(18)).frame(width: 18, height: 18).accessibilityHidden(true)
-                    Text(String(localized: "Create a space")).font(.system(size: 14))
+                    Text(ui("Create a space")).font(.system(size: 14))
                 }
                 .foregroundStyle(session.palette.ink).padding(.horizontal, 12).frame(height: 36).background(session.palette.fill, in: Capsule())
                 #endif
             }
             .buttonStyle(WorkspacePress()).disabled(session.saving || session.sending || problem != nil)
-            .accessibilityLabel(String(localized: "Create a space")).help(String(localized: "Create a space"))
+            .accessibilityLabel(ui("Create a space")).help(ui("Create a space"))
             .accessibilityIdentifier("workspace.library-create")
         }.fixedSize()
     }
@@ -344,18 +348,18 @@ struct WorkspaceLibraryView: View {
             if let listing, listing.filter == filter {
                 let recent = listing.recentSpaces(at: now)
                 if !recent.isEmpty {
-                    sectionTitle(String(localized: "Recent"))
+                    sectionTitle(ui("Recent"))
                     cards(recent, from: listing, column: column, recent: true, now: now).padding(.bottom, 28)
                 }
             }
-            sectionTitle(String(localized: "All spaces"))
+            sectionTitle(ui("All spaces"))
         }
         if let listing, listing.filter == filter {
             if listing.rows.isEmpty {
                 let filtered = !filter.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                let empty = page == .library ? String(localized: "No Spaces yet. Create one in chat or add an existing HTML artifact.") :
-                    String(localized: "No files in this category yet.")
-                Text(filtered ? String(localized: "No matching items") : empty)
+                let empty = page == .library ? ui("No Spaces yet. Create one in chat or add an existing HTML artifact.") :
+                    ui("No files in this category yet.")
+                Text(filtered ? ui("No matching items") : empty)
                     .foregroundStyle(Theme.secondaryText).padding(.vertical, 20)
                     .accessibilityIdentifier(filtered ? "workspace.library-no-matches" : "workspace.library-empty")
             } else if page == .library {
@@ -376,7 +380,7 @@ struct WorkspaceLibraryView: View {
                 Button {
                     load(after: listing)
                 } label: {
-                    Text(String(localized: "Show more (\(listing.rows.count.formatted()) of \(listing.total.formatted()))"))
+                    Text(ui("Show more (\(listing.rows.count.formatted()) of \(listing.total.formatted()))"))
                         .padding(.horizontal, 16).frame(minHeight: 44).background(Theme.surface, in: Capsule())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.more-results")
@@ -387,7 +391,7 @@ struct WorkspaceLibraryView: View {
             Text(verbatim: problem).foregroundStyle(Theme.workspaceSecondary).accessibilityIdentifier("workspace.library-error")
             if filter.query.utf16.count <= 200 {
                 Button { load() } label: {
-                    Text(String(localized: "Try Again")).padding(.horizontal, 16).frame(minHeight: 44).background(Theme.surface, in: Capsule())
+                    Text(ui("Try Again")).padding(.horizontal, 16).frame(minHeight: 44).background(Theme.surface, in: Capsule())
                 }
                 .buttonStyle(WorkspacePress()).padding(.top, 12).accessibilityIdentifier("workspace.retry-page")
             }
@@ -419,9 +423,9 @@ struct WorkspaceLibraryView: View {
                         LibrarySpaceCard(row: row, client: client, now: now)
                     }
                     .buttonStyle(WorkspacePress()).disabled(!ready() || row.missing)
-                    .accessibilityHint(row.missing ? "" : String(localized: "Open full workspace"))
+                    .accessibilityHint(row.missing ? "" : ui("Open full workspace"))
                     .accessibilityIdentifier(recent ? "workspace.library-recent.\(row.id)" : "workspace.item.\(row.id)")
-                    WorkspaceAction(title: String(localized: "Details for \(row.title)"), icon: "info.circle",
+                    WorkspaceAction(title: ui("Details for \(row.title)"), icon: "info.circle",
                                     id: (recent ? "library-recent-info." : "library-info.") + row.id, size: 44) {
                         if ready() { selected = row }
                     }
@@ -441,7 +445,7 @@ struct WorkspaceLibraryView: View {
         let requested = filter
         listing = previous
         guard requested.query.utf16.count <= 200 else {
-            problem = String(localized: "Use up to 200 characters to search.")
+            problem = ui("Use up to 200 characters to search.")
             pending = nil
             return
         }
@@ -458,7 +462,7 @@ struct WorkspaceLibraryView: View {
                 session.accessFailed(error, from: client)
                 listing = nil
                 problem = (error as? ComputerAPI.Failure)?.status == 409 ?
-                    String(localized: "The Library changed. Refresh to see the latest items.") : String(localized: "Couldn’t load this list.")
+                    ui("The Library changed. Refresh to see the latest items.") : ui("Couldn’t load this list.")
             }
             pending = nil
         }
@@ -466,6 +470,7 @@ struct WorkspaceLibraryView: View {
 }
 
 private struct LibrarySpaceCard: View {
+    @Environment(\.workspaceStrings) private var ui
     let row: WorkspaceClient.Collection.Row
     let client: WorkspaceClient
     let now: Date
@@ -474,14 +479,14 @@ private struct LibrarySpaceCard: View {
     @ScaledMetric(relativeTo: .callout) private var detailSize: CGFloat = 14
 
     private var detail: String {
-        if row.missing { return String(localized: "Entry file unavailable") }
+        if row.missing { return ui("Entry file unavailable") }
         let day: String
         if let date = row.recentSpaceDate(at: now) {
-            day = Calendar.current.isDate(date, inSameDayAs: now) ? String(localized: "Today") : date.formatted(.dateTime.weekday(.abbreviated))
+            day = Calendar.current.isDate(date, inSameDayAs: now) ? ui("Today") : date.formatted(.dateTime.weekday(.abbreviated).locale(ui.formatLocale))
         } else {
-            day = String(localized: "No recent activity")
+            day = ui("No recent activity")
         }
-        return String(localized: "Space · \(day)")
+        return ui("Space · \(day)")
     }
 
     var body: some View {
@@ -515,16 +520,17 @@ private struct LibrarySpaceCard: View {
 }
 
 private struct LibraryRow: View {
+    @Environment(\.workspaceStrings) private var ui
     let row: WorkspaceClient.Collection.Row
     let page: WorkspaceClient.Page
     @ScaledMetric(relativeTo: .subheadline) private var nameSize: CGFloat = 15
     @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 12
 
     private var detail: String {
-        if row.missing { return String(localized: "Entry file unavailable") }
+        if row.missing { return ui("Entry file unavailable") }
         guard let path = row.document else { return row.body }
         guard let modified = row.libraryFile?.modified, modified > 0 else { return path }
-        let when = Date(timeIntervalSince1970: modified / 1000).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        let when = Date(timeIntervalSince1970: modified / 1000).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated).locale(ui.formatLocale))
         return path + " - " + when
     }
 

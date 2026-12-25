@@ -28,17 +28,18 @@ final class WorkspaceSideEditor: Identifiable {
         guard case .rename(let title) = proposed else { return true }
         return (1...200).contains(title.utf16.count) && !title.utf8.elementsEqual(original.title.utf8)
     }
-    var result: String {
+    func result(_ ui: WorkspaceStrings) -> String {
         switch change {
-        case .rename: String(localized: "Side chat renamed")
-        case .pin(let pinned): pinned ? String(localized: "Side chat pinned") : String(localized: "Side chat unpinned")
-        case .archive: String(localized: "Side chat archived")
-        case .delete: String(localized: "Side chat deleted")
+        case .rename: ui("Side chat renamed")
+        case .pin(let pinned): pinned ? ui("Side chat pinned") : ui("Side chat unpinned")
+        case .archive: ui("Side chat archived")
+        case .delete: ui("Side chat deleted")
         }
     }
 }
 
 struct WorkspaceSideRow<Content: View>: View {
+    @Environment(\.workspaceStrings) private var ui
     let chat: WorkspaceClient.Summary
     let title: String
     let session: WorkspaceSession
@@ -64,7 +65,7 @@ struct WorkspaceSideRow<Content: View>: View {
                     .foregroundStyle(Theme.text).contentShape(Rectangle())
             }
             .workspaceValueMenu().fixedSize().focused($focused)
-            .accessibilityLabel(String(localized: "More: \(title)"))
+            .accessibilityLabel(ui("More: \(title)"))
             .accessibilityIdentifier("workspace.side-menu.\(chat.id)")
             .disabled(session.loading || session.saving)
             .padding(.trailing, desktop ? 2 : 0)
@@ -74,14 +75,14 @@ struct WorkspaceSideRow<Content: View>: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button(String(localized: "Rename"), systemImage: "pencil") { review(.rename(chat.title)) }
+        Button(ui("Rename"), systemImage: "pencil") { review(.rename(chat.title)) }
             .accessibilityIdentifier("workspace.side-rename.\(chat.id)")
-        Button(chat.favorite ? String(localized: "Unpin") : String(localized: "Pin"), systemImage: chat.favorite ? "pin.slash" : "pin") {
+        Button(chat.favorite ? ui("Unpin") : ui("Pin"), systemImage: chat.favorite ? "pin.slash" : "pin") {
             review(.pin(!chat.favorite))
         }.accessibilityIdentifier("workspace.side-pin.\(chat.id)")
-        Button(String(localized: "Archive"), systemImage: "archivebox") { review(.archive) }
+        Button(ui("Archive"), systemImage: "archivebox") { review(.archive) }
             .accessibilityIdentifier("workspace.side-archive.\(chat.id)")
-        Button(String(localized: "Delete"), systemImage: "trash", role: .destructive) { review(.delete) }
+        Button(ui("Delete"), systemImage: "trash", role: .destructive) { review(.delete) }
             .accessibilityIdentifier("workspace.side-delete.\(chat.id)")
     }
 
@@ -91,19 +92,20 @@ struct WorkspaceSideRow<Content: View>: View {
 }
 
 struct WorkspaceSideSheet: View {
+    @Environment(\.workspaceStrings) private var ui
     @Bindable var editor: WorkspaceSideEditor
     let session: WorkspaceSession
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var focused: Bool
     private var deleting: Bool { editor.change == .delete }
     private var heading: String {
-        if editor.renaming { return String(localized: "Rename chat") }
-        return deleting ? String(localized: "Delete this side chat?") : String(localized: "Archive this chat?")
+        if editor.renaming { return ui("Rename chat") }
+        return deleting ? ui("Delete this side chat?") : ui("Archive this chat?")
     }
     private var applyLabel: String {
-        if editor.mode == .check { return String(localized: "Check result") }
-        if editor.renaming { return String(localized: "Save") }
-        return deleting ? String(localized: "Delete") : String(localized: "Archive")
+        if editor.mode == .check { return ui("Check result") }
+        if editor.renaming { return ui("Save") }
+        return deleting ? ui("Delete") : ui("Archive")
     }
     private var busy: Bool { session.sending || session.loading }
     private var latest: WorkspaceClient.Summary? {
@@ -152,22 +154,22 @@ struct WorkspaceSideSheet: View {
     private var fields: some View {
         VStack(alignment: .leading, spacing: 10) {
             if editor.renaming {
-                TextField(String(localized: "Title"), text: $editor.name)
+                TextField(ui("Title"), text: $editor.name)
                     .textFieldStyle(.plain).focused($focused)
                     .onSubmit { if editor.mode == .edit { apply() } }
                     .padding(.horizontal, 14).frame(minHeight: 48)
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).stroke(focused ? Theme.accent : Theme.outline, lineWidth: focused ? 2 : 1) }
                     .disabled(editor.mode != .edit)
-                    .accessibilityLabel(String(localized: "Title")).accessibilityIdentifier("workspace.side-name")
+                    .accessibilityLabel(ui("Title")).accessibilityIdentifier("workspace.side-name")
                 Text(verbatim: "\(editor.name.utf16.count) / 200").font(.caption).monospacedDigit()
                     .foregroundStyle(editor.name.utf16.count > 200 ? Theme.text : Theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
-                Text(verbatim: editor.original.title.isEmpty ? String(localized: "New chat") : editor.original.title)
+                Text(verbatim: editor.original.title.isEmpty ? ui("New chat") : editor.original.title)
                     .fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-                Text(deleting ? String(localized: "This permanently deletes the chat, its messages and its files. This can’t be undone.")
-                     : String(localized: "Any recurring tasks will move to Main chat."))
+                Text(deleting ? ui("This permanently deletes the chat, its messages and its files. This can’t be undone.")
+                     : ui("Any recurring tasks will move to Main chat."))
                     .foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
             }
             if let problem = editor.problem {
@@ -175,7 +177,7 @@ struct WorkspaceSideSheet: View {
                     .accessibilityIdentifier("workspace.side-problem")
             }
             if editor.renaming, editor.mode == .conflict, let latest {
-                Text(String(localized: "Current title: \(latest.title)")).fixedSize(horizontal: false, vertical: true)
+                Text(ui("Current title: \(latest.title)")).fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -185,7 +187,7 @@ struct WorkspaceSideSheet: View {
         HStack(spacing: 12) {
             Spacer(minLength: 0)
             Button(action: cancel) {
-                Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
+                Text(ui("Cancel")).padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
             }
             #if os(iOS)
             .keyboardShortcut(editor.renaming && editor.mode == .edit ? .cancelAction : nil)
@@ -199,7 +201,7 @@ struct WorkspaceSideSheet: View {
                         editor.original = latest
                         editor.mode = .edit
                         editor.problem = nil
-                    } label: { primary(String(localized: "Review again")) }
+                    } label: { primary(ui("Review again")) }
                     .accessibilityIdentifier("workspace.side-review")
                 }
             } else {

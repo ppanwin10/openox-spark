@@ -22,11 +22,11 @@ struct WorkspaceAppearance: Decodable, Equatable {
             }
         }
 
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .light: String(localized: "Light")
-            case .dark: String(localized: "Dark")
-            case .system: String(localized: "System")
+            case .light: ui("Light")
+            case .dark: ui("Dark")
+            case .system: ui("System")
             }
         }
     }
@@ -34,17 +34,17 @@ struct WorkspaceAppearance: Decodable, Equatable {
     enum Accent: String, CaseIterable, Decodable {
         case auto, blue, azure, purple, pink, amber, olive, sand, neutral
 
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .auto: String(localized: "Automatic")
-            case .blue: String(localized: "Blue")
-            case .azure: String(localized: "Azure")
-            case .purple: String(localized: "Purple")
-            case .pink: String(localized: "Pink")
-            case .amber: String(localized: "Amber")
-            case .olive: String(localized: "Olive")
-            case .sand: String(localized: "Sand")
-            case .neutral: String(localized: "Neutral")
+            case .auto: ui("Automatic")
+            case .blue: ui("Blue")
+            case .azure: ui("Azure")
+            case .purple: ui("Purple")
+            case .pink: ui("Pink")
+            case .amber: ui("Amber")
+            case .olive: ui("Olive")
+            case .sand: ui("Sand")
+            case .neutral: ui("Neutral")
             }
         }
 
@@ -77,11 +77,11 @@ struct WorkspaceAppearance: Decodable, Equatable {
         }
     }
 
-    enum Language: String, Decodable {
+    enum Language: String, CaseIterable, Decodable {
         case auto, en, chinese = "zh-Hans"
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .auto: String(localized: "Auto-detect")
+            case .auto: ui("Auto-detect")
             case .en: "English"
             case .chinese: "简体中文"
             }
@@ -91,14 +91,17 @@ struct WorkspaceAppearance: Decodable, Equatable {
     let mode: Mode
     let accent: Accent
     let language: Language
+    let resolvedLanguage: WorkspaceStrings.Language?
+    var offersLanguage: Bool { AppModel.nativeWorkspaceLanguage && resolvedLanguage != nil }
 
     enum Choice {
-        case mode(Mode), accent(Accent)
+        case mode(Mode), accent(Accent), language(Language)
 
         func matches(_ current: WorkspaceAppearance) -> Bool {
             switch self {
             case .mode(let mode): mode == current.mode
             case .accent(let accent): accent == current.accent
+            case .language(let value): current.offersLanguage && value == current.language
             }
         }
 
@@ -106,6 +109,7 @@ struct WorkspaceAppearance: Decodable, Equatable {
             switch self {
             case .mode(let mode): ["field": "mode", "before": previous.mode.rawValue, "value": mode.rawValue]
             case .accent(let accent): ["field": "accent", "before": previous.accent.rawValue, "value": accent.rawValue]
+            case .language(let value): ["field": "language", "before": previous.language.rawValue, "value": value.rawValue]
             }
         }
     }
@@ -122,6 +126,7 @@ struct WorkspaceAppearance: Decodable, Equatable {
         if AppModel.shared.mainWorkspace === session {
             guard host.kind == .thisMac, HostAddress.isLoopback(host.origin), scope.device == "local-host",
                   AppModel.shared.webView == nil else { throw WorkspaceClient.Issue.incompatible }
+            arguments["languageEnabled"] = AppModel.nativeWorkspaceLanguage
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = WebsiteData.store(for: host.id)
             let page = WKWebView(frame: .zero, configuration: configuration)
@@ -141,14 +146,21 @@ struct WorkspaceAppearance: Decodable, Equatable {
             }
             let result = try await page.callAsyncJavaScript("""
                 if (location.origin !== new URL(base).origin || document.contentType !== "text/plain") return null;
-                const read = () => ({mode: localStorage.getItem("ox.theme") ?? "system",
-                    accent: localStorage.getItem("ox.muse-accent") ?? "auto", language: localStorage.getItem("ox.language") ?? "auto"});
+                const read = () => {
+                    const language = localStorage.getItem("ox.language") ?? "auto";
+                    const detected = /^zh\\b/i.test(navigator.language) ? "zh-Hans" : "en";
+                    return {mode: localStorage.getItem("ox.theme") ?? "system", accent: localStorage.getItem("ox.muse-accent") ?? "auto",
+                        language, resolvedLanguage: languageEnabled ? (language === "auto" ? detected : language) : undefined};
+                };
                 const current = read();
                 if (edit === null) return JSON.stringify(current);
                 if (current[edit.field] !== edit.before) return null;
                 if (edit.field === "mode") {
                     if (edit.value === "system") localStorage.removeItem("ox.theme");
                     else localStorage.setItem("ox.theme", edit.value);
+                } else if (edit.field === "language" && languageEnabled) {
+                    if (edit.value === "auto") localStorage.removeItem("ox.language");
+                    else localStorage.setItem("ox.language", edit.value);
                 } else if (edit.field === "accent") localStorage.setItem("ox.muse-accent", edit.value);
                 else return null;
                 return JSON.stringify(read());
@@ -158,6 +170,12 @@ struct WorkspaceAppearance: Decodable, Equatable {
         #endif
         func workspace() -> WKWebView? { WorkspaceOutbox.workspace(host, scope: scope, allowLocal: true) }
         guard let page = workspace(), let url = page.url, !page.isLoading else { throw WorkspaceClient.Issue.incompatible }
+        if case .language = choice {
+            let app = AppModel.shared
+            guard page.microphoneCaptureState == .none, page.cameraCaptureState == .none, app.filesInFlight == 0,
+                  app.popup == nil, app.download == nil, app.keptViewer == nil, app.navigation == nil,
+                  app.hostSwitch == nil else { throw WorkspaceClient.Issue.checkUnavailable }
+        }
         arguments["scope"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
         let result = try await page.callAsyncJavaScript("""
             if (location.origin !== new URL(base).origin || location.search || !["/", "/index.html"].includes(location.pathname)) return null;
@@ -170,14 +188,18 @@ struct WorkspaceAppearance: Decodable, Equatable {
     private static func receipt(_ result: Any?, for choice: Choice?) throws -> Self {
         guard let text = result as? String, text.utf8.count <= 256 else { throw WorkspaceClient.Issue.unconfirmed }
         let appearance = try JSONDecoder().decode(Self.self, from: Data(text.utf8))
+        if let effective = appearance.resolvedLanguage, appearance.language != .auto,
+           effective.rawValue != appearance.language.rawValue { throw WorkspaceClient.Issue.unconfirmed }
         guard choice?.matches(appearance) != false else { throw WorkspaceClient.Issue.unconfirmed }
         return appearance
     }
 
     struct Controls: View {
+        @Environment(\.workspaceStrings) private var ui
         let client: WorkspaceClient
         let session: WorkspaceSession
         let wide: Bool
+        let language: () -> Void
         let full: () -> Void
         @Environment(\.dynamicTypeSize) private var typeSize
         @FocusState private var focused: String?
@@ -186,12 +208,14 @@ struct WorkspaceAppearance: Decodable, Equatable {
             VStack(alignment: .leading, spacing: 20) {
                 if let appearance = session.appearance {
                     WorkspaceSettingsCard {
-                        WorkspaceSettingLink(title: String(localized: "Full workspace language"), id: "settings-language",
-                                             value: appearance.language.title, external: true, action: full)
+                        WorkspaceSettingLink(title: appearance.offersLanguage ? ui("Language") : ui("Full workspace language"),
+                                             id: "settings-language", value: appearance.language.title(ui),
+                                             external: !appearance.offersLanguage, action: appearance.offersLanguage ? language : full)
                             .padding(.vertical, 5)
+                            .disabled(appearance.offersLanguage && (session.appearanceStatus != .idle || session.loading))
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(String(localized: "Appearance")).foregroundStyle(Theme.workspaceSecondary)
+                        Text(ui("Appearance")).foregroundStyle(Theme.workspaceSecondary)
                             .frame(minHeight: 18).accessibilityAddTraits(.isHeader)
                         WorkspaceSettingsCard {
                             modes(appearance)
@@ -203,17 +227,17 @@ struct WorkspaceAppearance: Decodable, Equatable {
                 if session.appearanceStatus == .unavailable {
                     WorkspaceSettingsCard {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(String(localized: "Couldn’t confirm the appearance on this device."))
+                            Text(ui("Couldn’t confirm the appearance on this device."))
                                 .fixedSize(horizontal: false, vertical: true)
-                            Button(String(localized: "Check result")) { Task { await session.checkAppearance(using: client) } }
+                            Button(ui("Check result")) { Task { await session.checkAppearance(using: client) } }
                                 .frame(minHeight: 44).accessibilityIdentifier("workspace.appearance-check")
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.top, 14)
                         Theme.settingsDivider
-                        WorkspaceSettingLink(title: String(localized: "Appearance and language"), id: "settings-appearance", external: true, action: full)
+                        WorkspaceSettingLink(title: ui("Appearance and language"), id: "settings-appearance", external: true, action: full)
                     }
                 } else if session.appearance == nil {
-                    ProgressView(String(localized: "Checking…")).frame(maxWidth: .infinity, minHeight: 66)
+                    ProgressView(ui("Checking…")).frame(maxWidth: .infinity, minHeight: 66)
                 }
             }
             .task { await session.checkAppearance(using: client) }
@@ -223,12 +247,12 @@ struct WorkspaceAppearance: Decodable, Equatable {
             let stacked = typeSize >= .xxLarge
             let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
             return layout {
-                Text(String(localized: "Mode")).fixedSize(horizontal: false, vertical: true)
+                Text(ui("Mode")).fixedSize(horizontal: false, vertical: true)
                 if !stacked { Spacer(minLength: 0) }
                 HStack(spacing: 0) {
                     ForEach(WorkspaceAppearance.Mode.allCases, id: \.self) { mode in
                         let selected = mode == current.mode
-                        option(.mode(mode), current, id: "mode." + mode.rawValue, title: mode.title) {
+                        option(.mode(mode), current, id: "mode." + mode.rawValue, title: mode.title(ui)) {
                             Image(systemName: mode.symbol).font(.system(size: 18))
                                 .foregroundStyle(selected ? Theme.text : Theme.workspaceSecondary)
                                 .frame(width: wide ? 30 : 44, height: wide ? 32 : 44)
@@ -245,7 +269,7 @@ struct WorkspaceAppearance: Decodable, Equatable {
         private func colors(_ current: WorkspaceAppearance) -> some View {
             let layout = wide ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             return layout {
-                Text(String(localized: "Theme color")).fixedSize(horizontal: false, vertical: true).frame(minHeight: wide ? 0 : 20)
+                Text(ui("Theme color")).fixedSize(horizontal: false, vertical: true).frame(minHeight: wide ? 0 : 20)
                 if wide {
                     Spacer(minLength: 0)
                     swatches(current, columns: 9).padding(.trailing, 2)
@@ -267,7 +291,7 @@ struct WorkspaceAppearance: Decodable, Equatable {
                 ForEach(Array(stride(from: 0, to: accents.count, by: columns)), id: \.self) { first in
                     HStack(spacing: wide ? 0 : 8) {
                         ForEach(accents.dropFirst(first).prefix(columns), id: \.self) { accent in
-                            option(.accent(accent), current, id: "accent." + accent.rawValue, title: accent.title) {
+                            option(.accent(accent), current, id: "accent." + accent.rawValue, title: accent.title(ui)) {
                                 ZStack {
                                     if accent == .auto {
                                         AgentPortrait(image: nil, size: 24)

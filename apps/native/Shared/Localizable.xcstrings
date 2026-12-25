@@ -11395,6 +11395,21 @@
         }
       }
     },
+    "Language": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "语言" } }
+      }
+    },
+    "Applies only on this device. Your messages won’t be translated.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅对这台设备生效，不会翻译聊天内容。" } }
+      }
+    },
+    "Couldn’t confirm the language. Return to the chat, finish any edits and check again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法确认语言设置。请先回到聊天，完成正在编辑的内容后再查看。" } }
+      }
+    },
     "Full workspace language": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "完整工作区语言" } }

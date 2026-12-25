@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceIdentityDocument: View {
+    @Environment(\.workspaceStrings) private var ui
     private enum Mode { case read, edit, conflict, check }
     private enum Confirmation { case clear, discard, reload }
     let item: WorkspaceClient.PanelItem
@@ -31,25 +32,25 @@ struct WorkspaceIdentityDocument: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(soul ? filename : String(localized: "Edit current memory"))
+                Text(soul ? filename : ui("Edit current memory"))
                     .font(typeSize >= .xxLarge ? .headline : .system(size: 20, weight: .semibold))
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
                 if locked { ProgressView().controlSize(.small) }
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "editor-close", size: 44, glyph: 14, action: cancel)
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "editor-close", size: 44, glyph: 14, action: cancel)
             }
             .padding(.leading, 24).padding(.trailing, 12).padding(.top, 14).padding(.bottom, 6)
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if !current {
-                            Text(WorkspaceClient.Issue.replaced.localizedDescription)
+                            Text(ui.error(WorkspaceClient.Issue.replaced))
                         } else if let problem {
                             Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("workspace.editor-problem").id("problem")
                         }
                         if let original { document(original) }
-                        else if busy { ProgressView(String(localized: "Loading document…")) }
+                        else if busy { ProgressView(ui("Loading document…")) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .font(.system(size: noteSize)).foregroundStyle(Theme.workspaceSecondary)
@@ -78,12 +79,12 @@ struct WorkspaceIdentityDocument: View {
                 }
             } label: {
                 switch action {
-                case .clear: Text(String(localized: "Clear text"))
-                case .discard: Text(String(localized: "Discard"))
-                case .reload: Text(String(localized: "Reload"))
+                case .clear: Text(ui("Clear text"))
+                case .discard: Text(ui("Discard"))
+                case .reload: Text(ui("Reload"))
                 }
             }.accessibilityIdentifier("workspace.editor-confirm")
-            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.editor-keep")
+            Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.editor-keep")
         }
         #if os(macOS)
         .frame(width: 520, height: soul ? 668 : 636)
@@ -96,21 +97,21 @@ struct WorkspaceIdentityDocument: View {
 
     @ViewBuilder private func document(_ source: WorkspaceClient.PanelItem) -> some View {
         if soul {
-            note(String(localized: "Your agent uses SOUL.md as guidance when replying in this workspace. It can’t change permissions, override core rules or remove limits on this computer. Memory is separate."))
+            note(ui("Your agent uses SOUL.md as guidance when replying in this workspace. It can’t change permissions, override core rules or remove limits on this computer. Memory is separate."))
             if source.revision == "missing" {
-                note(String(localized: "No SOUL.md yet. Choose Edit and save your guidance to create it."))
+                note(ui("No SOUL.md yet. Choose Edit and save your guidance to create it."))
             } else {
-                note(String(localized: "Original workspace document. Loaded revision:"))
+                note(ui("Original workspace document. Loaded revision:"))
                 Text(verbatim: source.revision ?? "").font(.system(size: revisionSize, design: .monospaced))
                     .frame(minHeight: 16.5).textSelection(.enabled).accessibilityIdentifier("workspace.editor-revision")
             }
         } else {
-            note(String(localized: "MEMORY.md is the current memory for this workspace. Your changes may be included in later requests to the model."))
+            note(ui("MEMORY.md is the current memory for this workspace. Your changes may be included in later requests to the model."))
         }
         Group {
             if mode == .read {
                 ScrollView {
-                    Text(verbatim: text.isEmpty ? String(localized: "No guidance yet") : text)
+                    Text(verbatim: text.isEmpty ? ui("No guidance yet") : text)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .topLeading)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("workspace.editor-original")
@@ -135,9 +136,9 @@ struct WorkspaceIdentityDocument: View {
         .background(Color(light: 0xEAEAEA, dark: 0x333435), in: RoundedRectangle(cornerRadius: 12))
         .overlay { if focused { RoundedRectangle(cornerRadius: 12).stroke(Theme.workspaceAccent, lineWidth: 2).allowsHitTesting(false) } }
         .id("text")
-        if !valid { Text(String(localized: "Check required fields and text length before saving.")) }
+        if !valid { Text(ui("Check required fields and text length before saving.")) }
         if !soul {
-            note(String(localized: "Editing or clearing memory doesn’t erase chat history, journals or backups."))
+            note(ui("Editing or clearing memory doesn’t erase chat history, journals or backups."))
         }
     }
 
@@ -157,23 +158,23 @@ struct WorkspaceIdentityDocument: View {
     private var actions: some View {
         let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
-            action(soul ? String(localized: "Close") : String(localized: "Cancel"), id: "cancel", perform: cancel)
+            action(soul ? ui("Close") : ui("Cancel"), id: "cancel", perform: cancel)
                 .keyboardShortcut(.cancelAction)
             if current {
                 if original == nil {
-                    if !busy { action(String(localized: "Try Again"), id: "retry") { problem = nil; attempt += 1 } }
+                    if !busy { action(ui("Try Again"), id: "retry") { problem = nil; attempt += 1 } }
                 } else if mode == .check {
-                    action(String(localized: "Check result"), id: "check", primary: true) { Task { await load(check: true) } }
+                    action(ui("Check result"), id: "check", primary: true) { Task { await load(check: true) } }
                 } else {
                     if soul || problem != nil {
-                        action(String(localized: "Load latest"), id: "reload") {
+                        action(ui("Load latest"), id: "reload") {
                             if dirty { confirm = .reload } else { Task { await load() } }
                         }
                     }
                     if mode == .read {
-                        action(String(localized: "Edit"), id: "edit") { mode = .edit; focused = true }
+                        action(ui("Edit"), id: "edit") { mode = .edit; focused = true }
                     } else if mode == .edit {
-                        action(String(localized: "Save"), id: "save", primary: true) {
+                        action(ui("Save"), id: "save", primary: true) {
                             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { confirm = .clear }
                             else { save() }
                         }
@@ -202,9 +203,9 @@ struct WorkspaceIdentityDocument: View {
 
     private var confirmationTitle: String {
         switch confirm {
-        case .clear: String(localized: "Clear \(filename) for this workspace?")
-        case .reload: String(localized: "Discard changes and reload \(filename)?")
-        default: String(localized: "Discard changes?")
+        case .clear: ui("Clear \(filename) for this workspace?")
+        case .reload: ui("Discard changes and reload \(filename)?")
+        default: ui("Discard changes?")
         }
     }
 
@@ -215,7 +216,7 @@ struct WorkspaceIdentityDocument: View {
 
     private func conflict() {
         mode = .conflict
-        problem = String(localized: "This document changed elsewhere. Your edits are still here. Load the latest version to review it.")
+        problem = ui("This document changed elsewhere. Your edits are still here. Load the latest version to review it.")
     }
 
     private func load(check: Bool = false) async {
@@ -230,7 +231,7 @@ struct WorkspaceIdentityDocument: View {
                 if latest.detail.utf8.elementsEqual(text.utf8), latest.revision != "missing" { changed(); dismiss() }
                 else if latest.revision == original?.revision {
                     mode = .edit
-                    problem = String(localized: "The saved document is unchanged. Your edits are still here.")
+                    problem = ui("The saved document is unchanged. Your edits are still here.")
                 } else { conflict() }
                 return
             }
@@ -242,8 +243,8 @@ struct WorkspaceIdentityDocument: View {
         } catch {
             guard !Task.isCancelled, current else { return }
             session.accessFailed(error, from: client)
-            problem = original == nil ? String(localized: "Couldn’t load \(filename).")
-                : String(localized: "Couldn’t load the latest version. Your edits are still here.")
+            problem = original == nil ? ui("Couldn’t load \(filename).")
+                : ui("Couldn’t load the latest version. Your edits are still here.")
         }
     }
 
@@ -266,24 +267,25 @@ struct WorkspaceIdentityDocument: View {
                 if failure?.status == 409 { conflict() }
                 else if failure?.deliveryUncertain == true || error is DecodingError || error as? WorkspaceClient.Issue == .unconfirmed {
                     mode = .check
-                    problem = String(localized: "Save not confirmed. Check the result before making another change.")
-                } else { problem = error.localizedDescription }
+                    problem = ui("Save not confirmed. Check the result before making another change.")
+                } else { problem = ui.error(error) }
             }
         }
     }
 }
 
 struct WorkspaceRecordEditor: View {
+    @Environment(\.workspaceStrings) private var ui
     enum Record {
         case goal(WorkspaceClient.Goal?)
         case skill(WorkspaceClient.Skill?)
         case identity(WorkspaceClient.PanelItem)
 
-        var heading: String {
+        func heading(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .goal(let goal): goal == nil ? String(localized: "New goal") : String(localized: "Edit goal")
-            case .skill(let skill): skill == nil ? String(localized: "New skill") : String(localized: "Edit skill")
-            case .identity(let item): item.title
+            case .goal(let goal): goal == nil ? ui("New goal") : ui("Edit goal")
+            case .skill(let skill): skill == nil ? ui("New skill") : ui("Edit skill")
+            case .identity(let item): ui(item.title)
             }
         }
     }
@@ -342,18 +344,18 @@ struct WorkspaceRecordEditor: View {
         VStack(spacing: 0) {
             HStack {
                 Button { if draft != original { confirm = .discard } else { dismiss() } } label: {
-                    Text(String(localized: "Cancel")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Text(ui("Cancel")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.editor-cancel")
                 Spacer()
-                Text(record.heading).font(.headline).lineLimit(2).multilineTextAlignment(.center)
+                Text(record.heading(ui)).font(.headline).lineLimit(2).multilineTextAlignment(.center)
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
                 Button {
                     if case .identity = record, draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { confirm = .clear }
                     else { save() }
                 } label: {
-                    Text(String(localized: "Save")).fontWeight(.semibold)
+                    Text(ui("Save")).fontWeight(.semibold)
                         .foregroundStyle(valid && draft != original ? Theme.text : Theme.secondaryText)
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
@@ -364,45 +366,45 @@ struct WorkspaceRecordEditor: View {
             Form {
                 switch record {
                 case .goal(let goal):
-                    Section(String(localized: "Title")) {
-                        TextField(String(localized: "Title"), text: $draft.title, axis: .vertical)
+                    Section(ui("Title")) {
+                        TextField(ui("Title"), text: $draft.title, axis: .vertical)
                             .modifier(EditingRow(field: .title, focus: $focused))
                             .accessibilityIdentifier("workspace.editor-title")
                     }
-                    Section(String(localized: "What counts as success?")) {
-                        TextField(String(localized: "Outcome"), text: $draft.summary, axis: .vertical)
+                    Section(ui("What counts as success?")) {
+                        TextField(ui("Outcome"), text: $draft.summary, axis: .vertical)
                             .lineLimit(2...6).modifier(EditingRow(field: .summary, focus: $focused))
                             .accessibilityIdentifier("workspace.editor-summary")
                     }
-                    bodyEditor(String(localized: "Notes"), lines: 4)
+                    bodyEditor(ui("Notes"), lines: 4)
                     if goal != nil {
-                        Toggle(String(localized: "Completed"), isOn: $draft.completed)
+                        Toggle(ui("Completed"), isOn: $draft.completed)
                             .accessibilityIdentifier("workspace.goal-completed")
-                        Button(String(localized: "Delete goal"), role: .destructive) { confirm = .delete }
+                        Button(ui("Delete goal"), role: .destructive) { confirm = .delete }
                             .accessibilityIdentifier("workspace.goal-delete")
                     }
-                    Text(String(localized: "Saving a goal doesn’t start a task. Linked tasks stay separate."))
+                    Text(ui("Saving a goal doesn’t start a task. Linked tasks stay separate."))
                         .font(.callout).foregroundStyle(Theme.secondaryText)
                 case .skill(let skill):
-                    Section(String(localized: "Skill name")) {
-                        TextField(String(localized: "Skill name"), text: $draft.title)
+                    Section(ui("Skill name")) {
+                        TextField(ui("Skill name"), text: $draft.title)
                             .autocorrectionDisabled().modifier(EditingRow(field: .title, focus: $focused))
                             .disabled(skill != nil).accessibilityIdentifier("workspace.editor-title")
                     }
-                    Section(String(localized: "When to use it")) {
-                        TextField(String(localized: "When to use it"), text: $draft.summary, axis: .vertical)
+                    Section(ui("When to use it")) {
+                        TextField(ui("When to use it"), text: $draft.summary, axis: .vertical)
                             .lineLimit(2...5).modifier(EditingRow(field: .summary, focus: $focused))
                             .accessibilityIdentifier("workspace.editor-summary")
                     }
-                    bodyEditor(String(localized: "Instructions"), lines: 8)
+                    bodyEditor(ui("Instructions"), lines: 8)
                 case .identity(let entry):
-                    bodyEditor(entry.title, lines: 12)
-                    Text(entry.id == "description" ? String(localized: "This description stays in the workspace. It isn’t added to model instructions.") :
-                            String(localized: "Changes apply to this workspace. Don’t include passwords or codes."))
+                    bodyEditor(ui(entry.title), lines: 12)
+                    Text(entry.id == "description" ? ui("This description stays in the workspace. It isn’t added to model instructions.") :
+                            ui("Changes apply to this workspace. Don’t include passwords or codes."))
                         .font(.callout).foregroundStyle(Theme.secondaryText)
                 }
                 if !valid && draft != original {
-                    Text(String(localized: "Check required fields and text length before saving.")).font(.callout)
+                    Text(ui("Check required fields and text length before saving.")).font(.callout)
                 }
             }.formStyle(.grouped).scrollDismissesKeyboard(.interactively)
         }
@@ -410,11 +412,11 @@ struct WorkspaceRecordEditor: View {
         .interactiveDismissDisabled(saving || draft != original)
         .alert(confirmationTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { action in
             switch action {
-            case .discard: Button(String(localized: "Discard"), role: .destructive) { dismiss() }
-            case .delete: Button(String(localized: "Delete"), role: .destructive) { save(removing: true) }
-            case .clear: Button(String(localized: "Clear text"), role: .destructive) { save() }
+            case .discard: Button(ui("Discard"), role: .destructive) { dismiss() }
+            case .delete: Button(ui("Delete"), role: .destructive) { save(removing: true) }
+            case .clear: Button(ui("Clear text"), role: .destructive) { save() }
             }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(ui("Cancel"), role: .cancel) {}
         }
         #if os(macOS)
         .frame(width: 520, height: 490)
@@ -423,9 +425,9 @@ struct WorkspaceRecordEditor: View {
 
     private var confirmationTitle: String {
         switch confirm {
-        case .delete: String(localized: "Delete \(original.title)?")
-        case .clear: String(localized: "Clear \(record.heading) for this workspace?")
-        default: String(localized: "Discard changes?")
+        case .delete: ui("Delete \(original.title)?")
+        case .clear: ui("Clear \(record.heading(ui)) for this workspace?")
+        default: ui("Discard changes?")
         }
     }
 
@@ -456,7 +458,7 @@ struct WorkspaceRecordEditor: View {
     }
 
     private func save(removing: Bool = false) {
-        guard !saving, session.uses(client) else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+        guard !saving, session.uses(client) else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
         saving = true
         problem = nil
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -480,7 +482,7 @@ struct WorkspaceRecordEditor: View {
                 guard session.uses(client) else { return }
                 changed()
                 dismiss()
-            } catch { problem = error.localizedDescription }
+            } catch { problem = ui.error(error) }
         }
     }
 }

@@ -3031,6 +3031,7 @@ const en = {
   themeDark: "Dark",
   language: "Language",
   languageAuto: "Auto-detect",
+  languageNotChanged: "Couldn’t confirm the language. Return to the chat, finish any edits and check again.",
   capabilityChat: "Chat",
   capabilityImages: "Images",
   capabilityVideo: "Video",
@@ -6572,6 +6573,7 @@ const zh: Strings = {
   themeDark: "深色",
   language: "语言",
   languageAuto: "自动检测",
+  languageNotChanged: "暂时无法确认语言设置。请先回到聊天，完成正在编辑的内容后再查看。",
   capabilityChat: "对话",
   capabilityImages: "看图",
   capabilityVideo: "看视频",
@@ -7109,17 +7111,24 @@ const zh: Strings = {
 };
 
 const savedLanguage = (() => { try { return localStorage.getItem("ox.language"); } catch { return null; } })();
-export const languagePreference: "auto" | "en" | "zh-Hans" = savedLanguage === "en" || savedLanguage === "zh-Hans" ? savedLanguage : "auto";
-export const locale = languagePreference !== "auto" ? languagePreference : /^zh\b/i.test(navigator.language) ? "zh-Hans" : "en";
+type Language = "auto" | "en" | "zh-Hans";
+export const isLanguage = (value: unknown): value is Language => value === "auto" || value === "en" || value === "zh-Hans";
+const resolveLanguage = (value: Language) => value !== "auto" ? value : /^zh\b/i.test(navigator.language) ? "zh-Hans" : "en";
+export let languagePreference: Language = isLanguage(savedLanguage) ? savedLanguage : "auto";
+export let locale = resolveLanguage(languagePreference);
+export function applyLanguage(value: Language) {
+  languagePreference = value;
+  locale = resolveLanguage(value);
+}
 export const region = () => document.documentElement.hasAttribute("data-ui-polish") ? navigator.language : locale;
 export function fileSize(bytes: number) {
   const scale = bytes < 1024 ? 0 : bytes < 1024 ** 2 ? 1 : bytes < 1024 ** 3 ? 2 : 3;
   const number = new Intl.NumberFormat(region(), { maximumFractionDigits: 1 }).format(bytes / 1024 ** scale);
   return `${number}\u00a0${["B", "KB", "MB", "GB"][scale]}`;
 }
-const strings = locale === "zh-Hans" ? zh : en;
 export type StringKey = keyof Strings;
 export function t(key: StringKey, values: Record<string, string | number> = {}) {
+  const strings = locale === "zh-Hans" ? zh : en;
   return strings[key].replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ""));
 }
 /** Chinese copy keeps a space between Chinese and Latin words filled into it (Mac, Tailscale, iPhone), as Apple's does. */

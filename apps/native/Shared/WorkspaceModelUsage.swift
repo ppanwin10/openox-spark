@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ModelUsageView: View {
+    @Environment(\.workspaceStrings) private var ui
     private typealias Report = WorkspaceClient.ModelUsage
     private typealias Period = WorkspaceClient.UsagePeriod
     private enum Content { case loading, report(Report), failed(String) }
@@ -31,7 +32,7 @@ struct ModelUsageView: View {
                     }
                 } label: {
                     HStack {
-                        Text(String(localized: "Period"))
+                        Text(ui("Period"))
                         Spacer(minLength: 8)
                         Text(title(request.period)).multilineTextAlignment(.trailing)
                         Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true)
@@ -48,7 +49,7 @@ struct ModelUsageView: View {
                     let start = Date(timeIntervalSince1970: report.since / 1000).formatted(date: .abbreviated, time: .omitted)
                     VStack(alignment: .leading, spacing: 6) {
                         if let from = report.from { Text(verbatim: from == report.to ? from : "\(from) – \(report.to)") }
-                        Text(String(localized: "Counted by \(session.host.name) since \(start). Only reported tokens are included."))
+                        Text(ui("Counted by \(session.host.name) since \(start). Only reported tokens are included."))
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -57,19 +58,19 @@ struct ModelUsageView: View {
             case .loading:
                 HStack(spacing: 12) {
                     ProgressView()
-                    Text(String(localized: "Loading usage…"))
+                    Text(ui("Loading usage…"))
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("workspace.usage-loading")
             case .failed(let message):
                 Text(verbatim: message)
                 Button { request.retry += 1 } label: {
-                    Text(String(localized: "Try Again")).frame(minHeight: 50)
+                    Text(ui("Try Again")).frame(minHeight: 50)
                 }
                 .accessibilityIdentifier("workspace.usage-retry")
             case .report(let report):
                 if report.connections.isEmpty {
-                    Text(String(localized: "No replies counted in this period."))
+                    Text(ui("No replies counted in this period."))
                 }
                 ForEach(ordered(report)) { entry in
                     Section {
@@ -92,10 +93,10 @@ struct ModelUsageView: View {
 
     private func title(_ period: Period) -> String {
         switch period {
-        case .today: String(localized: "Today")
-        case .week: String(localized: "7 days")
-        case .month: String(localized: "This month")
-        case .all: String(localized: "All time")
+        case .today: ui("Today")
+        case .week: ui("7 days")
+        case .month: ui("This month")
+        case .all: ui("All time")
         }
     }
 
@@ -106,14 +107,14 @@ struct ModelUsageView: View {
 
     private func name(_ entry: Report.Entry) -> String {
         if let row = entry.current(in: connections) { return row.title }
-        if entry.legacy == true { return entry.id + " · " + String(localized: "Earlier usage without a connection") }
+        if entry.legacy == true { return entry.id + " · " + ui("Earlier usage without a connection") }
         let identifier = (entry.provider ?? "") + " · " + entry.id.suffix(6)
-        return entry.removed == true ? identifier + " · " + String(localized: "Removed connection") : String(identifier)
+        return entry.removed == true ? identifier + " · " + ui("Removed connection") : String(identifier)
     }
 
     private func totals(_ tokens: Int, _ replies: Int) -> String {
-        let count = String(localized: "Replies: \(replies.formatted())")
-        return tokens == 0 ? count : String(localized: "Tokens: \(tokens.formatted())") + " · " + count
+        let count = ui("Replies: \(replies.formatted())")
+        return tokens == 0 ? count : ui("Tokens: \(tokens.formatted())") + " · " + count
     }
 
     private func breakdown(_ model: Report.Line) -> some View {
@@ -121,21 +122,21 @@ struct ModelUsageView: View {
             Text(verbatim: model.id).font(.body.weight(.medium))
             Text(verbatim: totals(model.tokens, model.replies))
             if model.tokens > 0 {
-                Text(String(localized: "Input: \(model.input.formatted()) · Output: \(model.output.formatted())"))
+                Text(ui("Input: \(model.input.formatted()) · Output: \(model.output.formatted())"))
                 if model.cacheRead > 0 || model.cacheWrite > 0 {
-                    Text(String(localized: "Cache read: \(model.cacheRead.formatted()) · Write: \(model.cacheWrite.formatted())"))
+                    Text(ui("Cache read: \(model.cacheRead.formatted()) · Write: \(model.cacheWrite.formatted())"))
                 }
-                if model.reasoning > 0 { Text(String(localized: "Reasoning included in output: \(model.reasoning.formatted())")) }
+                if model.reasoning > 0 { Text(ui("Reasoning included in output: \(model.reasoning.formatted())")) }
             }
             if let levels = model.levels, !levels.isEmpty {
                 Divider()
                 ForEach(levels) { level in
-                    let label = WorkspaceClient.modelLevelName(level.id, levels: ["off"])
+                    let label = WorkspaceClient.modelLevelName(level.id, levels: ["off"], ui: ui)
                     Text(verbatim: label + " · " + totals(level.tokens, level.replies))
                 }
             }
             if model.unreported > 0 {
-                Text(String(localized: "Replies without token counts: \(model.unreported.formatted())"))
+                Text(ui("Replies without token counts: \(model.unreported.formatted())"))
                     .foregroundStyle(Theme.secondaryText)
             }
         }
@@ -150,7 +151,7 @@ struct ModelUsageView: View {
             guard session.uses(client) else { throw WorkspaceClient.Issue.replaced }
             if !Task.isCancelled, target == request { content = .report(report) }
         } catch {
-            if !Task.isCancelled, target == request { content = .failed(error.localizedDescription) }
+            if !Task.isCancelled, target == request { content = .failed(ui.error(error)) }
         }
     }
 }

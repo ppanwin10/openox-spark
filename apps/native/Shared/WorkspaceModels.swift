@@ -22,15 +22,15 @@ extension WorkspaceClient {
         }
     }
 
-    nonisolated static func modelLevelName(_ value: String, levels: [String]) -> String {
+    nonisolated static func modelLevelName(_ value: String, levels: [String], ui: WorkspaceStrings = .system) -> String {
         switch value {
-        case "off": levels.contains("off") ? String(localized: "Off") : String(localized: "Default")
-        case "minimal": String(localized: "Minimal")
-        case "low": String(localized: "Low")
-        case "medium": String(localized: "Medium")
-        case "high": String(localized: "High")
-        case "xhigh": String(localized: "Extra high")
-        case "max": String(localized: "Max")
+        case "off": levels.contains("off") ? ui("Off") : ui("Default")
+        case "minimal": ui("Minimal")
+        case "low": ui("Low")
+        case "medium": ui("Medium")
+        case "high": ui("High")
+        case "xhigh": ui("Extra high")
+        case "max": ui("Max")
         default: value
         }
     }

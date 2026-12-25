@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ScreenSurface: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Point = WorkspaceScreenClient.Point
     typealias Viewport = WorkspaceScreenClient.Viewport
     enum Mode: String { case touch, trackpad }
@@ -57,7 +58,7 @@ struct ScreenSurface: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(browser ? String(localized: "Browser") : String(localized: "Shared screen"))
+            .accessibilityLabel(browser ? ui("Browser") : ui("Shared screen"))
             .accessibilityIdentifier(browser ? "workspace.browser-stage" : "workspace.screen-picture")
             .onChange(of: mark) { _, value in
                 if let value, value.expires > .now, stage.bounds(for: value, in: frame) == nil { unavailable() }

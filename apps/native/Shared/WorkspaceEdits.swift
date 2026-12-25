@@ -226,13 +226,13 @@ extension WorkspaceClient {
         enum Category: String, Decodable, CaseIterable, Sendable {
             case productivity, social, health, business, other
 
-            var title: String {
+            func title(_ ui: WorkspaceStrings) -> String {
                 switch self {
-                case .productivity: String(localized: "Productivity")
-                case .social: String(localized: "Social & Entertainment")
-                case .health: String(localized: "Health & Fitness")
-                case .business: String(localized: "Business")
-                case .other: String(localized: "Other")
+                case .productivity: ui("Productivity")
+                case .social: ui("Social & Entertainment")
+                case .health: ui("Health & Fitness")
+                case .business: ui("Business")
+                case .other: ui("Other")
                 }
             }
 
@@ -283,18 +283,18 @@ extension WorkspaceClient {
                 !connected && ["unknown", "notConfigured", "notRequired", "disconnected"].contains(state)
             }
 
-            var label: String {
+            func label(_ ui: WorkspaceStrings) -> String {
                 switch state {
-                case "paused": String(localized: "Paused")
-                case "configured": String(localized: "Configured · not verified")
-                case "verified": String(localized: "Verified access")
-                case "authorized": String(localized: "Authorized")
-                case "signedIn": String(localized: "Signed in · account selected")
-                case "notRequired": String(localized: "No sign-in required")
-                case "authorizationRequired": String(localized: "Authorization needed or not checked")
-                case "disconnected": String(localized: "Disconnected")
-                case "unavailable": String(localized: "Unavailable")
-                default: String(localized: "Not checked")
+                case "paused": ui("Paused")
+                case "configured": ui("Configured · not verified")
+                case "verified": ui("Verified access")
+                case "authorized": ui("Authorized")
+                case "signedIn": ui("Signed in · account selected")
+                case "notRequired": ui("No sign-in required")
+                case "authorizationRequired": ui("Authorization needed or not checked")
+                case "disconnected": ui("Disconnected")
+                case "unavailable": ui("Unavailable")
+                default: ui("Not checked")
                 }
             }
         }

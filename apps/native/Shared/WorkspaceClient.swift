@@ -5,45 +5,46 @@ import UniformTypeIdentifiers
 extension ComputerAPI.Failure {
     nonisolated var deliveryUncertain: Bool { status == 0 || status == 408 || status >= 500 }
 
-    nonisolated var rerunMessage: String? {
+    nonisolated var rerunMessage: String? { rerunResource.map { String(localized: $0) } }
+    nonisolated var rerunResource: LocalizedStringResource? {
         guard status == 409 else { return nil }
         return switch code {
-        case "rerun_inputs_changed": String(localized: "Review the original request and its attachments again.")
-        case "rerun_skill_unavailable": String(localized: "This skill changed or is unavailable. Check it before trying again.")
-        case "rerun_text_only": String(localized: "Choose the original message and edit only its words.")
+        case "rerun_inputs_changed": "Review the original request and its attachments again."
+        case "rerun_skill_unavailable": "This skill changed or is unavailable. Check it before trying again."
+        case "rerun_text_only": "Choose the original message and edit only its words."
         default: nil
         }
     }
 }
 
 nonisolated struct WorkspaceClient: Sendable {
-    enum Issue: LocalizedError {
+    enum Issue: WorkspaceLocalizedError {
         case notPaired, localSignIn, incompatible, replaced, route, orderChanged, unconfirmed, checkUnavailable, unanswered, attachment, reaction, preview
         case branchUnconfirmed, rerunUnconfirmed, searchSource, skillChanged, skillFile, skillUnconfirmed
         case browserChanged, browserUnconfirmed
 
-        var errorDescription: String? {
+        var resource: LocalizedStringResource {
             switch self {
-            case .notPaired: String(localized: "Pair with this computer before opening its workspace.")
-            case .localSignIn: String(localized: "Open the full workspace to sign in on this Mac.")
-            case .incompatible: String(localized: "Use the full workspace for this Host.")
-            case .replaced: String(localized: "This workspace changed. Reopen it before continuing.")
-            case .route: String(localized: "Check the model and account in the full workspace before sending.")
-            case .orderChanged: String(localized: "The order changed on another device. Refresh before moving items.")
-            case .unconfirmed: String(localized: "Delivery is unconfirmed. Check the original message before sending again.")
-            case .checkUnavailable: String(localized: "Couldn’t check delivery. Your message wasn’t sent again.")
-            case .unanswered: String(localized: "Your message was received, but the task ended without a reply.")
-            case .attachment: String(localized: "Choose up to 10 files from this chat, each no larger than 1 GiB.")
-            case .reaction: String(localized: "Couldn’t confirm the reaction. Refresh the chat to check it.")
-            case .branchUnconfirmed: String(localized: "Couldn’t confirm the branch. Check Side chats before trying again.")
-            case .rerunUnconfirmed: String(localized: "Couldn’t confirm the replacement. Checking won’t send another message.")
-            case .preview: String(localized: "Open the full workspace to view this file.")
-            case .searchSource: String(localized: "This search source could not be loaded. Return to the latest messages or search again. Your draft is kept.")
-            case .skillChanged: String(localized: "This skill changed. Check the latest version before trying again.")
-            case .skillFile: String(localized: "Choose a nonempty .md or .skill file up to 1 MiB.")
-            case .skillUnconfirmed: String(localized: "Couldn’t confirm the change. Check the latest list before trying again.")
-            case .browserChanged: String(localized: "This browser changed. Review it again.")
-            case .browserUnconfirmed: String(localized: "Couldn’t confirm the browser action. Check the page before trying again.")
+            case .notPaired: "Pair with this computer before opening its workspace."
+            case .localSignIn: "Open the full workspace to sign in on this Mac."
+            case .incompatible: "Use the full workspace for this Host."
+            case .replaced: "This workspace changed. Reopen it before continuing."
+            case .route: "Check the model and account in the full workspace before sending."
+            case .orderChanged: "The order changed on another device. Refresh before moving items."
+            case .unconfirmed: "Delivery is unconfirmed. Check the original message before sending again."
+            case .checkUnavailable: "Couldn’t check delivery. Your message wasn’t sent again."
+            case .unanswered: "Your message was received, but the task ended without a reply."
+            case .attachment: "Choose up to 10 files from this chat, each no larger than 1 GiB."
+            case .reaction: "Couldn’t confirm the reaction. Refresh the chat to check it."
+            case .branchUnconfirmed: "Couldn’t confirm the branch. Check Side chats before trying again."
+            case .rerunUnconfirmed: "Couldn’t confirm the replacement. Checking won’t send another message."
+            case .preview: "Open the full workspace to view this file."
+            case .searchSource: "This search source could not be loaded. Return to the latest messages or search again. Your draft is kept."
+            case .skillChanged: "This skill changed. Check the latest version before trying again."
+            case .skillFile: "Choose a nonempty .md or .skill file up to 1 MiB."
+            case .skillUnconfirmed: "Couldn’t confirm the change. Check the latest list before trying again."
+            case .browserChanged: "This browser changed. Review it again."
+            case .browserUnconfirmed: "Couldn’t confirm the browser action. Check the page before trying again."
             }
         }
     }
@@ -66,18 +67,18 @@ nonisolated struct WorkspaceClient: Sendable {
             self = Self(rawValue: code) ?? .unknown
         }
 
-        var title: String {
+        func title(_ ui: WorkspaceStrings) -> String {
             switch self {
-            case .policy: String(localized: "Your organization blocked this model")
-            case .access: String(localized: "This account can’t use this model")
-            case .credits: String(localized: "The AI service needs a billing review")
-            case .context: String(localized: "This request is too long")
-            case .busy: String(localized: "The AI service is busy")
-            case .missing: String(localized: "Choose a model")
-            case .auth: String(localized: "The AI service didn’t accept the sign-in or key")
-            case .limit: String(localized: "The AI service reached a usage limit")
-            case .offline: String(localized: "Couldn’t reach the model")
-            case .unknown: String(localized: "This request couldn’t be completed.")
+            case .policy: ui("Your organization blocked this model")
+            case .access: ui("This account can’t use this model")
+            case .credits: ui("The AI service needs a billing review")
+            case .context: ui("This request is too long")
+            case .busy: ui("The AI service is busy")
+            case .missing: ui("Choose a model")
+            case .auth: ui("The AI service didn’t accept the sign-in or key")
+            case .limit: ui("The AI service reached a usage limit")
+            case .offline: ui("Couldn’t reach the model")
+            case .unknown: ui("This request couldn’t be completed.")
             }
         }
     }
@@ -106,13 +107,13 @@ nonisolated struct WorkspaceClient: Sendable {
                 let name, summary, url, section, domain, provider, connectionId, reason: String?
                 let chat: Int?
                 var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" }
-                var updateText: String? {
+                func updateText(_ ui: WorkspaceStrings) -> String? {
                     guard kind == "terminal" else { return summary }
                     switch reason {
-                    case "decision": return String(localized: "Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.")
-                    case "unchanged": return String(localized: "Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.")
-                    case "changed": return String(localized: "I paused because I couldn’t verify the original Terminal or the result. Check before resuming.")
-                    default: return String(localized: "I can’t confirm progress in Terminal yet. I’ll check again automatically.")
+                    case "decision": return ui("Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.")
+                    case "unchanged": return ui("Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.")
+                    case "changed": return ui("I paused because I couldn’t verify the original Terminal or the result. Check before resuming.")
+                    default: return ui("I can’t confirm progress in Terminal yet. I’ll check again automatically.")
                     }
                 }
                 var updateSource: URL? {
@@ -183,15 +184,16 @@ nonisolated struct WorkspaceClient: Sendable {
         var modelFailure: ModelIssue? {
             kind.type == "agentContent" && kind.failure == true ? ModelIssue(code: kind.modelIssue) : nil
         }
-        var message: String? {
-            if let modelFailure { return modelFailure.title }
+        var message: String? { message(.system) }
+        func message(_ ui: WorkspaceStrings) -> String? {
+            if let modelFailure { return modelFailure.title(ui) }
             if fromPerson {
                 if let skill = kind.skill { return "/\(skill.name) \(skill.argument)" }
                 return kind.text
             }
             guard kind.type == "agentContent" else { return nil }
             let text = kind.items?.compactMap { item -> String? in
-                if let note = item.followThrough, note.isUpdate { return note.updateText }
+                if let note = item.followThrough, note.isUpdate { return note.updateText(ui) }
                 return item.text ?? item.progress
             }.joined(separator: "\n\n")
             return text == "" ? nil : text
@@ -817,18 +819,19 @@ nonisolated struct WorkspaceClient: Sendable {
         let title, label, site: String
         let readOnly: Bool
         var key: String { id.uuidString.lowercased() }
-        private var displayLabel: String { label == "Browser" ? String(localized: "Browser") : label }
-        var subtitle: String {
-            if readOnly { return [String(localized: "Read only"), site].filter { !$0.isEmpty }.joined(separator: " · ") }
-            return site.isEmpty ? displayLabel : site
+        private func displayLabel(_ ui: WorkspaceStrings) -> String { label == "Browser" ? ui("Browser") : label }
+        func subtitle(_ ui: WorkspaceStrings) -> String {
+            if readOnly { return [ui("Read only"), site].filter { !$0.isEmpty }.joined(separator: " · ") }
+            return site.isEmpty ? displayLabel(ui) : site
         }
-        var name: String {
+        var name: String { name(.system) }
+        func name(_ ui: WorkspaceStrings) -> String {
             let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? displayLabel : text
+            return text.isEmpty ? displayLabel(ui) : text
         }
-        var draft: String {
-            site.isEmpty ? String(localized: "Take over the browser I opened and continue from where I left it.") :
-                String(localized: "Take over the browser I opened on \(site) and continue from where I left it.")
+        func draft(_ ui: WorkspaceStrings) -> String {
+            site.isEmpty ? ui("Take over the browser I opened and continue from where I left it.") :
+                ui("Take over the browser I opened on \(site) and continue from where I left it.")
         }
         var valid: Bool {
             conversationId > 0 && !name.isEmpty && site.utf8.count <= 512 &&
@@ -924,11 +927,11 @@ nonisolated struct WorkspaceClient: Sendable {
 
     struct PanelItem: Identifiable, Sendable {
         let id: String
-        let title: String
+        let title: LocalizedStringResource
         let detail: String
         var revision: String?
         var update: AgentUpdate?
-        var sourceTitle: String?
+        var sourceTitle: LocalizedStringResource?
         var linkedChat: Int?
     }
 
@@ -958,7 +961,7 @@ nonisolated struct WorkspaceClient: Sendable {
         async let identity: Identity = get("identity")
         async let review: Review = get("review")
         let (soul, memory) = try await (identity.soul, review.memory)
-        return [PanelItem(id: "soul", title: String(localized: "Soul"), detail: soul.text ?? "", revision: soul.revision),
-                PanelItem(id: "memory", title: String(localized: "Memory"), detail: memory.text, revision: memory.revision)]
+        return [PanelItem(id: "soul", title: "Soul", detail: soul.text ?? "", revision: soul.revision),
+                PanelItem(id: "memory", title: "Memory", detail: memory.text, revision: memory.revision)]
     }
 }

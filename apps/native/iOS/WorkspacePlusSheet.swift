@@ -5,6 +5,7 @@ enum WorkspacePlusAction: String {
 }
 
 struct WorkspacePlusSheet: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     @Binding var action: WorkspacePlusAction?
     @Environment(\.dynamicTypeSize) private var textSize
@@ -25,7 +26,7 @@ struct WorkspacePlusSheet: View {
                     Color.black.opacity(0.32).ignoresSafeArea().contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Close"))
+                .accessibilityLabel(ui("Close"))
                 .accessibilityIdentifier("workspace.dismiss-attachments")
                 .keyboardShortcut(.cancelAction)
                 .transition(.opacity)
@@ -46,7 +47,7 @@ struct WorkspacePlusSheet: View {
             Button { select(nil) } label: {
                 ZStack(alignment: .top) {
                     Capsule().fill(Color.secondary.opacity(0.38)).frame(width: 36, height: 5).padding(.top, 7)
-                    Text(String(localized: "Photo library", defaultValue: "Library"))
+                    Text(ui(.init("Photo library", defaultValue: "Library")))
                         .font(.subheadline).foregroundStyle(Theme.secondaryText)
                         .padding(.top, 24).padding(.bottom, 10)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
@@ -54,7 +55,7 @@ struct WorkspacePlusSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress())
-            .accessibilityLabel(String(localized: "Close"))
+            .accessibilityLabel(ui("Close"))
             .accessibilityIdentifier("workspace.dismiss-attachments-grip")
             .gesture(pullDown)
             ViewThatFits(in: .vertical) {
@@ -83,24 +84,24 @@ struct WorkspacePlusSheet: View {
     private var choices: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                tile(.camera, String(localized: "Camera"), "camera")
-                tile(.photos, String(localized: "Photos"), "photo")
+                tile(.camera, ui("Camera"), "camera")
+                tile(.photos, ui("Photos"), "photo")
             }
             if !canAttach {
                 Text(verbatim: (session.destination == nil ? WorkspaceClient.Issue.route : .attachment).localizedDescription)
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
-                row(.files, String(localized: "Add files"), "paperclip", enabled: canAttach)
+                row(.files, ui("Add files"), "paperclip", enabled: canAttach)
                 if session.index?.talk == true && session.index?.voiceInput == true && session.stagedServices.isEmpty && !session.needsServiceCheck {
-                    row(.talk, String(localized: "Talk"), "mic", enabled: session.destination != nil && session.chat?.pendingPrompt == nil)
+                    row(.talk, ui("Talk"), "mic", enabled: session.destination != nil && session.chat?.pendingPrompt == nil)
                 }
-                row(.videos, String(localized: "Add videos"), "play.circle", enabled: canAttach)
+                row(.videos, ui("Add videos"), "play.circle", enabled: canAttach)
                 if session.offersServices {
-                    row(.services, String(localized: "Services"), "powerplug", enabled: session.destination != nil && !session.needsServiceCheck)
+                    row(.services, ui("Services"), "powerplug", enabled: session.destination != nil && !session.needsServiceCheck)
                 }
                 if session.index?.modelChoice == true {
-                    row(.model, String(localized: "Model"), "sparkles", detail: modelName)
+                    row(.model, ui("Model"), "sparkles", detail: modelName)
                 }
             }
             .background(surface, in: RoundedRectangle(cornerRadius: 20))
@@ -151,9 +152,9 @@ struct WorkspacePlusSheet: View {
     private var modelName: String? {
         guard let route = session.route else { return nil }
         guard let model, model.matches(route), !unavailable else {
-            return unavailable ? route.modelId + " · " + String(localized: "Unavailable") : route.modelId
+            return unavailable ? route.modelId + " · " + ui("Unavailable") : route.modelId
         }
-        let level = route.thinkingLevel.flatMap { $0 == "off" ? nil : WorkspaceClient.modelLevelName($0, levels: model.levels) }
+        let level = route.thinkingLevel.flatMap { $0 == "off" ? nil : WorkspaceClient.modelLevelName($0, levels: model.levels, ui: ui) }
         return [model.name, level, model.connection].compactMap { $0 }.joined(separator: " · ")
     }
 

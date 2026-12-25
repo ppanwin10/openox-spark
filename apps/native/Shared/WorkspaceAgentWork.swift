@@ -1,6 +1,7 @@
 import SwiftUI
 
 private struct TaskDisclosure: View {
+    @Environment(\.workspaceStrings) private var ui
     let title, id: String
     @Binding var expanded: Bool
     var polished = false
@@ -21,12 +22,13 @@ private struct TaskDisclosure: View {
             .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress())
-        .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+        .accessibilityValue(expanded ? ui("Expanded") : ui("Collapsed"))
         .accessibilityIdentifier("workspace.\(id)")
     }
 }
 
 struct WorkspaceAgentWork: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
@@ -45,8 +47,8 @@ struct WorkspaceAgentWork: View {
 
     private var refresh: String { "\(session.reload)-\(session.taskRevision)" }
     private var heading: String {
-        guard let tasks else { return String(localized: "Scheduled tasks") }
-        return tasks.count == 1 ? String(localized: "1 scheduled task") : String(localized: "\(tasks.count.formatted()) scheduled tasks")
+        guard let tasks else { return ui("Scheduled tasks") }
+        return tasks.count == 1 ? ui("1 scheduled task") : ui("\(tasks.count.formatted()) scheduled tasks")
     }
 
     var body: some View {
@@ -59,19 +61,19 @@ struct WorkspaceAgentWork: View {
                 if let tasks {
                     if tasks.isEmpty {
                         if index.polishedIdentity {
-                            Text(String(localized: "No scheduled tasks. Ask your agent in chat to arrange one."))
+                            Text(ui("No scheduled tasks. Ask your agent in chat to arrange one."))
                                 .font(.system(size: noteSize)).foregroundStyle(Theme.workspaceSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.top, 4).padding(.bottom, 12)
                                 .accessibilityIdentifier("workspace.schedule-empty")
                         } else {
-                            Text(String(localized: "No scheduled tasks")).font(.callout).foregroundStyle(Theme.secondaryText)
+                            Text(ui("No scheduled tasks")).font(.callout).foregroundStyle(Theme.secondaryText)
                         }
                     } else {
                         AgentTaskRows(tasks: index.richPages ? Array(tasks.prefix(3)) : tasks, grouped: false, permissions: permissions)
                         if index.richPages && tasks.count > 3 {
                             Button { showingAll = true } label: {
-                                Text(String(localized: "See all scheduled tasks")).font(.callout.weight(.medium))
+                                Text(ui("See all scheduled tasks")).font(.callout.weight(.medium))
                                     .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight).contentShape(Rectangle())
                             }
                             .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.tasks-all")
@@ -80,7 +82,7 @@ struct WorkspaceAgentWork: View {
                 } else { ProgressView().frame(maxWidth: .infinity) }
             }
             if checkFailure || !checks.isEmpty {
-                Text(String(localized: "Public page checks")).font(.body.weight(.medium)).padding(.top, 8).accessibilityAddTraits(.isHeader)
+                Text(ui("Public page checks")).font(.body.weight(.medium)).padding(.top, 8).accessibilityAddTraits(.isHeader)
                 if checkFailure { retry(id: "checks") { retryChecks += 1 } }
                 ForEach(checks) { check in
                     Button { open("activity/watches/" + check.id) } label: {
@@ -88,7 +90,7 @@ struct WorkspaceAgentWork: View {
                             Image(systemName: "globe").accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: check.name).font(.callout.weight(.medium))
-                                Text(verbatim: check.lastError ?? (check.enabled ? String(localized: "Scheduled") : String(localized: "Paused")))
+                                Text(verbatim: check.lastError ?? (check.enabled ? ui("Scheduled") : ui("Paused")))
                                     .foregroundStyle(Theme.secondaryText).font(.footnote)
                             }
                             Spacer()
@@ -97,7 +99,7 @@ struct WorkspaceAgentWork: View {
                         .frame(minHeight: 50).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress()).multilineTextAlignment(.leading)
-                    .accessibilityHint(String(localized: "Open full workspace"))
+                    .accessibilityHint(ui("Open full workspace"))
                     .accessibilityIdentifier("workspace.watch.\(check.id)")
                     Divider()
                 }
@@ -135,9 +137,9 @@ struct WorkspaceAgentWork: View {
         }) {
             VStack(spacing: 8) {
                 HStack {
-                    Text(String(localized: "Scheduled tasks")).font(.headline)
+                    Text(ui("Scheduled tasks")).font(.headline)
                     Spacer()
-                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "tasks-close", size: 44) {
+                    WorkspaceAction(title: ui("Close"), icon: "xmark", id: "tasks-close", size: 44) {
                         showingAll = false
                     }.keyboardShortcut(.cancelAction)
                 }
@@ -163,7 +165,7 @@ struct WorkspaceAgentWork: View {
 
     private func permissions(_ item: WorkspaceClient.ScheduledTask) {
         guard tasks?.contains(item) == true else {
-            session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+            session.notice = "The original item isn’t available. Nothing was recreated."
             return
         }
         open(item.reminder ? "settings/permissions" : "settings/permissions/scheduledTasks/" + item.id)
@@ -171,15 +173,16 @@ struct WorkspaceAgentWork: View {
 
     private func retry(id: String, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading) {
-            Text(String(localized: "Couldn’t load this list.")).font(.callout)
+            Text(ui("Couldn’t load this list.")).font(.callout)
             Button(action: action) {
-                Text(String(localized: "Try Again")).frame(minHeight: 44).contentShape(Rectangle())
+                Text(ui("Try Again")).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-\(id)")
         }
     }
 }
 
 private struct AgentTaskRows: View {
+    @Environment(\.workspaceStrings) private var ui
     let tasks: [WorkspaceClient.ScheduledTask]
     let grouped: Bool
     let permissions: (WorkspaceClient.ScheduledTask) -> Void
@@ -192,7 +195,7 @@ private struct AgentTaskRows: View {
                 ForEach(WorkspaceClient.ScheduledTask.Group.allCases, id: \.self) { group in
                     let rows = tasks.filter { $0.group == group }
                     if !rows.isEmpty {
-                        Text(group.title).font(.headline).padding(.top, 12).accessibilityAddTraits(.isHeader)
+                        Text(group.title(ui)).font(.headline).padding(.top, 12).accessibilityAddTraits(.isHeader)
                         ForEach(rows) { row($0) }
                     }
                 }
@@ -218,7 +221,7 @@ private struct AgentTaskRows: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: item.name).font(.callout.weight(.medium))
-                    Text(verbatim: item.listTime)
+                    Text(verbatim: item.listTime(ui))
                         .font(.footnote).foregroundStyle(Theme.secondaryText)
                 }
                 Spacer(minLength: 0)
@@ -231,23 +234,24 @@ private struct AgentTaskRows: View {
 }
 
 private extension WorkspaceClient.ScheduledTask {
-    var listTime: String {
-        if state == "pending" || state == "active" { return when != nil ? time : summary ?? stateTitle }
-        return [stateTitle, summary ?? (when == nil ? nil : time)].compactMap { $0 }.joined(separator: " · ")
+    func listTime(_ ui: WorkspaceStrings) -> String {
+        if state == "pending" || state == "active" { return when != nil ? time(ui) : summary?.description(ui) ?? stateTitle(ui) }
+        return [stateTitle(ui), summary?.description(ui) ?? (when == nil ? nil : time(ui))].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
 private extension WorkspaceClient.ScheduledTask.Group {
-    var title: String {
+    func title(_ ui: WorkspaceStrings) -> String {
         switch self {
-        case .reminders: String(localized: "Reminders")
-        case .daily: String(localized: "Daily")
-        case .weekly: String(localized: "Weekly")
+        case .reminders: ui("Reminders")
+        case .daily: ui("Daily")
+        case .weekly: ui("Weekly")
         }
     }
 }
 
 struct WorkspaceTaskDetail: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceClient.ScheduledTask
     var permissions: (() -> Void)?
     @State private var expanded = false
@@ -258,13 +262,13 @@ struct WorkspaceTaskDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(verbatim: item.stateTitle).font(.callout.weight(.semibold))
+                Text(verbatim: item.stateTitle(ui)).font(.callout.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .foregroundStyle(Color.workspaceBackground)
                     .background(Theme.text, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityIdentifier("workspace.task-state")
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark",
+                WorkspaceAction(title: ui("Close"), icon: "xmark",
                                 id: permissions == nil ? "goal-task-close" : "task-close", size: 44) {
                     dismiss()
                 }.keyboardShortcut(.cancelAction)
@@ -274,29 +278,29 @@ struct WorkspaceTaskDetail: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: item.name).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         if item.when != nil && (item.summary == nil || item.state == "active") {
-                            Text(verbatim: item.time).foregroundStyle(Theme.secondaryText)
+                            Text(verbatim: item.time(ui)).foregroundStyle(Theme.secondaryText)
                                 .accessibilityIdentifier("workspace.goal-task-time")
                         }
                         if let summary = item.summary {
-                            Text(verbatim: summary).foregroundStyle(Theme.secondaryText)
+                            Text(verbatim: summary.description(ui)).foregroundStyle(Theme.secondaryText)
                                 .accessibilityIdentifier("workspace.task-rule")
                         }
                     }
                     if let permissions {
-                        TaskDisclosure(title: String(localized: "Run history"), id: "task-history", expanded: $expanded)
+                        TaskDisclosure(title: ui("Run history"), id: "task-history", expanded: $expanded)
                         if expanded { runs }
                         Button { permissions(); dismiss() } label: {
-                            Label(String(localized: "View permissions"), systemImage: "arrow.up.forward")
+                            Label(ui("View permissions"), systemImage: "arrow.up.forward")
                                 .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
                                 .background(Theme.surface, in: Capsule()).contentShape(Capsule())
                         }
-                        .buttonStyle(WorkspacePress()).accessibilityHint(String(localized: "Open full workspace"))
+                        .buttonStyle(WorkspacePress()).accessibilityHint(ui("Open full workspace"))
                         .accessibilityIdentifier("workspace.task-permissions")
                     } else {
-                        Text(String(localized: "Run history")).font(.headline).padding(.top, 12)
+                        Text(ui("Run history")).font(.headline).padding(.top, 12)
                         runs
                     }
-                    Text(String(localized: "Manage this task in the full workspace.")).font(.callout).foregroundStyle(Theme.secondaryText)
+                    Text(ui("Manage this task in the full workspace.")).font(.callout).foregroundStyle(Theme.secondaryText)
                         .accessibilityIdentifier("workspace.task-guidance")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -312,20 +316,20 @@ struct WorkspaceTaskDetail: View {
 
     @ViewBuilder private var runs: some View {
         if item.history.isEmpty {
-            Text(String(localized: "No runs yet.")).foregroundStyle(Theme.secondaryText)
+            Text(ui("No runs yet.")).foregroundStyle(Theme.secondaryText)
                 .accessibilityIdentifier("workspace.task-no-runs")
         }
         let count = permissions == nil ? item.history.count : visible
         ForEach(Array(item.history.prefix(count).enumerated()), id: \.offset) { _, run in
-            Text(verbatim: "\(Date(timeIntervalSince1970: run.at / 1000).formatted()) · \(run.label)")
+            Text(verbatim: "\(Date(timeIntervalSince1970: run.at / 1000).formatted()) · \(run.label(ui))")
             if let due = run.asleepAt {
-                Text(String(localized: "The Mac was asleep at \(Date(timeIntervalSince1970: due / 1000).formatted())."))
+                Text(ui("The Mac was asleep at \(Date(timeIntervalSince1970: due / 1000).formatted())."))
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
             }
         }
         if item.history.count > count {
             Button { visible += 10 } label: {
-                Text(String(localized: "See more")).frame(minHeight: 44).contentShape(Rectangle())
+                Text(ui("See more")).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.task-more")
         }
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceAnswerView: View {
+    @Environment(\.workspaceStrings) private var ui
     let answer: WorkspaceAnswer
     let block: WorkspaceClient.Block
     let chat: WorkspaceClient.Chat
@@ -65,7 +66,7 @@ struct WorkspaceAnswerView: View {
 
     private func site(_ item: WorkspaceAnswer.Entry) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(verbatim: item.thirdParty == 1 ? String(localized: "\(item.site) · third-party") : item.site)
+            Text(verbatim: item.thirdParty == 1 ? ui("\(item.site) · third-party") : item.site)
             Image(systemName: "arrow.up.forward").accessibilityHidden(true)
         }.font(.caption).foregroundStyle(Theme.secondaryText)
     }
@@ -106,7 +107,7 @@ struct WorkspaceAnswerView: View {
                     }
                     if let rating = item.rating {
                         Label { Text(verbatim: rating) } icon: { Image(systemName: "star.fill") }
-                            .font(.callout).accessibilityLabel(String(localized: "Rating: \(rating)"))
+                            .font(.callout).accessibilityLabel(ui("Rating: \(rating)"))
                     }
                     if let hours = item.hours { Text(verbatim: hours).font(.callout) }
                     if let address = item.address { Text(verbatim: address).font(.callout) }
@@ -118,7 +119,7 @@ struct WorkspaceAnswerView: View {
             .accessibilityIdentifier("workspace.card.\(id)")
             if let map = item.map {
                 Link(destination: map) {
-                    Label(String(localized: "Map"), systemImage: "map").frame(minHeight: 44).contentShape(Rectangle())
+                    Label(ui("Map"), systemImage: "map").frame(minHeight: 44).contentShape(Rectangle())
                 }.accessibilityIdentifier("workspace.map.\(id)")
             }
             if let image = item.image {
@@ -218,17 +219,18 @@ struct WorkspaceAnswerView: View {
                 .disabled(!enabled).buttonStyle(WorkspacePress())
                 .opacity(enabled || selected ? 1 : 0.67)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityHint(enabled ? String(localized: "Send these words as a message") : "")
+                .accessibilityHint(enabled ? ui("Send these words as a message") : "")
                 .accessibilityIdentifier("workspace.suggestion.\(key).\(index)")
             }
             if case .ready = state, session.hasDraft && !session.sending {
-                Text(String(localized: "Finish your draft before choosing a reply.")).font(.callout)
+                Text(ui("Finish your draft before choosing a reply.")).font(.callout)
             }
         }
     }
 }
 
 private struct WorkspaceCardPhoto: View {
+    @Environment(\.workspaceStrings) private var ui
     let url: URL
     let title: String
     let id: String
@@ -258,7 +260,7 @@ private struct WorkspaceCardPhoto: View {
             }
         } else {
             Button { loading = true } label: {
-                Label(failed ? String(localized: "Couldn’t load image. Try again") : String(localized: "Show image"),
+                Label(failed ? ui("Couldn’t load image. Try again") : ui("Show image"),
                       systemImage: "photo").frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityIdentifier("workspace.card-image.\(id)")

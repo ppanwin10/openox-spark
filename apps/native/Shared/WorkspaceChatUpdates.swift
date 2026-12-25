@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceUnreadCount: View {
+    @Environment(\.workspaceStrings) private var ui
     let count: Int
 
     var body: some View {
@@ -8,11 +9,12 @@ struct WorkspaceUnreadCount: View {
             .font(.caption.weight(.semibold)).monospacedDigit().fixedSize()
             .padding(.horizontal, 8).padding(.vertical, 4).frame(minWidth: 24)
             .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule())
-            .accessibilityLabel(String(localized: "Unread updates: \(count.formatted())"))
+            .accessibilityLabel(ui("Unread updates: \(count.formatted())"))
     }
 }
 
 struct WorkspaceChatUpdate: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceClient.AgentUpdate
     let open: () -> Void
 
@@ -20,8 +22,8 @@ struct WorkspaceChatUpdate: View {
         let reminder = item.tag.lowercased().hasPrefix("todo-")
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
-                HStack { heading(reminder); Spacer(minLength: 12); Text(verbatim: item.status) }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 6) { heading(reminder); Text(verbatim: item.status) }
+                HStack { heading(reminder); Spacer(minLength: 12); Text(verbatim: item.status(ui)) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) { heading(reminder); Text(verbatim: item.status(ui)) }
             }
             .font(.footnote).foregroundStyle(Theme.secondaryText)
             Text(verbatim: reminder ? item.body : item.title).font(.body.weight(.semibold))
@@ -29,7 +31,7 @@ struct WorkspaceChatUpdate: View {
             Text(verbatim: item.occurred.formatted(date: .abbreviated, time: .shortened))
                 .font(.footnote).foregroundStyle(Theme.secondaryText)
             Button(action: open) {
-                Text(String(localized: "Update details")).font(.callout.weight(.medium))
+                Text(ui("Update details")).font(.callout.weight(.medium))
                     .multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 8)
                     .frame(minHeight: Theme.buttonHeight)
                     .background(Color.workspaceBackground, in: Capsule()).contentShape(Rectangle())
@@ -43,20 +45,21 @@ struct WorkspaceChatUpdate: View {
     }
 
     private func heading(_ reminder: Bool) -> some View {
-        Label(reminder ? String(localized: "Reminder") : String(localized: "Goal progress"),
+        Label(reminder ? ui("Reminder") : ui("Goal progress"),
               systemImage: reminder ? "clock" : "bubble.left")
     }
 }
 
 struct WorkspaceChatReadProblem: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let problem: WorkspaceSession.ReadProblem
 
     var body: some View {
         let message: String = switch problem {
-        case .unavailable: String(localized: "Update unavailable")
-        case .uncertain: String(localized: "Read status unknown")
-        case .unread: String(localized: "Unread")
+        case .unavailable: ui("Update unavailable")
+        case .uncertain: ui("Read status unknown")
+        case .unread: ui("Unread")
         }
         let checking = if case .uncertain = problem { true } else { false }
         ViewThatFits(in: .horizontal) {
@@ -72,7 +75,7 @@ struct WorkspaceChatReadProblem: View {
 
     private func action(_ checking: Bool) -> some View {
         Button { Task { await session.recoverRead() } } label: {
-            Text(checking ? String(localized: "Check read state") : String(localized: "Try Again"))
+            Text(checking ? ui("Check read state") : ui("Try Again"))
                 .fontWeight(.medium).padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: Theme.buttonHeight)
                 .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
         }

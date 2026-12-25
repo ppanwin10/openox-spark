@@ -69,6 +69,7 @@ struct WorkspaceText: View {
 }
 
 struct WorkspaceLinkReview: ViewModifier {
+    @Environment(\.workspaceStrings) private var ui
     private struct Destination: Identifiable {
         let url: URL
         var id: URL { url }
@@ -85,7 +86,7 @@ struct WorkspaceLinkReview: ViewModifier {
         if AppModel.nativeRichContent {
             reviewed.sheet(item: $link) { destination in
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(String(localized: "Open link?")).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                    Text(ui("Open link?")).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     ScrollView {
                         Text(verbatim: destination.url.absoluteString).font(.body.monospaced())
@@ -108,10 +109,10 @@ struct WorkspaceLinkReview: ViewModifier {
                 #endif
             }
         } else {
-            reviewed.alert(String(localized: "Open link?"), isPresented: Binding(get: { link != nil }, set: { if !$0 { link = nil } }), presenting: link) { destination in
-                Button(String(localized: "Cancel"), role: .cancel) {}
+            reviewed.alert(ui("Open link?"), isPresented: Binding(get: { link != nil }, set: { if !$0 { link = nil } }), presenting: link) { destination in
+                Button(ui("Cancel"), role: .cancel) {}
                 if HostAddress.origin(of: destination.url) != nil {
-                    Button(String(localized: "Open in browser")) { openURL(destination.url) }
+                    Button(ui("Open in browser")) { openURL(destination.url) }
                         .accessibilityIdentifier("workspace.open-link")
                 }
             } message: { destination in
@@ -122,12 +123,12 @@ struct WorkspaceLinkReview: ViewModifier {
 
     @ViewBuilder private func actions(for url: URL) -> some View {
         Button(role: .cancel) { link = nil } label: {
-            Text(String(localized: "Cancel")).padding(.horizontal, 12).frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
+            Text(ui("Cancel")).padding(.horizontal, 12).frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
         }
         .buttonStyle(WorkspacePress()).keyboardShortcut(.cancelAction).accessibilityIdentifier("workspace.cancel-link")
         if HostAddress.origin(of: url) != nil {
             Button { link = nil; openURL(url) } label: {
-                Text(String(localized: "Open in browser")).fontWeight(.medium)
+                Text(ui("Open in browser")).fontWeight(.medium)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: Theme.buttonHeight)
                     .foregroundStyle(Color.workspaceBackground)
@@ -140,6 +141,7 @@ struct WorkspaceLinkReview: ViewModifier {
 }
 
 struct WorkspaceDocumentView: View {
+    @Environment(\.workspaceStrings) private var ui
     let file: WorkspaceFile
     let session: WorkspaceSession
     @State private var original: WorkspaceClient.Document?
@@ -165,12 +167,12 @@ struct WorkspaceDocumentView: View {
                     Button {
                         if dirty { discard = true } else { editing = false }
                     } label: {
-                        Text(String(localized: "Cancel")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        Text(ui("Cancel")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
                     .accessibilityIdentifier("workspace.document-cancel")
                     Button { Task { await save() } } label: {
-                        Text(String(localized: "Save")).fontWeight(.semibold)
+                        Text(ui("Save")).fontWeight(.semibold)
                             .foregroundStyle(dirty && text.utf8.count <= 200 * 1024 ? Theme.text : Theme.secondaryText)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
@@ -183,10 +185,10 @@ struct WorkspaceDocumentView: View {
                     }
                     if original?.editable == true {
                         Button { editing = true } label: {
-                            Text(String(localized: "Edit")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            Text(ui("Edit")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-edit")
                     }
-                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-document", size: 44) {
+                    WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-document", size: 44) {
                         playback?.stop()
                         dismiss()
                     }
@@ -199,13 +201,13 @@ struct WorkspaceDocumentView: View {
                 WorkspacePlaybackView(playback: playback, name: file.name) {
                     playback.stop()
                     self.playback = nil
-                    problem = String(localized: "This recording or video couldn’t be played.")
+                    problem = ui("This recording or video couldn’t be played.")
                 }
                 .onChange(of: session.uses(playback.client)) { _, current in
                     if !current {
                         playback.stop()
                         self.playback = nil
-                        problem = WorkspaceClient.Issue.replaced.localizedDescription
+                        problem = ui.error(WorkspaceClient.Issue.replaced)
                     }
                 }
             } else if let picture {
@@ -217,9 +219,9 @@ struct WorkspaceDocumentView: View {
                         .disabled(saving)
                         .accessibilityLabel(file.name)
                         .accessibilityIdentifier("workspace.document-editor")
-                    if text.utf8.count > 200 * 1024 { Text(String(localized: "Markdown files are limited to 200 KiB.")) }
+                    if text.utf8.count > 200 * 1024 { Text(ui("Markdown files are limited to 200 KiB.")) }
                 } else if text.isEmpty {
-                    ContentUnavailableView(String(localized: "Empty file"), systemImage: "doc")
+                    ContentUnavailableView(ui("Empty file"), systemImage: "doc")
                 } else {
                     ScrollView {
                         WorkspaceText(text: original.text, markdown: original.markdown)
@@ -230,7 +232,7 @@ struct WorkspaceDocumentView: View {
                     }
                 }
             } else if media && problem == nil {
-                ProgressView(String(localized: "Loading media…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(ui("Loading media…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("workspace.media-loading")
             } else if problem == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -240,12 +242,12 @@ struct WorkspaceDocumentView: View {
                     Text(verbatim: problem).font(.callout).textSelection(.enabled)
                 } else {
                     ContentUnavailableView {
-                        Label(String(localized: "Preview unavailable"), systemImage: WorkspaceFile.symbol(file.path))
+                        Label(ui("Preview unavailable"), systemImage: WorkspaceFile.symbol(file.path))
                     } description: {
                         Text(verbatim: problem)
                     } actions: {
                         Button { reload += 1 } label: {
-                            Text(String(localized: "Try Again")).fontWeight(.medium)
+                            Text(ui("Try Again")).fontWeight(.medium)
                                 .padding(.horizontal, 16).frame(minHeight: media ? 50 : 44)
                                 .foregroundStyle(Color.workspaceBackground).background(Theme.text, in: Capsule()).contentShape(Rectangle())
                         }
@@ -259,7 +261,7 @@ struct WorkspaceDocumentView: View {
                     dismiss()
                     session.openFull(WorkspaceClient.filePath(file.path))
                 } label: {
-                    Text(String(localized: "Open full workspace")).frame(minHeight: 44).contentShape(Rectangle())
+                    Text(ui("Open full workspace")).frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.document-full")
             }
         }
@@ -269,18 +271,18 @@ struct WorkspaceDocumentView: View {
         #endif
         .interactiveDismissDisabled(dirty || saving)
         .onDisappear { playback?.stop() }
-        .confirmationDialog(String(localized: "Discard changes?"), isPresented: $discard, titleVisibility: .visible) {
-            Button(String(localized: "Discard"), role: .destructive) {
+        .confirmationDialog(ui("Discard changes?"), isPresented: $discard, titleVisibility: .visible) {
+            Button(ui("Discard"), role: .destructive) {
                 editing = false
                 text = original?.text ?? ""
                 problem = nil
                 reload += 1
             }.accessibilityIdentifier("workspace.document-discard")
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(ui("Cancel"), role: .cancel) {}
         }
         .task(id: reload) {
             guard let client = session.client, session.uses(client) else {
-                problem = WorkspaceClient.Issue.replaced.localizedDescription
+                problem = ui.error(WorkspaceClient.Issue.replaced)
                 return
             }
             problem = nil
@@ -307,13 +309,14 @@ struct WorkspaceDocumentView: View {
                 guard !Task.isCancelled else { return }
                 session.accessFailed(error, from: client)
                 if media, error as? WorkspaceClient.Issue == .preview {
-                    problem = String(localized: "Check that the original file is still available, supported and no larger than 32 MiB.")
-                } else { problem = error.localizedDescription }
+                    problem = ui("Check that the original file is still available, supported and no larger than 32 MiB.")
+                } else { problem = ui.error(error) }
             }
         }
     }
 
     struct WorkspacePictureView: View {
+        @Environment(\.workspaceStrings) private var ui
         let image: CGImage
         let name: String
         var doubleTap = false
@@ -342,17 +345,17 @@ struct WorkspaceDocumentView: View {
                         .onEnded { value in zoom = min(6, max(1, zoom * value.magnification)) })
                 }
                 HStack(spacing: 12) {
-                    WorkspaceAction(title: String(localized: "Zoom Out"), icon: "minus.magnifyingglass", id: "picture-out", size: 44) {
+                    WorkspaceAction(title: ui("Zoom Out"), icon: "minus.magnifyingglass", id: "picture-out", size: 44) {
                         zoom = max(1, zoom / 2)
                     }.disabled(zoom == 1)
                     Button { zoom = 1 } label: {
                         Text(verbatim: percentage).monospacedDigit()
                             .frame(minWidth: 72, minHeight: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(WorkspacePress()).accessibilityLabel(String(localized: "Fit image"))
+                    .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Fit image"))
                     .accessibilityValue(percentage)
                     .accessibilityIdentifier("workspace.picture-fit")
-                    WorkspaceAction(title: String(localized: "Zoom In"), icon: "plus.magnifyingglass", id: "picture-in", size: 44) {
+                    WorkspaceAction(title: ui("Zoom In"), icon: "plus.magnifyingglass", id: "picture-in", size: 44) {
                         zoom = min(6, zoom * 2)
                     }.disabled(zoom == 6)
                 }
@@ -368,6 +371,6 @@ struct WorkspaceDocumentView: View {
             try await client.saveDocument(original, text: text)
             editing = false
             reload += 1
-        } catch { problem = error.localizedDescription }
+        } catch { problem = ui.error(error) }
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceConnectorView: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Connector = WorkspaceClient.Connector
     let item: WorkspaceClient.Collection.Row
     let domain: String
@@ -43,15 +44,15 @@ struct WorkspaceConnectorView: View {
                 problem = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                problem = error.localizedDescription
+                problem = ui.error(error)
             }
             reading = false
         }
         .alert(connector?.name ?? item.title, isPresented: $confirming, presenting: connector) { value in
             Button(actionTitle) { change(value) }.accessibilityIdentifier("workspace.confirm-connector-use")
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(ui("Cancel"), role: .cancel) {}
         } message: { _ in
-            Text(String(localized: "This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent."))
+            Text(ui("This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent."))
         }
     }
 
@@ -61,41 +62,41 @@ struct WorkspaceConnectorView: View {
                 if let listing = item.connector { WorkspaceConnectorMark(item: listing, size: 40) }
                 Text(verbatim: item.title).font(.headline).lineLimit(2)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "close-connector", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-connector", size: 44) { dismiss() }
                     .disabled(saving)
             }.padding(.horizontal, 20).padding(.top, 12)
             Form {
                 if let problem {
                     Text(verbatim: problem).font(.callout)
-                    Button(String(localized: "Refresh")) { retry += 1 }.accessibilityIdentifier("workspace.refresh-connector")
+                    Button(ui("Refresh")) { retry += 1 }.accessibilityIdentifier("workspace.refresh-connector")
                 } else if let connector {
                     Section {
-                        LabeledContent(domain, value: connector.status.label)
+                        LabeledContent(domain, value: connector.status.label(ui))
                         Text(verbatim: connector.description)
                         if connector.canSetUse == true {
                             Button(actionTitle) { confirming = true }.accessibilityIdentifier("workspace.connector-use")
                         }
                         if let path = item.path {
-                            Button(String(localized: "Manage connection in full workspace")) {
+                            Button(ui("Manage connection in full workspace")) {
                                 dismiss()
                                 session.openFull(path)
                             }.accessibilityIdentifier("workspace.connector-manage")
                         }
                     }
                     if !connector.actions.isEmpty {
-                        Section(String(localized: "What it can do")) {
+                        Section(ui("What it can do")) {
                             ForEach(connector.actions) { action in
                                 LabeledContent {
-                                    Text(action.policy?.policy.title ?? String(localized: "Unavailable"))
+                                    Text(action.policy?.policy.title(ui) ?? ui("Unavailable"))
                                 } label: { Text(verbatim: action.label) }
                             }
                         }
                     }
-                    DisclosureGroup(String(localized: "About this connector")) {
-                        LabeledContent(String(localized: "Destination"), value: connector.destination ?? connector.domain)
-                        LabeledContent(String(localized: "Repository"), value: "\(connector.repositoryName ?? connector.repository) · \(connector.provenance)")
-                        LabeledContent(String(localized: "Connection type"), value: connector.kind)
-                        Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
+                    DisclosureGroup(ui("About this connector")) {
+                        LabeledContent(ui("Destination"), value: connector.destination ?? connector.domain)
+                        LabeledContent(ui("Repository"), value: "\(connector.repositoryName ?? connector.repository) · \(connector.provenance)")
+                        LabeledContent(ui("Connection type"), value: connector.kind)
+                        Text(ui("Connecting doesn’t authorize every action. Your existing rules still apply."))
                             .font(.callout).foregroundStyle(Theme.secondaryText)
                     }
                     .accessibilityIdentifier("workspace.connector-about")
@@ -116,13 +117,13 @@ struct WorkspaceConnectorView: View {
         }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                WorkspaceAction(title: String(localized: "Back"), icon: "chevron.left", id: "connector.detail-back", size: 44, action: leave)
+                WorkspaceAction(title: ui("Back"), icon: "chevron.left", id: "connector.detail-back", size: 44, action: leave)
                 if let listing = item.connector { WorkspaceConnectorMark(item: listing, size: 40) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: connector?.name ?? item.title).font(.system(size: min(titleSize, 30), weight: .semibold))
                         .tracking(-0.35).lineLimit(2).accessibilityAddTraits(.isHeader)
                     if !reading, problem == nil, let status = connector?.status {
-                        Text(["unknown", "notConfigured"].contains(status.state) ? String(localized: "Not connected") : status.label)
+                        Text(["unknown", "notConfigured"].contains(status.state) ? ui("Not connected") : status.label(ui))
                             .font(.system(size: min(factSize, 20))).lineLimit(2).foregroundStyle(Theme.workspaceSecondary)
                     }
                 }
@@ -131,15 +132,15 @@ struct WorkspaceConnectorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if item.missing {
-                        Text(String(localized: "Unavailable")).font(.headline)
+                        Text(ui("Unavailable")).font(.headline)
                         if let reason = item.connector?.reason { Text(verbatim: reason) }
                     } else if !session.uses(client) {
-                        Text(WorkspaceClient.Issue.replaced.localizedDescription)
+                        Text(ui.error(WorkspaceClient.Issue.replaced))
                     } else if reading {
                         ProgressView().frame(maxWidth: .infinity)
                     } else if let problem {
                         Text(verbatim: problem)
-                        control(String(localized: "Refresh"), id: "refresh-connector") { refresh() }
+                        control(ui("Refresh"), id: "refresh-connector") { refresh() }
                     } else if let connector {
                         if reviewing, let path = connector.setupPath { preview(connector, path: path) }
                         else { details(connector) }
@@ -182,11 +183,11 @@ struct WorkspaceConnectorView: View {
     @ViewBuilder private func details(_ value: Connector) -> some View {
         if !value.description.isEmpty { Text(verbatim: value.description).foregroundStyle(Theme.workspaceSecondary) }
         if value.setup?.supports(value.kind) != true {
-            Text(String(localized: "This Host doesn’t support setup for this connector."))
+            Text(ui("This Host doesn’t support setup for this connector."))
         }
         buttons {
             if value.setupPath != nil {
-                control(String(localized: "Connect"), id: "connector.connect", primary: true) {
+                control(ui("Connect"), id: "connector.connect", primary: true) {
                     reviewing = true
                     refresh()
                 }
@@ -196,46 +197,46 @@ struct WorkspaceConnectorView: View {
             }
         }
         if let path = item.path, value.setupPath == nil, !value.paused {
-            control(String(localized: "Manage connection in full workspace"), id: "connector-manage", external: true) { open(path) }
+            control(ui("Manage connection in full workspace"), id: "connector-manage", external: true) { open(path) }
         }
         if !value.actions.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text(String(localized: "What it can do")).font(.system(size: controlSize, weight: .medium))
+                Text(ui("What it can do")).font(.system(size: controlSize, weight: .medium))
                     .accessibilityAddTraits(.isHeader).padding(.vertical, 12)
                 ForEach(value.actions) { action in
                     Divider()
-                    pair(action.label, action.policy?.policy.title ?? String(localized: "Unavailable")).padding(.vertical, 10)
+                    pair(action.label, action.policy?.policy.title(ui) ?? ui("Unavailable")).padding(.vertical, 10)
                 }
             }
         }
         DisclosureGroup {
             facts(value)
-            Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
+            Text(ui("Connecting doesn’t authorize every action. Your existing rules still apply."))
                 .font(.system(size: factSize)).foregroundStyle(Theme.workspaceSecondary)
         } label: {
-            Text(String(localized: "About this connector")).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            Text(ui("About this connector")).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
         .accessibilityIdentifier("workspace.connector-about")
     }
 
     @ViewBuilder private func preview(_ value: Connector, path: String) -> some View {
-        Text(String(localized: "Review connection")).font(.system(size: headingSize, weight: .medium)).accessibilityAddTraits(.isHeader)
+        Text(ui("Review connection")).font(.system(size: headingSize, weight: .medium)).accessibilityAddTraits(.isHeader)
         facts(value)
-        Text(String(localized: "You’ll confirm the connection in the full workspace on this Host. Sign in there if needed."))
+        Text(ui("You’ll confirm the connection in the full workspace on this Host. Sign in there if needed."))
         buttons {
-            control(String(localized: "Cancel"), id: "connector.cancel") { reviewing = false }
-            control(String(localized: "Open setup"), id: "connector.open-setup", primary: true, external: true) { open(path) }
+            control(ui("Cancel"), id: "connector.cancel") { reviewing = false }
+            control(ui("Open setup"), id: "connector.open-setup", primary: true, external: true) { open(path) }
         }
-        Text(String(localized: "Connecting doesn’t authorize every action. Your existing rules still apply."))
+        Text(ui("Connecting doesn’t authorize every action. Your existing rules still apply."))
             .font(.system(size: factSize)).foregroundStyle(Theme.workspaceSecondary)
     }
 
     private func facts(_ value: Connector) -> some View {
         let source = value.repositoryName ?? value.repository
         return VStack(alignment: .leading, spacing: 10) {
-            pair(String(localized: "Destination"), value.destination ?? value.domain, fact: true)
-            pair(String(localized: "Repository"), reviewing ? source : "\(source) · \(value.provenance)", fact: true)
-            if !reviewing { pair(String(localized: "Connection type"), value.kind, fact: true) }
+            pair(ui("Destination"), value.destination ?? value.domain, fact: true)
+            pair(ui("Repository"), reviewing ? source : "\(source) · \(value.provenance)", fact: true)
+            if !reviewing { pair(ui("Connection type"), value.kind, fact: true) }
         }
         .padding(16).background(WorkspaceConnectorDirectory.surface, in: RoundedRectangle(cornerRadius: 16))
     }
@@ -266,30 +267,31 @@ struct WorkspaceConnectorView: View {
 
     private func open(_ path: String) {
         guard session.uses(client), session.page == .connectors, session.index?.nativeConnectorReview == true,
-              client.matchesAccessHost(session.host) else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+              client.matchesAccessHost(session.host) else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
         guard !session.holdsHostSwitch, !saving else {
-            problem = String(localized: "Finish any edits or tasks and close open dialogs before switching workspaces.")
+            problem = ui("Finish any edits or tasks and close open dialogs before switching workspaces.")
             return
         }
         session.openFull(path)
     }
 
-    private var actionTitle: String { connector?.paused == true ? String(localized: "Resume connector") : String(localized: "Pause connector") }
+    private var actionTitle: String { connector?.paused == true ? ui("Resume connector") : ui("Pause connector") }
 
     private func change(_ value: WorkspaceClient.Connector) {
-        guard session.uses(client), !saving else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+        guard session.uses(client), !saving else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
         saving = true
         Task {
             defer { saving = false }
             do {
                 connector = try await client.setConnector(value, enabled: value.paused)
                 changed()
-            } catch { problem = error.localizedDescription }
+            } catch { problem = ui.error(error) }
         }
     }
 }
 
 struct WorkspaceTaskPreferences: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
     let index: WorkspaceClient.Index
@@ -304,7 +306,7 @@ struct WorkspaceTaskPreferences: View {
         Group {
             if polished {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(String(localized: "Tasks")).foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
+                    Text(ui("Tasks")).foregroundStyle(Theme.workspaceSecondary).accessibilityAddTraits(.isHeader)
                     WorkspaceSettingsCard {
                         if let value = options?.finishedLine {
                             finished(value).toggleStyle(WorkspaceSwitch(accent: session.palette))
@@ -314,7 +316,7 @@ struct WorkspaceTaskPreferences: View {
                             if options?.finishedLine != nil { Theme.settingsDivider }
                             let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                             layout {
-                                Text(String(localized: "Pause long tasks after"))
+                                Text(ui("Pause long tasks after"))
                                 if typeSize < .xxLarge { Spacer() }
                                 limit(current).labelsHidden().pickerStyle(.menu).fixedSize().frame(minHeight: 44)
                             }
@@ -325,7 +327,7 @@ struct WorkspaceTaskPreferences: View {
                     .tint(Theme.workspaceAccent)
                 }
             } else {
-                Section(String(localized: "Tasks")) {
+                Section(ui("Tasks")) {
                     if let value = options?.finishedLine { finished(value).toggleStyle(.switch) }
                     if let current = options?.minutes { limit(current) }
                     status
@@ -336,7 +338,7 @@ struct WorkspaceTaskPreferences: View {
     }
 
     private func finished(_ value: Bool) -> some View {
-        Toggle(String(localized: "Summarize finished tasks in Main chat"), isOn: Binding(
+        Toggle(ui("Summarize finished tasks in Main chat"), isOn: Binding(
             get: { value }, set: { next in apply { try await client.setFinishedLine(next) } }
         ))
         .disabled(saving)
@@ -344,11 +346,11 @@ struct WorkspaceTaskPreferences: View {
     }
 
     private func limit(_ current: Int) -> some View {
-        Picker(String(localized: "Pause long tasks after"), selection: Binding(
+        Picker(ui("Pause long tasks after"), selection: Binding(
             get: { current }, set: { next in apply { try await client.setRunLimit(next) } }
         )) {
             ForEach(WorkspaceClient.Preferences.limits, id: \.self) { minutes in
-                Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))).tag(minutes)
+                Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide).locale(ui.formatLocale))).tag(minutes)
             }
         }
         .disabled(saving)
@@ -359,7 +361,7 @@ struct WorkspaceTaskPreferences: View {
         if let problem {
             Text(verbatim: problem).font(.callout)
             Button { retry += 1 } label: {
-                Text(String(localized: "Try Again")).frame(minHeight: polished ? 44 : nil)
+                Text(ui("Try Again")).frame(minHeight: polished ? 44 : nil)
             }
             .accessibilityIdentifier("workspace.retry-preferences")
         } else if saving || options == nil { ProgressView().controlSize(.small) }
@@ -372,7 +374,7 @@ struct WorkspaceTaskPreferences: View {
             options = latest
             problem = nil
         } catch {
-            if !Task.isCancelled { problem = error.localizedDescription }
+            if !Task.isCancelled { problem = ui.error(error) }
         }
     }
 
@@ -384,12 +386,13 @@ struct WorkspaceTaskPreferences: View {
             do {
                 try await update()
                 await load()
-            } catch { problem = error.localizedDescription }
+            } catch { problem = ui.error(error) }
         }
     }
 }
 
 struct WorkspaceVoiceSettings: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
@@ -399,13 +402,13 @@ struct WorkspaceVoiceSettings: View {
         let polished = session.index?.settingsSections.isEmpty == false && client.matchesAccessHost(session.host)
         VStack(spacing: polished ? 0 : 8) {
             if polished {
-                WorkspaceSettingsHeader(title: String(localized: "Voice input"), closeID: "voice-close") { dismiss() }
+                WorkspaceSettingsHeader(title: ui("Voice input"), closeID: "voice-close") { dismiss() }
                     .disabled(saving)
             } else {
                 HStack {
-                    Text(String(localized: "Voice settings")).font(.headline)
+                    Text(ui("Voice settings")).font(.headline)
                     Spacer()
-                    WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "voice-close", size: 44) { dismiss() }
+                    WorkspaceAction(title: ui("Close"), icon: "xmark", id: "voice-close", size: 44) { dismiss() }
                         .disabled(saving)
                 }.padding(.horizontal, 20).padding(.top, 12)
             }
@@ -423,6 +426,7 @@ struct WorkspaceVoiceSettings: View {
 }
 
 struct WorkspaceVoiceOptions: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
     @Binding var saving: Bool
@@ -449,24 +453,24 @@ struct WorkspaceVoiceOptions: View {
                 problem = nil
                 uncertain = false
                 if session.index?.localSpeech == true {
-                    let plan = await WorkspaceRecognition.check()
+                    let plan = await WorkspaceRecognition.check(ui)
                     guard !Task.isCancelled, session.uses(client) else { return }
-                    localStatus = plan.problem ?? (plan.mixed ? WorkspaceRecognition.mixedMessage :
-                        String(localized: "Automatic recognizes \(WorkspaceRecognition.name) on this device. Audio stays here."))
-                } else { localStatus = String(localized: "Use the full workspace for recognition on this Host.") }
+                    localStatus = plan.problem ?? (plan.mixed ? WorkspaceRecognition.mixedMessage(ui) :
+                        ui("Automatic recognizes \(WorkspaceRecognition.name(ui)) on this device. Audio stays here."))
+                } else { localStatus = ui("Use the full workspace for recognition on this Host.") }
             } catch {
                 guard !Task.isCancelled, session.uses(client) else { return }
-                problem = error.localizedDescription
+                problem = ui.error(error)
                 session.accessFailed(error, from: client)
             }
         }
-        .alert(String(localized: "Change recognition for this workspace?"),
+        .alert(ui("Change recognition for this workspace?"),
                isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } }),
                presenting: proposed) { value in
-            Button(Self.name(value.id)) { select(value.id) }.accessibilityIdentifier("workspace.voice-confirm")
-            Button(String(localized: "Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.voice-cancel-change")
+            Button(Self.name(value.id, ui: ui)) { select(value.id) }.accessibilityIdentifier("workspace.voice-confirm")
+            Button(ui("Cancel"), role: .cancel) {}.accessibilityIdentifier("workspace.voice-cancel-change")
         } message: { _ in
-            Text(String(localized: "Using this option in the full workspace may send audio to a speech service."))
+            Text(ui("Using this option in the full workspace may send audio to a speech service."))
         }
     }
 
@@ -474,23 +478,23 @@ struct WorkspaceVoiceOptions: View {
         VStack(spacing: 8) {
             if let problem {
                 Text(verbatim: problem).font(.callout).padding(.horizontal, 20)
-                Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.voice-retry")
+                Button(ui("Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.voice-retry")
             }
             if let options {
                 Form {
                     Section {
                         engine(.init(id: "auto", ready: true), current: options.engine)
                     } footer: {
-                        Text(localStatus ?? String(localized: "Automatic uses installed speech recognition when available. No audio is sent by this native chat."))
+                        Text(localStatus ?? ui("Automatic uses installed speech recognition when available. No audio is sent by this native chat."))
                     }
                     Section {
                         ForEach(options.engines) { option in engine(option, current: options.engine) }
                     } header: {
-                        Text(String(localized: "Other recognition options"))
+                        Text(ui("Other recognition options"))
                     } footer: {
-                        Text(String(localized: "These options use voice input in the full workspace. Recording never starts here."))
+                        Text(ui("These options use voice input in the full workspace. Recording never starts here."))
                     }
-                    Button(String(localized: "Open full workspace"), action: openFull).accessibilityIdentifier("workspace.voice-settings-full")
+                    Button(ui("Open full workspace"), action: openFull).accessibilityIdentifier("workspace.voice-settings-full")
                 }
                 .disabled(saving).formStyle(.grouped)
             } else if problem == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -507,7 +511,7 @@ struct WorkspaceVoiceOptions: View {
                         self.problem = nil
                         retry += 1
                     } label: {
-                        Text(uncertain ? String(localized: "Check result") : String(localized: "Try Again"))
+                        Text(uncertain ? ui("Check result") : ui("Try Again"))
                             .font(.system(size: labelSize, weight: .medium))
                             .padding(.horizontal, 18).frame(minHeight: 44)
                             .background(Theme.settingsCard, in: Capsule()).contentShape(Capsule())
@@ -515,8 +519,8 @@ struct WorkspaceVoiceOptions: View {
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.voice-retry")
                 } else if let options {
                     Text(session.index?.talk == true ?
-                         String(localized: "Speech to text adds to your draft. With Talk, review and send one instruction at a time.") :
-                         String(localized: "How your speech becomes text when you use the mic."))
+                         ui("Speech to text adds to your draft. With Talk, review and send one instruction at a time.") :
+                         ui("How your speech becomes text when you use the mic."))
                         .font(.system(size: detailSize + 1)).foregroundStyle(Theme.workspaceSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     WorkspaceSettingsCard {
@@ -526,7 +530,7 @@ struct WorkspaceVoiceOptions: View {
                             engine(option, current: options.engine)
                         }
                     }
-                    WorkspaceSettingLink(title: String(localized: "Open full workspace"), id: "voice-settings-full",
+                    WorkspaceSettingLink(title: ui("Open full workspace"), id: "voice-settings-full",
                                          external: true, action: openFull)
                 }
                 if saving || options == nil && problem == nil { ProgressView().frame(maxWidth: .infinity) }
@@ -536,11 +540,11 @@ struct WorkspaceVoiceOptions: View {
         }
     }
 
-    static func name(_ engine: String) -> String {
+    static func name(_ engine: String, ui: WorkspaceStrings) -> String {
         switch engine {
-        case "auto": String(localized: "Automatic")
-        case "browser": String(localized: "Device speech recognition")
-        case "media": String(localized: "Host speech service")
+        case "auto": ui("Automatic")
+        case "browser": ui("Device speech recognition")
+        case "media": ui("Host speech service")
         case "gemini": "Gemini"
         case "openai": "OpenAI"
         default: engine
@@ -549,14 +553,14 @@ struct WorkspaceVoiceOptions: View {
 
     private func detail(_ option: WorkspaceClient.VoiceSettings.Engine) -> String {
         switch option.id {
-        case "auto": return localStatus ?? String(localized: "Checking this device…")
-        case "browser": return String(localized: "In the full workspace, your device may send audio to its speech service.")
-        case "media": return option.ready ? String(localized: "Speech to text only. Runs on your computer.") :
-            String(localized: "Speech to text only. The service isn’t running on your computer.")
+        case "auto": return localStatus ?? ui("Checking this device…")
+        case "browser": return ui("In the full workspace, your device may send audio to its speech service.")
+        case "media": return option.ready ? ui("Speech to text only. Runs on your computer.") :
+            ui("Speech to text only. The service isn’t running on your computer.")
         default:
-            let provider = Self.name(option.id)
-            return option.ready ? String(localized: "Speech to text only. Uses your \(provider) connection.") :
-                String(localized: "Speech to text only. Connect \(provider) in Models to use this.")
+            let provider = Self.name(option.id, ui: ui)
+            return option.ready ? ui("Speech to text only. Uses your \(provider) connection.") :
+                ui("Speech to text only. Connect \(provider) in Models to use this.")
         }
     }
 
@@ -573,13 +577,13 @@ struct WorkspaceVoiceOptions: View {
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: Self.name(option.id))
+                    Text(verbatim: Self.name(option.id, ui: ui))
                         .font(polished ? .system(size: labelSize) : .body)
                         .foregroundStyle(polished && !option.ready ? Theme.workspaceSecondary : Theme.text)
                     if polished {
                         Text(verbatim: detail(option)).font(.system(size: detailSize)).foregroundStyle(Theme.workspaceSecondary)
                     } else if !option.ready {
-                        Text(String(localized: "This item is unavailable.")).font(.caption).foregroundStyle(Theme.secondaryText)
+                        Text(ui("This item is unavailable.")).font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                 }
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -611,8 +615,8 @@ struct WorkspaceVoiceOptions: View {
                 if polished {
                     options = nil
                     uncertain = true
-                    problem = String(localized: "Couldn’t confirm the change. Check which option is selected before trying again.")
-                } else { problem = error.localizedDescription }
+                    problem = ui("Couldn’t confirm the change. Check which option is selected before trying again.")
+                } else { problem = ui.error(error) }
                 if (error as? ComputerAPI.Failure)?.status == 401 { session.accessFailed(error, from: client) }
             }
         }

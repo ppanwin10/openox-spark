@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceChatFiles: View {
+    @Environment(\.workspaceStrings) private var ui
     let paths: [String]
     let chat: Int
     let session: WorkspaceSession
@@ -32,14 +33,14 @@ struct WorkspaceChatFiles: View {
         }
         .fixedSize()
         .accessibilityIdentifier("workspace.chat-files")
-        .accessibilityLabel(paths.count == 1 ? String(localized: "1 file") : String(localized: "\(paths.count) files"))
-        .help(String(localized: "Files"))
+        .accessibilityLabel(paths.count == 1 ? ui("1 file") : ui("\(paths.count) files"))
+        .help(ui("Files"))
     }
 
     private var chip: some View {
         HStack(spacing: 6) {
             Image(systemName: "folder").font(.system(size: 14)).frame(width: 16).accessibilityHidden(true)
-            Text(String(localized: "Files"))
+            Text(ui("Files"))
             Text(verbatim: "· " + paths.count.formatted()).monospacedDigit().foregroundStyle(Theme.secondaryText)
         }
         .font(.system(size: size, weight: .medium)).lineLimit(1)
@@ -62,7 +63,7 @@ struct WorkspaceChatFiles: View {
             Button {
                 presented = false
                 guard session.chatID == chat, session.index?.richPages == true, session.chatFiles.contains(path) else {
-                    session.notice = String(localized: "The original item isn’t available. Nothing was recreated.")
+                    session.notice = "The original item isn’t available. Nothing was recreated."
                     return
                 }
                 openFile(path, chat)

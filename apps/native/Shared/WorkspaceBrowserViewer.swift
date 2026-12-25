@@ -18,6 +18,7 @@ struct WorkspaceBrowserViewer: View {
 }
 
 private struct WorkspaceBrowserPage: View {
+    @Environment(\.workspaceStrings) private var ui
     private typealias Input = WorkspaceClient.BrowserInput
     typealias Tab = WorkspaceClient.BrowserTask
     private let client: WorkspaceClient
@@ -87,7 +88,7 @@ private struct WorkspaceBrowserPage: View {
             }
             if control && keyboard { keys }
             if busy, let started {
-                Button(String(localized: "Stop task")) { stop(started) }
+                Button(ui("Stop task")) { stop(started) }
                     .buttonStyle(PillButtonStyle(kind: .secondary)).padding(12)
                     .disabled(stopping).accessibilityIdentifier("workspace.browser-stop")
             }
@@ -107,7 +108,7 @@ private struct WorkspaceBrowserPage: View {
                 HStack(spacing: 8) {
                     ForEach(tabs) { tab in
                         let active = tab.id == item.id
-                        let title = tab.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !tab.site.isEmpty ? tab.site : tab.name
+                        let title = tab.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !tab.site.isEmpty ? tab.site : tab.name(ui)
                         let shape = Capsule(style: .circular)
                         Button {
                             guard current, !active, !stopping, tabs.contains(tab) else { return }
@@ -122,7 +123,7 @@ private struct WorkspaceBrowserPage: View {
                                 .clipShape(shape).contentShape(shape)
                         }
                         .buttonStyle(WorkspacePress())
-                        .help(title).accessibilityValue(tab.readOnly ? String(localized: "Read only") : "")
+                        .help(title).accessibilityValue(tab.readOnly ? ui("Read only") : "")
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .accessibilityIdentifier("workspace.browser-tab.\(tab.key)")
                         .id(tab.id)
@@ -138,18 +139,18 @@ private struct WorkspaceBrowserPage: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            icon("xmark", String(localized: "Close"), "dismiss", round: true) { dismiss() }
+            icon("xmark", ui("Close"), "dismiss", round: true) { dismiss() }
                 .keyboardShortcut(.cancelAction)
             VStack(spacing: 2) {
-                Text(control ? String(localized: "Browser control", defaultValue: "You're in control") : String(localized: "Browser"))
+                Text(control ? ui(.init("Browser control", defaultValue: "You're in control")) : ui("Browser"))
                     .font(.system(size: headingSize, weight: .medium))
                 if !control, let site = checked?.site {
-                    let state = busy ? String(localized: "Working…") : String(localized: "Completed")
+                    let state = busy ? ui("Working…") : ui("Completed")
                     Text(verbatim: site.isEmpty ? state : "\(state) · \(site)").font(.subheadline).foregroundStyle(Color(white: 0.68))
                 }
             }
             .frame(maxWidth: .infinity).lineLimit(1)
-            icon("checkmark", String(localized: "Done"), "done", round: true) { dismiss() }
+            icon("checkmark", ui("Done"), "done", round: true) { dismiss() }
                 .opacity(control ? 1 : 0).disabled(!control).accessibilityHidden(!control)
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
@@ -161,18 +162,18 @@ private struct WorkspaceBrowserPage: View {
             AgentPortrait(image: session.portrait, size: 44)
             let name = session.index?.agentName ?? ""
             if item.readOnly {
-                Text(String(localized: "Read only")).frame(maxWidth: .infinity, alignment: .leading)
+                Text(ui("Read only")).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("workspace.browser-read-only")
             } else {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
                 layout {
-                    Text(busy ? String(localized: "\(name) is working") : String(localized: "\(name) finished"))
+                    Text(busy ? ui("\(name) is working") : ui("\(name) finished"))
                         .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     Button {
                         guard current, frame != nil else { return }
                         control = true
                     } label: {
-                        Text(String(localized: "Take over")).fontWeight(.medium)
+                        Text(ui("Take over")).fontWeight(.medium)
                             .padding(.horizontal, 18).frame(minHeight: 44)
                             .foregroundStyle(.black).background(Color(red: 24 / 255, green: 147 / 255, blue: 1), in: Capsule())
                     }
@@ -188,15 +189,15 @@ private struct WorkspaceBrowserPage: View {
 
     private var navigation: some View {
         HStack(spacing: 2) {
-            icon("chevron.left", String(localized: "Back"), "back") { enqueue(Input(type: .back)) }
-            icon("chevron.right", String(localized: "Forward"), "forward") { enqueue(Input(type: .forward)) }
-            let prompt = String(localized: "Search or enter address")
+            icon("chevron.left", ui("Back"), "back") { enqueue(Input(type: .back)) }
+            icon("chevron.right", ui("Forward"), "forward") { enqueue(Input(type: .forward)) }
+            let prompt = ui("Search or enter address")
             ZStack(alignment: .leading) {
                 if address.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         Text(prompt).fixedSize()
-                        Text(String(localized: "Search or URL")).fixedSize()
-                        Text(String(localized: "Search")).lineLimit(1).minimumScaleFactor(0.75)
+                        Text(ui("Search or URL")).fixedSize()
+                        Text(ui("Search")).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(Color(white: 0.76)).allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -210,8 +211,8 @@ private struct WorkspaceBrowserPage: View {
                     .accessibilityLabel(prompt).accessibilityIdentifier("workspace.browser-address")
             }
             .font(.system(size: addressSize)).padding(.horizontal, 12).frame(minHeight: 44).background(surface, in: Capsule())
-            icon("arrow.clockwise", String(localized: "Reload"), "reload") { enqueue(Input(type: .reload)) }
-            icon("keyboard", String(localized: "Keyboard"), "keyboard") { keyboard.toggle(); typing = keyboard }
+            icon("arrow.clockwise", ui("Reload"), "reload") { enqueue(Input(type: .reload)) }
+            icon("keyboard", ui("Keyboard"), "keyboard") { keyboard.toggle(); typing = keyboard }
                 .accessibilityAddTraits(keyboard ? .isSelected : [])
         }
         .padding(.horizontal, 8).padding(.bottom, 12)
@@ -220,14 +221,14 @@ private struct WorkspaceBrowserPage: View {
 
     private var keys: some View {
         HStack(spacing: 8) {
-            let prompt = String(localized: "Type here")
+            let prompt = ui("Type here")
             TextField(prompt, text: $text, prompt: Text(prompt).foregroundColor(Color(white: 0.76)))
                 .focused($typing).textFieldStyle(.plain).autocorrectionDisabled().submitLabel(.send)
                 .onSubmit { insert() }.padding(.horizontal, 16).frame(minHeight: 44)
                 .background(surface, in: Capsule()).accessibilityIdentifier("workspace.browser-text")
-            icon("arrow.up", String(localized: "Send"), "insert") { insert() }.disabled(!canInput || text.isEmpty)
-            icon("return", String(localized: "Return"), "return") { enqueue(Input(type: .key, key: "Enter")) }
-            icon("delete.left", String(localized: "Delete"), "delete") { enqueue(Input(type: .key, key: "Backspace")) }
+            icon("arrow.up", ui("Send"), "insert") { insert() }.disabled(!canInput || text.isEmpty)
+            icon("return", ui("Return"), "return") { enqueue(Input(type: .key, key: "Enter")) }
+            icon("delete.left", ui("Delete"), "delete") { enqueue(Input(type: .key, key: "Backspace")) }
         }
         .padding(8)
     }
@@ -247,7 +248,7 @@ private struct WorkspaceBrowserPage: View {
         if let problem {
             VStack(spacing: 16) {
                 Text(verbatim: problem).multilineTextAlignment(.center)
-                Button(String(localized: "Try Again")) { self.problem = nil; retry += 1 }
+                Button(ui("Try Again")) { self.problem = nil; retry += 1 }
                     .buttonStyle(PillButtonStyle(kind: .secondary)).accessibilityIdentifier("workspace.browser-retry")
             }
             .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -255,7 +256,7 @@ private struct WorkspaceBrowserPage: View {
             ScreenSurface(frame: frame, input: canInput, mode: .touch, zoom: $zoom, send: pointer,
                           mark: nil, clearMark: {}, unavailable: {}, browser: true)
         } else {
-            ProgressView(String(localized: "Checking…")).tint(.white)
+            ProgressView(ui("Checking…")).tint(.white)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("workspace.browser-checking")
         }
@@ -279,7 +280,7 @@ private struct WorkspaceBrowserPage: View {
         } catch {
             guard current, !Task.isCancelled else { return }
             release()
-            problem = String(localized: "Couldn’t show this browser. Check that it’s still open.")
+            problem = ui("Couldn’t show this browser. Check that it’s still open.")
             session.accessFailed(error, from: client)
         }
     }
@@ -296,7 +297,7 @@ private struct WorkspaceBrowserPage: View {
         } catch {
             guard current, !Task.isCancelled else { return }
             release()
-            problem = WorkspaceClient.Issue.browserChanged.localizedDescription
+            problem = ui.error(WorkspaceClient.Issue.browserChanged)
             session.accessFailed(error, from: client)
         }
     }
@@ -307,7 +308,7 @@ private struct WorkspaceBrowserPage: View {
         Task {
             defer { stopping = false }
             do { try await client.stop(item.conversationId, started: start) }
-            catch { if current { notice = error.localizedDescription; session.accessFailed(error, from: client) } }
+            catch { if current { notice = ui.error(error); session.accessFailed(error, from: client) } }
         }
     }
 
@@ -325,7 +326,7 @@ private struct WorkspaceBrowserPage: View {
         guard let destination, ["https", "http"].contains(destination.scheme?.lowercased() ?? ""),
               destination.user == nil, destination.password == nil, destination.host?.isEmpty == false,
               let url = destination.string, url.utf16.count <= 2048 else {
-            notice = String(localized: "Check the address or search terms.")
+            notice = ui("Check the address or search terms.")
             return
         }
         enqueue(Input(type: .navigate, url: url))
@@ -333,7 +334,7 @@ private struct WorkspaceBrowserPage: View {
 
     private func insert() {
         guard canInput, !text.isEmpty else { return }
-        guard text.utf16.count <= 4000 else { notice = String(localized: "Type up to 4,000 characters at a time."); return }
+        guard text.utf16.count <= 4000 else { notice = ui("Type up to 4,000 characters at a time."); return }
         enqueue(Input(type: .text, text: text))
         text = ""
     }
@@ -362,7 +363,7 @@ private struct WorkspaceBrowserPage: View {
         }
         guard pending.count < 64 else {
             release()
-            problem = WorkspaceClient.Issue.browserUnconfirmed.localizedDescription
+            problem = ui.error(WorkspaceClient.Issue.browserUnconfirmed)
             return
         }
         notice = nil
@@ -379,7 +380,7 @@ private struct WorkspaceBrowserPage: View {
         } catch {
             guard current, !Task.isCancelled else { return }
             pending.removeAll()
-            notice = WorkspaceClient.Issue.browserUnconfirmed.localizedDescription
+            notice = ui.error(WorkspaceClient.Issue.browserUnconfirmed)
             session.accessFailed(error, from: client)
         }
     }

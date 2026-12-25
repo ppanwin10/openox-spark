@@ -21,8 +21,8 @@ struct AgentJourney {
         if input.action == "language" {
             guard let general = initial.settingsSections.first, let voice = initial.settingsSections.first(where: { $0 == .voice }),
                   let approval = WorkspaceClient.Chat.Approval(rawValue: "Approve once") else { throw WorkspaceClient.Issue.incompatible }
-            let en = WorkspaceText(language: .en), zh = WorkspaceText(language: .chinese)
-            func labels(_ ui: WorkspaceText) -> [String] {
+            let en = WorkspaceStrings(language: .en), zh = WorkspaceStrings(language: .chinese)
+            func labels(_ ui: WorkspaceStrings) -> [String] {
                 [general.title(ui), voice.title(ui), WorkspaceClient.ModelIssue.missing.title(ui),
                  WorkspaceClient.modelLevelName("xhigh", levels: ["xhigh"], ui: ui), approval.label(site: false, ui: ui),
                  approval.rawValue, ui.error(WorkspaceClient.Issue.unconfirmed)]

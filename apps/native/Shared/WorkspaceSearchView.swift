@@ -7,6 +7,7 @@ import AppKit
 #endif
 
 struct WorkspaceSearchView: View {
+    @Environment(\.workspaceStrings) private var ui
     private typealias Hit = WorkspaceClient.Search.Hit
     private struct FileResult: Identifiable {
         let id, path: String
@@ -48,7 +49,7 @@ struct WorkspaceSearchView: View {
                     Color.black.opacity(backdrop).ignoresSafeArea().contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Close search")).accessibilityIdentifier("workspace.close-list")
+                .accessibilityLabel(ui("Close search")).accessibilityIdentifier("workspace.close-list")
                 .accessibilitySortPriority(-1)
                 VStack(spacing: 0) {
                     header
@@ -95,10 +96,10 @@ struct WorkspaceSearchView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image("NavSearch").foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
-            TextField(String(localized: "Search"), text: Binding(get: { query }, set: { text in
+            TextField(ui("Search"), text: Binding(get: { query }, set: { text in
                 if text != query && file == nil { start(text, delayed: true) }
             }),
-                      prompt: Text(String(localized: "Search")).foregroundStyle(Theme.workspaceSecondary))
+                      prompt: Text(ui("Search")).foregroundStyle(Theme.workspaceSecondary))
                 .font(.system(size: fieldSize)).textFieldStyle(.plain)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -118,7 +119,7 @@ struct WorkspaceSearchView: View {
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress())
-                .accessibilityLabel(String(localized: "Clear search")).accessibilityIdentifier("workspace.search-clear")
+                .accessibilityLabel(ui("Clear search")).accessibilityIdentifier("workspace.search-clear")
             }
         }
         .padding(.leading, 24).padding(.trailing, query.isEmpty ? 18 : 12)
@@ -140,11 +141,11 @@ struct WorkspaceSearchView: View {
                     if let problem {
                         Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 10)
                             .foregroundStyle(Color(light: 0xA32822, dark: 0xFF918A)).accessibilityIdentifier("workspace.search-error")
-                        Button(String(localized: "Try Again")) { start(query); focused = true }
+                        Button(ui("Try Again")) { start(query); focused = true }
                             .accessibilityIdentifier("workspace.search-retry").padding(.leading, 12).padding(.bottom, 6)
                     }
                     if problem == nil || !items.isEmpty {
-                        Text(recents ? String(localized: "Recents") : String(localized: "Results"))
+                        Text(recents ? ui("Recents") : ui("Results"))
                             .font(.system(size: labelSize)).frame(minHeight: 23).accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier(recents ? "workspace.search-recents" : "workspace.search-results")
                     }
@@ -153,7 +154,7 @@ struct WorkspaceSearchView: View {
                             .disabled(busy)
                     }
                     if busy {
-                        ProgressView(String(localized: "Searching…")).controlSize(.small)
+                        ProgressView(ui("Searching…")).controlSize(.small)
                             .padding(12).accessibilityIdentifier("workspace.search-loading")
                     } else if let page, problem == nil {
                         summary(page)
@@ -177,24 +178,24 @@ struct WorkspaceSearchView: View {
 
     @ViewBuilder private func summary(_ page: WorkspaceClient.Search) -> some View {
         if page.complete && items.isEmpty {
-            Text(recents ? String(localized: "No recent chats or public files") : String(localized: "No matches in visible chats and public files"))
+            Text(recents ? ui("No recent chats or public files") : ui("No matches in visible chats and public files"))
                 .padding(12).accessibilityIdentifier("workspace.search-empty")
         }
         if !page.coverage.issues.isEmpty {
-            let reasons = page.coverage.issues.map { "\($0.label): \($0.count.formatted())." }
-            Text(verbatim: ([String(localized: "Partial search.")] + reasons).joined(separator: " "))
+            let reasons = page.coverage.issues.map { "\($0.label(ui)): \($0.count.formatted())." }
+            Text(verbatim: ([ui("Partial search.")] + reasons).joined(separator: " "))
                 .font(.system(size: labelSize * 12 / 13)).frame(minHeight: 18)
                 .padding(.horizontal, 12).padding(.top, 10).accessibilityIdentifier("workspace.search-partial")
         }
         if let cursor = page.nextCursor, let active {
-            Button(recents ? String(localized: "More recents") : String(localized: "Continue search")) {
+            Button(recents ? ui("More recents") : ui("Continue search")) {
                 guard !busy, self.active == active, self.page?.nextCursor == cursor else { return }
                 load(active, cursor: cursor)
             }
             .padding(.top, 4).accessibilityIdentifier("workspace.more-search")
         }
         if !page.complete {
-            Text(String(localized: "\(page.coverage.sources) sources checked. This is not a complete search."))
+            Text(ui("\(page.coverage.sources) sources checked. This is not a complete search."))
                 .font(.system(size: labelSize * 12 / 13)).frame(minHeight: 18)
                 .padding(.horizontal, 12).padding(.top, 10).accessibilityIdentifier("workspace.search-progress")
         }
@@ -229,7 +230,7 @@ struct WorkspaceSearchView: View {
     private func sourcesChanged() {
         guard active != nil else { return }
         cancel()
-        problem = String(localized: "Sources changed. Search again to see current results.")
+        problem = ui("Sources changed. Search again to see current results.")
         file = nil
     }
 
@@ -307,14 +308,14 @@ struct WorkspaceSearchView: View {
         pending = nil
         selected = nil
         if continuing, !items.isEmpty, status == 0 || (status ?? 0) >= 500 {
-            problem = String(localized: "Search could not continue. Previous results are kept below; try again to refresh them.")
+            problem = ui("Search could not continue. Previous results are kept below; try again to refresh them.")
         } else {
             cancel()
             switch status {
-            case 404: problem = String(localized: "This search result is no longer available. Search again to read the current source.")
-            case 409: problem = String(localized: "Sources changed. Search again to see current results.")
-            case 0: problem = String(localized: "Search could not load. Your query is kept. Try again.")
-            default: problem = error.localizedDescription
+            case 404: problem = ui("This search result is no longer available. Search again to read the current source.")
+            case 409: problem = ui("Sources changed. Search again to see current results.")
+            case 0: problem = ui("Search could not load. Your query is kept. Try again.")
+            default: problem = ui.error(error)
             }
         }
     }
@@ -330,18 +331,19 @@ private struct SearchButtonStyle: ButtonStyle {
 }
 
 private extension WorkspaceClient.Search.Coverage.Problem {
-    var label: String {
+    func label(_ ui: WorkspaceStrings) -> String {
         switch code {
-        case "unsupported-text": String(localized: "Unsupported file text (no PDF or OCR)")
-        case "unreadable-text": String(localized: "Unreadable file content")
-        case "unregistered-files": String(localized: "Files awaiting original-owner refresh")
-        case "unprepared-transcript": String(localized: "History awaiting normal preparation")
-        default: String(localized: "Sources beyond the scan limit")
+        case "unsupported-text": ui("Unsupported file text (no PDF or OCR)")
+        case "unreadable-text": ui("Unreadable file content")
+        case "unregistered-files": ui("Files awaiting original-owner refresh")
+        case "unprepared-transcript": ui("History awaiting normal preparation")
+        default: ui("Sources beyond the scan limit")
         }
     }
 }
 
 private struct SearchRow: View {
+    @Environment(\.workspaceStrings) private var ui
     let hit: WorkspaceClient.Search.Hit
     let selected: Bool
     let choose: () -> Void
@@ -351,13 +353,13 @@ private struct SearchRow: View {
     @State private var hovered = false
 
     private var title: String {
-        if hit.source?.mainChat == true { return String(localized: "Main chat") }
-        return hit.title.isEmpty ? String(localized: "New conversation") : hit.title
+        if hit.source?.mainChat == true { return ui("Main chat") }
+        return hit.title.isEmpty ? ui("New conversation") : hit.title
     }
 
     private var detail: Text? {
         if let request = hit.request {
-            return Text(request == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"))
+            return Text(request == "feed" ? ui("Feed update requested") : ui("Ideas requested"))
         }
         guard hit.kind == "message" || hit.kind == "file" && hit.snippet != hit.title, !hit.snippet.isEmpty else { return nil }
         let line = hit.snippet.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
@@ -408,15 +410,17 @@ extension View {
 }
 
 struct WorkspaceGenerationLabel: View {
+    @Environment(\.workspaceStrings) private var ui
     let kind: String
 
     var body: some View {
-        Label(kind == "feed" ? String(localized: "Feed update requested") : String(localized: "Ideas requested"), systemImage: "clock")
+        Label(kind == "feed" ? ui("Feed update requested") : ui("Ideas requested"), systemImage: "clock")
             .font(.caption).foregroundStyle(Theme.secondaryText)
     }
 }
 
 struct WorkspaceSourceBar: View {
+    @Environment(\.workspaceStrings) private var ui
     let reply: Bool
     let latest: () -> Void
     @ScaledMetric(relativeTo: .caption) private var labelSize: CGFloat = 12
@@ -441,13 +445,13 @@ struct WorkspaceSourceBar: View {
     }
 
     private var label: some View {
-        Text(reply ? String(localized: "Original message") : String(localized: "Search match"))
+        Text(reply ? ui("Original message") : ui("Search match"))
             .font(.system(size: labelSize)).foregroundStyle(Theme.workspaceSecondary)
     }
 
     private var button: some View {
         Button(action: latest) {
-            Text(reply ? String(localized: "Back to composer") : String(localized: "Return to latest messages"))
+            Text(reply ? ui("Back to composer") : ui("Return to latest messages"))
                 .font(.system(size: actionSize, weight: .medium)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).padding(.vertical, 5)
                 #if os(iOS)
@@ -511,6 +515,7 @@ private struct SearchFileAction: View {
 }
 
 struct WorkspaceSearchDownload: View {
+    @Environment(\.workspaceStrings) private var ui
     private nonisolated struct Original: FileDocument {
         static let readableContentTypes: [UTType] = [.data]
         let bytes: Data
@@ -535,7 +540,7 @@ struct WorkspaceSearchDownload: View {
     @State private var issue: String?
 
     var body: some View {
-        SearchFileAction(title: String(localized: "Download"), glyph: "download", id: "search-download") {
+        SearchFileAction(title: ui("Download"), glyph: "download", id: "search-download") {
             guard session.uses(client), !loading, original == nil else { return }
             loading = true
         }
@@ -552,26 +557,27 @@ struct WorkspaceSearchDownload: View {
                 guard !Task.isCancelled, session.uses(client) else { return }
                 session.accessFailed(error, from: client)
                 switch (error as? ComputerAPI.Failure)?.status {
-                case 404: issue = String(localized: "This search result is no longer available. Search again to read the current source.")
-                case 409: issue = String(localized: "Sources changed. Search again to see current results.")
-                case 413: issue = String(localized: "This file is too large to download here. The limit is 32 MiB.")
-                default: issue = error.localizedDescription
+                case 404: issue = ui("This search result is no longer available. Search again to read the current source.")
+                case 409: issue = ui("Sources changed. Search again to see current results.")
+                case 413: issue = ui("This file is too large to download here. The limit is 32 MiB.")
+                default: issue = ui.error(error)
                 }
             }
         }
         .fileExporter(isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } }),
                       document: original, contentType: .data, defaultFilename: name) { result in
             original = nil
-            if case .failure(let error) = result { issue = error.localizedDescription }
+            if case .failure(let error) = result { issue = ui.error(error) }
         }
-        .alert(String(localized: "The download didn't finish. \(issue ?? "")"),
+        .alert(ui("The download didn't finish. \(issue ?? "")"),
                isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
-            Button(String(localized: "Done"), role: .cancel) {}
+            Button(ui("Done"), role: .cancel) {}
         }
     }
 }
 
 private struct WorkspaceSearchDocument: View {
+    @Environment(\.workspaceStrings) private var ui
     let client: WorkspaceClient
     let session: WorkspaceSession
     let id: String
@@ -583,7 +589,7 @@ private struct WorkspaceSearchDocument: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                SearchFileAction(title: String(localized: "Close"), glyph: "close", id: "search-file-close") { dismiss() }
+                SearchFileAction(title: ui("Close"), glyph: "close", id: "search-file-close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Text(verbatim: (path as NSString).lastPathComponent).font(.system(size: titleSize, weight: .semibold))
                     .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center).frame(maxWidth: .infinity)
@@ -591,7 +597,7 @@ private struct WorkspaceSearchDocument: View {
             }
             .padding(.horizontal, 12)
             if let text = original.text {
-                Text(String(localized: "Original file text · read-only")).font(.callout).foregroundStyle(Theme.workspaceSecondary)
+                Text(ui("Original file text · read-only")).font(.callout).foregroundStyle(Theme.workspaceSecondary)
                     .padding(.horizontal, 20)
                 OriginalText(text: text, match: original.range)
                     .background(Color(light: 0xF8F8F8, dark: 0x1C1C1E))
@@ -600,7 +606,7 @@ private struct WorkspaceSearchDocument: View {
                     .searchOutline(original.range != nil)
                     .padding(.horizontal, 20)
             } else {
-                Text(String(localized: "Text preview is unavailable for this format or size. The original file is retained."))
+                Text(ui("Text preview is unavailable for this format or size. The original file is retained."))
                     .padding(.horizontal, 20).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -633,7 +639,7 @@ extension OriginalText: UIViewRepresentable {
         let view = UITextView()
         view.accessibilityIdentifier = "workspace.search-text"
         view.isAccessibilityElement = true
-        view.accessibilityLabel = String(localized: "Original file text · read-only")
+        view.accessibilityLabel = context.environment.workspaceStrings("Original file text · read-only")
         view.isEditable = false
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear

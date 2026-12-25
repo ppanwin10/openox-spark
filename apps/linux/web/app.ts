@@ -9,7 +9,7 @@ import { connectionIssue, connectionName, offered, providerFor, recentChoices, s
 import { awayActive, awayAvailable, awayBack, awayBanner, awayCardBlock, awayOpen, awaySend, awaySpaceBanner, awayState, drawAwayLine, onAwayChange, reportAway, type AwaySpace } from "./away";
 import { clearForegroundNotices, closeReadNotifications, dropOfflinePage, keepOfflinePage, showForegroundNotices, syncPush, watchNotificationClicks } from "./notifications";
 import { fileEmbed, fileIcon, fileURL, openFile, openSearchFile, refreshNeedsHost, saveFile, sayNeedsHost } from "./file-viewer";
-import { fileSize, hostText, locale, region, spacedLatin, t, type StringKey } from "./i18n";
+import { applyLanguage, fileSize, hostText, languagePreference, locale, region, spacedLatin, t, type StringKey } from "./i18n";
 import { api, APIError, ask, hostConsole, nativeShell, deferRefreshWhileDialogOpen, download, failed, formDialog, menu, onUnauthorized, placeToasts, relativeTime, returnFocus, setContentEpoch, toast, type MenuItem } from "./client";
 import { failedMethod, keptRead, pausePageReads, pendingPagePaint, readOnly, setReadOnly, sheet, watchConnection, writingToHost, type ReadOnly } from "./client";
 import { actionSheet, buildNamed, hostUpdate, missedReads, missedSince, nativeUpload, noteHostBuild, onPhone, pageBuild, setLighterViews, uploadFile, type NativeFile } from "./client";
@@ -2912,7 +2912,7 @@ function startNewChat(event: Event) {
   }
 }
 
-function renderShell() {
+function renderShell(parked?: HTMLTextAreaElement) {
   const background = contextRoute();
   sidebar = background ? undefined : h("aside", { className: "sidebar", "aria-label": t("conversations"), ...(museMode() ? { "data-testid": "muse-sidebar" } : {}) });
   main = background ? h("section", { className: "main muse-context-chat", "data-testid": "space-context-chat", "aria-label": t("museNewSide") }) : h("main", { className: "main" });
@@ -2932,7 +2932,7 @@ function renderShell() {
   if (shellMode) swipeSidebar(shell, shellHost);
   renderSidebar();
   if (workbench) { renderWorkbench(workbench.element, workbench.route); clearChatView(); renderChat(); }
-  else renderMain();
+  else renderMain(parked);
   syncDrawer();
 }
 
@@ -3211,7 +3211,7 @@ function clearChatView() {
   transcriptRoot = undefined;
   composerRefs = undefined;
 }
-function renderMain() {
+function renderMain(parked?: HTMLTextAreaElement) {
   if (!main) return;
   clearChatView();
   if (uiPolish()) {
@@ -3241,7 +3241,7 @@ function renderMain() {
   else if (state.route.name === "automations") void renderAutomations(pageHost, state.route.id);
   else if (state.route.name === "home") void renderHome(pageHost);
   else if (isWorkbench(state.route)) renderWorkbench(main, state.route);
-  else if (state.route.name === "chat") renderChat();
+  else if (state.route.name === "chat") renderChat(parked);
   else main.replaceChildren();
 }
 
@@ -3812,7 +3812,7 @@ function emptyState() {
     ready ? null : h("a", { href: "#/settings/models", className: "button primary", "data-testid": "add-model", onclick: (event: Event) => { phoneModelSheet(event); } }, t("addModel")));
 }
 
-function renderChat() {
+function renderChat(parked?: HTMLTextAreaElement) {
   const id = state.route.name === "chat" ? state.route.id : null;
   const header = h("div", { className: "conversation-header workspace-header" });
   transcriptRoot = h("div", { className: "transcript", "data-testid": "transcript",
@@ -3855,7 +3855,7 @@ function renderChat() {
   runCard?.dispose(); runCard = undefined;
   const stage = h("div", { className: "chat-stage" }, scroller, jump);
   if (presenceMode() && !appShell()) stage.append(agentPresence());
-  main!.replaceChildren(header, stage, renderComposer(id));
+  main!.replaceChildren(header, stage, renderComposer(id, parked));
   watchChatLayout(main!);
   if (state.settings?.features?.browserJobs === true) showComputer();
   if (id !== null && state.settings?.features?.browserJobs === true) {
@@ -3873,7 +3873,7 @@ function renderChat() {
       h("span", { className: "button-row" }, loader(16), t("chatLoading"))));
     void loadView().then(() => scrollToEnd(false));
   }
-  if (wide.matches) composerRefs?.textarea.focus({ preventScroll: true });
+  if (wide.matches && !parked) composerRefs?.textarea.focus({ preventScroll: true });
   updateComposer();
 }
 
@@ -4097,14 +4097,14 @@ function composerMotion() {
   };
 }
 
-function renderComposer(id: number | null) {
-  const key = draftKey();
-  takeCarriedFiles(key);
-  if (key === "space-new" && nativeSpaceHandoff() && !state.attachments.length && !state.replyDrafts.has(key)) prepareSpaceDraft();
-  // Decision 0083 (part 2b): read-only, the box says so and takes nothing.
-  const label = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
-  const textarea = h("textarea", { className: "composer-input", rows: 1, placeholder: label, "aria-label": label, "data-testid": "composer-input", ...readOnly() ? { readOnly: true } : {} });
+const composing = new WeakSet<HTMLTextAreaElement>();
+function composerField(key: string) {
+  const textarea = h("textarea", { className: "composer-input", rows: 1, "data-testid": "composer-input", ...readOnly() ? { readOnly: true } : {} });
   textarea.value = state.drafts.get(key) ?? "";
+  if (nativeShell()?.workspaceLanguage) {
+    textarea.addEventListener("compositionstart", () => composing.add(textarea));
+    textarea.addEventListener("compositionend", () => composing.delete(textarea));
+  }
   textarea.addEventListener("input", () => {
     const motion = composerMotion(), current = draftKey();
     if (current === "space-new") state.untouchedSpaceStarter = false;
@@ -4120,6 +4120,24 @@ function renderComposer(id: number | null) {
     if (pickerKey(event)) return;
     if (event.key === "Enter" && !event.shiftKey && wide.matches) { event.preventDefault(); if (!isBusy() || hostAway() || queueable()) void send(); }
   });
+  textarea.addEventListener("paste", event => {
+    const data = event.clipboardData;
+    const text = !!data?.types.includes("text/plain");
+    const files = [...data?.files ?? []].filter(file => !text || !genericImage(file));
+    if (!files.length || editingHere()) return;
+    event.preventDefault();
+    void attach(pastedFiles(files));
+  });
+  return textarea;
+}
+
+function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
+  const key = draftKey();
+  takeCarriedFiles(key);
+  if (key === "space-new" && nativeSpaceHandoff() && !state.attachments.length && !state.replyDrafts.has(key)) prepareSpaceDraft();
+  const textarea = parked ?? composerField(key);
+  textarea.placeholder = t(readOnly() ? "readOnlyComposer" : "messagePlaceholder");
+  textarea.setAttribute("aria-label", textarea.placeholder);
   // Round 5: after a choice in the "+" sheet, the message box gets its focus back once the picker is done, if it had it.
   let refocus = false;
   const afterPick = () => { if (refocus) { refocus = false; textarea.focus({ preventScroll: true }); } };
@@ -4194,14 +4212,6 @@ function renderComposer(id: number | null) {
     canHold: () => state.uploading === 0, send: (text, key) => { if (insert(text, key) && ready()) void send(); },
     conversation: () => state.route.name === "chat" && typeof state.route.id === "number" ? state.route.id : null }) : null;
   const mic = makeMic();
-  textarea.addEventListener("paste", event => {
-    const data = event.clipboardData;
-    const text = !!data?.types.includes("text/plain");
-    const files = [...data?.files ?? []].filter(file => !text || !genericImage(file));
-    if (!files.length || editingHere()) return;
-    event.preventDefault();
-    void attach(pastedFiles(files));
-  });
   row.append(h("div", { className: "composer-controls" }, attachButton, textarea, mic, sendButton));
   const chips = h("div", { className: "attachment-chips" });
   const reply = h("div", { className: "muse-reply-draft", hidden: true, "data-testid": "reply-draft" });
@@ -5963,12 +5973,49 @@ async function sideChatReady(input: NativeScope & { chat: number; request?: stri
   return true;
 }
 
+function parkedLanguageEditor() {
+  const box = composerRefs?.textarea;
+  const general = settingsOpen() && settingsTab() === "general" ? document.querySelector<HTMLDialogElement>("dialog.settings-dialog[open]") ?? undefined : undefined;
+  if (!box?.isConnected || state.route.name !== "chat" || contextRoute() || state.drawer ||
+      composing.has(box) || box.value !== (state.drafts.get(draftKey()) ?? "") ||
+      state.editing || state.optimistic || isBusy() || state.agent && !automaticAgentPanel ||
+      state.view?.pendingPrompt || state.pendingServices.length || state.unconfirmedSends.size || replySends.size ||
+      changingModels.size || writingToHost() || flushing || sendingQueued || refreshBusy(general, true) ||
+      settingsOpen() && (!general || general.inert || !general.querySelector(".muse-mode-picker") ||
+        general.querySelector('textarea, [contenteditable], [aria-busy="true"], input:disabled')) ||
+      document.querySelector(".menu, .talk-strip, .composer.dropping")) return null;
+  return box;
+}
+
 function nativeAppearance(scope: NativeScope, edit?: Parameters<typeof workspaceAppearance>[0]) {
   const settings = state.settings;
   if (!uiPolish() || !settings?.features?.nativeApps || !settings.features.permissions || !state.paired || onPhone()
     || readOnly() || hostAway() || offlineStart() || leavingForLive || document.documentElement.inert
     || !scope?.device || scope.device !== state.deviceID || scope.profile !== settings.profile.id || scope.epoch !== settings.contentEpoch) return null;
-  return workspaceAppearance(edit);
+  if (nativeShell()?.workspaceLanguage !== true) return edit?.field === "language" ? null : workspaceAppearance(edit);
+  const original = workspaceAppearance();
+  if (!original || edit?.field === "language" && edit.before !== original.language) return null;
+  const repaint = (edit?.field === "language" ? edit.value : original.language) !== languagePreference;
+  const field = repaint ? parkedLanguageEditor() : null;
+  if (repaint && !field) return null;
+  const current = edit === undefined ? original : workspaceAppearance(edit);
+  if (!current) return null;
+  if (field) {
+    const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
+    const focused = document.activeElement === field;
+    const scroll = main?.querySelector(".scroller")?.scrollTop;
+    applyLanguage(current.language);
+    applyTheme(current.mode);
+    if (state.agent) closeMuseAgent();
+    renderShell(field);
+    if (settingsOpen()) openSettings(settingsHost, "general");
+    if (focused) field.focus({ preventScroll: true });
+    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    field.scrollTop = scrollTop;
+    const scroller = main?.querySelector(".scroller");
+    if (scroller && scroll !== undefined) scroller.scrollTop = scroll;
+  }
+  return { ...current, resolvedLanguage: locale };
 }
 
 function nativeChatEntry() {
@@ -6766,6 +6813,12 @@ function settingsLocation() {
 }
 
 const settingsHost: SettingsHost = {
+  changeLanguage: value => {
+    const settings = state.settings;
+    if (!settings || !state.deviceID || settings.contentEpoch === undefined) return false;
+    return !!nativeAppearance({ profile: settings.profile.id, epoch: settings.contentEpoch, device: state.deviceID },
+      { field: "language", before: languagePreference, value });
+  },
   shortcuts: () => void shortcuts(),
   reviewAvailable: () => state.personal?.available === true && state.review?.available === true,
   automationsAvailable: () => state.personal?.available === true && state.watches?.available === true,

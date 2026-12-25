@@ -7,7 +7,7 @@ final class WorkspaceSession {
     enum Selection: Hashable { case main, new, side(Int), discussion(String) }
     enum Delivery { case check(UUID), retry(UUID), checkQueue(UUID) }
     enum ReadProblem { case unavailable, uncertain(WorkspaceClient.ChatRead), unread }
-    enum Feedback { case message(String), refused(WorkspaceClient.SideReview, String) }
+    enum Feedback { case message(LocalizedStringResource), refused(WorkspaceClient.SideReview, LocalizedStringResource) }
     private enum ServiceIssue: Error { case review }
     private struct Draft {
         var text: String
@@ -50,7 +50,7 @@ final class WorkspaceSession {
         }
     }
     private(set) var portrait: CGImage?
-    private(set) var portraitProblem: String?
+    private(set) var portraitProblem: LocalizedStringResource?
     private(set) var selection = Selection.main
     private var selectedSource: (window: WorkspaceClient.SourceWindow, request: UUID?, owner: WorkspaceClient)? {
         didSet {
@@ -67,6 +67,7 @@ final class WorkspaceSession {
     var settingsPresented = false
     private(set) var appearance: WorkspaceAppearance?
     private(set) var appearanceStatus = WorkspaceAppearance.Status.idle
+    var ui: WorkspaceStrings { WorkspaceStrings(language: AppModel.nativeWorkspaceLanguage ? appearance?.resolvedLanguage : nil) }
     var palette: WorkspaceAppearance.Accent { appearance?.accent ?? .auto }
     var libraryFilters: [WorkspaceClient.Page: WorkspaceClient.LibraryFilter] = [:]
     var librarySection: WorkspaceClient.Page? {
@@ -79,7 +80,7 @@ final class WorkspaceSession {
     var goalIssue: WorkspaceClient.GoalIssue?
     var sideEditor: WorkspaceSideEditor?
     var sideNotice: String?
-    private(set) var orderProblem: String?
+    private(set) var orderProblem: LocalizedStringResource?
     @ObservationIgnored private var sideRevision = 0
     var editingFeed: WorkspaceClient.FeedPrompt?
     private(set) var feedAttempt: FeedAttempt?
@@ -134,9 +135,9 @@ final class WorkspaceSession {
     private(set) var browserRevision = 0
     var reload = 0
     var problem: String?
-    var chatProblem: String?
+    var chatProblem: LocalizedStringResource?
     private(set) var feedback: Feedback?
-    var notice: String? {
+    var notice: LocalizedStringResource? {
         get {
             switch feedback {
             case .message(let text), .refused(_, let text): text
@@ -190,7 +191,7 @@ final class WorkspaceSession {
             portraitProblem = nil
         } catch {
             guard !Task.isCancelled, uses(client), index?.agentPortrait == selected else { return }
-            portraitProblem = String(localized: "Can’t show this portrait. Check the original image in the full workspace.")
+            portraitProblem = "Can’t show this portrait. Check the original image in the full workspace."
         }
     }
 
@@ -208,13 +209,13 @@ final class WorkspaceSession {
     }
     var title: String {
         switch selection {
-        case .main: return String(localized: "Main chat")
-        case .new: return String(localized: "New chat")
-        case .discussion: return drafts[selection]?.subject ?? String(localized: "New chat")
+        case .main: return ui("Main chat")
+        case .new: return ui("New chat")
+        case .discussion: return drafts[selection]?.subject ?? ui("New chat")
         case .side(let id):
             if let savedChat, savedChat.chat.summary.id == id, !savedChat.chat.summary.title.isEmpty { return savedChat.chat.summary.title }
             if let title = index?.chats.first(where: { $0.id == id })?.title, !title.isEmpty { return title }
-            return String(localized: "New chat")
+            return ui("New chat")
         }
     }
     var fullPath: String {
@@ -225,7 +226,7 @@ final class WorkspaceSession {
         guard AppModel.nativeDiscovery else { return [] }
         return drafts.compactMap { key, draft -> (path: String, title: String)? in
             guard case .discussion(let path) = key else { return nil }
-            return (path, draft.subject ?? String(localized: "New chat"))
+            return (path, draft.subject ?? ui("New chat"))
         }.sorted { $0.path < $1.path }
     }
     var route: WorkspaceClient.Model? { chatID == nil ? chosenModels[selection] ?? index?.defaultModel : chat?.summary.model }
@@ -338,13 +339,13 @@ final class WorkspaceSession {
                 outbox = .waiting
                 drafts[selection] = nil
             } else {
-                notice = state == .unsaved ? String(localized: "Couldn’t save this message on this device. Your draft is still here.") :
-                    String(localized: "This chat isn’t available for offline sending. Reconnect to send your draft.")
+                notice = state == .unsaved ? "Couldn’t save this message on this device. Your draft is still here." :
+                    "This chat isn’t available for offline sending. Reconnect to send your draft."
             }
         } catch {
             guard current, !expired, chatID == id else { return }
             drafts[selection]?.delivery = .check(request)
-            notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
+            notice = WorkspaceClient.Issue.unconfirmed.resource
         }
     }
 
@@ -362,21 +363,21 @@ final class WorkspaceSession {
             default: break
             }
         } catch {
-            if read == outboxRead, current, id == chatID, outbox != nil, !Task.isCancelled { notice = error.localizedDescription }
+            if read == outboxRead, current, id == chatID, outbox != nil, !Task.isCancelled { notice = WorkspaceStrings.failure(error) }
         }
     }
 
     func reviewUnconfirmedQueue() {
         guard !sending, case .checkQueue = delivery else { return }
         drafts[selection]?.delivery = nil
-        notice = String(localized: "Check the conversation before sending again.")
+        notice = "Check the conversation before sending again."
     }
 
     func takeBack(_ item: WorkspaceClient.Chat.Queued, in id: Int) async {
         guard current, !sending, delivery == nil, let client, chatID == id, chat?.queued?.contains(item) == true else { return }
         let restored = item.attachments.filter { !files.contains($0) }
         guard files.count + restored.count <= WorkspaceClient.Attachment.limit else {
-            notice = WorkspaceClient.Issue.attachment.localizedDescription
+            notice = WorkspaceClient.Issue.attachment.resource
             return
         }
         sending = true
@@ -390,7 +391,7 @@ final class WorkspaceSession {
                 draft.text += item.text
                 draft.files += restored
             }
-            notice = String(localized: "Returned to your draft. Review it before sending.")
+            notice = "Returned to your draft. Review it before sending."
         } catch { operationFailed(error) }
     }
     var destination: Destination? {
@@ -425,7 +426,7 @@ final class WorkspaceSession {
         if !stagedServices.isEmpty {
             let missing = stagedServices.contains { item in !current.contains { $0.identity == item.identity && $0.domain == item.domain } }
             updateDraft { $0.services.removeAll() }
-            notice = missing ? String(localized: "Only the services shown are attached. Choose any missing services again.") : nil
+            notice = missing ? "Only the services shown are attached. Choose any missing services again." : nil
         }
         uncheckedServices.remove(id)
         return current
@@ -490,14 +491,14 @@ final class WorkspaceSession {
     private func operationFailed(_ error: any Error) {
         guard current, !expired else { return }
         if (error as? ComputerAPI.Failure)?.status == 401 { fail(error) }
-        else { notice = error.localizedDescription }
+        else { notice = WorkspaceStrings.failure(error) }
     }
 
     func attach(_ urls: [URL], to target: Destination) async {
         guard current, let client, !urls.isEmpty else { return }
-        guard target == destination, !needsServiceCheck else { notice = WorkspaceClient.Issue.route.localizedDescription; return }
+        guard target == destination, !needsServiceCheck else { notice = WorkspaceClient.Issue.route.resource; return }
         guard files.count + urls.count <= WorkspaceClient.Attachment.limit else {
-            notice = WorkspaceClient.Issue.attachment.localizedDescription
+            notice = WorkspaceClient.Issue.attachment.resource
             return
         }
         sending = true
@@ -515,9 +516,9 @@ final class WorkspaceSession {
                 updateDraft(model: target.model) { $0.files.append(file) }
             }
         } catch ServiceIssue.review {
-            notice = String(localized: "File not uploaded. Check the services in this chat.")
+            notice = "File not uploaded. Check the services in this chat."
         } catch {
-            if Task.isCancelled { notice = String(localized: "Upload stopped. Check the chat’s files before trying again.") }
+            if Task.isCancelled { notice = "Upload stopped. Check the chat’s files before trying again." }
             else { operationFailed(error) }
         }
     }
@@ -554,7 +555,7 @@ final class WorkspaceSession {
 
     func branch(_ choice: WorkspaceClient.TurnChoice) async {
         guard let client, let chat, canBranch(choice), !Task.isCancelled else {
-            notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            notice = "This chat changed or has work in progress. Review it again."
             return
         }
         let original = selection
@@ -581,16 +582,16 @@ final class WorkspaceSession {
             guard uses(client), selection == original else { return }
             accessFailed(error, from: client)
             if (error as? ComputerAPI.Failure)?.status == 409 {
-                notice = String(localized: "This chat changed or has work in progress. Review it again.")
+                notice = "This chat changed or has work in progress. Review it again."
             } else if uses(client) {
-                notice = WorkspaceClient.Issue.branchUnconfirmed.localizedDescription
+                notice = WorkspaceClient.Issue.branchUnconfirmed.resource
             }
         }
     }
 
     var rerunTitle: String {
-        if let action = rerunReview, let title = chat?.nativeReruns?.inputs?[action.choice.source]?.title { return title }
-        return rerunReview?.text == nil ? String(localized: "Regenerate this reply?") : String(localized: "Send this edited message?")
+        if let action = rerunReview, let title = chat?.nativeReruns?.inputs?[action.choice.source]?.title { return ui(title) }
+        return rerunReview?.text == nil ? ui("Regenerate this reply?") : ui("Send this edited message?")
     }
 
     func canRerun(_ action: Rerun) -> Bool {
@@ -612,11 +613,11 @@ final class WorkspaceSession {
     func reviewRequest(_ choice: WorkspaceClient.TurnChoice, editing text: String?) {
         let action = Rerun(choice: choice, text: text)
         guard recoveryText == nil else {
-            notice = String(localized: "Review the saved text before replacing another conversation.")
+            notice = "Review the saved text before replacing another conversation."
             return
         }
         guard messageEdit == nil, canRerun(action) else {
-            notice = String(localized: "Finish the current draft or check this chat before trying again.")
+            notice = "Finish the current draft or check this chat before trying again."
             return
         }
         notice = nil
@@ -666,15 +667,15 @@ final class WorkspaceSession {
         let draft = drafts.removeValue(forKey: selection)
         unverifiedText = UnverifiedText(draft: draft?.text, edit: edit.text)
         resetChat(.new)
-        notice = String(localized: "The original chat is no longer available. Your text is here for review.")
+        notice = "The original chat is no longer available. Your text is here for review."
         return true
     }
 
     func showRerunFailure(_ failure: ComputerAPI.Failure, review: WorkspaceClient.SideReview) {
-        if let message = failure.rerunMessage {
+        if let message = failure.rerunResource {
             feedback = .refused(review, message)
         } else {
-            notice = failure.status == 409 ? String(localized: "This chat changed or has work in progress. Review it again.") : failure.localizedDescription
+            notice = failure.status == 409 ? "This chat changed or has work in progress. Review it again." : WorkspaceStrings.failure(failure)
         }
     }
 
@@ -683,13 +684,13 @@ final class WorkspaceSession {
         feedback = nil
         guard reload else { return }
         guard let client, uses(client), page == nil, chatID == review.id, !sending, pendingRerun == nil else {
-            notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            notice = "This chat changed or has work in progress. Review it again."
             return
         }
         do {
             try client.checkScope(review.scope)
             chatRequest += 1
-        } catch { notice = error.localizedDescription }
+        } catch { notice = WorkspaceStrings.failure(error) }
     }
 
     func rerun(_ action: Rerun) async {
@@ -697,7 +698,7 @@ final class WorkspaceSession {
         guard let client, uses(client), let chat, chatID == action.choice.review.id,
               !sending, !saving, !loading, page == nil, !Task.isCancelled,
               checking || canRerun(action) && (action.text == nil || messageEdit == action) else {
-            notice = String(localized: "This chat changed or has work in progress. Review it again.")
+            notice = "This chat changed or has work in progress. Review it again."
             return
         }
         let original = selection
@@ -716,7 +717,7 @@ final class WorkspaceSession {
             if !checking {
                 hold = try await WorkspaceOutbox.holdSideChat(in: self, client: client, chat: chat.summary.id, replacing: true)
                 guard hold != nil else {
-                    notice = String(localized: "Check this chat for drafts and waiting messages in both workspaces first.")
+                    notice = "Check this chat for drafts and waiting messages in both workspaces first."
                     return
                 }
             }
@@ -744,7 +745,7 @@ final class WorkspaceSession {
             resetChat(destination)
             self.chat = next
             if !result.submitted {
-                notice = String(localized: "This chat was replaced, but delivery wasn’t confirmed. Check the conversation before sending again.")
+                notice = "This chat was replaced, but delivery wasn’t confirmed. Check the conversation before sending again."
                 if let text = action.text { unverifiedText = UnverifiedText(draft: nil, edit: text) }
             }
         } catch {
@@ -754,15 +755,15 @@ final class WorkspaceSession {
                     pendingRerun = nil
                     showRerunFailure(failure, review: action.choice.review)
                 } else if pendingRerun == nil {
-                    notice = String(localized: "Couldn’t check this page. Keep using the full workspace.")
+                    notice = "Couldn’t check this page. Keep using the full workspace."
                 } else {
-                    notice = WorkspaceClient.Issue.rerunUnconfirmed.localizedDescription
+                    notice = WorkspaceClient.Issue.rerunUnconfirmed.resource
                 }
             }
         }
         do { try await hold?.finish(changed: replacement != nil, replacement: replacement) }
         catch {
-            if uses(client) { notice = String(localized: "Couldn’t update the full workspace. Reopen it to check the conversation.") }
+            if uses(client) { notice = "Couldn’t update the full workspace. Reopen it to check the conversation." }
         }
     }
 
@@ -834,9 +835,9 @@ final class WorkspaceSession {
         let target: Selection = index?.main == id ? .main : .side(id)
         if selection != target { select(target) }
         if drafts[target] != nil || chosenModels[target] != nil || outbox != nil {
-            notice = String(localized: "Your draft is unchanged. Nothing was added.")
+            notice = "Your draft is unchanged. Nothing was added."
         } else {
-            drafts[target] = Draft(text: browser.draft, model: original.summary.model)
+            drafts[target] = Draft(text: browser.draft(ui), model: original.summary.model)
         }
     }
 
@@ -858,7 +859,7 @@ final class WorkspaceSession {
                 guard uses(client), page == entry.item.kind, !Task.isCancelled else { return }
                 select(id == index?.main ? .main : .side(id))
             case .similar:
-                guard let words = entry.moreLikeThis else { throw WorkspaceClient.Issue.incompatible }
+                guard let words = entry.moreLikeThis(ui) else { throw WorkspaceClient.Issue.incompatible }
                 try await prepareMain(words, subject: entry.item.name, using: client) { try await client.checkDiscovery(entry) }
             case .discuss:
                 guard !entry.item.hidden else { throw WorkspaceClient.Issue.incompatible }
@@ -866,7 +867,7 @@ final class WorkspaceSession {
                 guard uses(client), page == entry.item.kind, !Task.isCancelled else { return }
                 let target = Selection.discussion(entry.path)
                 if drafts[target] == nil {
-                    drafts[target] = Draft(text: entry.item.discussion, model: chosenModels[target] ?? index?.defaultModel,
+                    drafts[target] = Draft(text: entry.item.discussion(ui), model: chosenModels[target] ?? index?.defaultModel,
                                            subject: entry.item.name)
                 }
                 select(target)
@@ -876,9 +877,9 @@ final class WorkspaceSession {
             if let failure = error as? ComputerAPI.Failure, failure.status == 401 { fail(error); return }
             guard page == entry.item.kind else { return }
             if case .feedback = action {
-                notice = String(localized: "Couldn’t confirm the change. Check the latest item before trying again.")
+                notice = "Couldn’t confirm the change. Check the latest item before trying again."
             } else {
-                notice = String(localized: "This item may have changed. Review the latest version.")
+                notice = "This item may have changed. Review the latest version."
             }
             reload += 1
         }
@@ -900,7 +901,7 @@ final class WorkspaceSession {
         goalReview = nil
         select(.main)
         if drafts[.main] != nil {
-            notice = String(localized: "Your Main chat draft is unchanged. Nothing was added.")
+            notice = "Your Main chat draft is unchanged. Nothing was added."
         } else {
             drafts[.main] = Draft(text: words, model: model, subject: subject)
         }
@@ -1013,7 +1014,7 @@ final class WorkspaceSession {
                 if failure?.deliveryUncertain == true || error is DecodingError || error as? WorkspaceClient.Issue == .unconfirmed { return }
                 feedAttempt = nil
             }
-            if page == .feed { notice = String(localized: "Couldn’t confirm the update. Review the latest Feed before trying again.") }
+            if page == .feed { notice = "Couldn’t confirm the update. Review the latest Feed before trying again." }
             reload += 1
         }
     }
@@ -1045,7 +1046,7 @@ final class WorkspaceSession {
             guard uses(client), !Task.isCancelled else { return }
             if (error as? ComputerAPI.Failure)?.status == 401 { fail(error); return }
             guard revision == pageRevision else { return }
-            notice = String(localized: "Couldn’t confirm this request. Check its latest status before trying again.")
+            notice = "Couldn’t confirm this request. Check its latest status before trying again."
             reload += 1
         }
     }
@@ -1056,6 +1057,7 @@ final class WorkspaceSession {
         if let choice {
             guard settingsPresented, !saving, !sending, !loading, appearanceStatus == .idle,
                   let appearance, !choice.matches(appearance) else { return }
+            if case .language = choice, !appearance.offersLanguage { return }
             saving = true
         }
         appearanceStatus = .checking
@@ -1065,7 +1067,8 @@ final class WorkspaceSession {
         }
         do {
             let result = try await WorkspaceAppearance.checked(in: self, using: source, choice: choice)
-            guard !Task.isCancelled, uses(source), index?.settingsSections.isEmpty == false else { return }
+            guard !Task.isCancelled, uses(source), index?.settingsSections.isEmpty == false,
+                  choice == nil || settingsPresented else { return }
             appearance = result
             #if os(macOS)
             if AppModel.workspaceChrome {
@@ -1085,7 +1088,7 @@ final class WorkspaceSession {
             guard current, !Task.isCancelled, !saving else { return }
             index?.automaticHelp = enabled
         } catch {
-            if !Task.isCancelled { notice = error.localizedDescription }
+            if !Task.isCancelled { notice = WorkspaceStrings.failure(error) }
         }
     }
 
@@ -1100,7 +1103,7 @@ final class WorkspaceSession {
             catch {
                 guard current else { return }
                 index?.automaticHelp = previous
-                notice = error.localizedDescription
+                notice = WorkspaceStrings.failure(error)
             }
         }
     }
@@ -1113,7 +1116,7 @@ final class WorkspaceSession {
             chat?.summary.unread = false
             if let row = index?.chats.firstIndex(where: { $0.id == id }) { index?.chats[row].unread = false }
         } catch {
-            if !Task.isCancelled && chatID == id { notice = error.localizedDescription }
+            if !Task.isCancelled && chatID == id { notice = WorkspaceStrings.failure(error) }
         }
     }
 
@@ -1130,7 +1133,7 @@ final class WorkspaceSession {
             } catch {
                 guard uses(client) else { return }
                 if (error as? ComputerAPI.Failure)?.status == 401 { fail(error); return }
-                notice = String(localized: "Couldn’t confirm this request. Check its latest status before trying again.")
+                notice = "Couldn’t confirm this request. Check its latest status before trying again."
             }
             generationDecision = nil
             if uses(client) { reload += 1 }
@@ -1207,7 +1210,7 @@ final class WorkspaceSession {
             }
             if AppModel.nativeSavedChat, host.kind == .remote, next.matchesAccessHost(host) {
                 do { try AppModel.shared.store.rememberChatScope(snapshot.canSend ? next.chatScope : nil, for: host) }
-                catch { notice = String(localized: "Couldn’t prepare this chat for offline use.") }
+                catch { notice = "Couldn’t prepare this chat for offline use." }
             }
             problem = nil
             chatRequest += 1
@@ -1375,7 +1378,7 @@ final class WorkspaceSession {
                 if !confirmed { readProblems[id] = .unread; return }
             } catch {
                 accessFailed(error, from: client)
-                if !Task.isCancelled, chatID == id { notice = error.localizedDescription }
+                if !Task.isCancelled, chatID == id { notice = WorkspaceStrings.failure(error) }
                 return
             }
         }
@@ -1408,7 +1411,7 @@ final class WorkspaceSession {
             guard !Task.isCancelled, uses(client), revision == sideRevision else { return }
             if let status = (error as? ComputerAPI.Failure)?.status, [401, 403].contains(status) { fail(error) }
             else if error as? WorkspaceClient.Issue == .replaced { fail(error) }
-            else { notice = error.localizedDescription }
+            else { notice = WorkspaceStrings.failure(error) }
         }
     }
 
@@ -1443,7 +1446,7 @@ final class WorkspaceSession {
                   !change.removesRow || sideClear(original.id) else { return nil }
             do {
                 try await client.changeSideChat(original, change)
-                return editor.result
+                return editor.result(ui)
             } catch {
                 guard (error as? ComputerAPI.Failure)?.deliveryUncertain == true || error is DecodingError ||
                     error as? WorkspaceClient.Issue == .unconfirmed else { throw error }
@@ -1451,8 +1454,8 @@ final class WorkspaceSession {
             }
         }
         let latest = try await client.sideChatAfterChange(original)
-        if let latest, change.matches(latest) { return editor.result }
-        if latest == nil && change == .delete { return String(localized: "This chat is no longer available.") }
+        if let latest, change.matches(latest) { return editor.result(ui) }
+        if latest == nil && change == .delete { return ui("This chat is no longer available.") }
         return nil
     }
 
@@ -1469,13 +1472,13 @@ final class WorkspaceSession {
             do {
                 let id = editor.original.id
                 guard sideClear(id), let checked = try await WorkspaceOutbox.holdSideChat(in: self, client: client, chat: id) else {
-                    editor.problem = String(localized: "Check this chat for drafts and waiting messages in both workspaces first.")
+                    editor.problem = ui("Check this chat for drafts and waiting messages in both workspaces first.")
                     editor.mode = .conflict
                     return
                 }
                 hold = checked
             } catch {
-                editor.problem = String(localized: "Couldn’t check this page. Keep using the full workspace.")
+                editor.problem = ui("Couldn’t check this page. Keep using the full workspace.")
                 return
             }
         }
@@ -1484,21 +1487,21 @@ final class WorkspaceSession {
         catch {
             accessFailed(error, from: client)
             if editor.mode == .check {
-                editor.problem = String(localized: "Couldn’t check the result. Try again. The change hasn’t been sent again.")
+                editor.problem = ui("Couldn’t check the result. Try again. The change hasn’t been sent again.")
             } else if (error as? ComputerAPI.Failure)?.status != 409 {
-                editor.problem = error.localizedDescription
+                editor.problem = ui.error(error)
             }
         }
         var releaseProblem: String?
         do { try await hold?.finish(changed: message != nil) }
-        catch { releaseProblem = String(localized: "Couldn’t check this page. Keep using the full workspace.") }
+        catch { releaseProblem = ui("Couldn’t check this page. Keep using the full workspace.") }
         guard uses(client), !Task.isCancelled else { return }
         if let message {
             finishSideChange(editor, message: message)
         } else {
             if editor.problem == nil {
                 editor.mode = .conflict
-                editor.problem = String(localized: "This chat changed or has work in progress. Review it again.")
+                editor.problem = ui("This chat changed or has work in progress. Review it again.")
             }
             if editor.pinning { sideNotice = editor.problem }
         }
@@ -1509,7 +1512,7 @@ final class WorkspaceSession {
             try replaceChats(rows)
         } catch {
             accessFailed(error, from: client)
-            if uses(client) { sideNotice = String(localized: "Couldn’t load this list.") }
+            if uses(client) { sideNotice = ui("Couldn’t load this list.") }
         }
     }
 
@@ -1518,7 +1521,7 @@ final class WorkspaceSession {
         sending = true
         defer { sending = false; chatRequest += 1 }
         do { try await client.undoSkill(entry, in: id); notice = nil }
-        catch { notice = error.localizedDescription }
+        catch { notice = WorkspaceStrings.failure(error) }
     }
 
     private func fail(_ error: any Error) {
@@ -1561,7 +1564,7 @@ final class WorkspaceSession {
            let code, ReachProblem.reachability.contains(code), OfflineShell.opens(host) { return }
         offline = false
         savedChat = nil
-        problem = status == 401 && host.kind == .thisMac ? WorkspaceClient.Issue.localSignIn.localizedDescription : error.localizedDescription
+        problem = status == 401 && host.kind == .thisMac ? ui.error(WorkspaceClient.Issue.localSignIn) : ui.error(error)
         index = nil
         chat = nil
     }
@@ -1633,7 +1636,7 @@ final class WorkspaceSession {
             guard current, request == chatRequest, !Task.isCancelled else { return }
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
             if stayInChat(error) { return }
-            chatProblem = sourceWindow == nil ? error.localizedDescription : WorkspaceClient.Issue.searchSource.localizedDescription
+            chatProblem = sourceWindow == nil ? WorkspaceStrings.failure(error) : WorkspaceClient.Issue.searchSource.resource
             chat = nil
         }
     }
@@ -1649,7 +1652,7 @@ final class WorkspaceSession {
                   if case .choices(let options) = $0 { return options.contains(words) }
                   return false
               }) == true else {
-            notice = String(localized: "Review the latest reply before choosing an answer.")
+            notice = "Review the latest reply before choosing an answer."
             return
         }
         drafts[selection] = Draft(text: words, model: route, afterMessage: reference)
@@ -1684,7 +1687,7 @@ final class WorkspaceSession {
         }
         guard current, canSend, let client, let draft = drafts[selection], let model = draft.model else { return }
         if let retry, retry != retryRequest || target != nil {
-            notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
+            notice = WorkspaceClient.Issue.unconfirmed.resource
             return
         }
         selectedSource = nil
@@ -1719,16 +1722,16 @@ final class WorkspaceSession {
         } catch WorkspaceClient.Issue.unanswered {
             guard uses(client) else { return }
             drafts[selection] = nil
-            notice = WorkspaceClient.Issue.unanswered.localizedDescription
+            notice = WorkspaceClient.Issue.unanswered.resource
         } catch ServiceIssue.review {
-            notice = String(localized: "Message not sent. Check the services in this chat.")
+            notice = "Message not sent. Check the services in this chat."
         } catch is DecodingError {
-            notice = WorkspaceClient.Issue.unconfirmed.localizedDescription
+            notice = WorkspaceClient.Issue.unconfirmed.resource
         } catch {
             if let failure = error as? ComputerAPI.Failure, [401, 403].contains(failure.status) { fail(error); return }
             if draft.afterMessage != nil, let refusal = error as? ComputerAPI.Failure, [400, 409].contains(refusal.status) {
-                notice = String(localized: "Review the latest reply before choosing an answer.")
-            } else { notice = error.localizedDescription }
+                notice = "Review the latest reply before choosing an answer."
+            } else { notice = WorkspaceStrings.failure(error) }
         }
     }
 
@@ -1791,7 +1794,7 @@ final class WorkspaceSession {
 
     func finishTalk(_ turn: WorkspaceClient.TalkTurn) {
         guard current, turn.chat == chatID, turn.state == .sent || turn.state == .read else { return }
-        notice = turn.state == .read ? String(localized: "The task read your correction.") : String(localized: "Voice message sent.")
+        notice = turn.state == .read ? "The task read your correction." : "Voice message sent."
         chatRequest += 1
     }
 
@@ -1825,8 +1828,8 @@ final class WorkspaceSession {
             catch {
                 guard current else { return }
                 index?.order = previous
-                orderProblem = error.localizedDescription
-                notice = error.localizedDescription
+                orderProblem = WorkspaceStrings.failure(error)
+                notice = WorkspaceStrings.failure(error)
                 reload += 1
             }
         }
@@ -1834,7 +1837,7 @@ final class WorkspaceSession {
 
     func openFull(_ path: String) {
         guard current, let url = URL(string: host.home.absoluteString + "#/" + path), host.owns(url) else {
-            notice = String(localized: "Use the full workspace for this Host.")
+            notice = "Use the full workspace for this Host."
             return
         }
         let app = AppModel.shared

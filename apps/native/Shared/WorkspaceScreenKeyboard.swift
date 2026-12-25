@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ScreenKeyboard: View {
+    @Environment(\.workspaceStrings) private var ui
     let held: Set<String>
     let sticky: Set<String>
     let locked: Bool
@@ -17,22 +18,22 @@ struct ScreenKeyboard: View {
                         ForEach(1...12, id: \.self) { number in
                             cap("F\(number)", "F\(number)", "F\(number)")
                         }
-                        cap("Delete", "⌦", String(localized: "Forward Delete"))
+                        cap("Delete", "⌦", ui("Forward Delete"))
                     } else {
-                        cap("Meta", "⌘", String(localized: "Command"), isModifier: true)
-                        cap("Alt", "⌥", String(localized: "Option"), isModifier: true)
-                        cap("Control", "⌃", String(localized: "Control key"), isModifier: true)
-                        cap("Shift", "⇧", String(localized: "Shift"), isModifier: true)
-                        cap("Tab", "⇥", String(localized: "Tab"))
-                        cap("Escape", "esc", String(localized: "Escape"))
-                        cap("Space", "␣", String(localized: "Space bar"))
-                        cap("Backspace", "⌫", String(localized: "Delete"))
-                        cap("Enter", "return", String(localized: "Return"), symbol: true)
-                        cap("Delete", "⌦", String(localized: "Forward Delete"))
-                        cap("Home", "arrow.up.left", String(localized: "Home key"), symbol: true)
-                        cap("End", "arrow.down.right", String(localized: "End key"), symbol: true)
-                        cap("PageUp", "⇞", String(localized: "Page Up"))
-                        cap("PageDown", "⇟", String(localized: "Page Down"))
+                        cap("Meta", "⌘", ui("Command"), isModifier: true)
+                        cap("Alt", "⌥", ui("Option"), isModifier: true)
+                        cap("Control", "⌃", ui("Control key"), isModifier: true)
+                        cap("Shift", "⇧", ui("Shift"), isModifier: true)
+                        cap("Tab", "⇥", ui("Tab"))
+                        cap("Escape", "esc", ui("Escape"))
+                        cap("Space", "␣", ui("Space bar"))
+                        cap("Backspace", "⌫", ui("Delete"))
+                        cap("Enter", "return", ui("Return"), symbol: true)
+                        cap("Delete", "⌦", ui("Forward Delete"))
+                        cap("Home", "arrow.up.left", ui("Home key"), symbol: true)
+                        cap("End", "arrow.down.right", ui("End key"), symbol: true)
+                        cap("PageUp", "⇞", ui("Page Up"))
+                        cap("PageDown", "⇟", ui("Page Down"))
                     }
                 }.scrollTargetLayout()
             }
@@ -41,12 +42,12 @@ struct ScreenKeyboard: View {
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.never)
             if !functions {
-                cap("ArrowLeft", "←", String(localized: "Left Arrow"))
-                cap("ArrowUp", "↑", String(localized: "Up Arrow"))
-                cap("ArrowDown", "↓", String(localized: "Down Arrow"))
-                cap("ArrowRight", "→", String(localized: "Right Arrow"))
+                cap("ArrowLeft", "←", ui("Left Arrow"))
+                cap("ArrowUp", "↑", ui("Up Arrow"))
+                cap("ArrowDown", "↓", ui("Down Arrow"))
+                cap("ArrowRight", "→", ui("Right Arrow"))
             }
-            cap("fn", "fn", String(localized: "Function keys"))
+            cap("fn", "fn", ui("Function keys"))
         }
         .frame(height: 48)
         .padding(.horizontal, 2)
@@ -80,7 +81,7 @@ struct ScreenKeyboard: View {
         .accessibilityIdentifier("workspace.screen-key.\(name)")
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityValue(sticky.contains(name) ? String(localized: "Held down") : "")
+        .accessibilityValue(sticky.contains(name) ? ui("Held down") : "")
         .help(label)
     }
 }

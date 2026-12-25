@@ -1,15 +1,15 @@
 import Foundation
 
 extension WorkspaceClient {
-    nonisolated enum GoalIssue: LocalizedError {
+    nonisolated enum GoalIssue: WorkspaceLocalizedError {
         case changed, refused, unconfirmed, unavailable
 
-        var errorDescription: String? {
+        var resource: LocalizedStringResource {
             switch self {
-            case .changed: String(localized: "This goal changed. Review the latest version before continuing.")
-            case .refused: String(localized: "This change wasn’t accepted. Reload the goal before trying again.")
-            case .unconfirmed: String(localized: "Couldn’t confirm the change. Reload Goals to check. Nothing was sent again.")
-            case .unavailable: String(localized: "Couldn’t check this goal. Your draft hasn’t changed.")
+            case .changed: "This goal changed. Review the latest version before continuing."
+            case .refused: "This change wasn’t accepted. Reload the goal before trying again."
+            case .unconfirmed: "Couldn’t confirm the change. Reload Goals to check. Nothing was sent again."
+            case .unavailable: "Couldn’t check this goal. Your draft hasn’t changed."
             }
         }
     }
@@ -33,10 +33,11 @@ extension WorkspaceClient {
             goal.notes.split(separator: "\n").lazy.reversed().map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .first(where: { !$0.isEmpty }) ?? goal.outcome
         }
-        var discussion: String {
-            String(localized: "Help me work toward this goal: \(goal.title)\nCompletion criteria: \(goal.outcome)\nGoal ID: \(goal.id)\nRead its current state before proposing a plan or updating progress. Keep evidence separate from assumptions; I will mark completion.")
+        var discussion: String { discussion(.system) }
+        func discussion(_ ui: WorkspaceStrings) -> String {
+            ui("Help me work toward this goal: \(goal.title)\nCompletion criteria: \(goal.outcome)\nGoal ID: \(goal.id)\nRead its current state before proposing a plan or updating progress. Keep evidence separate from assumptions; I will mark completion.")
         }
-        var subgoal: String { String(localized: "Add a subgoal to my goal \"\(goal.title)\". Ask me what it should be.") }
+        func subgoal(_ ui: WorkspaceStrings) -> String { ui("Add a subgoal to my goal \"\(goal.title)\". Ask me what it should be.") }
 
         init(_ goal: Goal, scope: HostRecord.ChatScope) throws {
             guard UUID(uuidString: goal.id) != nil, (1...9_007_199_254_740_991).contains(goal.revision),
@@ -129,11 +130,33 @@ extension WorkspaceClient {
 
     nonisolated struct ScheduledTask: Identifiable, Equatable, Sendable {
         enum Group: CaseIterable, Sendable { case reminders, daily, weekly }
+        enum Recurrence: Equatable, Sendable {
+            case interval(Int)
+            case wallTime(Date, TimeZone, weekday: Int?)
+
+            func description(_ ui: WorkspaceStrings) -> String {
+                switch self {
+                case .interval(let seconds):
+                    let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide).locale(ui.formatLocale))
+                    return ui("Every \(interval)")
+                case .wallTime(let time, let zone, let weekday):
+                    let clock = time.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: .gmt))
+                    let zoneName = ScheduledTask.zoneName(zone)
+                    guard let weekday else { return ui("Daily at \(clock) · \(zoneName)") }
+                    var calendar = Calendar.current
+                    calendar.locale = ui.formatLocale
+                    let name = calendar.weekdaySymbols[weekday - 1]
+                    return ui("Every \(name) at \(clock) · \(zoneName)")
+                }
+            }
+        }
+
         let id, name, state: String
         let reminder: Bool
         let group: Group
         let when: Date?
-        let timeZone, summary: String?
+        let timeZone: String?
+        let summary: Recurrence?
         let history: [Run]
 
         static func zoneName(_ zone: TimeZone) -> String {
@@ -168,25 +191,21 @@ extension WorkspaceClient {
                 let fireAt: Double?
                 let seconds, hour, minute, weekday: Int?
 
-                func description() throws -> String? {
+                func checked() throws -> ScheduledTask.Recurrence? {
                     switch type {
                     case "once":
                         guard fireAt != nil else { throw Issue.incompatible }
                         return nil
                     case "interval":
                         guard let seconds, seconds > 0 else { throw Issue.incompatible }
-                        let interval = Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide))
-                        return String(localized: "Every \(interval)")
+                        return .interval(seconds)
                     case "daily", "weekly":
                         guard let hour, let minute, (0..<24).contains(hour), (0..<60).contains(minute),
                               let timeZone, let zone = TimeZone(identifier: timeZone) else { throw Issue.incompatible }
                         let wallTime = Date(timeIntervalSince1970: TimeInterval((hour * 60 + minute) * 60))
-                        let clock = wallTime.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: .gmt))
-                        let zoneName = ScheduledTask.zoneName(zone)
-                        if type == "daily" { return String(localized: "Daily at \(clock) · \(zoneName)") }
+                        if type == "daily" { return .wallTime(wallTime, zone, weekday: nil) }
                         guard let weekday, (1...7).contains(weekday) else { throw Issue.incompatible }
-                        let name = Calendar.current.weekdaySymbols[weekday - 1]
-                        return String(localized: "Every \(name) at \(clock) · \(zoneName)")
+                        return .wallTime(wallTime, zone, weekday: weekday)
                     default: throw Issue.incompatible
                     }
                 }
@@ -238,7 +257,7 @@ extension WorkspaceClient {
             }
             let next = (row.nextFireAt ?? row.recurrence.fireAt).map { Date(timeIntervalSince1970: $0 / 1000) }
             tasks.append(try ScheduledTask(id: row.id, name: row.name, state: row.state, reminder: false, group: row.group, when: next,
-                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.description(), history: runs))
+                                           timeZone: row.recurrence.timeZone, summary: row.recurrence.checked(), history: runs))
         }
         guard Set(tasks.map(\.id)).count == tasks.count, tasks.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw Issue.incompatible }
         return tasks

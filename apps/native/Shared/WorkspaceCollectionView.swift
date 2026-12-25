@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceCollectionView: View {
+    @Environment(\.workspaceStrings) private var ui
     typealias Page = WorkspaceClient.Page
     typealias Row = WorkspaceClient.Collection.Row
     let page: Page
@@ -45,7 +46,7 @@ struct WorkspaceCollectionView: View {
     private var matches: [Row] {
         let rows = records?.rows ?? []
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return needle.isEmpty ? rows : rows.filter { $0.title.localizedCaseInsensitiveContains(needle) || $0.body.localizedCaseInsensitiveContains(needle) }
+        return needle.isEmpty ? rows : rows.filter { $0.title.localizedCaseInsensitiveContains(needle) || $0.displayBody(ui).localizedCaseInsensitiveContains(needle) }
     }
 
     var body: some View {
@@ -74,7 +75,7 @@ struct WorkspaceCollectionView: View {
                 HStack(spacing: 12) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
-                        TextField(page == .connectors ? String(localized: "Search") : String(localized: "Search this list"), text: $query)
+                        TextField(page == .connectors ? ui("Search") : ui("Search this list"), text: $query)
                             .autocorrectionDisabled(page == .connectors)
                             #if os(iOS)
                             .textInputAutocapitalization(page == .connectors ? .never : .sentences)
@@ -87,43 +88,43 @@ struct WorkspaceCollectionView: View {
                     .contentShape(Capsule())
                     .onTapGesture { filtering = true }
                     if discovery {
-                        WorkspaceAction(title: includeHidden ? String(localized: "Hide dismissed items") : String(localized: "Show dismissed items"),
+                        WorkspaceAction(title: includeHidden ? ui("Hide dismissed items") : ui("Show dismissed items"),
                                         icon: includeHidden ? "eye" : "eye.slash", id: "discovery-hidden", selected: includeHidden, size: 44) {
                             includeHidden.toggle()
                         }.disabled(loading || session.saving)
                     }
                     if page == .skills || page == .goals {
-                        WorkspaceAction(title: page == .skills ? String(localized: "New skill") : String(localized: "New goal"),
+                        WorkspaceAction(title: page == .skills ? ui("New skill") : ui("New goal"),
                                         icon: "plus", id: "create.\(page.id)", size: 44) { creating = true }
                     }
                     if Page.libraryPages.contains(page) {
                         Menu {
                             ForEach(Page.libraryPages) { category in
-                                Button(category.title) { session.navigate(category.path) }
+                                Button(category.title(ui)) { session.navigate(category.path) }
                                     .accessibilityIdentifier("workspace.library.\(category.id)")
                             }
                         } label: {
-                            Label(page.title, systemImage: "square.grid.2x2")
+                            Label(page.title(ui), systemImage: "square.grid.2x2")
                                 .frame(minHeight: Theme.buttonHeight).contentShape(Rectangle())
                         }
                         .fixedSize().accessibilityIdentifier("workspace.library")
                     }
                 }
-                if records?.incomplete == true { Text(String(localized: "Some sources couldn’t be loaded.")).font(.callout) }
+                if records?.incomplete == true { Text(ui("Some sources couldn’t be loaded.")).font(.callout) }
                 if discovery, let notice = session.notice {
-                    Text(verbatim: notice).font(.callout).accessibilityIdentifier("workspace.discovery-notice")
+                    Text(ui(notice)).font(.callout).accessibilityIdentifier("workspace.discovery-notice")
                 }
                 if let problem {
                     Text(verbatim: problem).font(.callout)
                     if discovery {
                         Button { retry += 1 } label: {
-                            Text(String(localized: "Try Again")).fontWeight(.medium)
+                            Text(ui("Try Again")).fontWeight(.medium)
                                 .padding(.horizontal, 20).frame(minHeight: 44)
                                 .background(Theme.surface, in: Capsule()).contentShape(Rectangle())
                         }
                         .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.retry-page")
                     } else {
-                        Button(String(localized: "Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-page")
+                        Button(ui("Try Again")) { retry += 1 }.accessibilityIdentifier("workspace.retry-page")
                     }
                 }
                 ScrollView {
@@ -144,7 +145,7 @@ struct WorkspaceCollectionView: View {
                                     .disabled(loading || session.saving || session.loading || problem != nil)
                             }
                             if items.isEmpty {
-                                Text(query.isEmpty ? String(localized: "Nothing here yet") : String(localized: "No matches"))
+                                Text(query.isEmpty ? ui("Nothing here yet") : ui("No matches"))
                                     .foregroundStyle(Theme.secondaryText).padding(.vertical, 28)
                             }
                             ForEach(discovery ? [] : items) { row in
@@ -166,8 +167,9 @@ struct WorkspaceCollectionView: View {
                                                     rowStatus(row)
                                                 }
                                             }
-                                            if !row.body.isEmpty {
-                                                Text(verbatim: row.body).font(.body)
+                                            let detail = row.displayBody(ui)
+                                            if !detail.isEmpty {
+                                                Text(verbatim: detail).font(.body)
                                                     .foregroundStyle(stackedSkills ? Theme.workspaceSecondary : Theme.secondaryText)
                                                     .lineLimit(stackedSkills ? nil : 3)
                                             }
@@ -181,7 +183,7 @@ struct WorkspaceCollectionView: View {
                                 Divider()
                             }
                             if let cursor = records.cursor, !loading && problem == nil {
-                                Button(String(localized: "Load more")) { Task { await load(cursor) } }
+                                Button(ui("Load more")) { Task { await load(cursor) } }
                                     .buttonStyle(PillButtonStyle(kind: .secondary))
                                     .accessibilityIdentifier("workspace.more-results").padding(.vertical, 16)
                             }
@@ -225,7 +227,7 @@ struct WorkspaceCollectionView: View {
 
     @ViewBuilder private func rowStatus(_ row: Row) -> some View {
         if let enabled = row.enabled {
-            Text(enabled ? String(localized: "On") : String(localized: "Off")).font(.callout)
+            Text(enabled ? ui("On") : ui("Off")).font(.callout)
         }
         Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
             .accessibilityHidden(true)
@@ -270,64 +272,64 @@ struct WorkspaceCollectionView: View {
         } catch {
             if request == loadID, !Task.isCancelled {
                 if cursor == nil { records = nil }
-                problem = discovery ? String(localized: "Couldn’t load this list.") : error.localizedDescription
+                problem = discovery ? ui("Couldn’t load this list.") : ui.error(error)
             }
         }
     }
 
     private var settings: some View {
         Form {
-            if let notice = session.notice { Text(verbatim: notice) }
-            Section(String(localized: "General")) {
+            if let notice = session.notice { Text(ui(notice)) }
+            Section(ui("General")) {
                 if let enabled = session.index?.automaticHelp {
                     Toggle(isOn: Binding(get: { session.index?.automaticHelp ?? enabled }, set: session.changeAutomaticHelp)) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(String(localized: "Automatic help"))
-                            Text(String(localized: "Get relevant updates when something changes. Your reminders and schedules are separate."))
+                            Text(ui("Automatic help"))
+                            Text(ui("Get relevant updates when something changes. Your reminders and schedules are separate."))
                                 .font(.callout).foregroundStyle(Theme.secondaryText)
                         }
                     }.toggleStyle(.switch)
                         .disabled(readingSettings || session.saving || session.loading)
                         .accessibilityIdentifier("workspace.automatic-help")
                 }
-                destination(String(localized: "Appearance and language"), "paintbrush", "settings/general")
+                destination(ui("Appearance and language"), "paintbrush", "settings/general")
                 if index.modelChoice {
                     Button { choosingModel = true } label: {
                         HStack(spacing: 12) {
-                            Label(String(localized: "Models"), systemImage: "cpu")
+                            Label(ui("Models"), systemImage: "cpu")
                             Spacer()
                             if let model = index.defaultModel { Text(verbatim: model.modelId).lineLimit(1).foregroundStyle(Theme.secondaryText) }
                             Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
                         }.frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/models")
-                } else { destination(String(localized: "Models"), "cpu", "settings/models", index.defaultModel?.modelId) }
+                } else { destination(ui("Models"), "cpu", "settings/models", index.defaultModel?.modelId) }
                 if index.voiceInput {
                     Button { choosingVoice = true } label: {
                         HStack {
-                            Label(String(localized: "Voice settings"), systemImage: "mic")
+                            Label(ui("Voice settings"), systemImage: "mic")
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(Theme.secondaryText)
                         }.frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.destination.settings/voiceinput")
                 }
-                destination(String(localized: "Host"), "desktopcomputer", "settings/connections", session.host.name)
+                destination(ui("Host"), "desktopcomputer", "settings/connections", session.host.name)
             }
             if index.finishedLine || index.runLimits {
                 WorkspaceTaskPreferences(client: client, session: session, index: index, saving: $savingTasks)
             }
-            Section(String(localized: "Workspace")) {
-                if index.order.all.contains("connectors") { destination(String(localized: "Connectors"), "square.grid.2x2", "connectors") }
-                if !index.nativeSkillSheet { destination(String(localized: "Skills"), "wrench.and.screwdriver", "settings/skills") }
-                destination(String(localized: "Browser"), "globe", "settings/browser")
-                destination(String(localized: "Secure store"), "lock", "settings/secrets")
-                destination(String(localized: "Permissions"), "hand.raised", "settings/permissions")
-                destination(String(localized: "Devices"), "iphone", "settings/security")
-                destination(String(localized: "Data controls"), "externaldrive", "settings/data")
-                destination(String(localized: "Voice and avatar"), "waveform", "settings/voice")
-                destination(String(localized: "Help & support"), "questionmark.circle", "settings/help")
-                destination(String(localized: "Legal info"), "info.circle", "settings/legal")
+            Section(ui("Workspace")) {
+                if index.order.all.contains("connectors") { destination(ui("Connectors"), "square.grid.2x2", "connectors") }
+                if !index.nativeSkillSheet { destination(ui("Skills"), "wrench.and.screwdriver", "settings/skills") }
+                destination(ui("Browser"), "globe", "settings/browser")
+                destination(ui("Secure store"), "lock", "settings/secrets")
+                destination(ui("Permissions"), "hand.raised", "settings/permissions")
+                destination(ui("Devices"), "iphone", "settings/security")
+                destination(ui("Data controls"), "externaldrive", "settings/data")
+                destination(ui("Voice and avatar"), "waveform", "settings/voice")
+                destination(ui("Help & support"), "questionmark.circle", "settings/help")
+                destination(ui("Legal info"), "info.circle", "settings/legal")
             }
         }
         .formStyle(.grouped)
@@ -349,12 +351,13 @@ struct WorkspaceCollectionView: View {
         }
         .buttonStyle(WorkspacePress())
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-        .accessibilityHint(native ? "" : String(localized: "Open full workspace"))
+        .accessibilityHint(native ? "" : ui("Open full workspace"))
         .accessibilityIdentifier("workspace.destination.\(path)")
     }
 }
 
 struct WorkspaceItemView: View {
+    @Environment(\.workspaceStrings) private var ui
     let item: WorkspaceClient.Collection.Row
     let client: WorkspaceClient
     let session: WorkspaceSession
@@ -382,9 +385,9 @@ struct WorkspaceItemView: View {
                 if let skill {
                     Text(verbatim: skill.description).foregroundStyle(Theme.workspaceSecondary)
                         .accessibilityIdentifier("workspace.skill-description")
-                    if let listing, listing.learned != nil { Text(listing.usage).font(.footnote).foregroundStyle(Theme.workspaceSecondary) }
+                    if let listing, listing.learned != nil { Text(listing.usage(ui)).font(.footnote).foregroundStyle(Theme.workspaceSecondary) }
                 }
-            } else { Text(verbatim: skill?.description ?? item.body) }
+            } else { Text(verbatim: skill?.description ?? item.displayBody(ui)) }
             if let skill {
                 if !fromChat { Divider() }
                 WorkspaceText(text: skill.instructions, markdown: true)
@@ -397,16 +400,16 @@ struct WorkspaceItemView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: fromChat ? 12 : 16) {
             HStack {
-                Text(verbatim: spaceDetails ? String(localized: "Space") : item.title).font(.title2.weight(.semibold)).lineLimit(2)
+                Text(verbatim: spaceDetails ? ui("Space") : item.title).font(.title2.weight(.semibold)).lineLimit(2)
                     .accessibilityIdentifier("workspace.item-title")
                 Spacer()
                 if fromChat || listing != nil, let skill, skill.personal {
-                    WorkspaceAction(title: String(localized: "Edit skill"), icon: "pencil", id: "edit-skill", size: 44) { editing = skill }
+                    WorkspaceAction(title: ui("Edit skill"), icon: "pencil", id: "edit-skill", size: 44) { editing = skill }
                 } else if !fromChat, listing == nil, let skill, skill.personal && skill.removalRevision != nil {
-                    WorkspaceAction(title: String(localized: "Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
+                    WorkspaceAction(title: ui("Delete skill"), icon: "trash", id: "delete-skill", size: 44) { removing = true }
                         .disabled(saving)
                 }
-                WorkspaceAction(title: fromChat || listing != nil ? String(localized: "Close") : String(localized: "Done"), icon: "xmark", id: "close-item", size: fromChat || listing != nil ? 44 : 36) { dismiss() }
+                WorkspaceAction(title: fromChat || listing != nil ? ui("Close") : ui("Done"), icon: "xmark", id: "close-item", size: fromChat || listing != nil ? 44 : 36) { dismiss() }
                     .disabled(saving)
             }
             if fromChat {
@@ -418,14 +421,14 @@ struct WorkspaceItemView: View {
             if let problem { Text(verbatim: problem).font(.callout) }
             if !fromChat, listing == nil, let skill {
                 if skill.personal {
-                    Button(String(localized: "Edit skill")) { editing = skill }
+                    Button(ui("Edit skill")) { editing = skill }
                         .buttonStyle(PillButtonStyle(kind: .secondary))
                         .disabled(saving)
                         .accessibilityIdentifier("workspace.edit-skill")
                 }
                 let enabled = skill.enabled
-                Button(enabled ? String(localized: "Turn off") : String(localized: "Turn on")) {
-                    guard session.uses(client) else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+                Button(enabled ? ui("Turn off") : ui("Turn on")) {
+                    guard session.uses(client) else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
                     saving = true
                     Task {
                         defer { saving = false }
@@ -433,32 +436,32 @@ struct WorkspaceItemView: View {
                             try await client.setSkill(item.id, enabled: !enabled)
                             changed()
                             dismiss()
-                        } catch { problem = error.localizedDescription }
+                        } catch { problem = ui.error(error) }
                     }
                 }.buttonStyle(PillButtonStyle(kind: .secondary)).disabled(saving).accessibilityIdentifier("workspace.toggle-skill")
             } else if needsSkill {
                 if problem != nil {
                     Button { retry += 1 } label: {
-                        Text(String(localized: "Try Again")).frame(minHeight: 44).contentShape(Rectangle())
+                        Text(ui("Try Again")).frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("workspace.retry-skill")
                 }
             } else if let path = item.path, !item.missing {
-                Button(String(localized: "Open full workspace")) {
+                Button(ui("Open full workspace")) {
                     dismiss()
                     session.openFull(path)
                 }
                 .buttonStyle(PillButtonStyle(kind: .secondary))
                 .accessibilityIdentifier("workspace.open-item")
             } else {
-                Text(String(localized: "This item is unavailable.")).font(.callout)
+                Text(ui("This item is unavailable.")).font(.callout)
             }
         }
         .padding(20).interactiveDismissDisabled(saving)
         .task(id: "\(item.id):\(retry):\(fromChat ? session.reload : 0)") { await loadSkill() }
-        .alert(String(localized: "Delete \(item.title)?"), isPresented: $removing, presenting: skill) { original in
-            Button(String(localized: "Delete skill"), role: .destructive) {
-                guard session.uses(client), !saving else { problem = WorkspaceClient.Issue.replaced.localizedDescription; return }
+        .alert(ui("Delete \(item.title)?"), isPresented: $removing, presenting: skill) { original in
+            Button(ui("Delete skill"), role: .destructive) {
+                guard session.uses(client), !saving else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
                 saving = true
                 Task {
                     defer { saving = false }
@@ -466,11 +469,11 @@ struct WorkspaceItemView: View {
                         try await client.deleteSkill(original)
                         changed()
                         dismiss()
-                    } catch { problem = error.localizedDescription }
+                    } catch { problem = ui.error(error) }
                 }
             }.accessibilityIdentifier("workspace.confirm-delete-skill")
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        } message: { _ in Text(String(localized: "This removes the personal skill and its files from this workspace.")) }
+            Button(ui("Cancel"), role: .cancel) {}
+        } message: { _ in Text(ui("This removes the personal skill and its files from this workspace.")) }
         .sheet(item: $editing) { original in
             WorkspaceRecordEditor(.skill(original), client: client, session: session) {
                 changed()
@@ -500,7 +503,7 @@ struct WorkspaceItemView: View {
             skill = detail
         } catch {
             if !Task.isCancelled {
-                problem = (error as? ComputerAPI.Failure)?.status == 404 ? String(localized: "Skill unavailable") : error.localizedDescription
+                problem = (error as? ComputerAPI.Failure)?.status == 404 ? ui("Skill unavailable") : ui.error(error)
             }
         }
     }

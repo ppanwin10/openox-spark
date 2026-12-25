@@ -6,6 +6,7 @@ import UIKit
 #endif
 
 struct WorkspaceActivity: View {
+    @Environment(\.workspaceStrings) private var ui
     let request: WorkspaceClient.Request
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -17,7 +18,7 @@ struct WorkspaceActivity: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "list.bullet")
-                    Text(String(localized: "Activity"))
+                    Text(ui("Activity"))
                     if !request.steps.isEmpty { Text("\(request.steps.count)").monospacedDigit() }
                     Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(expanded ? 90 : 0))
                 }
@@ -25,15 +26,15 @@ struct WorkspaceActivity: View {
                 .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(WorkspacePress())
-            .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            .accessibilityValue(expanded ? ui("Expanded") : ui("Collapsed"))
             .accessibilityIdentifier("workspace.activity.\(request.id)")
             if expanded {
                 ForEach(request.steps) { step in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         switch step.state {
-                        case .running: Image(systemName: "clock").accessibilityLabel(String(localized: "Running"))
-                        case .failed: Image(systemName: "xmark.circle").accessibilityLabel(String(localized: "Failed"))
-                        case .succeeded: Image(systemName: "checkmark.circle").accessibilityLabel(String(localized: "Completed"))
+                        case .running: Image(systemName: "clock").accessibilityLabel(ui("Running"))
+                        case .failed: Image(systemName: "xmark.circle").accessibilityLabel(ui("Failed"))
+                        case .succeeded: Image(systemName: "checkmark.circle").accessibilityLabel(ui("Completed"))
                         }
                         Text(verbatim: step.purpose.isEmpty ? step.name : step.purpose).textSelection(.enabled)
                     }.font(.callout).padding(.vertical, 4)
@@ -48,6 +49,7 @@ struct WorkspaceActivity: View {
 }
 
 struct WorkspaceQueueOptions: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let target: String
     var inline = false
@@ -55,7 +57,7 @@ struct WorkspaceQueueOptions: View {
 
     var body: some View {
         if session.quote != nil || session.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
-            Text(String(localized: "Replies and skills can be sent after this task finishes.")).font(.callout)
+            Text(ui("Replies and skills can be sent after this task finishes.")).font(.callout)
         } else if inline {
             if session.canSend {
                 sendAfter.font(.system(size: 13)).foregroundStyle(Theme.workspaceSecondary)
@@ -65,7 +67,7 @@ struct WorkspaceQueueOptions: View {
         } else if !session.text.isEmpty || !session.files.isEmpty {
             let layout = type >= .xxLarge ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
-                Label(String(localized: "Send to task"), systemImage: "arrow.up.circle")
+                Label(ui("Send to task"), systemImage: "arrow.up.circle")
                     .foregroundStyle(Theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 sendAfter
@@ -75,7 +77,7 @@ struct WorkspaceQueueOptions: View {
 
     private var sendAfter: some View {
         Button { Task { await session.submit(target: target, steer: false) } } label: {
-            Text(String(localized: "Send after it finishes"))
+            Text(ui("Send after it finishes"))
                 .padding(.horizontal, inline ? 2 : 0)
                 .frame(minHeight: inline ? 26 : 44).contentShape(Rectangle())
         }
@@ -84,13 +86,14 @@ struct WorkspaceQueueOptions: View {
 }
 
 struct WorkspaceWaitingMessage: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let item: WorkspaceClient.Chat.Queued
     let chatID: Int
 
     private var status: String {
-        if item.held == true { return String(localized: "Held for review") }
-        return item.steer == true ? String(localized: "Waiting for the task to read this") : String(localized: "Waiting for the task to finish")
+        if item.held == true { return ui("Held for review") }
+        return item.steer == true ? ui("Waiting for the task to read this") : ui("Waiting for the task to finish")
     }
 
     var body: some View {
@@ -104,13 +107,13 @@ struct WorkspaceWaitingMessage: View {
                 Spacer()
                 if item.attachments.allSatisfy({ $0.belongs(to: chatID) }) {
                     Button { Task { await session.takeBack(item, in: chatID) } } label: {
-                        Text(item.held == true ? String(localized: "Return to draft") : String(localized: "Cancel"))
+                        Text(item.held == true ? ui("Return to draft") : ui("Cancel"))
                             .fontWeight(.medium).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress()).disabled(session.sending || session.delivery != nil)
                     .accessibilityIdentifier("workspace.take-back.\(item.id)")
                 } else {
-                    Button(String(localized: "Open full workspace")) { session.openFull(session.fullPath) }
+                    Button(ui("Open full workspace")) { session.openFull(session.fullPath) }
                         .accessibilityIdentifier("workspace.waiting-full.\(item.id)")
                 }
             }.font(.callout)
@@ -123,6 +126,7 @@ struct WorkspaceWaitingMessage: View {
 }
 
 struct WorkspaceRerunWarning: View {
+    @Environment(\.workspaceStrings) private var ui
     let message: String
     let dismiss: (Bool) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 15
@@ -145,7 +149,7 @@ struct WorkspaceRerunWarning: View {
             VStack(alignment: .leading, spacing: 2) {
                 ViewThatFits(in: .vertical) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "This changed somewhere else"))
+                        Text(ui("This changed somewhere else"))
                             .font(.system(size: titleSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
                         reason
                     }
@@ -155,7 +159,7 @@ struct WorkspaceRerunWarning: View {
                 }
                 .frame(maxHeight: 128, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
                 Button { dismiss(true) } label: {
-                    Text(String(localized: "Reload"))
+                    Text(ui("Reload"))
                         .font(.system(size: detailSize, weight: .medium))
                         .padding(.horizontal, 12).frame(minHeight: 32)
                         .background(Theme.text.opacity(0.07), in: Capsule())
@@ -164,7 +168,7 @@ struct WorkspaceRerunWarning: View {
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.rerun-reload")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "rerun-dismiss", size: 28, glyph: 12) {
+            WorkspaceAction(title: ui("Close"), icon: "xmark", id: "rerun-dismiss", size: 28, glyph: 12) {
                 dismiss(false)
             }
             .padding(.trailing, -6).padding(.top, -4)
@@ -178,6 +182,7 @@ struct WorkspaceRerunWarning: View {
 }
 
 struct WorkspaceRerunText: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
@@ -186,21 +191,21 @@ struct WorkspaceRerunText: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(String(localized: "Review draft")).font(.headline)
+                Text(ui("Review draft")).font(.headline)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "rerun-close", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "rerun-close", size: 44) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(String(localized: "The result is unverified. This text stays in this session and won’t be sent automatically."))
+                    Text(ui("The result is unverified. This text stays in this session and won’t be sent automatically."))
                         .foregroundStyle(Theme.secondaryText)
                     if let edit = session.recoveryText?.edit {
-                        Text(String(localized: "Edited message")).font(.headline)
+                        Text(ui("Edited message")).font(.headline)
                         Text(verbatim: edit).textSelection(.enabled)
                     }
                     if let draft = session.recoveryText?.draft {
-                        Text(String(localized: "Unsent draft")).font(.headline)
+                        Text(ui("Unsent draft")).font(.headline)
                         Text(verbatim: draft).textSelection(.enabled)
                     }
                     if let problem { Text(verbatim: problem).foregroundStyle(Theme.danger) }
@@ -210,19 +215,19 @@ struct WorkspaceRerunText: View {
                 Button {
                     Task {
                         do { try await session.leaveRerunRecovery(); dismiss() }
-                        catch { problem = error.localizedDescription }
+                        catch { problem = ui.error(error) }
                     }
                 } label: {
-                    Text(String(localized: "Return to chats")).fontWeight(.medium)
+                    Text(ui("Return to chats")).fontWeight(.medium)
                         .frame(maxWidth: .infinity, minHeight: 44).background(Theme.surface, in: Capsule()).contentShape(Capsule())
                 }
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.rerun-return")
             } else {
-                Button(String(localized: "Discard"), role: .destructive) { discard = true }
+                Button(ui("Discard"), role: .destructive) { discard = true }
                     .accessibilityIdentifier("workspace.rerun-discard")
-                    .alert(String(localized: "Discard this saved text?"), isPresented: $discard) {
-                        Button(String(localized: "Cancel"), role: .cancel) {}
-                        Button(String(localized: "Discard"), role: .destructive) { session.discardUnverifiedText(); dismiss() }
+                    .alert(ui("Discard this saved text?"), isPresented: $discard) {
+                        Button(ui("Cancel"), role: .cancel) {}
+                        Button(ui("Discard"), role: .destructive) { session.discardUnverifiedText(); dismiss() }
                             .accessibilityIdentifier("workspace.rerun-discard-confirm")
                     }
             }
@@ -238,6 +243,7 @@ struct WorkspaceRerunText: View {
 }
 
 struct WorkspaceReplyPreview: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let quote: WorkspaceClient.Quote
     let covered: Bool
@@ -264,10 +270,10 @@ struct WorkspaceReplyPreview: View {
                         HStack(spacing: 6) {
                             if request != nil {
                                 ProgressView().controlSize(.small).frame(width: 14, height: 14).accessibilityHidden(true)
-                                Text(String(localized: "Checking original message…"))
+                                Text(ui("Checking original message…"))
                             } else {
                                 Image("ChatReply").resizable().frame(width: 14, height: 14).accessibilityHidden(true)
-                                Text(String(localized: "Replying to a message"))
+                                Text(ui("Replying to a message"))
                             }
                         }
                         .font(.system(size: headingSize))
@@ -279,20 +285,20 @@ struct WorkspaceReplyPreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(unavailable || request != nil)
-                .accessibilityLabel(request == nil ? String(localized: "Original message") : String(localized: "Checking original message…"))
+                .accessibilityLabel(request == nil ? ui("Original message") : ui("Checking original message…"))
                 .accessibilityValue(Text(verbatim: quote.excerpt))
                 .accessibilityIdentifier(request == nil ? "workspace.reply-source" : "workspace.reply-checking")
-                .help(String(localized: "Original message"))
+                .help(ui("Original message"))
                 Button(action: cancel) {
                     TabGlyph(key: "close").stroke(style: .navigation(16)).frame(width: 16, height: 16)
                         .foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(covered || session.sending || session.delivery != nil)
-                .accessibilityLabel(String(localized: "Cancel reply")).accessibilityIdentifier("workspace.cancel-reply")
-                .help(String(localized: "Cancel reply")).padding(.top, -6)
+                .accessibilityLabel(ui("Cancel reply")).accessibilityIdentifier("workspace.cancel-reply")
+                .help(ui("Cancel reply")).padding(.top, -6)
             }
             if quote.truncated {
-                Text(String(localized: "Only the first 4,000 characters will be quoted."))
+                Text(ui("Only the first 4,000 characters will be quoted."))
                     .font(.caption).foregroundStyle(Theme.workspaceSecondary)
             }
             if let issue {
@@ -315,14 +321,15 @@ struct WorkspaceReplyPreview: View {
                 session.accessFailed(error, from: client)
                 let status = (error as? ComputerAPI.Failure)?.status
                 issue = status == 404 || status == 409 || error as? WorkspaceClient.Issue == .incompatible
-                    ? String(localized: "Original message is unavailable or changed. Cancel and select the current source again.")
-                    : String(localized: "Couldn’t open the original message. Select the quote to try again.")
+                    ? ui("Original message is unavailable or changed. Cancel and select the current source again.")
+                    : ui("Couldn’t open the original message. Select the quote to try again.")
             }
         }
     }
 }
 
 struct WorkspaceDraftAccessories: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let cancel: () -> Void
 
@@ -332,10 +339,10 @@ struct WorkspaceDraftAccessories: View {
                 Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: quote.excerpt).lineLimit(2)
-                    if quote.truncated { Text(String(localized: "Only the first 4,000 characters will be quoted.")).font(.caption) }
+                    if quote.truncated { Text(ui("Only the first 4,000 characters will be quoted.")).font(.caption) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                WorkspaceAction(title: String(localized: "Cancel reply"), icon: "xmark", id: "cancel-reply", size: 44, glyph: 13) {
+                WorkspaceAction(title: ui("Cancel reply"), icon: "xmark", id: "cancel-reply", size: 44, glyph: 13) {
                     session.cancelReply()
                 }.disabled(session.sending || session.delivery != nil)
             }
@@ -348,7 +355,7 @@ struct WorkspaceDraftAccessories: View {
                         HStack(spacing: 4) {
                             Image(systemName: "doc").accessibilityHidden(true)
                             Text(verbatim: file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 176)
-                            WorkspaceAction(title: String(localized: "Detach \(file.name)"), icon: "xmark", id: "detach.\(index)", size: 44, glyph: 13) {
+                            WorkspaceAction(title: ui("Detach \(file.name)"), icon: "xmark", id: "detach.\(index)", size: 44, glyph: 13) {
                                 session.detach(file)
                             }.disabled(session.sending || session.delivery != nil)
                         }
@@ -360,9 +367,9 @@ struct WorkspaceDraftAccessories: View {
         if let name = session.uploading {
             HStack {
                 ProgressView().controlSize(.small)
-                Text(String(localized: "Uploading \(name)…")).lineLimit(1).truncationMode(.middle)
+                Text(ui("Uploading \(name)…")).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button(String(localized: "Cancel"), action: cancel)
+                Button(ui("Cancel"), action: cancel)
                     .frame(minHeight: 44).accessibilityIdentifier("workspace.cancel-upload")
             }.font(.callout)
         }
@@ -370,6 +377,7 @@ struct WorkspaceDraftAccessories: View {
 }
 
 struct WorkspaceUpdate: View {
+    @Environment(\.workspaceStrings) private var ui
     let note: WorkspaceClient.Block.Kind.Note
     let session: WorkspaceSession
 
@@ -377,13 +385,13 @@ struct WorkspaceUpdate: View {
         let finished = note.kind == "finished"
         let name = note.name ?? ""
         VStack(alignment: .leading, spacing: 6) {
-            Label(finished ? String(localized: "Finished: \(name)") : String(localized: "Update · \(name)"),
+            Label(finished ? ui("Finished: \(name)") : ui("Update · \(name)"),
                   systemImage: finished ? "checkmark.circle" : note.kind == "terminal" ? "exclamationmark.triangle" : "clock")
                 .font(.callout.weight(.medium))
-            if let summary = note.updateText, !summary.isEmpty { Text(verbatim: summary).textSelection(.enabled) }
+            if let summary = note.updateText(ui), !summary.isEmpty { Text(verbatim: summary).textSelection(.enabled) }
             if let url = note.updateSource, let site = url.host {
                 Link(destination: url) {
-                    Label(String(localized: "Source: \(site)"), systemImage: "arrow.up.forward")
+                    Label(ui("Source: \(site)"), systemImage: "arrow.up.forward")
                         .font(.callout).frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .modifier(WorkspaceLinkReview())
@@ -392,7 +400,7 @@ struct WorkspaceUpdate: View {
                 Button {
                     session.select(chat == session.index?.main ? .main : .side(chat))
                 } label: {
-                    Label(String(localized: "Open"), systemImage: "arrow.right").frame(minHeight: 44).contentShape(Rectangle())
+                    Label(ui("Open"), systemImage: "arrow.right").frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspacePress()).disabled(session.sending)
                 .accessibilityIdentifier("workspace.finished-chat.\(chat)")
@@ -409,7 +417,7 @@ extension WorkspaceSession {
         #if os(macOS)
         NSPasteboard.general.clearContents()
         if !NSPasteboard.general.setString(text, forType: .string) {
-            notice = String(localized: "Couldn’t copy text.")
+            notice = "Couldn’t copy text."
         }
         #else
         UIPasteboard.general.string = text
@@ -418,12 +426,13 @@ extension WorkspaceSession {
 }
 
 struct WorkspaceReadAction: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let target: WorkspaceClient.MessageTarget
     let answer, id: String
 
     var body: some View {
-        if !answer.isEmpty, let title = session.reader.title(for: target) {
+        if !answer.isEmpty, let title = session.reader.title(for: target, ui: ui) {
             Button {
                 session.reader.toggle(target, answer: answer, in: session)
             } label: {
@@ -435,6 +444,7 @@ struct WorkspaceReadAction: View {
 }
 
 struct WorkspaceInvokedSkill: View {
+    @Environment(\.workspaceStrings) private var ui
     let name: String
     let blockID: String
     let open: () -> Void
@@ -444,7 +454,7 @@ struct WorkspaceInvokedSkill: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18)
         Button(action: open) {
-            Text(verbatim: name == "import-memory" ? String(localized: "Import memory") : "/\(name)")
+            Text(verbatim: name == "import-memory" ? ui("Import memory") : "/\(name)")
                 .font(.system(size: size)).foregroundStyle(Theme.text)
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14).padding(.vertical, 10).frame(minWidth: 44, minHeight: 44)
@@ -461,6 +471,7 @@ struct WorkspaceInvokedSkill: View {
 }
 
 struct WorkspaceMessageMenu: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat
     let block: WorkspaceClient.Block
@@ -473,13 +484,13 @@ struct WorkspaceMessageMenu: View {
     var body: some View {
         VStack(spacing: 0) {
             if let agent = target?.agentEmoji {
-                Text(verbatim: agent).accessibilityLabel(String(localized: "Agent reaction: \(agent)"))
+                Text(verbatim: agent).accessibilityLabel(ui("Agent reaction: \(agent)"))
             }
             let menu = Menu {
                 if let target {
                     Button {
                         Task { await session.reply(to: target) }
-                    } label: { Label(String(localized: "Reply"), systemImage: "arrowshape.turn.up.left") }
+                    } label: { Label(ui("Reply"), systemImage: "arrowshape.turn.up.left") }
                         .disabled(session.destination == nil)
                         .accessibilityIdentifier("workspace.reply.\(block.id)")
                     Menu {
@@ -487,18 +498,18 @@ struct WorkspaceMessageMenu: View {
                             Button {
                                 Task { await session.react(emoji, to: target, in: chat) }
                             } label: {
-                                if target.emoji == emoji { Label(String(localized: "Remove \(emoji)"), systemImage: "minus.circle") }
+                                if target.emoji == emoji { Label(ui("Remove \(emoji)"), systemImage: "minus.circle") }
                                 else { Text(verbatim: emoji) }
                             }
                             .accessibilityIdentifier("workspace.react.\(index)")
                         }
-                    } label: { Label(String(localized: "React"), systemImage: "face.smiling") }
+                    } label: { Label(ui("React"), systemImage: "face.smiling") }
                         .accessibilityIdentifier("workspace.reactions")
                 }
                 if let item {
                     WorkspaceMessageCommands(session: session, item: item, select: select)
                 } else {
-                    Button { session.copyMessage(message) } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }
+                    Button { session.copyMessage(message) } label: { Label(ui("Copy"), systemImage: "doc.on.doc") }
                         .accessibilityIdentifier("workspace.copy.\(block.id)")
                     if let target {
                         WorkspaceReadAction(session: session, target: target, answer: replyText, id: block.id)
@@ -512,8 +523,8 @@ struct WorkspaceMessageMenu: View {
             }
             .menuIndicator(.hidden)
             .disabled(session.sending)
-            .help(String(localized: "Message actions"))
-            .accessibilityLabel(String(localized: "Message actions"))
+            .help(ui("Message actions"))
+            .accessibilityLabel(ui("Message actions"))
             .accessibilityValue(target?.emoji ?? "")
             .accessibilityIdentifier("workspace.actions.\(block.id)")
             #if os(macOS)
@@ -531,16 +542,17 @@ extension WorkspaceClient.Block {
         kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates" || kind.title == "Share one window?")
     }
 
-    func permissionText(_ text: String) -> String {
+    func permissionText(_ text: String, ui: WorkspaceStrings) -> String {
         guard scopedRead else { return text }
         return text.components(separatedBy: "\n").map { line in
             if line.isEmpty || line.hasPrefix("~/") { return line }
-            return Bundle.main.localizedString(forKey: line, value: line, table: nil)
+            return ui.catalog(line)
         }.joined(separator: "\n")
     }
 }
 
 struct WorkspaceDecisionReceipt: View {
+    @Environment(\.workspaceStrings) private var ui
     let block: WorkspaceClient.Block
     let prompt: String
 
@@ -548,12 +560,12 @@ struct WorkspaceDecisionReceipt: View {
         let kind = block.kind
         if kind.secure != true && (kind.promptKind == "choice" || kind.promptKind == "approval") {
             VStack(alignment: .leading, spacing: 6) {
-                if let title = kind.title { Text(verbatim: block.permissionText(title)).fontWeight(.medium) }
-                Text(verbatim: block.permissionText(prompt)).foregroundStyle(Theme.secondaryText)
+                if let title = kind.title { Text(verbatim: block.permissionText(title, ui: ui)).fontWeight(.medium) }
+                Text(verbatim: block.permissionText(prompt, ui: ui)).foregroundStyle(Theme.secondaryText)
                 if let answer = kind.answer {
-                    let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site") : nil
+                    let label = kind.promptKind == "approval" ? WorkspaceClient.Chat.Approval(rawValue: answer)?.label(site: kind.persistentScope == "site", ui: ui) : nil
                     Label(label ?? answer, systemImage: "person.crop.circle")
-                } else { Text(verbatim: kind.resolution ?? String(localized: "Not answered")) }
+                } else { Text(verbatim: kind.resolution ?? ui("Not answered")) }
             }
             .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
             .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -568,26 +580,26 @@ private struct SpaceRead {
     let filter: String
     let fields: [Field]
 
-    init?(_ kind: WorkspaceClient.Block.Kind) {
+    init?(_ kind: WorkspaceClient.Block.Kind, ui: WorkspaceStrings) {
         guard kind.promptKind == "approval", kind.title == "Check Spaces and updates",
               kind.secure != true, kind.persistentScope == nil else { return nil }
         let detail = kind.detail ?? "{}"
         guard detail.utf8.count <= 32_768,
               let args = try? JSONSerialization.jsonObject(with: Data(detail.utf8)) as? [String: Any] else { return nil }
         let query = args["q"] as? String
-        filter = query.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? String(localized: "All spaces")
+        filter = query.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? ui("All spaces")
         var rows: [Field] = []
-        if query != nil { rows.append(Field(id: "q", label: String(localized: "Search filter"), value: filter)) }
+        if query != nil { rows.append(Field(id: "q", label: ui("Search filter"), value: filter)) }
         if let raw = args["sort"] as? String, let sort = WorkspaceClient.LibraryFilter.Sort(rawValue: raw) {
-            rows.append(Field(id: "sort", label: String(localized: "Sort by"),
-                              value: sort == .name ? String(localized: "Name A-Z") : String(localized: "Recently modified")))
+            rows.append(Field(id: "sort", label: ui("Sort by"),
+                              value: sort == .name ? ui("Name A-Z") : ui("Recently modified")))
         }
         if let number = args["limit"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
            let limit = number as? Int, (1...30).contains(limit) {
-            rows.append(Field(id: "limit", label: String(localized: "Results per page"), value: limit.formatted()))
+            rows.append(Field(id: "limit", label: ui("Results per page"), value: limit.formatted()))
         }
         if let cursor = args["cursor"] as? String {
-            rows.append(Field(id: "cursor", label: String(localized: "Page token"), value: cursor))
+            rows.append(Field(id: "cursor", label: ui("Page token"), value: cursor))
         }
         guard rows.count == args.count else { return nil }
         fields = rows
@@ -595,6 +607,7 @@ private struct SpaceRead {
 }
 
 private struct SpaceReadDetails: View {
+    @Environment(\.workspaceStrings) private var ui
     let request: SpaceRead
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -602,9 +615,9 @@ private struct SpaceReadDetails: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(String(localized: "Request details")).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(ui("Request details")).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                WorkspaceAction(title: String(localized: "Close"), icon: "xmark", id: "space-read-close", size: 44) { dismiss() }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "space-read-close", size: 44) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
             ScrollView {
@@ -632,6 +645,7 @@ private struct SpaceReadDetails: View {
 }
 
 struct WorkspaceDecisionCard: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let chat: WorkspaceClient.Chat
     let prompt: WorkspaceClient.Chat.Prompt
@@ -646,15 +660,15 @@ struct WorkspaceDecisionCard: View {
         let disclosure = "These semantic objects are shared with this model. Sources are not independently verified. Publication does not run an Idea, create a Goal, schedule work or modify MEMORY."
         let body = block.kind.prompt ?? prompt.prompt
         let ideas = page == .ideas
-        let heading = ideas ? String(localized: "Save ideas") : String(localized: "Publish Feed updates")
-        let empty = ideas ? String(localized: "No ideas to save in this request.") : String(localized: "No Feed items to publish in this request.")
-        let count = ideas ? String(localized: "Proposed ideas: \(names.count)") : String(localized: "Proposed Feed items: \(names.count)")
+        let heading = ideas ? ui("Save ideas") : ui("Publish Feed updates")
+        let empty = ideas ? ui("No ideas to save in this request.") : ui("No Feed items to publish in this request.")
+        let count = ideas ? ui("Proposed ideas: \(names.count)") : ui("Proposed Feed items: \(names.count)")
         return VStack(alignment: .leading, spacing: 10) {
             Label(heading, systemImage: "shield").font(.headline)
             if body.hasSuffix(disclosure) {
                 let purpose = String(body.dropLast(disclosure.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !purpose.isEmpty { Text(verbatim: purpose).fontWeight(.medium) }
-                Text(String(localized: "These items are shared with this model. Sources aren’t independently verified. Publishing won’t start a task, create a goal, schedule work or change memory."))
+                Text(ui("These items are shared with this model. Sources aren’t independently verified. Publishing won’t start a task, create a goal, schedule work or change memory."))
                     .font(.callout)
             } else { Text(verbatim: body) }
             VStack(alignment: .leading, spacing: 5) {
@@ -662,13 +676,13 @@ struct WorkspaceDecisionCard: View {
                 ForEach(Array(names.prefix(2).enumerated()), id: \.offset) { _, name in
                     Text(verbatim: "• " + name)
                 }
-                if names.count > 2 { Text(String(localized: "See the full details for the remaining \(names.count - 2).")).font(.footnote) }
+                if names.count > 2 { Text(ui("See the full details for the remaining \(names.count - 2).")).font(.footnote) }
             }
             .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
             .padding(12).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 12))
             .accessibilityElement(children: .combine).accessibilityIdentifier("workspace.\(page.id)-proposed")
             Button { expanded.toggle() } label: {
-                Label(expanded ? String(localized: "Hide details") : String(localized: "Full details"),
+                Label(expanded ? ui("Hide details") : ui("Full details"),
                       systemImage: expanded ? "chevron.up" : "chevron.down")
                     .font(.callout.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
             }
@@ -684,29 +698,29 @@ struct WorkspaceDecisionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let titles = review.flatMap { block.publicationTitles(for: $0.source.run) }
-            let spaces = SpaceRead(block.kind)
+            let spaces = SpaceRead(block.kind, ui: ui)
             if let titles, let detail = block.kind.detail, let page = review?.source.run.kind {
                 publication(titles, detail: detail, page: page)
             } else if let spaces, let body = block.kind.prompt {
                 HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 10) {
                     Image(systemName: "shield").font(.callout).foregroundStyle(Theme.secondaryText).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(String(localized: "Check Spaces and updates")).font(.footnote.weight(.semibold))
+                        Text(ui("Check Spaces and updates")).font(.footnote.weight(.semibold))
                             .foregroundStyle(Theme.secondaryText).accessibilityAddTraits(.isHeader)
-                        Text(String(localized: "Search filter: \(spaces.filter)")).font(.callout.weight(.medium))
+                        Text(ui("Search filter: \(spaces.filter)")).font(.callout.weight(.medium))
                             .accessibilityIdentifier("workspace.space-read-filter")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     if !spaces.fields.isEmpty {
-                        WorkspaceAction(title: String(localized: "View request details"), icon: "info.circle", id: "space-read-details", size: 44) {
+                        WorkspaceAction(title: ui("View request details"), icon: "info.circle", id: "space-read-details", size: 44) {
                             inspecting = true
                         }
                         .sheet(isPresented: $inspecting) { SpaceReadDetails(request: spaces) }
                     }
                 }
-                Text(verbatim: block.permissionText(body)).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: block.permissionText(body, ui: ui)).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(verbatim: block.permissionText(prompt.prompt)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: block.permissionText(prompt.prompt, ui: ui)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
             }
             if let procedure = block.procedure {
                 VStack(alignment: .leading, spacing: 8) {
@@ -725,9 +739,9 @@ struct WorkspaceDecisionCard: View {
             layout {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
-                    let title = spaces != nil && approval == .always ? String(localized: "Always allow listing Spaces") :
-                        spaces != nil && approval == .approve ? String(localized: "Approve once") :
-                        approval?.label(site: block.kind.persistentScope == "site") ?? option
+                    let title = spaces != nil && approval == .always ? ui("Always allow listing Spaces") :
+                        spaces != nil && approval == .approve ? ui("Approve once") :
+                        approval?.label(site: block.kind.persistentScope == "site", ui: ui) ?? option
                     Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {
                         Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                             .font(.body.weight(.medium)).padding(.vertical, 10).padding(.horizontal, 14)
@@ -738,23 +752,23 @@ struct WorkspaceDecisionCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
-                    .accessibilityHint(block.scopedRead ? block.permissionText(block.kind.prompt ?? "") : "")
+                    .accessibilityHint(block.scopedRead ? block.permissionText(block.kind.prompt ?? "", ui: ui) : "")
                     .accessibilityIdentifier(simple ? "workspace.\(option.lowercased())" : "workspace.option.\(index)")
                 }
             }
             if prompt.allowsCustomAnswer {
                 HStack {
-                    TextField(String(localized: "Your answer"), text: $custom, axis: .vertical)
+                    TextField(ui("Your answer"), text: $custom, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...4).frame(minHeight: 44)
                         .accessibilityIdentifier("workspace.custom-answer")
-                    WorkspaceAction(title: String(localized: "Send answer"), icon: "arrow.up.circle.fill", id: "send-answer", size: 44, glyph: 26) {
+                    WorkspaceAction(title: ui("Send answer"), icon: "arrow.up.circle.fill", id: "send-answer", size: 44, glyph: 26) {
                         let answer = custom
                         Task { await session.respond(to: chat, option: answer, review: review) }
                     }
                     .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || custom.utf16.count > 2_000)
                 }
                 .padding(.leading, 14).background(Color.workspaceBackground, in: RoundedRectangle(cornerRadius: 20))
-                if custom.utf16.count > 2_000 { Text(String(localized: "Use 2,000 characters or fewer.")).font(.callout) }
+                if custom.utf16.count > 2_000 { Text(ui("Use 2,000 characters or fewer.")).font(.callout) }
             }
         }
         .disabled(session.sending)

@@ -129,24 +129,25 @@ enum WorkspaceOutbox {
 }
 
 struct WorkspaceOutboxStatus: View {
+    @Environment(\.workspaceStrings) private var ui
     let session: WorkspaceSession
     let state: WorkspaceOutbox.State
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let status = state == .review ? String(localized: "A waiting message needs review.") :
-            String(localized: "Saved on this device. Waiting to send.")
-        let compact = state == .review ? String(localized: "Needs review") : String(localized: "Waiting to send")
+        let status = state == .review ? ui("A waiting message needs review.") :
+            ui("Saved on this device. Waiting to send.")
+        let compact = state == .review ? ui("Needs review") : ui("Waiting to send")
         HStack {
             Text(verbatim: typeSize.isAccessibilitySize ? compact : status)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(status)
                 .accessibilityIdentifier("workspace.outbox-status")
-            WorkspaceAction(title: String(localized: "Refresh"), icon: "arrow.clockwise", id: "outbox-refresh", size: 44) {
+            WorkspaceAction(title: ui("Refresh"), icon: "arrow.clockwise", id: "outbox-refresh", size: 44) {
                 Task { await session.checkOutbox() }
             }
-            WorkspaceAction(title: String(localized: "Open full workspace"), icon: "arrow.up.forward", id: "outbox-open", size: 44) {
+            WorkspaceAction(title: ui("Open full workspace"), icon: "arrow.up.forward", id: "outbox-open", size: 44) {
                 session.openFull(session.fullPath)
             }
         }
@@ -155,6 +156,7 @@ struct WorkspaceOutboxStatus: View {
 }
 
 struct WorkspaceOfflineChat: View {
+    @Environment(\.workspaceStrings) private var ui
     @Bindable var session: WorkspaceSession
     let chat: WorkspaceClient.Chat
     @Environment(\.scenePhase) private var phase
@@ -164,22 +166,22 @@ struct WorkspaceOfflineChat: View {
         VStack(spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(String(localized: "Offline"), systemImage: "wifi.slash").font(.headline)
+                    Label(ui("Offline"), systemImage: "wifi.slash").font(.headline)
                     Text(verbatim: session.title + " · " + session.host.name).font(.callout).lineLimit(1)
                     if let at = session.savedChat?.date {
-                        Text(String(localized: "Recent messages · saved \(at.formatted(date: .abbreviated, time: .shortened))"))
+                        Text(ui("Recent messages · saved \(at.formatted(date: .abbreviated, time: .shortened))"))
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                             .accessibilityIdentifier("workspace.saved-time")
                     } else if let at = session.checkedAt {
-                        Text(String(localized: "Last connected \(at.formatted(date: .abbreviated, time: .shortened))"))
+                        Text(ui("Last connected \(at.formatted(date: .abbreviated, time: .shortened))"))
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
                 }
                 Spacer()
-                WorkspaceAction(title: String(localized: "Try Again"), icon: "arrow.clockwise", id: "offline-retry", size: 44) {
+                WorkspaceAction(title: ui("Try Again"), icon: "arrow.clockwise", id: "offline-retry", size: 44) {
                     session.reload += 1
                 }.disabled(session.loading || session.sending)
-                WorkspaceAction(title: String(localized: "Done"), icon: "xmark", id: "offline-close", size: 44) {
+                WorkspaceAction(title: ui("Done"), icon: "xmark", id: "offline-close", size: 44) {
                     dismiss()
                 }.disabled(session.sending)
             }.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -193,7 +195,7 @@ struct WorkspaceOfflineChat: View {
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             }
                         }
-                        if let message = block.message, !message.isEmpty {
+                        if let message = block.message(ui), !message.isEmpty {
                             WorkspaceText(text: message, markdown: !block.fromPerson && session.savedChat == nil).textSelection(.enabled)
                                 .padding(12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
                                 .frame(maxWidth: .infinity, alignment: block.fromPerson ? .trailing : .leading)
@@ -201,20 +203,20 @@ struct WorkspaceOfflineChat: View {
                     }
                 }
             }.defaultScrollAnchor(.bottom).scrollDismissesKeyboard(.interactively)
-            if let note = session.notice { Text(verbatim: note).font(.callout) }
+            if let note = session.notice { Text(ui(note)).font(.callout) }
             if let state = session.outbox { WorkspaceOutboxStatus(session: session, state: state) }
             WorkspaceDraftAccessories(session: session) {}
-            TextField(String(localized: "Message"), text: $session.text, axis: .vertical)
+            TextField(ui("Message"), text: $session.text, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...4)
                 .frame(minHeight: 24)
                 .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 20))
                 .disabled(session.sending || session.delivery != nil)
                 .accessibilityIdentifier("workspace.offline-message")
             if chat.busy || chat.needsAttention || session.delivery != nil || session.quote != nil {
-                Text(String(localized: "Reconnect to review this task before sending.")).font(.callout)
+                Text(ui("Reconnect to review this task before sending.")).font(.callout)
             } else {
                 Button { Task { await session.keepMessage() } } label: {
-                    Text(String(localized: "Send when connected")).fontWeight(.medium)
+                    Text(ui("Send when connected")).fontWeight(.medium)
                         .foregroundStyle(session.canKeepMessage ? Color.workspaceBackground : Theme.secondaryText)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
