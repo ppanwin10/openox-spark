@@ -122,6 +122,106 @@ const chooseSpeech = (f: Fixture) => f.json("/api/voice-input", "PUT", { engine:
 
 const taskGates = { ...speechGates, OPENOX_RUN_SIGNALS: "1" };
 const nativeSpeech = { ...taskGates, OPENOX_NATIVE_APPS: "1", OPENOX_LOCAL_SPEECH: "1" };
+const liveSpeech = { ...nativeSpeech, OPENOX_LIVE_TALK: "1" };
+const finalPhrase = (f: Fixture, turn: Turn, text: string, fields: object = {}) =>
+  f.api(`/api/talk/${turn.id}`, "POST", { version: 2, text, final: true, quality: "clear", ...fields });
+const liveTarget = async (f: Fixture, chat: number) => {
+  const shown = await view(f, chat);
+  return { version: 5, chat, expectedModel: shown.summary.model, ...shown.busy ? { task: shown.queueTarget } : { activity: shown.summary.lastActivity } };
+};
+const listen = async (f: Fixture, chat: number) => f.json<Turn & { live?: true }>("/api/talk", "POST", await liveTarget(f, chat));
+
+test("VT-16a live phrases bind before speech; one final reaches the original idle chat and one correction reaches that exact task", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f), chat = await newChat(f);
+    const target = await liveTarget(f, chat);
+    expect((await f.json("/api/settings")).features.liveTalk).toBeTrue();
+    const first = await listen(f, chat);
+    expect(first).toMatchObject({ live: true, engine: "auto", state: "ready", target: "chat" });
+    const peer = async (path: string, body: object) => native(f.origin + path, { method: "POST", headers: { origin: f.origin, cookie: f.phone,
+      "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await peer("/api/talk", target)).status).toBe(409);
+    expect((await peer(`/api/talk/${first.id}`, { version: 2, text: "Wrong caller", final: true, quality: "clear" })).status).toBe(404);
+    expect((await sendPhrase(f, first, "Reviewed shape")).status).toBe(400);
+    model.hold();
+    try {
+      expect((await finalPhrase(f, first, "Draft a packing list.")).status).toBe(202);
+      expect((await finalPhrase(f, first, "Draft a packing list.")).status).toBe(200);
+      expect((await finalPhrase(f, first, "Different words")).status).toBe(409);
+      const running = await f.until(() => view(f, chat), v => !!v.queueTarget && model.work.length === 1);
+      expect(running.queueTarget).toBeString();
+      expect((await f.api("/api/talk", "POST", target)).status).toBe(409);
+      const correction = await listen(f, chat);
+      expect(correction).toMatchObject({ live: true, checkedFor: running.queueTarget, target: "task" });
+      expect(await (await finalPhrase(f, correction, "For two days only.")).json()).toMatchObject({ state: "waiting" });
+      expect((await finalPhrase(f, correction, "For two days only.")).status).toBe(200);
+      await f.host.queue.flush();
+      expect(await readFile(join(f.host.paths.data, "queued-messages.json"), "utf8")).not.toContain("For two days only.");
+      const next = await listen(f, chat);
+      expect(await f.json(`/api/talk/${next.id}`, "DELETE")).toMatchObject({ state: "cancelled" });
+      expect(f.host.profile.busy(chat)).toBeTrue();
+      expect((await speechState(f, correction)).state).toBe("waiting");
+      model.release();
+      const done = await idle(f, chat);
+      expect(done.busy).toBeFalse();
+      expect(said(done)).toEqual(["Draft a packing list.", "For two days only."]);
+      expect((await speechState(f, correction)).state).toBe("read");
+      expect(afterTool(model.work.at(-1)!).map(words)).toEqual(["For two days only." + note]);
+    } finally { model.release(); }
+  }, liveSpeech, alone);
+}, 60_000);
+
+test("VT-17a/20a only a fresh clear final on a qualified route can submit; old clients and approval-like replies stay separate", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f), chat = await newChat(f);
+    expect((await f.json("/api/settings")).features.liveTalk).toBeUndefined();
+    expect((await f.api("/api/talk", "POST", await liveTarget(f, chat))).status).toBe(400);
+    const review = await f.json<Turn>("/api/talk", "POST", { ...await liveTarget(f, chat), version: 3 });
+    expect((await finalPhrase(f, review, "Should not send")).status).toBe(400);
+    expect((await sendPhrase(f, review, "Reviewed first")).status).toBe(202);
+    expect(said(await idle(f, chat))).toEqual(["Reviewed first"]);
+    expect(model.routes.length).toBe(1);
+  }, nativeSpeech, alone);
+  await fixture(async f => {
+    const model = await useRouted(f), chat = await newChat(f);
+    const turn = await listen(f, chat);
+    for (const fields of [{ final: false }, { quality: "echo" }, { quality: "overlap" }, { quality: "unknown" }, { files: [] }, { answer: "Approve" }])
+      expect((await finalPhrase(f, turn, "Hold this", fields)).status).toBe(400);
+    for (const text of ["Yes.", "允许一次", "Approve this action", "手动输入验证码", "/clear"])
+      expect((await finalPhrase(f, turn, text)).status).toBe(400);
+    expect((await speechState(f, turn)).state).toBe("ready");
+    await chooseSpeech(f);
+    expect((await finalPhrase(f, turn, "Wrong engine")).status).toBe(409);
+    expect((await f.api("/api/talk", "POST", await liveTarget(f, chat))).status).toBe(409);
+    expect(model.routes).toHaveLength(0);
+    expect(said(await view(f, chat))).toEqual([]);
+  }, liveSpeech, alone);
+}, 60_000);
+
+test("VT-18a/19a a late final never starts a new job; Stop stays bound to the displayed request", async () => {
+  await fixture(async f => {
+    const model = await useRouted(f, () => undefined), chat = await working(f, model, "Original task");
+    const stop = (t: Turn) => f.api(`/api/talk/${t.id}/stop`, "POST", { version: 1 });
+    try {
+      const late = await listen(f, chat);
+      model.release();
+      expect((await idle(f, chat)).busy).toBeFalse();
+      model.hold();
+      await f.json(messages(chat), "POST", { text: "New task", requestId: crypto.randomUUID() });
+      const changed = await f.until(() => view(f, chat), v => !!v.queueTarget);
+      expect(changed.queueTarget).toBeString();
+      expect((await finalPhrase(f, late, "Too late")).status).toBe(409);
+      expect((await stop(late)).status).toBe(409);
+      expect(f.host.profile.busy(chat)).toBeTrue();
+      const current = await listen(f, chat);
+      expect(await (await stop(current)).json()).toEqual({ stopped: true });
+      expect((await idle(f, chat)).busy).toBeFalse();
+      expect((await finalPhrase(f, current, "Stop is not a phrase")).status).toBe(409);
+      expect(said(await view(f, chat))).toEqual(["Original task", "New task"]);
+      expect(f.host.queue.list(chat)).toEqual([]);
+    } finally { model.release(); }
+  }, liveSpeech, alone);
+}, 60_000);
 
 test("VT-33/34 native Talk checks the visible route and activity, then steers the exact admitted request once", async () => {
   await fixture(async f => {
