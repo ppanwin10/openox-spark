@@ -5695,6 +5695,75 @@ test("NXW-562/563 a dropped sign-out reply returns to the same unpaired Host wit
   } finally { await page.context().close(); }
 }, exitFlags), 30_000);
 
+for (const editing of [false, true]) test(`NXW-567 revocation closes a private ${editing ? "edited form" : "confirmation"} before pairing`, () => fixture(async f => {
+  f.host.localWorkspaceOrigin = null;
+  const page = await f.open(f.phone, 390, { touch: true, hash: editing ? "#/settings/profile" : "#/settings" });
+  const id = (key: string) => page.getByTestId(key);
+  const phone = (await f.host.devices.list()).find(device => device.name === "QA phone")!;
+  const writes: string[] = [];
+  try {
+    page.setDefaultTimeout(6000);
+    await page.addInitScript(exitShell, "ios" as const);
+    await page.reload();
+    await page.waitForFunction(() => !!localStorage.getItem("ox.offlineCopy"));
+    page.on("request", request => { if (request.method() !== "GET") writes.push(new URL(request.url()).pathname); });
+    if (editing) {
+      await id("profile-edit").click();
+      await id("profile-name").fill("Only while signed in");
+    } else {
+      await id("muse-settings-logout").click();
+      await id("dialog-confirm").waitFor();
+    }
+    expect(await f.json(`/api/devices/${phone.id}`, "DELETE")).toMatchObject({ revoked: true });
+    await id("pair-hosts").waitFor();
+    expect(await page.locator("dialog").count()).toBe(0);
+    expect(await id("profile-name").count()).toBe(0);
+    expect(await page.evaluate(() => localStorage.getItem("ox.offlineCopy"))).toBeNull();
+    await id("pair-code").fill("TEST-ONLY");
+    expect(await id("pair-code").inputValue()).toBe("TEST-ONLY");
+    expect(writes).toEqual([]);
+  } finally { await page.context().close(); }
+}, exitFlags), 30_000);
+
+test("NXW-561/567 a lost local sign-in cannot promise local entry when the Host no longer offers it", () => fixture(async f => {
+  const page = await f.open(f.mac, 1200, { hash: "#/settings" });
+  const id = (key: string) => page.getByTestId(key);
+  try {
+    page.setDefaultTimeout(6000);
+    await id("muse-settings-logout").click();
+    await id("dialog-confirm").waitFor();
+    f.host.localWorkspaceOrigin = null;
+    expect(await f.host.devices.endLocalSessions()).toBeTrue();
+    const refused = page.waitForResponse(r => r.url() === f.origin + signOutPath);
+    await id("dialog-confirm").click();
+    expect((await refused).status()).toBe(401);
+    await id("pair-code").waitFor();
+    expect(await id("pair-local-open").count()).toBe(0);
+    expect(await id("settings").count()).toBe(0);
+    expect(f.opened).toEqual([]);
+  } finally { await page.context().close(); }
+}, exitFlags), 30_000);
+
+test("NXW-562 an independent local viewer stays paired after checked sign-out", () => fixture(async f => {
+  const peer = await native(f.origin + "/api/local-workspace", { method: "POST",
+    headers: { origin: f.origin, "content-type": "application/json" },
+    body: JSON.stringify({ grant: f.host.devices.createWorkspaceGrant().grant, name: "Other fixture window" }) });
+  expect(peer.status).toBe(201);
+  const other = peer.headers.get("set-cookie")!.split(";")[0]!;
+  const paired = async (cookie: string) => (await (await native(f.origin + "/api/session", { headers: { cookie } })).json() as { paired: boolean }).paired;
+  const page = await f.open(f.mac, 1200, { hash: "#/settings" });
+  try {
+    page.setDefaultTimeout(6000);
+    expect(await paired(other)).toBeTrue();
+    await page.getByTestId("muse-settings-logout").click();
+    await page.getByTestId("dialog-confirm").click();
+    await page.getByTestId("pair-local-open").waitFor();
+    expect(await paired(f.mac)).toBeFalse();
+    expect(await paired(other)).toBeTrue();
+    expect(await f.host.devices.list()).toHaveLength(3);
+  } finally { await page.context().close(); }
+}, exitFlags), 30_000);
+
 test("NXW-75d: after sign-out a short phone can scroll to both pairing actions above the keyboard", async () => {
   await fixture(async f => {
     f.host.localWorkspaceOrigin = null;
