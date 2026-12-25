@@ -7,7 +7,7 @@ import { handleAPI } from "../../../../../apps/linux/src/api";
 import { requestChannels } from "../../../../../apps/linux/src/auth";
 import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 import { callTool, newChat, textOf, useModel, view, type Model } from "./fixtures/held-model";
-import { fixture, shot, type Fixture } from "./fixtures/model-browser";
+import { fixture, noSideScroll, shot, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 
@@ -841,6 +841,140 @@ test.if(process.platform === "darwin")("NXW-505/512 paired Settings manage only 
     },false,true,false,{...connectorSettings,OPENOX_CONNECTOR_SETTINGS:action==="folders"?"1":"0"});
   } finally { await rm(work,{ recursive:true,force:true }); }
 }, 120_000);
+
+for (const compact of [false, true]) test(`NXW-506/507/511 original connector directory and checked shares on ${compact ? "touch" : "desktop"}`, () =>
+  connectorHome(async (f,path,marker) => {
+    const model = await useModel(f), before = await f.json("/api/permissions");
+    const page = await f.open(compact ? f.phone : f.mac,compact ? 375 : 1280,{ language:compact ? "zh" : "en",dark:compact,touch:compact });
+    const id = (name: string) => page.getByTestId(name);
+    const back = page.locator('[data-testid="settings-back"]:visible'), draft = id("composer-input");
+    const review = id("folder-confirm"), choose = review.getByTestId("dialog-confirm");
+    const requests: string[] = [], reads: string[] = [];
+    try {
+      await draft.fill("Keep my draft when sharing");
+      page.on("request", req => {
+        const url = new URL(req.url());
+        if (!/^\/api\/(folders|connectors)\b/.test(url.pathname)) return;
+        if (req.method() !== "GET") requests.push(req.method()+" "+url.pathname+url.search);
+        else if (url.pathname === "/api/folders") reads.push(url.search);
+      });
+      await page.evaluate(() => { location.hash = "#/settings/services"; });
+      await id("folders-empty").waitFor();
+      await shot(page,`share-directory-${compact}`);
+      await id("connector-see-all-productivity").click();
+      expect(await id("folder-add").count()).toBe(0);
+      expect(await id("connector-advanced").count()).toBe(0);
+      await back.click();
+      const query = id("connector-search"), github = page.locator('[data-testid="connector-row"][data-domain="github.com"]');
+      await query.fill("github.com");
+      await github.getByTestId("connector-row-action").click();
+      await id("connector-review").waitFor();
+      await id("connector-cancel").click();
+      await back.click();
+      expect(await query.inputValue()).toBe("github.com");
+      await id("folder-add").click();
+      await id("folder-entry").filter({hasText:"Documents"}).click();
+      await id("folder-entry").filter({hasText:"Trail notes"}).click();
+      await id("folder-where").filter({hasText:folder}).waitFor();
+      expect(await id("folder-access-readOnly").isChecked()).toBeTrue();
+      await id("folder-share").click();
+      await review.waitFor({timeout:4000});
+      expect(await review.innerText()).toContain(folder);
+      expect(await review.innerText()).toContain(compact ? "只读" : "Read only");
+      await shot(page,`share-confirm-${compact}`);
+      await review.getByTestId("dialog-cancel").click();
+      expect(requests).toEqual([]);
+      await id("folder-share").click();
+      await choose.click();
+      const row = id("folder-row");
+      await row.filter({hasText:folder}).waitFor();
+      expect((await f.json(inventory)).folders).toMatchObject([{display:folder,access:"readOnly"}]);
+      await id("folder-menu").click();
+      await id("folder-read-write").click();
+      await choose.click();
+      await row.filter({hasText:compact ? "可读可编辑" : "Read and edit"}).waitFor();
+      expect((await f.json(inventory)).folders[0].access).toBe("readWrite");
+      expect(await noSideScroll(page)).toBeTrue();
+      await shot(page,`share-saved-${compact}`);
+      await id("folder-menu").click();
+      await id("folder-stop").click();
+      expect(await review.innerText()).toContain(folder);
+      await choose.click();
+      await id("folders-empty").waitFor();
+      expect((await f.json(inventory)).folders).toEqual([]);
+      expect(requests).toEqual(Array(3).fill("PATCH "+inventory));
+      expect(reads.length).toBeGreaterThan(3);
+      expect(reads.every(query => query === "?review=1")).toBeTrue();
+      expect(await readFile(join(path,"route.txt"),"utf8")).toBe(marker);
+      expect(await query.inputValue()).toBe("github.com");
+      await id("settings-close").click();
+      expect(await draft.inputValue()).toBe("Keep my draft when sharing");
+      expect(model.requests).toHaveLength(0);
+      expect(await f.json("/api/permissions")).toEqual(before);
+      expect(f.opened).toEqual([]);
+    } finally { await page.context().close(); }
+  },true),65_000);
+
+test("NXW-506/510 missing list, stale directory and lost reply stay recoverable without replay", () => connectorHome(async f => {
+  const page = await f.open(f.mac,1280), id = (key: string) => page.getByTestId(key);
+  const changes: string[] = [];
+  try {
+    await id("composer-input").waitFor();
+    let broken = true;
+    await page.route("**/api/folders?review=1",async route => {
+      if (route.request().method() === "GET") {
+        if (broken) return route.fulfill({status:503,json:{error:"unavailable"}});
+        return route.continue();
+      }
+      changes.push(route.request().method());
+      await route.fetch();
+      return route.abort();
+    });
+    await page.evaluate(() => { location.hash = "#/settings/services"; });
+    await id("folders-retry").waitFor({timeout:4000});
+    expect(await id("folders-empty").count()).toBe(0);
+    expect(await id("folder-add").count()).toBe(0);
+    broken = false;
+    await id("folders-retry").click();
+    await id("folder-add").click();
+    await id("folder-entry").filter({hasText:"Documents"}).click();
+    await page.route(url => url.pathname === "/api/folders/browse" && url.searchParams.get("path") === folder,
+      route => route.fulfill({status:503,json:{error:"unavailable"}}),{times:1});
+    await id("folder-entry").filter({hasText:"Trail notes"}).click();
+    await id("folder-retry").waitFor();
+    expect(await id("folder-share").isDisabled()).toBeTrue();
+    await id("folder-retry").click();
+    await id("folder-where").filter({hasText:folder}).waitFor();
+    await id("folder-share").click();
+    await id("folder-confirm").getByTestId("dialog-confirm").click();
+    await id("folder-check").waitFor();
+    expect((await f.json(inventory)).folders).toHaveLength(1);
+    await shot(page,"share-lost");
+    await id("folder-check").click();
+    await id("folder-row").filter({hasText:folder}).waitFor();
+    expect(changes).toEqual(["PATCH"]);
+    await id("folder-menu").click();
+    await id("folder-stop").click();
+    await f.json("/api/folders","POST",{path:folder,access:"readWrite"});
+    await id("folder-confirm").getByTestId("dialog-confirm").click();
+    await id("folder-check").click();
+    await id("folder-row").filter({hasText:"Read and edit"}).waitFor();
+    expect((await f.json(inventory)).folders[0].access).toBe("readWrite");
+    expect(changes).toEqual(["PATCH","PATCH"]);
+  } finally { await page.context().close(); }
+},true),55_000);
+
+test("NXW-507 advanced service handoff opens the original list, never setup or a grant", () => connectorHome(async f => {
+  const page = await f.open(f.mac,1280,{hash:"#/settings/services?review=advanced"});
+  try {
+    await page.getByTestId("service-search").waitFor({timeout:4000});
+    expect(await page.getByTestId("connector-review").count()).toBe(0);
+    await page.locator('[data-testid="settings-back"]:visible').click();
+    await page.getByTestId("folders-empty").waitFor();
+    expect((await f.json(inventory)).folders).toEqual([]);
+    expect(f.opened).toEqual([]);
+  } finally { await page.context().close(); }
+},true),30_000);
 
 test("FA-06–08 browse a home containing Host data, retry safely and share only the selected project", async () => {
   await project(async f => {
