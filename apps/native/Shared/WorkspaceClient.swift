@@ -300,6 +300,8 @@ nonisolated struct WorkspaceClient: Sendable {
         var routineSettings = false
         var browserSettings = false
         var shoppingSettings = false
+        var connectorSettings = false
+        var folderSettings = false
 
         var agentTabs: [Tab] {
             nativeBrowserTasks ? Tab.allCases : [.activity, .approvals, .identity]
@@ -323,6 +325,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let approvalHistory: Bool?
             let proactiveAgent, notificationSettings, routineSettings: Bool?
             let browserSettings, webSearch, shopping: Bool?
+            let connectorSettings, folders: Bool?
             let nativeChatServices: Bool?
             let nativeConnectorReview: Bool?
             let nativeSkillSheet: Bool?
@@ -536,6 +539,9 @@ nonisolated struct WorkspaceClient: Sendable {
         let directSettings = polished && chatScope != nil && (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin))
         let browser = directSettings && settings.features?.permissions == true && settings.features?.webSearch == true &&
             settings.features?.browserSettings == true
+        let connectorReview = settings.features?.nativeConnectorReview == true && settings.features?.chatSettings == true &&
+            settings.features?.connectors == true && chatScope != nil
+        let connectors = directSettings && connectorReview && settings.features?.permissions == true && settings.features?.connectorSettings == true
         return Index(main: id, chats: items, order: order,
                      spaces: Dictionary(uniqueKeysWithValues: (spaces.main + spaces.sidebar).map { ($0.key, $0) }),
                      computerPath: settings.features?.computerPage == true ? "computer" : "desktop",
@@ -558,8 +564,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      clearStatus: settings.features?.clearStatus == true,
                      runSignals: settings.features?.runSignals == true, proactiveAgent: settings.features?.proactiveAgent == true,
                      nativeChatServices: settings.features?.nativeChatServices == true && chatScope != nil,
-                     nativeConnectorReview: settings.features?.nativeConnectorReview == true && settings.features?.chatSettings == true &&
-                         settings.features?.connectors == true && chatScope != nil,
+                     nativeConnectorReview: connectorReview,
                      nativeSkillSheet: settings.features?.nativeSkillSheet == true && settings.features?.richPages == true && chatScope != nil,
                      nativeBrowserTasks: settings.features?.offersBrowsers == true && chatScope != nil &&
                          (api.origin.scheme == "https" || HostAddress.isLoopback(api.origin)),
@@ -569,7 +574,8 @@ nonisolated struct WorkspaceClient: Sendable {
                      readingVoices: directSettings && settings.features?.readingVoices == true && settings.features?.nativeReadAloud == true,
                      notificationSettings: directSettings && settings.features?.notificationSettings == true,
                      routineSettings: directSettings && settings.features?.routineSettings == true && settings.proactiveMessages == true,
-                     browserSettings: browser, shoppingSettings: browser && settings.features?.shopping == true)
+                     browserSettings: browser, shoppingSettings: browser && settings.features?.shopping == true,
+                     connectorSettings: connectors, folderSettings: connectors && settings.features?.folders == true)
     }
 
     func setAutomaticHelp(_ enabled: Bool) async throws {

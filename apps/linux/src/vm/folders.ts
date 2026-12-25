@@ -3,11 +3,13 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { FileError, folderRequestAction, OxError, type FileBackend, type FileInfo, type FunctionCall } from "@openox/agent/linux";
 import { HTTPError, json, payload } from "../http";
-import { chatFolderAccessEnabled, folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, reviewCardEnabled } from "../config";
+import { chatFolderAccessEnabled, connectorSettingsEnabled, folderAccessEnabled, codingWorkEnabled, codingAskEnabled, codeCaptureEnabled, reviewCardEnabled } from "../config";
+import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { Approvals } from "./approvals";
 import { codingModule } from "./coding";
 import { codeCaptureGuidance, codingAskGuidance } from "./coding-guidance";
 import type { VMContext, VMFactory } from "./context";
+import { isObject, same, Serial, sha256, writeJSONFile } from "./services/support";
 
 /** Folders on this computer the owner shared with the agent (OPENOX_FOLDER_ACCESS), mounted at mounts/<id>/. */
 export type FolderGrant = { id: string; name: string; path: string; access: "readOnly" | "readWrite"; addedAt: string };
@@ -17,6 +19,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const denied = (error: unknown) => ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException)?.code ?? "");
 const hidden = (name: string) => name.startsWith(".") || name === "Icon\r";
+const visiblePart = (name: string) => !!name && name === name.trim() && !hidden(name) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(name);
 const slug = (name: string) => name.normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "folder";
 
 export function folderBackend(grants: () => FolderGrant[]): FileBackend {
@@ -120,7 +123,7 @@ function folderRequests(context: VMContext, allowed: (path: string) => Promise<s
   const request = async (call: FunctionCall) => {
     const task = scope(call), epoch = context.contentEpoch?.(), display = call.args.path;
     if (!task || epoch === undefined || typeof display !== "string" || !display.startsWith("~/") ||
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\\]/u.test(display) || display.slice(2).split("/").some(part => !part.trim() || part !== part.trim() || hidden(part))) throw refused();
+      !display.slice(2).split("/").every(visiblePart)) throw refused();
     const chat = await call.profile.summary(call.conversationId);
     if (chat.temporary || chat.background || chat.archived) throw refused();
     await approvals.current();
@@ -193,8 +196,19 @@ function folderRequests(context: VMContext, allowed: (path: string) => Promise<s
 export const foldersModule: VMFactory = async (context: VMContext) => {
   if (!folderAccessEnabled()) return {};
   const store = join(context.paths.state, "folders.json"), home = await realpath(process.env.HOME || homedir());
-  let grants: FolderGrant[] = await readFile(store, "utf8").then(text => JSON.parse(text) as FolderGrant[], () => []);
-  const save = async () => { const temporary = `${store}.${crypto.randomUUID()}`; await writeFile(temporary, JSON.stringify(grants, null, 2), { mode: 0o600 }); await rename(temporary, store); coding?.sharesChanged?.(); context.emit({ type: "settings" }); };
+  let grants: FolderGrant[] = await readFile(store, "utf8").then(text => JSON.parse(text) as FolderGrant[], error => {
+    if (connectorSettingsEnabled() && !missing(error)) throw error;
+    return [];
+  });
+  const writes = new Serial();
+  let revision = crypto.randomUUID();
+  const save = async (next: FolderGrant[], verify?: () => Promise<void>) => {
+    await writeJSONFile(store, next, verify);
+    grants = next;
+    revision = crypto.randomUUID();
+    coding?.sharesChanged?.();
+    context.emit({ type: "settings" });
+  };
   const privateRoots = await Promise.all([context.paths.data, context.paths.root].flatMap(path => path ? [realpath(path)] : []));
   const shareable = (path: string) => path !== home && !privateRoots.some(root => root === path || root.startsWith(path + sep));
   // Decision 0096 (OPENOX_CODING_WORK): the agent may run commands in a folder shared with editing; `commands` in the list says which.
@@ -217,7 +231,105 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
     return real;
   };
   const temporary = chatFolderAccessEnabled() ? folderRequests(context, allowed, () => grants) : undefined;
-  const view = (grant: FolderGrant) => ({ ...grant, display: grant.path === home ? "~" : `~/${relative(home, grant.path)}`, mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
+  const shown = (path: string) => path === home ? "~" : `~/${relative(home, path)}`;
+  const view = (grant: FolderGrant) => ({ ...grant, display: shown(grant.path), mount: `mounts/${grant.id}`, ...coding ? { commands: grant.access === "readWrite" } : {} });
+  const browse = async (directory: string, checked: boolean) => {
+    const entries = await readdir(directory, { withFileTypes: true });
+    const folders = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !hidden(entry.name) &&
+      (!checked || visiblePart(entry.name)) && !(directory === home && entry.name.toLowerCase() === "library") &&
+      !privateRoots.includes(join(directory, entry.name))).map(entry => entry.name).sort((a, b) => a.localeCompare(b));
+    return { path: shown(directory), parent: directory === home ? null : shown(dirname(directory)), shareable: shareable(directory),
+      folders: folders.map(name => ({ name, path: shown(join(directory, name)) })) };
+  };
+  const share = async (path: string, access: FolderGrant["access"], verify?: () => Promise<void>) => {
+    const existing = grants.find(grant => grant.path === path);
+    if (existing) {
+      const updated = { ...existing, access };
+      await save(grants.map(row => row === existing ? updated : row), verify);
+      return { grant: updated, status: 200 };
+    }
+    if (grants.length >= 20) throw new HTTPError(409, "Up to 20 folders can be shared");
+    let id = slug(basename(path)), n = 2;
+    while (grants.some(grant => grant.id === id)) id = `${slug(basename(path))}-${n++}`;
+    const grant: FolderGrant = { id, name: basename(path) || "Home", path, access, addedAt: new Date().toISOString() };
+    await save([...grants, grant], verify);
+    context.logs.info("folders", `share id=${id} access=${access}`);
+    return { grant, status: 201 };
+  };
+  const stop = async (id: string, verify?: () => Promise<void>) => {
+    if (!grants.some(grant => grant.id === id)) throw new HTTPError(404, "This folder isn't shared");
+    await save(grants.filter(grant => grant.id !== id), verify);
+    context.logs.info("folders", `unshare id=${id}`);
+  };
+  async function reviewed(request: Request, url: URL, parts: string[], owner?: string) {
+    const invalid = () => new HTTPError(400, "Confirm one reviewed folder and access choice.");
+    const changed = () => new HTTPError(409, "Check the current shared folders before making a change.");
+    const scope = { device: owner, connection: context.profile().id, epoch: context.contentEpoch?.() };
+    const check = async () => {
+      if (!connectorSettingsEnabled() || !folderAccessEnabled()) throw new HTTPError(404, "Not found");
+      if (!owner || requestChannels.has(request) || !encryptedTransport(request) || !sameOrigin(request) ||
+          !await context.ownerActive?.(owner)) throw new HTTPError(403, "Use the direct paired workspace to manage shared folders.");
+      if (request.signal.aborted || context.contentBlocked?.() || scope.epoch === undefined ||
+          context.contentEpoch?.() !== scope.epoch || context.profile().id !== scope.connection) throw changed();
+    };
+    const review = () => ({ scope, revision: sha256(JSON.stringify([scope, revision, !!coding])) });
+    const list = () => json({ review: review(), commands: !!coding, folders: grants.map(({ id, name, path, access }) =>
+      ({ id, name, display: shown(path), access, commands: !!coding && access === "readWrite" })) });
+    const location = async (display: string, browsing = false) => {
+      if (display !== "~" && (!display.startsWith("~/") || !display.slice(2).split("/").every(visiblePart))) throw invalid();
+      const path = await allowed(display, browsing);
+      if (shown(path) !== display) throw changed();
+      const info = await lstat(path, { bigint: true });
+      if (!info.isDirectory()) throw changed();
+      const target = shareable(path) ? sha256(JSON.stringify([review(), display, String(info.dev), String(info.ino)])) : undefined;
+      return { path, target };
+    };
+    await check();
+    if (url.searchParams.get("review") !== "1") throw invalid();
+    if (parts.length === 1 && parts[0] === "browse" && request.method === "GET") {
+      const display = url.searchParams.get("path");
+      if (!display || url.searchParams.size !== 2) throw invalid();
+      const first = await location(display, true);
+      const page = await browse(first.path, true);
+      if (!same(first, await location(display, true))) throw changed();
+      await check();
+      return json({ ...page, target: first.target, review: review() });
+    }
+    if (parts.length || url.searchParams.size !== 1) throw invalid();
+    if (request.method === "GET") return list();
+    if (request.method !== "PATCH") throw new HTTPError(405, "Use GET or PATCH");
+    const body = await payload<unknown>(request, 8192);
+    if (!isObject(body) || !isObject(body.review) || body.confirm !== true) throw invalid();
+    const { id, path, access, target } = body;
+    const removing = access === "stop", adding = typeof path === "string";
+    if (removing) {
+      if (Object.keys(body).length !== 4 || typeof id !== "string") throw invalid();
+    } else {
+      if (Object.keys(body).length !== 5 || (adding ? id !== undefined : typeof id !== "string")) throw invalid();
+      if (access !== "readOnly" && access !== "readWrite" || typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target)) throw invalid();
+    }
+    return writes.run(async () => {
+      const current = grants.find(row => row.id === id);
+      if (!adding && (!current || current.access === access)) throw changed();
+      const display = adding ? path : current && shown(current.path);
+      if (!display) throw invalid();
+      const verify = async () => {
+        await check();
+        if (!same(review(), body.review)) throw changed();
+        if (removing) return;
+        const folder = await location(display);
+        if (folder.target !== target || grants.find(row => row.path === folder.path) !== current) throw changed();
+        return folder.path;
+      };
+      const selected = await verify();
+      const recheck = async () => { await verify(); };
+      if (removing && current) await stop(current.id, recheck);
+      else if (selected && (access === "readOnly" || access === "readWrite")) await share(selected, access, recheck);
+      else throw invalid();
+      await check();
+      return list();
+    });
+  }
   return {
     handlers: { ...coding?.handlers, ...temporary ? { [folderRequestAction]: temporary.request } : {} },
     requestFolders: temporary?.files,
@@ -231,36 +343,30 @@ export const foldersModule: VMFactory = async (context: VMContext) => {
       // Decision 0113 (§3 and §4): with OPENOX_CODING_ASK on, when to ask and what a person can rely on; (§5) with OPENOX_CODE_CAPTURE on, how to take a picture of a page.
       ...codingAskEnabled() ? codingAskGuidance : [], ...codeCaptureEnabled() ? codeCaptureGuidance(reviewCardEnabled()) : []],
     routes: {
-      folders: async (request, url, parts) => {
+      folders: async (request, url, parts, owner) => {
+        if (url.searchParams.has("review")) {
+          try { return await reviewed(request, url, parts, owner); }
+          catch (error) {
+            if (error instanceof HTTPError || !isObject(error) || typeof error.code !== "string") throw error;
+            context.logs.warning("folders", `review ${request.method} failed: ${error.code}`);
+            if (denied(error)) throw new HTTPError(403, "The computer denied access to this folder.");
+            throw new HTTPError(503, "Could not verify the shared folders. Check the current list.");
+          }
+        }
         if (!parts.length && request.method === "GET") return json({ folders: grants.map(view), home: "~", ...coding ? { commands: true } : {} });
         if (parts[0] === "browse" && request.method === "GET") {
           const directory = await allowed(url.searchParams.get("path") || "~", true);
-          const entries = await readdir(directory, { withFileTypes: true });
-          const folders = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !hidden(entry.name) &&
-            !(directory === home && entry.name.toLowerCase() === "library") && !privateRoots.includes(join(directory, entry.name)))
-            .map(entry => entry.name).sort((a, b) => a.localeCompare(b));
-          const shown = (path: string) => path === home ? "~" : `~/${relative(home, path)}`;
-          return json({ path: shown(directory), parent: directory === home ? null : shown(dirname(directory)), shareable: shareable(directory),
-            folders: folders.map(name => ({ name, path: shown(join(directory, name)) })) });
+          return json(await browse(directory, false));
         }
         if (!parts.length && request.method === "POST") {
           const body = await payload<{ path?: unknown; access?: unknown }>(request);
           if (typeof body.path !== "string" || (body.access !== "readOnly" && body.access !== "readWrite")) throw new HTTPError(400, "Send a folder path and access readOnly or readWrite");
-          const path = await allowed(body.path);
-          const existing = grants.find(grant => grant.path === path);
-          if (existing) { existing.access = body.access; await save(); return json(view(existing)); }
-          if (grants.length >= 20) throw new HTTPError(409, "Up to 20 folders can be shared");
-          let id = slug(basename(path)), n = 2;
-          while (grants.some(grant => grant.id === id)) id = `${slug(basename(path))}-${n++}`;
-          const grant: FolderGrant = { id, name: basename(path) || "Home", path, access: body.access, addedAt: new Date().toISOString() };
-          grants = [...grants, grant]; await save();
-          context.logs.info("folders", `share id=${id} access=${grant.access}`);
-          return json(view(grant), { status: 201 });
+          const { path, access } = body;
+          const result = await writes.run(async () => share(await allowed(path), access));
+          return json(view(result.grant), { status: result.status });
         }
         if (parts.length === 1 && request.method === "DELETE") {
-          if (!grants.some(grant => grant.id === parts[0])) throw new HTTPError(404, "This folder isn't shared");
-          grants = grants.filter(grant => grant.id !== parts[0]); await save();
-          context.logs.info("folders", `unshare id=${parts[0]}`);
+          await writes.run(() => stop(parts[0]!));
           return json({ removed: true });
         }
         throw new HTTPError(405, "Method not allowed");

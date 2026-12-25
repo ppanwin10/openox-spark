@@ -275,6 +275,7 @@ export const routineSettingsEnabled = () => process.env.OPENOX_ROUTINE_SETTINGS 
 export const browserSettingsEnabled = () => process.env.OPENOX_BROWSER_SETTINGS === "1" && searchEnginesEnabled() && nativeAppsEnabled() && uiPolishEnabled() && !phoneHostEnabled();
 export const nativeChatServicesEnabled = () => process.env.OPENOX_NATIVE_CHAT_SERVICES === "1" && nativeAppsEnabled() && appShellEnabled() && modelRoutePinEnabled();
 export const nativeConnectorReviewEnabled = () => process.env.OPENOX_NATIVE_CONNECTOR_REVIEW === "1" && nativeAppsEnabled() && chatSettingsEnabled();
+export const connectorSettingsEnabled = () => process.env.OPENOX_CONNECTOR_SETTINGS === "1" && nativeConnectorReviewEnabled() && uiPolishEnabled();
 export const nativeSkillSheetEnabled = () => process.env.OPENOX_NATIVE_SKILL_SHEET === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();
 export const nativeBrowserTasksEnabled = () => process.env.OPENOX_NATIVE_BROWSER_TASKS === "1" && nativeAppsEnabled() && appShellEnabled() && multiBrowserEnabled() && !phoneHostEnabled();
 export const nativeLinkPressEnabled = () => process.env.OPENOX_NATIVE_LINK_PRESS === "1" && nativeAppsEnabled() && appShellEnabled() && !phoneHostEnabled();

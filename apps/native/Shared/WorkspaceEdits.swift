@@ -349,6 +349,110 @@ extension WorkspaceClient {
         return latest
     }
 
+    nonisolated struct SharedFolders: Decodable, Equatable, Sendable {
+        enum Access: String, Codable, Sendable { case readOnly, readWrite }
+        struct Folder: Decodable, Equatable, Identifiable, Sendable {
+            let id, display, name: String
+            let access: Access
+            let commands: Bool
+        }
+        struct Location: Decodable, Sendable {
+            struct Entry: Decodable, Identifiable, Sendable {
+                let name, path: String
+                var id: String { path }
+            }
+            let review: PreferenceReview
+            let path: String
+            let parent, target: String?
+            let shareable: Bool
+            let folders: [Entry]
+        }
+        enum Change: Sendable {
+            case add(Location, Access)
+            case edit(Folder, Location, Access)
+            case stop(Folder)
+        }
+        let review: PreferenceReview
+        let commands: Bool
+        let folders: [Folder]
+
+        static func visible(_ path: String) -> Bool {
+            guard path.hasPrefix("~/"), Document.validPath(path) else { return false }
+            let components = path.components(separatedBy: "/").dropFirst()
+            return components.first?.lowercased() != "library" && components.allSatisfy {
+                !$0.hasPrefix(".") && $0.trimmingCharacters(in: .whitespacesAndNewlines) == $0
+            }
+        }
+
+        func checked() throws -> Self {
+            guard Artwork.validDigest(review.revision), folders.count <= 20, Set(folders.map(\.id)).count == folders.count,
+                  Set(folders.map(\.display)).count == folders.count,
+                  folders.allSatisfy({ !$0.id.isEmpty && Self.visible($0.display) && $0.display.split(separator: "/").last == Substring($0.name) &&
+                      $0.commands == (commands && $0.access == .readWrite) }) else { throw Issue.incompatible }
+            return self
+        }
+    }
+
+    nonisolated func sharedFolders() async throws -> SharedFolders {
+        let list: SharedFolders = try await get("folders?review=1")
+        try checkScope(list.review.scope)
+        return try list.checked()
+    }
+
+    nonisolated func folderLocation(_ path: String, in list: SharedFolders) async throws -> SharedFolders.Location {
+        try checkScope(list.review.scope)
+        guard path == "~" || SharedFolders.visible(path) else { throw Issue.incompatible }
+        let location: SharedFolders.Location = try await get("folders/browse?review=1&path=" + ComputerAPI.segment(path))
+        try checkScope(location.review.scope)
+        guard location.review == list.review else { throw Issue.unconfirmed }
+        let parent = path.lastIndex(of: "/").map { String(path[..<$0]) }
+        guard location.path.utf8.elementsEqual(path.utf8), location.parent == parent,
+              location.shareable == (location.target != nil), location.target.map(Artwork.validDigest) != false,
+              path != "~" || !location.shareable, Set(location.folders.map(\.path)).count == location.folders.count,
+              location.folders.allSatisfy({ !$0.name.contains("/") && $0.path == path + "/" + $0.name && SharedFolders.visible($0.path) })
+        else { throw Issue.incompatible }
+        return location
+    }
+
+    nonisolated func changeFolder(_ change: SharedFolders.Change, in original: SharedFolders) async throws -> SharedFolders {
+        struct Input: Encodable {
+            let review: PreferenceReview
+            let confirm = true
+            let access: String
+            var path, id, target: String?
+        }
+        try checkScope(original.review.scope)
+        let input: Input
+        var expected = original.folders
+        switch change {
+        case .add(let place, let access):
+            guard place.review == original.review, let target = place.target, place.shareable, SharedFolders.visible(place.path),
+                  !expected.contains(where: { $0.display == place.path }) else { throw Issue.incompatible }
+            input = Input(review: original.review, access: access.rawValue, path: place.path, target: target)
+        case .edit(let item, let place, let access):
+            guard place.review == original.review, let target = place.target, place.shareable,
+                  place.path.utf8.elementsEqual(item.display.utf8), item.access != access,
+                  let index = expected.firstIndex(of: item) else { throw Issue.incompatible }
+            expected[index] = .init(id: item.id, display: item.display, name: item.name, access: access,
+                                    commands: original.commands && access == .readWrite)
+            input = Input(review: original.review, access: access.rawValue, id: item.id, target: target)
+        case .stop(let item):
+            guard let index = expected.firstIndex(of: item) else { throw Issue.incompatible }
+            expected.remove(at: index)
+            input = Input(review: original.review, access: "stop", id: item.id)
+        }
+        let receipt: SharedFolders = try await write("PATCH", "folders?review=1", input)
+        try checkScope(receipt.review.scope)
+        if case .add(let place, let access) = change {
+            guard let added = receipt.folders.last, added.display.utf8.elementsEqual(place.path.utf8), added.access == access
+            else { throw Issue.unconfirmed }
+            expected.append(added)
+        }
+        guard receipt.review.revision != original.review.revision, receipt.commands == original.commands, receipt.folders == expected,
+              try await sharedFolders() == receipt else { throw Issue.unconfirmed }
+        return receipt
+    }
+
     nonisolated struct WebSearch: Decodable, Equatable, Sendable {
         enum Engine: String, Codable, CaseIterable, Sendable {
             case auto, gemini, openai, anthropic, brave, tavily, searxng, browser
