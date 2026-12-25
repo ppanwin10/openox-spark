@@ -394,6 +394,8 @@ for (const touch of [false, true]) test(`NXW-536/537/539 Data controls links rev
       expect(await id("muse-data-learn-more").evaluate(n => Math.min(n.clientHeight, n.clientWidth))).toBeGreaterThanOrEqual(44);
       await shot(page, `data-root-${touch}`);
       expect(await noSideScroll(page)).toBeTrue();
+      const actionsCard = await id("data-actions-card").boundingBox(), copyCard = await id("data-device-copy").boundingBox();
+      expect(copyCard!.y - actionsCard!.y - actionsCard!.height).toBeGreaterThanOrEqual(20);
       await id("muse-data-learn-more").click();
       await id("data-use-details").waitFor();
       await shot(page, `data-use-${touch}`);
@@ -454,6 +456,36 @@ test("NXW-536 Data controls refuses an invalid caller and does not turn a held r
     await id("data-reset-pending").waitFor();
     for (const target of ["reset", "import", "export", "archived"]) expect(await id("muse-data-" + target).isDisabled()).toBeTrue();
     await shot(page, "data-held");
+  } finally { await page.context().close(); }
+}, dataOptions), 35_000);
+
+test("NXW-537/539/543 unavailable archives and a pending result take precedence over a new destination", () => fixture(async f => {
+  const chat = await listedChat(f, "Terrace");
+  await f.json(path(chat), "PATCH", { archived: true });
+  const page = await f.open(f.phone, 375, { touch: true }), id = (key: string) => page.getByTestId(key);
+  try {
+    page.setDefaultTimeout(5500);
+    await id("composer-input").waitFor();
+    await page.route(f.origin + archives, async route => {
+      const result = await (await route.fetch()).json();
+      result.items[0].review.scope.epoch++;
+      await route.fulfill({ json: result });
+    }, { times: 1 });
+    await page.evaluate(() => { location.hash = "#/settings/data?review=archived"; });
+    await id("data-retry").waitFor();
+    expect(await id("archived-empty").count()).toBe(0);
+    expect(await id(`archived-delete-${chat}`).count()).toBe(0);
+    await id("data-retry").click();
+    await id(`archived-open-${chat}`).waitFor();
+    await id("settings-close").click();
+    const settings = await f.json("/api/settings");
+    await page.evaluate(key => {
+      sessionStorage.setItem(key, JSON.stringify({ requestId: crypto.randomUUID(), kind: "import" }));
+      location.hash = "#/settings/data?review=export";
+    }, `ox.data-controls.request.${settings.host.id}.${settings.profile.id}`);
+    await id("data-import-result").waitFor();
+    expect(await id("data-export-download").count()).toBe(0);
+    expect((await view(f, chat)).summary.archived).toBeTrue();
   } finally { await page.context().close(); }
 }, dataOptions), 35_000);
 
