@@ -159,7 +159,10 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
     // A category's See all page shows just that category; the main page's footer (folders, boundary note, advanced) stays on the main page.
     frame("directory", h("div", { className: "connector-directory", "data-testid": "connector-directory" }, h("label", { className: "connector-search" }, icon("search", 20), search),
       segments, lists, ...category ? [] : [extra, inventory.coverage === "incomplete" ? note(t("cnInventoryIncomplete"), "connector-incomplete") : null, note(t("cnBoundary")), advanced()]));
-    void bridge.extra?.().then(node => { if (node && active()) extra.replaceChildren(node); }, () => {});
+    if (!category) void bridge.extra?.().then(node => { if (node && active() && extra.isConnected) extra.replaceChildren(node); }, failure => {
+      if (settings.features?.connectorSettings && active() && extra.isConnected)
+        extra.replaceChildren(reportError(failure), button(t("museRetry"), "folders-retry", drawDirectory));
+    });
     draw(); restore();
   }
   async function openDetail(domain: string, setup = false, previous?: Row | Detail) {
@@ -405,8 +408,9 @@ export function mountConnectors(target: HTMLElement, settings: Settings, bridge:
   window.addEventListener("pagehide", leave);
   // Decision 0056: a connector chosen in the sidebar opens on its own page.
   if (intent) { unknown(); void readResult(); } else if (bridge.initial) void openDetail(bridge.initial.domain, checkedReview && bridge.initial.setup); else void loadDirectory();
-  return { target, pending: () => !!intent || busy, refresh: () => {
-    if (!active() || busy || ["credentials", "review", "disconnect"].includes(mode)) return;
+  const folderHeld = () => settings.features?.connectorSettings === true && !!target.querySelector("[data-folder-hold]");
+  return { target, pending: () => !!intent || busy || folderHeld(), refresh: () => {
+    if (!active() || busy || folderHeld() || ["credentials", "review", "disconnect"].includes(mode)) return;
     if (intent) void readResult(true); else if (mode === "directory") void loadDirectory(); else if (mode === "detail" && detail) void openDetail(detail.domain);
   }, back: () => {
     if (mode === "directory" && category) { category = null; drawDirectory(); }

@@ -2941,6 +2941,12 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .folder-access { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; cursor: pointer; }
 .folder-access input { accent-color: var(--accent, #1893FF); }
 .folder-actions { display: flex; justify-content: flex-end; }
+[data-checked-folders] :is(.folder-access, .button, .icon-button),
+[data-testid="folder-confirm"] .button { min-width: 44px; min-height: 44px; }
+[data-checked-folders] .folder-access { line-height: 20px; }
+[data-checked-folders] .folder-entry > svg { flex: none; }
+[data-testid="folder-confirm"] .muted { white-space: pre-line; overflow-wrap: anywhere; }
+[data-checked-folders] .folder-read-error { overflow-wrap: anywhere; }
 @media (pointer: coarse), (hover: none) {
   .folder-picker :is(.folder-access, .folder-actions .button, .icon-button) { min-height: 44px; }
 }

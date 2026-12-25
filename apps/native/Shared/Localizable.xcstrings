@@ -2217,6 +2217,72 @@
     "Enter a 5-digit ZIP code.": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入 5 位美国邮编。" } } }
     },
+    "Advanced services": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "高级服务" } } }
+    },
+    "Couldn’t load connectors.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法加载连接器。" } } }
+    },
+    "Some connectors couldn’t be loaded. Check Advanced services.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "部分连接器未能加载，请到「高级服务」查看。" } } }
+    },
+    "Folders on this computer": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台电脑上的文件夹" } } }
+    },
+    "Couldn’t check shared folders.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法核对共享文件夹。" } } }
+    },
+    "All paired devices can use these shares until you stop sharing. File contents may be sent to your selected model.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "共享对所有配对设备生效，直到你停止共享。文件内容可能会发送给所选模型。" } } }
+    },
+    "With editing enabled, paired devices can request commands here. Your command and network rules still apply.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许编辑后，配对设备还可以请求在这里运行命令。你设置的命令和网络权限仍然有效。" } } }
+    },
+    "Paired devices: %@": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "配对设备：%@" } } }
+    },
+    "Couldn’t load the names of paired devices.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法获取配对设备的名称。" } } }
+    },
+    "Share a folder": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "共享文件夹" } } }
+    },
+    "No folders shared yet.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没有共享文件夹。" } } }
+    },
+    "Can request commands": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "可请求运行命令" } } }
+    },
+    "Read and edit": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "可读可编辑" } } }
+    },
+    "Stop sharing": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止共享" } } }
+    },
+    "Shared folders": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "共享文件夹" } } }
+    },
+    "Home folder": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "个人文件夹" } } }
+    },
+    "Couldn’t open this folder. Check the current list before trying again.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法打开这个文件夹，请核对最新列表后重试。" } } }
+    },
+    "No folders inside.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "里面没有文件夹。" } } }
+    },
+    "Open a subfolder to choose what to share.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请打开要共享的子文件夹。" } } }
+    },
+    "Already shared. Change its access from the shared folders list.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此文件夹已共享。要更改权限，请回到共享文件夹列表。" } } }
+    },
+    "Share this folder": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "共享这个文件夹" } } }
+    },
+    "Stop sharing with all paired devices? Files and other shares stay in place.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "要对所有配对设备停止这项共享吗？文件和其他共享不受影响。" } } }
+    },
     "Daily note": {
       "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日简报" } } }
     },

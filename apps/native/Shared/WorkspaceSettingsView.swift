@@ -144,7 +144,7 @@ struct WorkspaceSettingsView: View {
     @Environment(\.workspaceStrings) private var ui
     private typealias Section = WorkspaceClient.SettingsSection
     private enum Pane: Hashable {
-        case general, language, voice, input, reading
+        case general, language, voice, input, reading, services
         case browser(WorkspaceBrowserSettings.Page)
         case reference(Section, URL)
 
@@ -152,6 +152,7 @@ struct WorkspaceSettingsView: View {
             switch self {
             case .general, .language: .general
             case .browser: .browser
+            case .services: .services
             case .voice, .input, .reading: .voice
             case .reference(let section, _): section
             }
@@ -162,7 +163,7 @@ struct WorkspaceSettingsView: View {
             case .language: .general
             case .browser(.search), .browser(.shopping): .browser(.overview)
             case .input, .reading: .voice
-            case .general, .browser(.overview), .voice, .reference: nil
+            case .general, .browser(.overview), .services, .voice, .reference: nil
             }
         }
 
@@ -173,7 +174,7 @@ struct WorkspaceSettingsView: View {
             case .language: ui("Language")
             case .browser(.search): ui("Search")
             case .browser(.shopping): ui("Shopping stores")
-            case .general, .browser(.overview), .voice, .reference: section.title(ui)
+            case .general, .browser(.overview), .services, .voice, .reference: section.title(ui)
             }
         }
     }
@@ -185,6 +186,7 @@ struct WorkspaceSettingsView: View {
     @State private var choosingModel = false
     @State private var notifying = false
     @State private var routineEditor: WorkspaceClient.Routine?
+    @State private var connectorCategory: WorkspaceClient.Connector.Category?
     @State private var access: WorkspaceAccessView.Page?
     #if os(macOS)
     @State private var help: WorkspaceRailHelp?
@@ -231,6 +233,7 @@ struct WorkspaceSettingsView: View {
         .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
         .accessibilityIdentifier("workspace.settings-panel").accessibilityAction(.escape, close)
         .interactiveDismissDisabled(busy)
+        .onChange(of: pane) { _, value in if value != .services { connectorCategory = nil } }
         .sheet(isPresented: $choosingModel) { WorkspaceModelPicker(session: session, forNewChats: true) }
         .sheet(isPresented: $notifying) { WorkspaceNotificationSettings(client: client, session: session) { notifying = false } }
         .sheet(item: $routineEditor) { item in
@@ -267,11 +270,17 @@ struct WorkspaceSettingsView: View {
                     .disabled(busy)
             }
             if let page {
+                let category = page == .services ? connectorCategory : nil
                 VStack(spacing: 0) {
-                    WorkspaceSettingsHeader(title: page.title(ui), wide: wide,
-                        back: page.parent != nil || !wide ? { pane = page.parent } : nil, close: close)
+                    WorkspaceSettingsHeader(title: category?.title(ui) ?? page.title(ui), wide: wide,
+                        back: category != nil || page.parent != nil || !wide ? {
+                            if category != nil { connectorCategory = nil } else { pane = page.parent }
+                        } : nil, close: close)
                         .disabled(busy)
-                    if page == .input {
+                    if page == .services {
+                        WorkspaceConnectorSettings(client: client, session: session, category: $connectorCategory, wide: wide, full: full)
+                            .disabled(busy)
+                    } else if page == .input {
                         WorkspaceVoiceOptions(client: client, session: session, saving: $saving, polished: true) {
                             full("settings/voiceinput")
                         }
@@ -316,6 +325,7 @@ struct WorkspaceSettingsView: View {
         switch section {
         case .general: return .general
         case .browser where index.browserSettings: return .browser(.overview)
+        case .services where index.connectorSettings: return .services
         case .voice where index.voiceInput || index.readingVoices: return .voice
         default:
             guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }
@@ -325,6 +335,7 @@ struct WorkspaceSettingsView: View {
 
     private func choose(_ section: Section) {
         guard current, !busy else { return }
+        if section == .services { connectorCategory = nil }
         if let page = detail(section) { pane = page }
         else if let page = accessPage(section) { access = page }
         else { full(section.path) }

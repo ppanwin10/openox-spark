@@ -69,6 +69,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     notificationSettings?: boolean;
     routineSettings?: boolean;
     browserSettings?: boolean;
+    connectorSettings?: boolean;
     personalInitiative?: boolean;
     chatSettings?: boolean;
     uiPolish?: boolean;
@@ -336,7 +337,11 @@ let requestedConnection: string | undefined, requestedProvider: string | undefin
 export function focusModelConnection(id?: string, provider?: string) { requestedConnection = id; requestedProvider = provider; }
 
 export function openSettings(context: SettingsHost, tab: SettingsTab | null) {
-  if (pendingConnector?.setup && connectorPage?.pending()) { pendingConnector = undefined; return; }
+  if ((pendingConnector?.setup || pendingAdvanced && context.settings()?.features?.connectorSettings) && connectorPage?.pending()) {
+    pendingConnector = undefined;
+    pendingAdvanced = false;
+    return;
+  }
   stopVoicePreview();
   voiceList = false;
   disposePermissionPage();
@@ -593,7 +598,7 @@ function general(target: HTMLElement) {
       value => { store("ox.language", value === "auto" ? null : value); location.reload(); }) })));
 }
 
-function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings") {
+function settingsScope(feature: "notificationSettings" | "routineSettings" | "browserSettings" | "connectorSettings") {
   const original = host.settings();
   if (!original?.features?.[feature]) return;
   const device = host.currentDevice();
@@ -2088,7 +2093,9 @@ async function services(target: HTMLElement, settings: Settings, live: () => boo
     pendingConnector = undefined;
     connectorPage = mountConnectors(target, settings, { live, heading, advanced: () => { serviceAdvanced = true; renderBody(); }, presentPage: id => host.presentPage(id), initial,
       ...(richSettings() && settings.features?.folders ? { extra: async () => {
-        const page = await foldersSettings({ live, refresh: () => connectorPage?.refresh(), deviceNames: () => api<{ devices: Device[] }>("/api/devices").then(listed => listed.devices.filter(device => device.kind !== "local").map(device => device.name)) });
+        const current = privateConnection() ? settingsScope("connectorSettings") : undefined;
+        const page = await foldersSettings({ live, current, refresh: () => connectorPage?.refresh(),
+          deviceNames: () => api<{ devices: Device[] }>("/api/devices", { live: !!current }).then(listed => listed.devices.filter(device => device.kind !== "local").map(device => device.name)) });
         return page && h("section", { className: "connector-folders", "data-testid": "connector-folders" }, h("h3", { className: "connector-section-title" }, t("foldersOnMac")), page);
       } } : {}) });
     return;

@@ -6795,6 +6795,8 @@ function settingsLocation() {
   if (name !== "settings") return null;
   if (query !== undefined) {
     const params = new URLSearchParams(query);
+    if (state.settings?.features?.connectorSettings && path === "settings/services" && extra === undefined && query === "review=advanced")
+      return { tab: "services" as const, advanced: true };
     const connector = params.get("connector");
     if (state.settings?.features?.chatSettings && tab === "services" && connector && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(connector)) {
       const setup = state.settings.features.nativeConnectorReview === true && path === "settings/services" &&
@@ -6951,6 +6953,7 @@ function route() {
     closeDrawer();
     if (!target.tab && wide.matches) history.replaceState(null, "", "#/settings/general");
     if (target.connector) showConnector(target.connector, target.setup);
+    if (target.advanced) showAdvancedServices();
     if (target.provider) focusModelConnection(target.connection, target.provider);
     openSettings(settingsHost, target.tab);
     return;
@@ -7143,6 +7146,7 @@ async function start() {
     settingsReplace = true;
     if (!settings.tab && wide.matches) history.replaceState(null, "", "#/settings/general");
     if (settings.connector) showConnector(settings.connector, settings.setup);
+    if (settings.advanced) showAdvancedServices();
     if (settings.provider) focusModelConnection(settings.connection, settings.provider);
     openSettings(settingsHost, settings.tab);
   }

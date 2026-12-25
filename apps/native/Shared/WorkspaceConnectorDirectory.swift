@@ -12,13 +12,17 @@ struct WorkspaceConnectorDirectory: View {
     @Binding var connected: Bool
     @Binding var category: Category?
     let review: Bool
+    var inSettings = false
     let open: (Row, Bool) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var rowSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var captionSize: CGFloat = 12
     static let surface = Color(light: 0xEAEAEA, dark: 0x414344)
     private let action = Color(light: 0x0061AC, dark: 0x89CEFF)
     static let secondary = Color(light: 0x595959, dark: 0xCECFD2)
 
     private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var heading: Font { inSettings ? .system(size: rowSize, weight: .medium) : .subheadline.weight(.medium) }
 
     private var matches: [Row] {
         rows.filter { row in
@@ -33,7 +37,7 @@ struct WorkspaceConnectorDirectory: View {
     var body: some View {
         let items = matches
         VStack(alignment: .leading, spacing: 18) {
-            if let category {
+            if let category, !inSettings {
                 Button { self.category = nil } label: {
                     Label(category.title(ui), systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
                 }
@@ -63,7 +67,7 @@ struct WorkspaceConnectorDirectory: View {
                 }
                 if !featured.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(ui("Featured")).font(.subheadline.weight(.medium))
+                        Text(ui("Featured")).font(heading).foregroundStyle(inSettings ? Theme.workspaceSecondary : Theme.text)
                         #if os(iOS)
                         ScrollView(.horizontal) {
                             HStack(spacing: 12) {
@@ -72,8 +76,12 @@ struct WorkspaceConnectorDirectory: View {
                         }
                         .scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned)
                         #else
-                        HStack(alignment: .top, spacing: 12) {
+                        if inSettings && typeSize.isAccessibilitySize {
                             ForEach(featured) { row in tile(row) }
+                        } else {
+                            HStack(alignment: .top, spacing: 12) {
+                                ForEach(featured) { row in tile(row) }
+                            }
                         }
                         #endif
                     }
@@ -82,7 +90,7 @@ struct WorkspaceConnectorDirectory: View {
                     let entries = items.filter { $0.connector?.category == group }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text(group.title(ui)).font(.subheadline.weight(.medium))
+                            Text(group.title(ui)).font(heading).foregroundStyle(inSettings ? Theme.workspaceSecondary : Theme.text)
                             Spacer()
                             Button { category = group } label: {
                                 HStack(spacing: 4) {
@@ -98,7 +106,7 @@ struct WorkspaceConnectorDirectory: View {
                     }
                 }
             }
-            if category == nil {
+            if category == nil && !inSettings {
                 Text(ui("Connections belong to this Host. Saved preferences and chat attachments do not prove account access."))
                     .font(.callout).foregroundStyle(Theme.secondaryText)
                 Button { session.openFull("settings/services") } label: {
@@ -108,13 +116,15 @@ struct WorkspaceConnectorDirectory: View {
                 .buttonStyle(WorkspacePress()).accessibilityIdentifier("workspace.connector.manage")
             }
         }
-        .padding(.bottom, 20)
+        .padding(.bottom, inSettings ? 0 : 20)
     }
 
     private func segment(_ title: String, connected value: Bool) -> some View {
         Button { connected = value } label: {
-            Text(title).font(.body.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 6)
-                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+            Text(title).font(inSettings ? .system(size: rowSize, weight: .medium) : .body.weight(.medium))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: inSettings ? 44 : Theme.buttonHeight)
                 .background {
                     if connected == value { Capsule().fill(Color(light: 0xD5D5D5, dark: 0x595B5C)).padding(.vertical, 4) }
                 }
@@ -129,8 +139,8 @@ struct WorkspaceConnectorDirectory: View {
             Button { open(row, false) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     WorkspaceConnectorMark(item: item, size: 40).padding(.bottom, 10)
-                    Text(verbatim: item.name).font(.subheadline.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    Text(verbatim: item.description).font(.footnote).foregroundStyle(Self.secondary)
+                    Text(verbatim: item.name).font(heading).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    Text(verbatim: item.description).font(inSettings ? .system(size: captionSize) : .footnote).foregroundStyle(Self.secondary)
                         .lineLimit(4)
                 }
                 .multilineTextAlignment(.leading).padding(16)
@@ -183,7 +193,10 @@ struct WorkspaceConnectorDirectory: View {
         LazyVStack(spacing: 0) {
             ForEach(entries) { row in
                 if let item = row.connector {
-                    if row.id != entries.first?.id { Divider() }
+                    if row.id != entries.first?.id {
+                        if inSettings { Divider().padding(.leading, 54).padding(.trailing, 18) }
+                        else { Divider() }
+                    }
                     if review {
                         controls(row, item: item)
                     } else {

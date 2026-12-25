@@ -9,6 +9,7 @@ struct WorkspaceConnectorView: View {
     let session: WorkspaceSession
     let changed: () -> Void
     var back: (() -> Void)?
+    var settingsLink: ((String) -> Void)?
     @State var reviewing = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -25,7 +26,8 @@ struct WorkspaceConnectorView: View {
 
     var body: some View {
         Group {
-            if let back { page(back) }
+            if settingsLink != nil { settingsDetail }
+            else if let back { page(back) }
             else { sheet }
         }
         .interactiveDismissDisabled(saving)
@@ -54,6 +56,42 @@ struct WorkspaceConnectorView: View {
         } message: { _ in
             Text(ui("This changes connector use across this workspace. It won’t sign you in or out, remove the connector or undo actions already sent."))
         }
+    }
+
+    private var settingsDetail: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .trailing) {
+                if let listing = item.connector {
+                    WorkspaceConnectorMark(item: listing, size: 40).frame(maxWidth: .infinity)
+                }
+                WorkspaceAction(title: ui("Close"), icon: "xmark", id: "close-connector", size: 48) { dismiss() }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(spacing: 6) {
+                        Text(verbatim: connector?.name ?? item.title).font(.system(size: headingSize, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        if let status = connector?.status, problem == nil && !reading {
+                            Text(status.opensSetup ? ui("Not connected") : status.label(ui)).foregroundStyle(Theme.workspaceSecondary)
+                        }
+                    }
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                    if saving { ProgressView(ui("Working…")) }
+                    connectorContent
+                }
+                .font(.system(size: controlSize))
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.bottom, 24)
+            }
+            .id(reviewing)
+        }
+        .foregroundStyle(Theme.text).background(Theme.settingsBackground).disabled(saving)
+        #if os(macOS)
+        .frame(width: 512, height: 528)
+        #else
+        .presentationDetents([.large]).presentationDragIndicator(.visible).presentationCornerRadius(24)
+        .presentationBackground(Theme.settingsBackground)
+        #endif
     }
 
     private var sheet: some View {
@@ -131,20 +169,7 @@ struct WorkspaceConnectorView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if item.missing {
-                        Text(ui("Unavailable")).font(.headline)
-                        if let reason = item.connector?.reason { Text(verbatim: reason) }
-                    } else if !session.uses(client) {
-                        Text(ui.error(WorkspaceClient.Issue.replaced))
-                    } else if reading {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else if let problem {
-                        Text(verbatim: problem)
-                        control(ui("Refresh"), id: "refresh-connector") { refresh() }
-                    } else if let connector {
-                        if reviewing, let path = connector.setupPath { preview(connector, path: path) }
-                        else { details(connector) }
-                    }
+                    connectorContent
                 }
                 .font(.system(size: controlSize)).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 24)
             }
@@ -155,6 +180,23 @@ struct WorkspaceConnectorView: View {
         #if os(macOS)
         .onExitCommand(perform: leave)
         #endif
+    }
+
+    @ViewBuilder private var connectorContent: some View {
+        if item.missing {
+            Text(ui("Unavailable")).font(.headline)
+            if let reason = item.connector?.reason { Text(verbatim: reason) }
+        } else if !session.uses(client) {
+            Text(ui.error(WorkspaceClient.Issue.replaced))
+        } else if reading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if let problem {
+            Text(verbatim: problem)
+            control(ui("Refresh"), id: "refresh-connector") { refresh() }
+        } else if let connector {
+            if reviewing, let path = connector.setupPath { preview(connector, path: path) }
+            else { details(connector) }
+        }
     }
 
     private func refresh() {
@@ -266,6 +308,12 @@ struct WorkspaceConnectorView: View {
     }
 
     private func open(_ path: String) {
+        if let settingsLink {
+            guard !saving, session.uses(client), session.settingsPresented, session.index?.connectorSettings == true,
+                  client.matchesAccessHost(session.host) else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
+            settingsLink(path)
+            return
+        }
         guard session.uses(client), session.page == .connectors, session.index?.nativeConnectorReview == true,
               client.matchesAccessHost(session.host) else { problem = ui.error(WorkspaceClient.Issue.replaced); return }
         guard !session.holdsHostSwitch, !saving else {
