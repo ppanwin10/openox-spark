@@ -78,6 +78,10 @@ for (const phone of [false,true]) test(`NXW-515/516/519 Secure store opens only 
       await row.waitFor({timeout:4500});
       expect(await row.getByTestId("muse-password-menu").evaluate(node => node===document.activeElement)).toBeTrue();
       expect(await id("muse-password-"+first.id).count()).toBe(1);
+      await id("settings").evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)).then(() => {}));
+      const control = await row.getByTestId("muse-password-menu").evaluate(node => Math.min(node.clientWidth, node.clientHeight));
+      expect(control).toBeGreaterThanOrEqual(44);
+      expect(await row.evaluate(node => getComputedStyle(node.parentElement!).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
       await shot(page,"store-rows-"+phone);
       expect(await noSideScroll(page)).toBeTrue();
       await go("add");
@@ -92,6 +96,9 @@ for (const phone of [false,true]) test(`NXW-515/516/519 Secure store opens only 
       expect(await input.inputValue()).toBe("https://draft.example.invalid");
       await id("muse-password-cancel").click();
       await row.waitFor();
+      await go("extensions");
+      await id("browser-extensions-empty").waitFor({timeout:4000});
+      await page.waitForURL(url => url.hash === "#/settings/secrets",{timeout:4000});
       await go("website&id="+second.id+"&revision=2");
       await id("store-row-changed").waitFor();
       expect(await row.getByTestId("muse-password-menu").evaluate(node => node===document.activeElement)).toBeFalse();
@@ -111,6 +118,22 @@ for (const phone of [false,true]) test(`NXW-515/516/519 Secure store opens only 
       expect(f.opened).toEqual([]);
     } finally { await page.context().close(); }
   },storeFlags),60_000);
+
+test("NXW-516/517 a removed origin never targets a newer login with the same name, even after retry", () => fixture(async f => {
+  const first = await addWebsite(f);
+  await f.json(`/api/passwords/${first.id}`,"DELETE",{ requestId:crypto.randomUUID(), confirm:true, expectedRevision:1 });
+  const current = await addWebsite(f);
+  const page = await f.open(f.mac,1280,{hash:`#/settings/secrets?review=website&id=${first.id}&revision=1`});
+  try {
+    await page.getByTestId("store-row-changed").waitFor({timeout:4000});
+    expect(await page.getByTestId("muse-password-menu").evaluate(node => node===document.activeElement)).toBeFalse();
+    expect(await page.getByTestId("muse-password-"+current.id).innerText()).toContain(current.site);
+    expect(await page.getByTestId("muse-password-form").count()).toBe(0);
+    await f.json(`/api/passwords/${current.id}`,"DELETE",{ requestId:crypto.randomUUID(), confirm:true, expectedRevision:1 });
+    await page.getByTestId("muse-password-empty").waitFor({timeout:5000});
+    expect(await page.getByTestId("store-row-changed").count()).toBe(0);
+  } finally { await page.context().close(); }
+},storeFlags),30_000);
 
 test("NXW-516/517 no Add after a changed scope, unavailable read or an earlier unconfirmed submission", () => fixture(async f => {
   const page = await f.open(f.mac,1280), id = (key: string) => page.getByTestId(key);
