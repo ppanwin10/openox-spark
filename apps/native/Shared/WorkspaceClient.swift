@@ -106,8 +106,16 @@ nonisolated struct WorkspaceClient: Sendable {
                 let kind: String
                 let name, summary, url, section, domain, provider, connectionId, reason: String?
                 let chat: Int?
-                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" }
+                var isUpdate: Bool { kind == "initiative" || kind == "finished" || kind == "terminal" || kind == "desktop" }
                 func updateText(_ ui: WorkspaceStrings) -> String? {
+                    if kind == "desktop" {
+                        switch reason {
+                        case "decision": return ui("The app may be waiting for your choice. I haven’t answered.")
+                        case "uncertain": return ui("I saw the app but couldn’t confirm the task’s progress.")
+                        case "changed": return ui("I paused because I couldn’t verify the original task or the result. Check before resuming.")
+                        default: return ui("I couldn’t verify a fresh view of the app. I didn’t take the next step.")
+                        }
+                    }
                     guard kind == "terminal" else { return summary }
                     switch reason {
                     case "decision": return ui("Terminal may be waiting for your choice. I haven’t answered. I’ll keep checking.")

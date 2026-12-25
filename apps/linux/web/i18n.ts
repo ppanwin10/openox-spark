@@ -2378,6 +2378,15 @@ const en = {
   terminalUncertain: "I can’t confirm progress in Terminal yet. I’ll check again automatically.",
   terminalUnchanged: "Terminal showed the same text three times. I can’t tell if the task has stalled. I’ll keep checking.",
   terminalChanged: "I paused because I couldn’t verify the original Terminal or the result. Check before resuming.",
+  desktopMissed: "I couldn’t verify a fresh view of the app. I didn’t take the next step.",
+  desktopUncertain: "I saw the app but couldn’t confirm the task’s progress.",
+  desktopDecision: "The app may be waiting for your choice. I haven’t answered.",
+  desktopChanged: "I paused because I couldn’t verify the original task or the result. Check before resuming.",
+  desktopObserved: "I checked the app. That doesn’t confirm the task is finished.",
+  desktopReady: "The check found the condition was met. This doesn’t confirm the next step.",
+  desktopCheckAt: "App check · {time}",
+  desktopUnlocked: "The assistant unlocked this Mac for the check.",
+  desktopReadFailure: "No fresh view of the app was verified.",
   unlockChoiceSave: "Save my Mac password",
   unlockRowTitle: "Unlock this Mac",
   unlockRowSaved: "With your saved password: OpenOx unlocks it when the assistant needs it, then locks it again.",
@@ -5982,6 +5991,15 @@ const zh: Strings = {
   terminalUncertain: "暂时无法确认终端里的进度。我会自动再查。",
   terminalUnchanged: "连续三次看到的终端内容都一样，还不能确定任务是否卡住了。我会继续查看。",
   terminalChanged: "我无法确认原来的终端或操作结果，已暂停。请先核对，再恢复任务。",
+  desktopMissed: "没能核实应用的最新内容。我没有执行下一步。",
+  desktopUncertain: "我看到了应用，但还无法确认任务进度。",
+  desktopDecision: "应用可能在等你选择。我没有代答。",
+  desktopChanged: "无法核实原来的任务或操作结果，已暂停。请核对后再恢复。",
+  desktopObserved: "已查看应用，尚不能确认任务完成。",
+  desktopReady: "检查时已满足条件，不代表下一步已执行。",
+  desktopCheckAt: "应用检查 · {time}",
+  desktopUnlocked: "这次检查时，助手解锁了这台 Mac。",
+  desktopReadFailure: "没能核实应用的最新内容。",
   unlockChoiceSave: "保存我的 Mac 密码",
   unlockRowTitle: "解锁这台 Mac",
   unlockRowSaved: "使用你保存的密码：助手需要时 OpenOx 会解锁，用完后重新锁定。",
@@ -7642,6 +7660,7 @@ export function hostText(text: string | undefined) {
     if (text === en.discoveryIdeasChanged) return t("discoveryIdeasChanged");
     if (text === en.goalRequired) return t("goalRequired");
     if (text === en.goalChanged) return t("goalChanged");
+    if (text === en.desktopReadFailure) return t("desktopReadFailure");
   }
   return text && locale === "zh-Hans" ? text.split("\n").map(hostLine).join("\n") : text;
 }

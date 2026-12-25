@@ -1,10 +1,11 @@
-import { contentRevision, type TerminalCheck } from "@openox/agent/linux";
+import { contentRevision, type DesktopCheck, type TerminalCheck } from "@openox/agent/linux";
 import { terminalProgressEnabled } from "../config";
 
 /** Decision 0057, follow-through: what a quiet check or the final step of a follow-through found, shared by the schedules and computer-use modules. */
 export type Blocker = "locked" | "bridge" | "screen" | "accessibility" | "off";
 export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expired" } | { kind: "failed"; message: string } | { kind: "interrupted" } | { kind: "stopped" }
   | { kind: "terminal"; reason: "decision" | "uncertain" | "unchanged" | "changed" }
+  | { kind: "desktop"; reason: "decision" | "uncertain" | "missed" | "changed" }
   /** Decision 0058: OpenOx unlocked the Mac with the saved password, or the saved password didn't work and was forgotten. */
   | { kind: "unlocked"; quiet?: 1 } | { kind: "unlockFailed" };
 /** Decision 0073: the final step the person's own message asked for. It runs without the "Run a command" card: in this app, right after exactly this
@@ -29,12 +30,40 @@ export function terminalStatus(watch: TerminalWatch, reply: string): TerminalChe
   if (watch.confirmed === watch.view && verdict === "READY") return "ready";
   return verdict === "WORKING" && !watch.confirmed ? "working" : "uncertain";
 }
+
+export type DesktopTarget = { bundleID: string; pid: number; window: string };
+export type DesktopView = { target: DesktopTarget; sample: string; decision: boolean; at: number; current(): boolean };
+export type DesktopWatch = { target: DesktopTarget; active(): boolean; view?: DesktopView; confirmed?: DesktopView;
+  unlockedByHost?: boolean; expected?: string; changed?: boolean; input?: "pending" | "accepted" };
+
+export function desktopView(app: { name: string; bundleID: string; pid: number }, title: string,
+  elements: { role: string; label: string; value?: string; enabled?: false }[], current: () => boolean): DesktopView | undefined {
+  const read = elements.some(item => {
+    if (!/^(AXStaticText|AXTextArea|AXCell|AXRow)$/.test(item.role)) return false;
+    const text = (item.role === "AXTextArea" ? item.value ?? "" : item.label).trim();
+    return text !== title.trim() && text !== app.name.trim() && /[\p{L}\p{N}]/u.test(text);
+  });
+  if (!read) return;
+  const target = { bundleID: app.bundleID, pid: app.pid, window: contentRevision(title) };
+  const content = elements.map(item => [item.role, item.label, item.value, item.enabled]);
+  const decision = elements.some(item => choice.test(item.label) || choice.test(item.value ?? "") ||
+    item.role === "AXButton" && item.enabled !== false && /^(?:(?:approve|allow|deny|reject)\b|批准|允许|拒绝|同意)/iu.test(item.label.trim()));
+  return { target, decision, sample: contentRevision(JSON.stringify(content)), at: Date.now(), current };
+}
+
+export function desktopStatus(watch: DesktopWatch, reply: string): DesktopCheck["status"] {
+  if (!watch.view) return "missed";
+  const verdict = reply.trim().toUpperCase().replace(/[.。]$/u, "");
+  if (watch.view.decision || verdict === "DECISION") return "decision";
+  if (watch.confirmed === watch.view && verdict === "READY") return "ready";
+  return verdict === "WORKING" && !watch.confirmed ? "observed" : "uncertain";
+}
 /** `retry`: the Mac was busy with another chat, so try again at the next check; `stopped`: the person pressed Stop at the Mac. `token`: the final step's
  * claim on its follow-through. `typed`: what the final step has typed in the asked-for app (unset until it types there), `into` the input it named for that;
  * `askedDone`: the asked-for step
  * was used, or something else was done in that app, which may have changed what's on its line, so the rest of this step asks as usual. */
 type Run = { schedule: string; chat: number; phase: "check" | "final"; blocked?: Blocker; computer?: boolean; retry?: boolean; stopped?: boolean;
-  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch };
+  token?: string; asked?: AskedStep; typed?: string; into?: string; askedDone?: boolean; terminal?: TerminalWatch; desktop?: DesktopWatch };
 type Named = { name: string; bundleID?: string | null };
 // Spaces at either end of a terminal line don't change the command.
 const spaces = (text: string) => text.replace(/^ +| +$/g, "");
@@ -54,6 +83,7 @@ export class FollowThroughRuns {
     return found;
   }
   private readonly runs = new Map<number, Run>();
+  candidate?: { conversation: number; request: string; id: string; view: DesktopView };
   begin(conversation: number, run: Run) { this.runs.set(conversation, run); return run; }
   end(conversation: number, run: Run) { if (this.runs.get(conversation) === run) this.runs.delete(conversation); }
   get(conversation: number) { return this.runs.get(conversation); }
@@ -126,6 +156,14 @@ export const blockerOf = (error: string): Blocker | undefined =>
 export function noticeBody(notice: FollowNotice, host: string, language: Language) {
   const zh = language === "zh-Hans";
   switch (notice.kind) {
+    case "desktop":
+      switch (notice.reason) {
+        case "missed": return zh ? "没能核实应用的最新内容。我没有执行下一步。" : "I couldn’t verify a fresh view of the app. I didn’t take the next step.";
+        case "uncertain": return zh ? "我看到了应用，但还无法确认任务进度。" : "I saw the app but couldn’t confirm the task’s progress.";
+        case "decision": return zh ? "应用可能在等你选择。我没有代答。" : "The app may be waiting for your choice. I haven’t answered.";
+        case "changed": return zh ? "无法核实原来的任务或操作结果，已暂停。请核对后再恢复。" : "I paused because I couldn’t verify the original task or the result. Check before resuming.";
+      }
+      break;
     case "terminal":
       switch (notice.reason) {
         case "decision": return zh ? "终端可能在等你选择。我没代答，会继续查看。"

@@ -13712,6 +13712,18 @@
         }
       }
     },
+    "I couldn’t verify a fresh view of the app. I didn’t take the next step.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "没能核实应用的最新内容。我没有执行下一步。" } } }
+    },
+    "I saw the app but couldn’t confirm the task’s progress.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "我看到了应用，但还无法确认任务进度。" } } }
+    },
+    "The app may be waiting for your choice. I haven’t answered.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "应用可能在等你选择。我没有代答。" } } }
+    },
+    "I paused because I couldn’t verify the original task or the result. Check before resuming.": {
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法核实原来的任务或操作结果，已暂停。请核对后再恢复。" } } }
+    },
     "I can’t confirm progress in Terminal yet. I’ll check again automatically.": {
       "localizations": {
         "zh-Hans": {

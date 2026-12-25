@@ -6257,6 +6257,8 @@ function keepGoing(event: Event) {
 function followNoteText(note: FollowNote) {
   const host = note.host ?? "";
   return note.kind === "finished" ? note.summary || t("followFinishedEmpty")
+    : note.kind === "desktop" ? note.reason === "decision" ? t("desktopDecision") : note.reason === "uncertain" ? t("desktopUncertain")
+      : note.reason === "changed" ? t("desktopChanged") : t("desktopMissed")
     : note.kind === "terminal" ? note.reason === "decision" ? t("terminalDecision") : note.reason === "unchanged" ? t("terminalUnchanged")
       : note.reason === "changed" ? t("terminalChanged") : t("terminalUncertain")
     : note.kind === "limit" ? note.cause === "steps" ? t("limitReachedSteps", { limit: note.limitSteps ?? 0, time: workText(note.workedMs ?? 0) })

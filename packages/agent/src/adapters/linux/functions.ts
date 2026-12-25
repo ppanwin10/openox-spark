@@ -12,7 +12,7 @@ import { discoveryContracts } from "./discovery-contracts";
 import { identityContracts } from "./identity-contracts";
 import { networkContracts } from "./network-contracts";
 import { browserJobContracts } from "./browser-job-contracts";
-import { computerUseContracts, fastComputerUseContracts, terminalCheckSchema } from "./computer-use-contracts";
+import { computerUseContracts, desktopCheckSchema, fastComputerUseContracts, terminalCheckSchema } from "./computer-use-contracts";
 import { fileContracts } from "./file-contracts";
 import { codingContracts } from "./coding-contracts";
 import { recallContracts } from "./recall-contracts";
@@ -114,7 +114,7 @@ export function directToolGuidance(names: readonly string[]) {
 }
 const secretAdd = contracts["ox.secret.add"], serviceCreate = contracts["ox.service.create"];
 const scheduleCreate = contracts["ox.schedule.create"];
-const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema };
+const scheduleFields = { ...scheduleCreate.outputSchema.properties, goal: goalTaskSchema, lastReport: goalReportSchema, terminalCheck: terminalCheckSchema, desktopCheck: desktopCheckSchema };
 const catalog = { ...contracts, ...linux, ...todoContracts, ...reviewContracts, ...watchContracts, ...goalContracts, ...libraryContracts, ...discoveryContracts, ...identityContracts, ...networkContracts, ...browserJobContracts, ...computerUseContracts, ...fileContracts, ...searchContracts, ...phoneContracts, ...codingContracts, ...recallContracts, ...childrenContracts,
   ...settingsContracts,
   "ox.schedule.create": { ...scheduleCreate,
@@ -148,7 +148,7 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
 /** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
 const trustedActs = new WeakMap<Contract, Contract>();
 function trustedAct(contract: Contract): Contract {
@@ -201,14 +201,16 @@ const withHandBack = (name: string, contract: Contract) => {
   return noted;
 };
 // Decision 0073: a follow-through with no deadline waits 24 hours, and the final step the person asked for is named so it runs without the card.
-let scheduleUntilDone: Contract | undefined;
-const untilDone = (contract: Contract) => scheduleUntilDone ??= { ...contract,
+const scheduleUntilDone: Partial<Record<"ordinary" | "desktop", Contract>> = {};
+const untilDone = (contract: Contract, desktop: boolean) => scheduleUntilDone[desktop ? "desktop" : "ordinary"] ??= { ...contract,
   description: `${contract.description} A follow-through in this conversation (condition, frequency interval, conversation current) may leave out deadline: it then waits up to 24 hours. When the user's own message asked for its final step (for example "wait until it's finished, then send this"), add asked with that step's app, its exact text and the key that sends it; that one key press then runs without the Run a command card. Leave asked out otherwise.`,
   inputSchema: { ...contract.inputSchema,
     // A condition needs a deadline, except in a follow-through in this conversation.
     anyOf: [...(contract.inputSchema as unknown as { anyOf: unknown[] }).anyOf,
       { required: ["conversation"], properties: { frequency: { const: "interval" }, conversation: { const: "current" } } }],
     properties: { ...(contract.inputSchema as unknown as { properties: Record<string, unknown> }).properties,
+    ...desktop ? { watchObservation: { type: "string", minLength: 1, maxLength: 96,
+      description: "For a requested desktop app progress check only: the current observation from this turn with screenshot false. Not a Terminal, permission or asked step." } } : {},
     asked: { type: "object", additionalProperties: false, required: ["app", "text", "key"],
       description: "Only when the user's own message asked for the final step: where it happens, what it types and the key that sends it.",
       properties: {
@@ -224,7 +226,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (supported.has("ox.skill.update") && Object.hasOwn(personalSkillContracts, name)) return personalSkillContracts[name as keyof typeof personalSkillContracts];
   // Decision 0106: where children are offered, start hands a task to a child of this chat.
   if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
-  if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract);
+  if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract, options.desktopProgress === true);
   if (options.clearTools && name === "ox.service.inspect") return withActionIndex(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };

@@ -19,6 +19,12 @@ export const terminalCheckSchema = Type.Object({
   status: Type.Union([Type.Literal("working"), Type.Literal("uncertain"), Type.Literal("decision"), Type.Literal("unchanged"), Type.Literal("ready")]),
 }, strict);
 export type TerminalCheck = Static<typeof terminalCheckSchema>;
+export const desktopCheckSchema = Type.Object({
+  at: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  unlockedByHost: Type.Boolean(),
+  status: Type.Union([Type.Literal("missed"), Type.Literal("uncertain"), Type.Literal("observed"), Type.Literal("decision"), Type.Literal("ready")]),
+}, strict);
+export type DesktopCheck = Static<typeof desktopCheckSchema>;
 const element = Type.Object({
   id: Type.String(), role: Type.String(), label: Type.String(), value: Type.Optional(Type.String()), terminalText, secure: Type.Optional(Type.Literal(true)), enabled: Type.Optional(Type.Literal(false)),
   x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number(),

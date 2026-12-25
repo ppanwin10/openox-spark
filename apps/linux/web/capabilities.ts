@@ -14,7 +14,8 @@ export type ScheduleRow = { id: string; name: string; prompt: string; recurrence
   lastOutcome: string | { outcome?: string; kind?: string; status?: string } | null; lastError?: string | null; conversationId: number | string | null; condition?: string | null; deadline?: number | string | null;
   goal?: import("@openox/agent/linux").GoalTaskBinding; lastReport?: import("@openox/agent/linux").GoalRunReport | null;
   limits?: { requests: number; milliseconds: number }; modelAvailable?: boolean; runs?: { at: number | string; outcome: string; asleepAt?: number | string }[];
-  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string } }; renewable?: boolean };
+  followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
+    desktopCheck?: import("@openox/agent/linux").DesktopCheck }; renewable?: boolean };
 export interface PageHost { main: HTMLElement; topbar(title: string, ...actions: (Node | null)[]): HTMLElement; openPage(id: string): void; draftChat(text: string): void; route(): string }
 
 const time = (value: number | string | null | undefined) => {
@@ -392,6 +393,8 @@ const dateTime = (value: number | string | null | undefined, zone?: unknown) => 
 };
 
 const followCard = { locked: "followCardLocked", bridge: "followCardBridge", screen: "followCardScreen", accessibility: "followCardAccessibility", off: "followCardOff" } as const;
+const desktopChecks = { missed: "desktopMissed", uncertain: "desktopUncertain", decision: "desktopDecision",
+  observed: "desktopObserved", ready: "desktopReady" } as const;
 const keySymbols: Record<string, string> = { ControlOrMeta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧" };
 /** A key as the Mac's keyboard names it: ⌘ and the like for modifiers, Return for Enter. */
 const keyLabel = (key: string) => key.split("+").map(part => keySymbols[part] ?? (part === "Enter" ? t("followKeyReturn") : part === "Escape" ? "Esc"
@@ -455,7 +458,8 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
       h("button", { type: "button", className: "icon-button", "aria-label": label, title: label, "data-testid": testID, disabled, onclick: run }, icon(name, 20));
     const on = !!schedule && scheduleOn(schedule);
     const outcome = schedule ? outcomeOf(schedule.lastOutcome) : null;
-    const failure = schedule && outcome === "failed" ? schedule.lastError : null;
+    const check = schedule?.followThrough?.desktopCheck;
+    const failure = schedule && outcome === "failed" && !(check?.status === "missed" && on) ? schedule.lastError : null;
     const report = schedule?.state !== "running" && outcome === "succeeded" ? schedule?.lastReport : null;
     const body = schedule === undefined ? h("div", { className: "page-loading" }, h("span", { className: "spinner", "aria-hidden": "true" }))
       : schedule === null ? sheetGroup(null, sheetRow(t("scheduleUnavailable"), { testID: "schedule-unavailable", muted: true }))
@@ -477,6 +481,8 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
         schedule.prompt ? sheetGroup(t("schedulePrompt"), h("div", { className: "setting-row" }, h("div", { className: "setting-text" },
           h("div", { className: "setting-title schedule-prompt", "data-testid": "schedule-prompt" }, schedule.prompt)))) : null,
         sheetGroup(null,
+          check ? sheetRow(t("desktopCheckAt", { time: dateTime(check.at) }), { testID: "schedule-desktop-check",
+            description: [t(desktopChecks[check.status]), check.unlockedByHost ? t("desktopUnlocked") : ""].filter(Boolean).join(" ") }) : null,
           schedule.condition ? sheetRow(t("stopWhen"), { description: schedule.condition, testID: "schedule-condition-row" }) : null,
           schedule.followThrough?.asked ? sheetRow(t("followAskedTitle"), { description: t("followAskedDetail", { app: schedule.followThrough.asked.app,
             key: keyLabel(schedule.followThrough.asked.key) }), testID: "schedule-asked-row" }) : null,
@@ -493,7 +499,7 @@ export function openScheduleDetails(id: string, fallback: string, onClose?: () =
       h("div", { className: "sheet-head" }, h("h2", { className: "sheet-title", "data-testid": "schedule-title" }, schedule?.name ?? fallback),
         h("div", { className: "sheet-tools" },
           schedule ? tool("pencil", t("edit"), "schedule-edit", () => void editSchedule(schedule, protectDraft), schedule.state === "running") : null,
-          schedule && schedule.nextFireAt !== null && (on || schedule.state === "paused") ? tool(on ? "pause" : "play", on ? t("pause") : t("resume"), "schedule-pause",
+          schedule && (schedule.nextFireAt !== null || check) && (on || schedule.state === "paused") ? tool(on ? "pause" : "play", on ? t("pause") : t("resume"), "schedule-pause",
             () => void api(path, { method: "PUT", json: { enabled: !on } }).then(refresh, failed)) : null,
           tool("close", t("close"), "schedule-close", () => view.close()))),
       h("div", { className: "sheet-body" }, body));

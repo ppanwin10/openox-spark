@@ -386,7 +386,7 @@ struct WorkspaceUpdate: View {
         let name = note.name ?? ""
         VStack(alignment: .leading, spacing: 6) {
             Label(finished ? ui("Finished: \(name)") : ui("Update · \(name)"),
-                  systemImage: finished ? "checkmark.circle" : note.kind == "terminal" ? "exclamationmark.triangle" : "clock")
+                  systemImage: finished ? "checkmark.circle" : note.kind == "terminal" || note.kind == "desktop" ? "exclamationmark.triangle" : "clock")
                 .font(.callout.weight(.medium))
             if let summary = note.updateText(ui), !summary.isEmpty { Text(verbatim: summary).textSelection(.enabled) }
             if let url = note.updateSource, let site = url.host {

@@ -145,6 +145,8 @@ export const terminalProgressEnabled = () => followThroughEnabled() && visibleTe
 /** Decision 0073: a follow-through waits 24 hours when no limit is given, checks less often after its first half hour, can wait again once it lapses, and
  * runs the step the person asked for without the "Run a command" card. */
 export const followThroughUntilDoneEnabled = () => followThroughEnabled() && process.env.OPENOX_FOLLOW_THROUGH_UNTIL_DONE === "1";
+export const desktopProgressEnabled = () => followThroughUntilDoneEnabled() && computerOutlineOnly() && computerTrustEnabled() &&
+  process.env.OPENOX_DESKTOP_PROGRESS === "1";
 /** Decision 0074: one status at a time: the line under the agent's name is the live status, the chat shows one "•••" while it works and one steps row per
  * request once done, with answered cards and the in-request unlock line in the steps. */
 export const clearStatusEnabled = () => appShellEnabled() && process.env.OPENOX_CLEAR_STATUS === "1";
