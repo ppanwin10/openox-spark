@@ -14,6 +14,8 @@ final class WorkspaceReader {
 
     private(set) var offer: WorkspaceClient.ReadingOffer?
     private(set) var playback: WorkspacePlayback?
+    private(set) var sample: String?
+    private(set) var failedSample: String?
     private var reading: Reading?
     @ObservationIgnored private var position = 0
     @ObservationIgnored private var total = 0
@@ -58,8 +60,34 @@ final class WorkspaceReader {
         load(request, in: session)
     }
 
+    func preview(_ voice: WorkspaceClient.ReadingVoice, from list: WorkspaceClient.ReadingVoices, in session: WorkspaceSession) {
+        let same = sample == voice.id
+        stop()
+        guard !same, let client = session.client, session.uses(client), client.matchesAccessHost(session.host),
+              session.settingsPresented, session.index?.readingVoices == true else { return }
+        sample = voice.id
+        loading = Task { [weak self, weak session] in
+            do {
+                let audio = try await client.voiceSample(voice, in: list)
+                guard !Task.isCancelled, let self, sample == voice.id else { return }
+                guard let session, session.uses(client), session.settingsPresented, session.index?.readingVoices == true else {
+                    stop()
+                    return
+                }
+                playback = WorkspacePlayback(audio, client: client)
+            } catch {
+                guard !Task.isCancelled, let self, sample == voice.id else { return }
+                stop()
+                failedSample = voice.id
+                session?.accessFailed(error, from: client)
+            }
+        }
+    }
+
     func stop() {
         reading = nil
+        sample = nil
+        failedSample = nil
         loading?.cancel()
         loading = nil
         next?.cancel()
@@ -71,7 +99,13 @@ final class WorkspaceReader {
     }
 
     func ended(_ item: WorkspacePlayback, in session: WorkspaceSession, failed: Bool) {
-        guard playback === item, let reading else { return }
+        guard playback === item else { return }
+        if let sample {
+            stop()
+            if failed { failedSample = sample }
+            return
+        }
+        guard let reading else { return }
         if failed || position + 1 >= total {
             stop()
             if failed { session.notice = "Couldn’t read this reply aloud. Try again." }
@@ -137,6 +171,18 @@ struct WorkspaceReadingBar: View {
         }
         .font(.callout.weight(.medium)).padding(.horizontal, 14)
         .background(Theme.surface, in: Capsule())
+        .background(WorkspaceReadingOutput(session: session, playing: $playing))
+    }
+}
+
+struct WorkspaceReadingOutput: View {
+    let session: WorkspaceSession
+    @Binding var playing: Bool
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        let reader = session.reader
+        Color.clear
         .background {
             if let playback = reader.playback {
                 Color.clear
@@ -144,7 +190,14 @@ struct WorkspaceReadingBar: View {
                     .onReceive(playback.item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
                         guard reader.playback === playback else { return }
                         if status == .failed { reader.ended(playback, in: session, failed: true) }
-                        else if status == .readyToPlay { playback.player.play() }
+                        else if status == .readyToPlay {
+                            guard phase == .active, session.uses(playback.client),
+                                  reader.sample == nil || session.settingsPresented && session.index?.readingVoices == true else {
+                                reader.stop()
+                                return
+                            }
+                            playback.player.play()
+                        }
                     }
                     .onReceive(playback.player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)) { status in
                         if reader.playback === playback { playing = status == .playing }
@@ -158,8 +211,13 @@ struct WorkspaceReadingBar: View {
             }
         }
         .onChange(of: reader.playback == nil) { _, empty in if empty { playing = false } }
+        .onChange(of: phase) { _, next in if next != .active { reader.stop() } }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in reader.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            if reader.sample != nil, let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { reader.stop() }
+        }
         #endif
     }
 }

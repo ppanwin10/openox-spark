@@ -2275,8 +2275,10 @@ test.if(process.platform === "darwin")("NXW-466/467/469 paired Apple voice searc
         const original = route(group);
         if (group !== "media" || !original) return original;
         return async (...args) => {
-          const response = await original(...args);
-          if (args[1].pathname === selectPath && response.status === 409) offered = samples.filter(v => v.id !== "bay");
+          const response = await original(...args).catch(error => {
+            if (args[1].pathname === selectPath && error instanceof HTTPError && error.status === 409) offered = samples.filter(v => v.id !== "bay");
+            throw error;
+          });
           if (args[1].pathname !== samplePath) return response;
           if (++previews === 2) response.headers.set("x-openox-voice", "other");
           if (previews === 3) return new Response(new Uint8Array(80), { headers: response.headers });

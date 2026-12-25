@@ -8395,6 +8395,51 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "朗读" } }
       }
     },
+    "Search voices": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索声音" } }
+      }
+    },
+    "Preview %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "试听 %@" } }
+      }
+    },
+    "Stop previewing %@": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止试听 %@" } }
+      }
+    },
+    "Saving voice…": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在保存朗读声音…" } }
+      }
+    },
+    "No matching voices. Try a different name or language.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没找到匹配的声音，换个名称或语言试试。" } }
+      }
+    },
+    "There are no reading voices on this Host yet.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台主机还没有可用的朗读声音。" } }
+      }
+    },
+    "Your saved voice is no longer available. Choose another voice.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "之前选的声音已不可用，请换一个。" } }
+      }
+    },
+    "Couldn’t load voices. Check the connection and try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法加载声音列表，请检查连接后重试。" } }
+      }
+    },
+    "Couldn’t play this voice. Check the connection and try again.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂时无法试听，请检查连接后重试。" } }
+      }
+    },
     "Reading aloud": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在朗读" } }

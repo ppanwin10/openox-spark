@@ -126,13 +126,13 @@ struct WorkspaceSettingsView: View {
     @Environment(\.workspaceStrings) private var ui
     private typealias Section = WorkspaceClient.SettingsSection
     private enum Pane: Hashable {
-        case general, language, voice, input
+        case general, language, voice, input, reading
         case reference(Section, URL)
 
         var section: Section {
             switch self {
             case .general, .language: .general
-            case .voice, .input: .voice
+            case .voice, .input, .reading: .voice
             case .reference(let section, _): section
             }
         }
@@ -140,7 +140,7 @@ struct WorkspaceSettingsView: View {
         var parent: Pane? {
             switch self {
             case .language: .general
-            case .input: .voice
+            case .input, .reading: .voice
             case .general, .voice, .reference: nil
             }
         }
@@ -148,6 +148,7 @@ struct WorkspaceSettingsView: View {
         func title(_ ui: WorkspaceStrings) -> String {
             switch self {
             case .input: ui("Voice input")
+            case .reading: ui("Voice")
             case .language: ui("Language")
             case .general, .voice, .reference: section.title(ui)
             }
@@ -168,6 +169,7 @@ struct WorkspaceSettingsView: View {
     @State private var readingHelp = true
     @State private var saving = false
     @State private var voiceName: String?
+    @State private var readingName: String?
     @State private var hover: Section?
     @FocusState private var focused: Section?
     @Environment(\.colorScheme) private var scheme
@@ -251,6 +253,15 @@ struct WorkspaceSettingsView: View {
                                     reference(section, url: url, shortcuts: shortcuts)
                                 } else if page == .language { language }
                                 else if page == .voice { voice }
+                                else if page == .reading {
+                                    if index.readingVoices {
+                                        WorkspaceReadingOptions(client: client, session: session, saving: $saving)
+                                    } else {
+                                        WorkspaceSettingLink(title: ui("Read aloud"), id: "settings-voices", external: true) {
+                                            full("settings/voice")
+                                        }
+                                    }
+                                }
                                 else { general(wide: wide) }
                             }
                             .padding(.horizontal, wide ? 24 : 20).padding(.bottom, 24)
@@ -272,7 +283,7 @@ struct WorkspaceSettingsView: View {
     private func detail(_ section: Section) -> Pane? {
         switch section {
         case .general: return .general
-        case .voice where index.voiceInput: return .voice
+        case .voice where index.voiceInput || index.readingVoices: return .voice
         default:
             guard AppModel.nativeSettingsSupport, let url = index.reference(for: section) else { return nil }
             return .reference(section, url)
@@ -508,26 +519,234 @@ struct WorkspaceSettingsView: View {
     }
 
     @ViewBuilder private var voice: some View {
-        WorkspaceSettingsCard {
-            WorkspaceSettingLink(title: ui("Voice input"), id: "destination.settings/voiceinput", value: voiceName) {
-                if current, index.voiceInput { pane = .input }
+        if index.voiceInput {
+            WorkspaceSettingsCard {
+                WorkspaceSettingLink(title: ui("Voice input"), id: "destination.settings/voiceinput", value: voiceName) {
+                    if current, index.voiceInput { pane = .input }
+                }
+            }
+            .task {
+                voiceName = nil
+                do {
+                    let choice = try await client.voiceSettings().checked()
+                    guard !Task.isCancelled, current else { return }
+                    voiceName = WorkspaceVoiceOptions.name(choice.engine, ui: ui)
+                } catch {
+                    guard !Task.isCancelled, current else { return }
+                    voiceName = ui("Unavailable")
+                    session.accessFailed(error, from: client)
+                }
             }
         }
-        .task {
-            voiceName = nil
+        WorkspaceSettingsCard {
+            WorkspaceSettingLink(title: ui("Read aloud"), id: "settings-voices",
+                                 value: index.readingVoices ? readingName ?? ui("Checking…") : nil, external: !index.readingVoices) {
+                if current, index.readingVoices { pane = .reading }
+                else { full("settings/voice") }
+            }
+        }
+        .task(id: session.reload) {
+            readingName = nil
+            guard current, index.readingVoices else { return }
             do {
-                let choice = try await client.voiceSettings().checked()
-                guard !Task.isCancelled, current else { return }
-                voiceName = WorkspaceVoiceOptions.name(choice.engine, ui: ui)
+                let list = try await client.readingVoices()
+                guard !Task.isCancelled, current, session.index?.readingVoices == true else { return }
+                if let choice = list.current(in: ui) {
+                    readingName = list.selected == nil ? "\(choice.name) · \(ui("Default"))" : choice.name
+                } else { readingName = ui("Unavailable") }
             } catch {
                 guard !Task.isCancelled, current else { return }
-                voiceName = ui("Unavailable")
+                readingName = ui("Unavailable")
                 session.accessFailed(error, from: client)
             }
         }
-        WorkspaceSettingsCard {
-            WorkspaceSettingLink(title: ui("Read aloud"), id: "settings-voices", external: true) {
-                full("settings/voice")
+    }
+}
+
+private struct WorkspaceReadingOptions: View {
+    private enum StateOfList {
+        case checking, ready(WorkspaceClient.ReadingVoices), unavailable, uncertain
+    }
+
+    let client: WorkspaceClient
+    let session: WorkspaceSession
+    @Binding var saving: Bool
+    @Environment(\.workspaceStrings) private var ui
+    @Environment(\.scenePhase) private var phase
+    @State private var state = StateOfList.checking
+    @State private var refresh = 0
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    @ScaledMetric(relativeTo: .footnote) private var caption: CGFloat = 12
+
+    private var eligible: Bool {
+        session.uses(client) && session.settingsPresented && session.index?.readingVoices == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            switch state {
+            case .checking: ProgressView(ui("Checking…")).frame(minHeight: 44)
+            case .unavailable:
+                issue(ui("Couldn’t load voices. Check the connection and try again."), id: "voice-unavailable")
+            case .uncertain:
+                issue(ui("Couldn’t confirm the change. Check which option is selected before trying again."), id: "voice-unknown", uncertain: true)
+            case .ready(let list):
+                if list.voices.isEmpty { issue(ui("There are no reading voices on this Host yet."), id: "voice-empty") }
+                else { choices(list) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WorkspaceReadingOutput(session: session, playing: .constant(false)))
+        .task(id: refresh) {
+            guard eligible, !saving else { return }
+            state = .checking
+            do {
+                let list = try await client.readingVoices()
+                guard !Task.isCancelled, eligible else { return }
+                state = .ready(list)
+                if session.reader.offer?.voice != (list.selected ?? "") { await session.reader.prepare(in: session) }
+            } catch {
+                guard !Task.isCancelled, eligible else { return }
+                state = .unavailable
+                session.accessFailed(error, from: client)
+            }
+        }
+        .onChange(of: session.reload) { _, _ in
+            if !saving, case .ready = state { refresh += 1 }
+        }
+        .onChange(of: eligible) { _, current in if !current { session.reader.stop() } }
+        .onChange(of: query) { _, _ in session.reader.stop() }
+        .onDisappear { session.reader.stop() }
+    }
+
+    private func issue(_ message: String, id: String, uncertain: Bool = false) -> some View {
+        let retry: () -> Void = { if eligible, !saving { refresh += 1 } }
+        return WorkspaceSettingsCard {
+            Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 18).padding(.top, 14)
+                .accessibilityIdentifier("workspace.\(id)")
+            Button(action: retry) {
+                HStack(spacing: 12) {
+                    Text(uncertain ? ui("Check result") : ui("Try Again")).fontWeight(.medium)
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+                }
+                .padding(.horizontal, 18).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress())
+            .accessibilityIdentifier(uncertain ? "workspace.voice-choice-check" : "workspace.voice-list-retry")
+        }
+    }
+
+    @ViewBuilder private func choices(_ list: WorkspaceClient.ReadingVoices) -> some View {
+        let selected = list.current(in: ui)?.id
+        let matches = list.matching(query, ui: ui)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.workspaceSecondary).accessibilityHidden(true)
+            TextField(ui("Search voices"), text: $query, prompt: Text(ui("Search voices")).foregroundColor(Theme.workspaceSecondary))
+                .textFieldStyle(.plain).autocorrectionDisabled().focused($searching)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .frame(minHeight: 44).accessibilityLabel(ui("Search voices")).accessibilityIdentifier("workspace.voice-search")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspacePress()).accessibilityLabel(ui("Clear search")).accessibilityIdentifier("workspace.voice-search-clear")
+            }
+        }
+        .padding(.leading, 14).padding(.trailing, query.isEmpty ? 14 : 0).frame(minHeight: 44)
+        .background(Theme.settingsCard, in: Capsule())
+        .overlay {
+            if searching {
+                Capsule().strokeBorder(Theme.workspaceAccent, lineWidth: 2).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        if list.selected != nil && selected == nil {
+            Text(ui("Your saved voice is no longer available. Choose another voice."))
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.voice-missing")
+        }
+        if saving { ProgressView(ui("Saving voice…")) }
+        if matches.isEmpty {
+            Text(ui("No matching voices. Try a different name or language."))
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workspace.voice-no-matches")
+        } else {
+            WorkspaceSettingsCard(verticalInset: 5) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(matches) { voice in
+                        if voice.id != matches.first?.id { Theme.settingsDivider }
+                        row(voice, in: list, selected: selected == voice.id)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ voice: WorkspaceClient.ReadingVoice, in list: WorkspaceClient.ReadingVoices, selected: Bool) -> some View {
+        let reader = session.reader
+        let active = reader.sample == voice.id
+        let preview: () -> Void = {
+            guard eligible, phase == .active, !saving else { return }
+            searching = false
+            reader.preview(voice, from: list, in: session)
+        }
+        let select: () -> Void = { choose(voice, in: list) }
+        HStack(spacing: 2) {
+            Button(action: preview) {
+                Group {
+                    if active && reader.playback == nil { ProgressView().controlSize(.small) }
+                    else { Image(systemName: active ? "stop.fill" : "play.fill").font(.system(size: 12)) }
+                }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress())
+            .accessibilityLabel(active ? ui("Stop previewing \(voice.name)") : ui("Preview \(voice.name)"))
+            .accessibilityIdentifier("workspace.voice-preview.\(voice.id)")
+            Button(action: select) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: voice.name)
+                        let detail = [voice.description, voice.languageName(ui), selected && list.selected == nil ? ui("Default") : ""]
+                            .filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !detail.isEmpty {
+                            Text(verbatim: detail).font(.system(size: caption)).foregroundStyle(Theme.workspaceSecondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Image(systemName: "checkmark").opacity(selected ? 1 : 0).frame(width: 20).accessibilityHidden(true)
+                }
+                .padding(.vertical, 8).frame(minHeight: 54).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspacePress()).accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("workspace.voice-choose.\(voice.id)")
+        }
+        .padding(.leading, 12).padding(.trailing, 18)
+        if reader.failedSample == voice.id {
+            Text(ui("Couldn’t play this voice. Check the connection and try again."))
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 18).padding(.bottom, 12)
+                .accessibilityIdentifier("workspace.voice-sample-error")
+        }
+    }
+
+    private func choose(_ voice: WorkspaceClient.ReadingVoice, in list: WorkspaceClient.ReadingVoices) {
+        guard eligible, phase == .active, !saving, list.selected != voice.id else { return }
+        searching = false
+        session.reader.stop()
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                let latest = try await client.selectVoice(voice, in: list)
+                guard eligible else { return }
+                state = .ready(latest)
+                await session.reader.prepare(in: session)
+            } catch {
+                guard eligible else { return }
+                state = .uncertain
+                session.accessFailed(error, from: client)
             }
         }
     }

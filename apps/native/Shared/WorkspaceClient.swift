@@ -620,6 +620,10 @@ nonisolated struct WorkspaceClient: Sendable {
             let words = id.split(whereSeparator: { "_.-".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }
             return words.isEmpty ? id : words.joined(separator: " ")
         }
+
+        func languageName(_ ui: WorkspaceStrings) -> String {
+            language.isEmpty ? "" : ui.formatLocale.localizedString(forIdentifier: language) ?? language
+        }
     }
 
     struct ReadingVoices: Decodable, Sendable {
@@ -648,6 +652,20 @@ nonisolated struct WorkspaceClient: Sendable {
             return voices.first { $0.default && $0.language == language } ?? voices.first { $0.default } ?? voices.first
         }
 
+        func current(in ui: WorkspaceStrings) -> ReadingVoice? {
+            current(language: ui.formatLocale.language.languageCode?.identifier == "zh" ? "zh" : "en")
+        }
+
+        func matching(_ text: String, ui: WorkspaceStrings) -> [ReadingVoice] {
+            let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return voices }
+            return voices.filter { voice in
+                [voice.name, voice.description, voice.languageName(ui)].contains {
+                    $0.range(of: query, options: .caseInsensitive, locale: ui.formatLocale) != nil
+                }
+            }
+        }
+
         func choice(_ voice: ReadingVoice) throws -> Choice {
             guard voices.contains(voice) else { throw Issue.replaced }
             return Choice(voice: voice.id, review: review)
@@ -673,7 +691,7 @@ nonisolated struct WorkspaceClient: Sendable {
         let receipt: Receipt = try await write("PUT", "media/voices/selection", list.choice(voice))
         guard receipt.selected == voice.id else { throw Issue.unconfirmed }
         let current = try await readingVoices()
-        guard current.selected == voice.id, current.voices.contains(voice) else { throw Issue.replaced }
+        guard current.selected == voice.id, current.voices.contains(voice) else { throw Issue.unconfirmed }
         return current
     }
 
