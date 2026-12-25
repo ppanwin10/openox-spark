@@ -18,6 +18,39 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "folders" || input.action == "folders-off" {
+            guard initial.connectorSettings == (input.action == "folders"), initial.folderSettings == initial.connectorSettings
+            else { throw WorkspaceClient.Issue.incompatible }
+            if initial.folderSettings {
+                let peer = try await paired(input.peer)
+                let before = try await client.sharedFolders(), other = try await peer.sharedFolders()
+                let home = try await client.folderLocation("~", in: before)
+                guard home.target == nil, home.folders.map(\.name) == ["Documents"] else { throw WorkspaceClient.Issue.unconfirmed }
+                let docs = try await client.folderLocation(home.folders[0].path, in: before)
+                let place = try await client.folderLocation(docs.folders[0].path, in: before)
+                let saved = try await client.changeFolder(.add(place, .readOnly), in: before)
+                guard let item = saved.folders.first, item.display == "~/Documents/Trail notes", item.access == .readOnly else {
+                    throw WorkspaceClient.Issue.unconfirmed
+                }
+                do {
+                    _ = try await peer.folderLocation(item.display, in: other)
+                    preconditionFailure("Adopted a changed list")
+                } catch WorkspaceClient.Issue.unconfirmed {}
+                let updated = try await peer.sharedFolders()
+                let current = try await peer.folderLocation(item.display, in: updated)
+                let changed = try await peer.changeFolder(.edit(updated.folders[0], current, .readWrite), in: updated)
+                guard changed.folders.first?.access == .readWrite else { throw WorkspaceClient.Issue.unconfirmed }
+                do {
+                    _ = try await client.changeFolder(.stop(item), in: saved)
+                    preconditionFailure("Removed a newer grant")
+                } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+                let latest = try await client.sharedFolders()
+                let stopped = try await client.changeFolder(.stop(latest.folders[0]), in: latest)
+                guard stopped.folders.isEmpty else { throw WorkspaceClient.Issue.unconfirmed }
+            }
+            print(input.action)
+            return
+        }
         if input.action.hasPrefix("browser-") {
             guard initial.browserSettings == (input.action != "browser-off"),
                   initial.shoppingSettings == (input.action == "browser-both") else { throw WorkspaceClient.Issue.incompatible }

@@ -9,13 +9,14 @@ import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 import { callTool, newChat, textOf, useModel, view, type Model } from "./fixtures/held-model";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { completions } from "./fixtures/provider-fakes";
+import { workspaceCaller } from "./fixtures/workspace-caller";
 
 const folder = "~/Documents/Trail notes";
 const action = "ox.settings.requestFolder";
 const task = "Read the route in ~/Documents/Trail notes on this computer.";
 type ToolRequest = Model["requests"][number] & { tools?: { function: { name: string } }[] };
 
-async function project(work: (f: Fixture, path: string, marker: string) => Promise<void>, browser = false, enabled = true, report = false) {
+async function project(work: (f: Fixture, path: string, marker: string) => Promise<void>, browser = false, enabled = true, report = false, flags = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "chat-folders-")));
   const home = join(root, "Home"), path = join(home, "Documents/Trail notes"), data = join(home, "Library/Test host");
   const marker = crypto.randomUUID();
@@ -35,7 +36,7 @@ async function project(work: (f: Fixture, path: string, marker: string) => Promi
     }, { HOME: home, TMPDIR: data, OPENOX_FOLDER_ACCESS: "1", OPENOX_CHAT_SETTINGS: "1",
       OPENOX_CHAT_FOLDER_ACCESS: enabled ? "1" : "0", OPENOX_UI_POLISH: "1", OPENOX_DESKTOP_SHELL: "1",
       OPENOX_PORTABLE_SPACE: "", OPENOX_CHAT_LINK_REPORT: report ? join(home, "Library/Application Support/Publisher/link.status") : "",
-      ...report ? { OPENOX_NATIVE_APPS: "1", OPENOX_SAFE_SPACE: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_KEPT_PAGES: "1" } : {} },
+      ...report ? { OPENOX_NATIVE_APPS: "1", OPENOX_SAFE_SPACE: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FULL_COPY: "1", OPENOX_KEPT_PAGES: "1" } : {}, ...flags },
     { browser, name: "project-access" });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -703,6 +704,142 @@ test("NAC-09/10 reuse the matching saved share and reject unsafe requests withou
     expect(trace.offered()).toBeFalse();
   }, false, false);
 }, 80_000);
+
+const connectorSettings = { OPENOX_NATIVE_APPS: "1", OPENOX_NATIVE_CONNECTOR_REVIEW: "1", OPENOX_CONNECTOR_SETTINGS: "1" };
+const inventory = "/api/folders?review=1";
+const directory = (path: string) => `/api/folders/browse?review=1&path=${encodeURIComponent(path)}`;
+const connectorHome = (work: Parameters<typeof project>[0], browser = false) => project(work, browser, true, false, connectorSettings);
+const proposal = async (f: Fixture, path: string, access = "readOnly") => {
+  const { review, target } = await f.json(directory(path));
+  return { path, access, review, target, confirm: true };
+};
+
+test("NXW-500/501/512 browsing is not a grant and a reviewed path is not another directory", () => connectorHome(async (f, path) => {
+  const home = await f.json(directory("~")), list = await f.json(inventory);
+  expect(home.review?.scope).toMatchObject({ connection: f.host.profile.id, epoch: f.host.contentEpoch });
+  expect(home).toMatchObject({ path: "~", parent: null, shareable: false, folders: [{ name: "Documents", path: "~/Documents" }] });
+  expect(home.review).toEqual(list.review);
+  expect(home.target).toBeUndefined();
+  expect(list.folders).toEqual([]);
+  for (const item of ["~/Library", "~/.private", "~/Shortcut", f.host.paths.data, path]) {
+    expect((await f.api(directory(item))).ok).toBeFalse();
+  }
+  const chosen = await proposal(f, folder);
+  expect(chosen.review).toEqual(list.review);
+  expect(chosen.target).toBeTruthy();
+  const patch = (data: object) => f.api(inventory, "PATCH", { ...chosen, ...data });
+  for (const field of [{ confirm: false }, { confirm: "true" }, { access: "write" }, { extra: "ignored" }, { target: null }]) {
+    expect((await patch(field)).status).toBe(400);
+  }
+  for (const edit of [{ device: "peer" }, { epoch: f.host.contentEpoch+1 }, { connection: "other" }]) {
+    expect((await patch({ review: { ...chosen.review, scope: { ...chosen.review.scope, ...edit } } })).status).toBe(409);
+  }
+  expect((await patch({ path: "~/Documents" })).status).toBe(409);
+  await rename(path, path+" saved");
+  await mkdir(path);
+  expect((await patch({})).status).toBe(409);
+  expect((await f.json(inventory)).folders).toEqual([]);
+  process.env.OPENOX_CONNECTOR_SETTINGS = "0";
+  expect((await f.api(inventory)).status).toBe(404);
+  expect((await patch({})).status).toBe(404);
+  expect((await f.json("/api/folders")).folders).toEqual([]);
+}), 35_000);
+
+test("NXW-502/504 saving publishes only one current folder and never publishes a failed grant", () => connectorHome(async (f, path, marker) => {
+  const change = (data: object) => f.api(inventory, "PATCH", data);
+  const first = await proposal(f, folder);
+  expect(first.target).toBeTruthy();
+  const file = join(f.host.paths.profiles, f.host.profile.id, "vm/state/folders.json");
+  await mkdir(file);
+  try {
+    expect((await change(first)).ok).toBeFalse();
+    expect((await f.json("/api/folders")).folders).toEqual([]);
+  } finally { await rm(file, { recursive: true }); }
+  const race = await Promise.all([change(first), change({ ...first, access: "readWrite" })]);
+  expect(race.map(res => res.status).sort()).toEqual([200, 409]);
+  const saved = await f.json(inventory);
+  expect(saved).toEqual(await race.find(res => res.ok)!.json());
+  expect(saved.folders).toHaveLength(1);
+  expect(JSON.stringify(saved)).not.toContain(path);
+  const grant = saved.folders[0];
+  expect(grant).toMatchObject({ display: folder, access: race[0]!.ok ? "readOnly" : "readWrite" });
+  const unshare = (review: unknown) => change({ id: grant.id, review, confirm: true, access: "stop" });
+  const other = "~/Documents/Second/Trail notes";
+  await mkdir(join(path, "../Second/Trail notes"), { recursive: true });
+  const peer = await f.json("/api/folders", "POST", { path: other, access: "readOnly" });
+  expect(peer.id).not.toBe(grant.id);
+  expect((await unshare(saved.review)).status).toBe(409);
+  const current = await f.json(inventory);
+  expect(current.folders).toHaveLength(2);
+  await rename(path, path+" moved");
+  expect((await unshare(current.review)).status).toBe(200);
+  expect((await f.json(inventory)).folders).toMatchObject([{ id: peer.id, display: other, access: "readOnly" }]);
+  expect(await readFile(join(path+" moved","route.txt"),"utf8")).toBe(marker);
+}), 30_000);
+
+test("NXW-503 a saved folder changes actual file access and Stop leaves the files in place", () => connectorHome(async (f,path,marker) => {
+  const first = await proposal(f,folder);
+  expect(first.review?.scope.device).toBeTruthy();
+  const patch = (body: object) => f.json(inventory,"PATCH",body);
+  const saved = await patch(first), id = saved.folders[0].id;
+  const access = async (mode: string) => {
+    const { review, target } = await proposal(f,folder);
+    return patch({ review,target,id,access:mode,confirm:true });
+  };
+  const model = await useModel(f);
+  const attempt = async () => {
+    const chat = await newChat(f);
+    let result = "", called = false;
+    model.plan = (input: ToolRequest) => {
+      if (!called) {
+        called = true;
+        return callTool("execute", { purpose: "Check the saved project", source: `
+          const mount = ${JSON.stringify("/mounts/"+id+"/")};
+          const contents = await ox.fs.read({purpose:"Read the route",path:mount+"route.txt"}).then(r=>r.text,()=>"unavailable");
+          const saved = await ox.fs.write({purpose:"Save the note",path:mount+"note.txt",content:"Trail map"}).then(()=>true,()=>false);
+          return {contents,saved};` });
+      }
+      result = textOf(input.messages.at(-1)?.content);
+      return completions("Checked.");
+    };
+    expect(await begin(f,chat)).toBeUndefined();
+    await finish(f,chat);
+    return result;
+  };
+  const readOnly = await attempt();
+  expect(readOnly).toContain(marker);
+  expect(readOnly).toContain('"saved":false');
+  expect((await access("readWrite")).folders[0]).toMatchObject({id,access:"readWrite"});
+  expect(await attempt()).toContain('"saved":true');
+  expect((await access("readOnly")).folders[0]).toMatchObject({id,access:"readOnly"});
+  await f.restart();
+  const checked = await f.json(inventory);
+  expect(checked.folders[0]).toMatchObject({id,display:folder,access:"readOnly"});
+  const stopped = await patch({id,review:checked.review,access:"stop",confirm:true});
+  expect(stopped.folders).toEqual([]);
+  expect(await readFile(join(path,"note.txt"),"utf8")).toBe("Trail map");
+  expect(await readFile(join(path,"route.txt"),"utf8")).toBe(marker);
+}), 75_000);
+
+test.if(process.platform === "darwin")("NXW-505/512 paired Settings manage only a reviewed folder on the selected computer", async () => {
+  const work = await mkdtemp(join(tmpdir(),"native-agent-"));
+  try {
+    const executable = await workspaceCaller(work,"workspace-identity");
+    for (const action of ["folders-off","folders"]) await project(async (f,path,marker) => {
+      const model = await useModel(f), before = await f.json("/api/permissions");
+      const input = { origin:f.origin,cookie:f.phone,peer:f.mac,connection:f.host.profile.id,work,action };
+      const child = Bun.spawn([executable],{ stdin:new Blob([JSON.stringify(input)]),stdout:"pipe",stderr:"inherit",timeout:40000 });
+      const result = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(result.trim()).toBe(action);
+      expect((await f.json("/api/folders")).folders).toEqual([]);
+      expect(await readFile(join(path,"route.txt"),"utf8")).toBe(marker);
+      expect(await f.json("/api/permissions")).toEqual(before);
+      expect(model.requests).toHaveLength(0);
+      expect(f.opened).toEqual([]);
+    },false,true,false,{...connectorSettings,OPENOX_CONNECTOR_SETTINGS:action==="folders"?"1":"0"});
+  } finally { await rm(work,{ recursive:true,force:true }); }
+}, 120_000);
 
 test("FA-06–08 browse a home containing Host data, retry safely and share only the selected project", async () => {
   await project(async f => {
