@@ -1350,7 +1350,9 @@ for (const live of [false, true]) test(`VT-37/38: a ${live ? "live" : "reviewed"
   }, true, { ...watchGates, OPENOX_LIVE_TALK: live ? "1" : "0" });
 }, 95_000);
 
-for (const live of [false, true]) test.if(process.platform === "darwin")(`${live ? "VT-19c" : "VT-39"}: the Swift watch corrects only its own chart task, without viewer input`, async () => {
+for (const scenario of ["VT-39", "VT-19c", "VT-18e"]) test.if(process.platform === "darwin")(`${scenario}: the Swift watch corrects only its own chart task, without viewer input`, async () => {
+  const live = scenario !== "VT-39", foreground = scenario === "VT-18e";
+  const capture = foreground ? "watch-call" : live ? "watch-live" : "watch";
   const work = await mkdtemp(join(tmpdir(), "native-watch-talk-"));
   const chart: ChartJourney = { request: "Put the legend on the left.", correction: "Keep the bars. Put the legend on the right.", writes: [], nextCorrections: [] };
   try {
@@ -1366,14 +1368,14 @@ for (const live of [false, true]) test.if(process.platform === "darwin")(`${live
         await page.getByTestId("send").click();
         await until(() => commands().length === 1 && !!host.queueTarget(chat), "agent observing the chart");
         const queued = join(work, "queued");
-        const input = { origin, chat, cookie: phone.cookie, connection: host.settings.profile.id, words: chart.correction, queued, live };
+        const input = { origin, chat, cookie: phone.cookie, connection: host.settings.profile.id, words: chart.correction, queued, live, foreground };
         const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 40_000 });
         try {
           await until(() => child.exitCode !== null || Bun.file(queued).exists(), "native correction waiting");
           expect(await Bun.file(queued).exists()).toBeTrue();
           expect(chart.writes).toEqual([]);
           expect(inputs()).toEqual([]);
-          await shot(editor, live ? "watch-live-before" : "watch-before");
+          await shot(editor, capture + "-before");
           release();
           const result = await new Response(child.stdout).text();
           expect(await child.exited).toBe(0);
@@ -1389,7 +1391,7 @@ for (const live of [false, true]) test.if(process.platform === "darwin")(`${live
         expect(await bars()).toEqual([95, 180, 120]);
         expect(host.queue.list(chat)).toEqual([]);
         expect(inputs()).toEqual([]);
-        await shot(editor, live ? "watch-live-after" : "watch-after");
+        await shot(editor, capture + "-after");
       } finally { release(); await page.context().close(); }
     }, true, { ...watchGates, OPENOX_DESKTOP_SHELL: "1", OPENOX_LIVE_TALK: live ? "1" : "0" }, chart);
   } finally { await rm(work, { recursive: true, force: true }); }

@@ -7,6 +7,7 @@ struct WatchTalkJourney {
         let cookie, connection, words, queued: String
         let chat: Int
         let live: Bool
+        let foreground: Bool
     }
 
     static func main() async throws {
@@ -31,6 +32,24 @@ struct WatchTalkJourney {
             let first = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer)
             let withdrawn = try await client.withdrawTalk(first)
             precondition(withdrawn.state == .cancelled)
+            if input.foreground {
+                let audio = ControlledConversation()
+                let original = WorkspaceConversation.Target(watch: target, model: model)
+                let call = WorkspaceConversation(client: client, target: original, audio: audio, fallback: "Read in chat.",
+                    displayed: { original }, received: { read = $0.state == .read && $0.watched == true && $0.checkedFor == target.task })
+                defer { call.end() }
+                call.start()
+                try await audio.until { call.phase == .listening }
+                precondition(!call.canStop)
+                call.stopTask()
+                try audio.say(input.words)
+                try await audio.until { call.canWithdraw }
+                precondition(!call.canStop && audio.listener == nil)
+                try Data().write(to: file, options: .withoutOverwriting)
+                try await audio.until { read }
+                precondition(audio.heard.isEmpty)
+                return false
+            }
             let turn = try await client.startTalk(in: input.chat, model: model, task: target.task, activity: nil, viewer: target.viewer, live: input.live)
             let waiting: WorkspaceClient.TalkTurn
             if input.live {

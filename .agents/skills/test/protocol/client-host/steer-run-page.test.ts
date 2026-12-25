@@ -205,7 +205,7 @@ test("VT-17b/19b missing speech boundaries or an overlapping speaker require rev
     const page = await open(f, f.mac, 1280, id);
     try {
       await duplex(page);
-      for (const stage of ["boundary", "overlap", "choice", "unfinished"]) {
+      for (const stage of ["boundary", "overlap", "choice", "unfinished", "duplicate-end", "no-end"]) {
         await openLive(page);
         await page.getByTestId("talk-handsfree").click();
         await page.getByTestId("talk-mute").waitFor();
@@ -214,7 +214,8 @@ test("VT-17b/19b missing speech boundaries or an overlapping speaker require rev
           if (mode !== "boundary") a.begin();
           if (mode === "overlap") a.begin();
           a.words(mode === "choice" ? "Allow once" : "Send a different instruction", true, 0.99);
-          a.finish();
+          if (mode !== "no-end") a.finish();
+          if (mode === "duplicate-end") a.finish();
           if (mode === "unfinished") { a.begin(); a.finish(); }
         }, stage);
         await page.getByTestId("talk-words").waitFor({ timeout: 5000 });
@@ -226,6 +227,65 @@ test("VT-17b/19b missing speech boundaries or an overlapping speaker require rev
     } finally { await page.context().close(); }
   }, liveGates);
 }, 60_000);
+
+test("VT-16e the reply arrives while the web call is preparing its next turn", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const page = await open(f, f.mac, 1280, id);
+    model.hold();
+    let finished = false;
+    try {
+      await duplex(page);
+      await page.route("**/api/talk", async route => {
+        const body = route.request().postDataJSON();
+        if (body.version === 5 && body.task) {
+          model.release();
+          expect((await f.until(() => view(f, id), shown => !shown.busy)).busy).toBeFalse();
+          finished = true;
+        }
+        await route.continue();
+      });
+      await openLive(page);
+      await page.getByTestId("talk-handsfree").click();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "  Find the park. ");
+      await page.waitForFunction(() => Reflect.get(window, "__duplex").playing);
+      expect(finished).toBeTrue();
+      expect(await said(page)).toEqual(["Find the park."]);
+      expect(model.requests).toHaveLength(1);
+      expect(await page.evaluate(() => Reflect.get(window, "__duplex").spoken)).toEqual(["Answer 1"]);
+      await page.getByTestId("talk-end").click();
+      expect(await tracks(page)).toBe(0);
+    } finally { model.release(); await page.context().close(); }
+  }, liveGates);
+}, 60_000);
+
+test("VT-17e long interim words keep both call controls in reach without scrolling the phone", async () => {
+  await fixture(async f => {
+    const model = await useModel(f), id = await newChat(f);
+    const page = await open(f, f.phone, 375, id, { touch: true, dark: true, language: "zh" });
+    try {
+      await duplex(page);
+      await openLive(page);
+      await page.getByTestId("talk-handsfree").click();
+      await page.getByTestId("talk-mute").waitFor();
+      await hear(page, "这还是预览。".repeat(80) + "最后几个字", false);
+      await page.getByTestId("talk-status").filter({ hasText: "最后几个字" }).waitFor();
+      await shot(page, "vt17-long-preview");
+      const panel = page.getByTestId("talk-strip");
+      expect(await panel.evaluate(node => node.scrollHeight <= node.clientHeight + 1)).toBeTrue();
+      for (const id of ["talk-mute", "talk-end"]) {
+        expect(await page.getByTestId(id).evaluate(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.height >= 44 && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        })).toBeTrue();
+      }
+      await page.getByTestId("talk-mute").click();
+      expect(await tracks(page)).toBe(0);
+      expect(model.requests).toHaveLength(0);
+    } finally { await page.context().close(); }
+  }, liveGates);
+}, 45_000);
 
 test("VT-20b no unverified audio track can start or fall back to service speech", async () => {
   await fixture(async f => {

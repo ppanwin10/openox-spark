@@ -11,6 +11,8 @@ export async function workspaceCaller(work: string, name: "workspace-client" | "
     "WorkspaceChatServices", "WorkspaceStrings"]
     .map(name => join(ROOT, `apps/native/Shared/${name}.swift`));
   if (name === "workspace-playback" || name === "workspace-reading") sources.push(join(ROOT, "apps/native/Shared/WorkspaceMedia.swift"));
+  if (name === "workspace-live-talk" || name === "workspace-watch-talk")
+    sources.push(join(ROOT, "apps/native/Shared/WorkspaceConversation.swift"), join(import.meta.dir, "workspace-conversation-audio.swift"));
   const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
     "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
     ...sources, join(import.meta.dir, `${name}.swift`), "-o", executable], { stderr: "inherit" });

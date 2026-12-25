@@ -337,6 +337,55 @@ test.if(process.platform === "darwin")("VT-16d–20d native conversation uses on
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 135_000);
 
+test.if(process.platform === "darwin")("VT-16e–20e Apple calls keep the exact reply across completion and interruption", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-conversation-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-live-talk");
+    const failures: string[] = [];
+    for (const action of ["prepare", "boundary", "spaces", "echo", "quick", "replaced", "lost", "pending", "stop"]) await fixture(async f => {
+      const model = await useRouted(f, () => undefined);
+      const held = action === "pending" || action === "stop";
+      const chat = held ? await working(f, model) : await newChat(f);
+      const fast = action === "quick" || action === "replaced";
+      if (fast) model.hold();
+      const route = f.host.talk.route.bind(f.host.talk);
+      const sent: string[] = [];
+      let finished = false, checks = 0;
+      f.host.talk.route = async (request, parts, ...args) => {
+        if (request.method === "POST" && parts.length === 1) sent.push((await request.clone().json()).text);
+        if (fast && request.method === "POST" && !parts.length && (await request.clone().json()).task) {
+          model.release();
+          expect((await idle(f, chat)).busy).toBeFalse();
+          if (action === "replaced") {
+            await f.json(messages(chat), "POST", { text: "Another request" });
+            expect((await idle(f, chat)).busy).toBeFalse();
+          }
+          finished = true;
+        }
+        const result = await route(request, parts, ...args);
+        if (action === "lost" && parts[0] && sent.length && (request.method === "POST" || request.method === "GET" && ++checks === 1))
+          return Response.json({ error: "Interrupted response" }, { status: 503 });
+        return result;
+      };
+      try {
+        const input = { action: "call-" + action, origin: f.origin, cookie: f.phone, connection: f.host.profile.id, chat };
+        const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "inherit", stderr: "inherit", timeout: 26_000 });
+        const exit = await child.exited;
+        const expected = ["prepare", "boundary", "stop"].includes(action) ? [] : ["Find the park."];
+        if (exit || finished !== fast || sent.join("|") !== expected.join("|")) { failures.push(action); return; }
+        expect(sent).toEqual(expected);
+        if (action === "lost") expect(checks).toBe(2);
+        expect(f.host.queue.list(chat)).toEqual([]);
+        const result = await view(f, chat);
+        expect(result.busy).toBe(action === "pending");
+        expect(said(result)).toEqual(held ? ["first"] : action === "replaced" ? [...expected, "Another request"] : expected);
+        expect(model.work).toHaveLength(said(result).length);
+      } finally { model.release(); }
+    }, liveSpeech, alone);
+    expect(failures).toEqual([]);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 160_000);
+
 test("VT-33/34 native Talk checks the visible route and activity, then steers the exact admitted request once", async () => {
   await fixture(async f => {
     const model = await useRouted(f), chat = await newChat(f);

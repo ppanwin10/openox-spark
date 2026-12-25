@@ -1,25 +1,5 @@
 import Foundation
 
-@MainActor
-private final class ControlledConversation: WorkspaceConversation.Audio {
-    var listener: ((WorkspaceConversation.Event) -> Void)?
-    var heard: [String] = []
-    var playing = false
-
-    func listen(_ receive: @escaping (WorkspaceConversation.Event) -> Void) async throws {
-        precondition(listener == nil)
-        listener = receive
-    }
-
-    func speak(_ text: String) {
-        heard.append(text)
-        playing = true
-    }
-
-    func interrupt() { playing = false }
-    func stop() { listener = nil; interrupt() }
-}
-
 @main
 struct ConversationJourney {
     struct Input: Decodable {
@@ -41,6 +21,11 @@ struct ConversationJourney {
         }
         if input.action == "conversation" || input.action == "interruption" {
             try await conversation(client, chat: chat, interrupt: input.action == "interruption")
+            return
+        }
+        if input.action.hasPrefix("call-") {
+            do { try await checkCall(client, chat: chat, action: input.action) }
+            catch { print("Failed \(input.action): \(error)"); exit(1) }
             return
         }
         func begin(live: Bool) async throws -> WorkspaceClient.TalkTurn {
@@ -118,13 +103,7 @@ struct ConversationJourney {
         guard let target = WorkspaceConversation.Target(chat) else { throw WorkspaceClient.Issue.route }
         let call = WorkspaceConversation(client: client, target: target, audio: audio, fallback: "Read the result in chat.",
             displayed: { visible ? WorkspaceConversation.Target(shown) : nil }, received: { _ in accepted += 1 })
-        func until(_ ready: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(7)
-            while !ready() {
-                guard ContinuousClock.now < deadline else { throw WorkspaceClient.Issue.checkUnavailable }
-                try await Task.sleep(for: .milliseconds(30))
-            }
-        }
+        let until = audio.until
         precondition(audio.listener == nil)
         call.start()
         try await until { call.phase == .listening }
@@ -186,5 +165,75 @@ struct ConversationJourney {
         call.end()
         last(.words("Do not send.", final: true, confidence: 1))
         precondition(!audio.playing && audio.listener == nil && accepted == 1)
+    }
+
+    @MainActor
+    static func checkCall(_ client: WorkspaceClient, chat: WorkspaceClient.Chat, action: String) async throws {
+        guard let target = WorkspaceConversation.Target(chat) else { throw WorkspaceClient.Issue.route }
+        let audio = ControlledConversation()
+        var shown = chat, delivered = 0
+        let call = WorkspaceConversation(client: client, target: target, audio: audio, fallback: "Read in chat.",
+            displayed: { WorkspaceConversation.Target(shown) }, received: { _ in delivered += 1 })
+        defer { call.end() }
+        audio.interruptOnStart = action == "call-prepare"
+        call.start()
+        try await audio.until { call.phase != .preparing }
+        if audio.interruptOnStart {
+            guard call.phase == .unavailable, audio.listener == nil else { throw WorkspaceClient.Issue.replaced }
+            return
+        }
+        guard call.phase == .listening else { throw WorkspaceClient.Issue.checkUnavailable }
+        if action == "call-stop" {
+            guard call.canStop else { throw WorkspaceClient.Issue.route }
+            call.stopTask()
+            try await audio.until { call.phase == .stopped }
+            guard audio.listener == nil, delivered == 0 else { throw WorkspaceClient.Issue.unconfirmed }
+            return
+        }
+        let text = "Find the park."
+        try audio.say(action == "call-spaces" ? "  \(text) " : text, ended: action != "call-boundary")
+        switch action {
+        case "call-boundary":
+            try await audio.until { call.phase == .review }
+            guard call.words == text, audio.listener == nil, delivered == 0 else { throw WorkspaceClient.Issue.unconfirmed }
+        case "call-lost":
+            try await audio.until { call.phase == .unknown }
+            guard delivered == 0, audio.listener == nil else { throw WorkspaceClient.Issue.unconfirmed }
+            call.checkDelivery()
+            try await audio.until { call.phase == .delivered }
+            guard delivered == 1, audio.starts == 1, audio.listener == nil else { throw WorkspaceClient.Issue.unconfirmed }
+        case "call-pending":
+            try await audio.until { call.canWithdraw }
+            call.interrupt()
+            guard call.phase == .unknown, audio.listener == nil else { throw WorkspaceClient.Issue.unconfirmed }
+            call.checkDelivery()
+            try await audio.until { call.canWithdraw }
+            call.withdraw()
+            try await audio.until { call.phase == .withdrawn }
+            guard delivered == 0 && audio.starts == 1 else { throw WorkspaceClient.Issue.unconfirmed }
+        default:
+            try await audio.until { delivered == 1 }
+            let deadline = ContinuousClock.now + .seconds(7)
+            repeat {
+                guard ContinuousClock.now < deadline else { throw WorkspaceClient.Issue.checkUnavailable }
+                shown = try await client.chat(chat.summary.id)
+                try await Task.sleep(for: .milliseconds(60))
+            } while shown.busy || shown.blocks.isEmpty
+            if action == "call-replaced" {
+                try await audio.until { call.phase == .changed }
+                guard audio.heard.isEmpty && audio.starts == 1 else { throw WorkspaceClient.Issue.replaced }
+                return
+            }
+            try await audio.until { audio.playing || call.phase == .changed || call.phase == .delivered }
+            guard let answer = WorkspaceConversation.Target(shown)?.answer,
+                  call.phase == .listening, audio.heard == [answer] else { throw WorkspaceClient.Issue.replaced }
+            if action == "call-echo" {
+                try await Task.sleep(for: .milliseconds(8100))
+                try audio.say(answer)
+                guard !audio.playing else { throw WorkspaceClient.Issue.replaced }
+                try await audio.until { call.phase == .listening && call.words.isEmpty || delivered > 1 }
+                guard delivered == 1 && audio.starts == 3 else { throw WorkspaceClient.Issue.unconfirmed }
+            }
+        }
     }
 }
