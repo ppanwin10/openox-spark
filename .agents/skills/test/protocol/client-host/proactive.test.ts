@@ -42,6 +42,91 @@ const said = (request: any) => JSON.stringify(request.messages.filter((message: 
 const clock = (at: number, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
 const consent = (f: Fixture, id: string) => Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state")).stored().actions[`ox.schedule.execute:${id}`];
 
+const checked = { ...on, OPENOX_NATIVE_APPS: "1", OPENOX_UI_POLISH: "1", OPENOX_ROUTINE_SETTINGS: "1" };
+const offered = async (f: Fixture) => (await f.json("/api/routines?review=1")).routines;
+const reviewedPath = (kind: string, run = false) => `/api/routines/${kind}${run ? "/run" : ""}?review=1`;
+
+test("NXW-480–482/489 checked routine changes retain both jobs, personal rules and the earlier API", () => fixture(async f => {
+  const { requests } = await useDeepSeek(f);
+  const rules = Approvals.for(join(f.host.paths.profiles, f.host.settings.profile.id, "vm/state"));
+  await rules.set("ox.idea.list", "block");
+  const before = rules.stored(), ordinary = await routines(f), [first, second] = await offered(f);
+  expect(first.review).toMatchObject({ kind: "morning-note", state: "ready", scope: { connection: f.host.profile.id, epoch: f.host.contentEpoch } });
+  expect(second.review.kind).toBe("evening-wrap-up");
+  expect(ordinary.some(row => row.review !== undefined)).toBeFalse();
+  expect(await schedules(f)).toEqual([]);
+  expect(rules.stored()).toEqual(before);
+  const enable = { enabled: true, language: "zh-Hans" }, change = (review: unknown, edit: object = enable) =>
+    f.api(reviewedPath(first.kind), "PUT", { review, ...edit });
+  expect((await change(second.review)).status).toBe(409);
+  for (const wrong of [{ device: "another" }, { epoch: f.host.contentEpoch + 1 }, { connection: "another" }]) {
+    expect((await change({ ...first.review, scope: { ...first.review.scope, ...wrong } })).status).toBe(409);
+  }
+  expect((await change(first.review, { ...enable, prompt: "Anything else" })).status).toBe(400);
+  expect((await change(first.review, { ...enable, time: "04:30" })).status).toBe(400);
+  expect((await f.api(reviewedPath(first.kind, true), "POST", { review: first.review })).status).toBe(409);
+  expect(await schedules(f)).toEqual([]);
+  const result = await Promise.all([change(first.review), change(first.review)]);
+  expect(result.map(res => res.status).sort()).toEqual([200, 409]);
+  const [morning, evening] = await offered(f);
+  expect(morning).toMatchObject({ enabled: true, time: "07:30", language: "zh-Hans", city: null });
+  expect(consent(f, morning.scheduleId)).toBe("allow");
+  expect(rules.stored().actions["ox.idea.list"]).toBe("block");
+  const wrap = await f.json(reviewedPath(second.kind), "PUT", { review: evening.review, enabled: true, language: "en" });
+  expect(wrap).toMatchObject({ enabled: true, time: "21:00", city: null, conversationId: morning.conversationId });
+  expect(wrap.scheduleId).not.toBe(morning.scheduleId);
+  expect((await f.api(reviewedPath(wrap.kind), "PUT", { review: wrap.review, city: "Portland", time: "20:30", language: "en" })).status).toBe(400);
+  const updated = { time: "06:45", city: "Lisbon", language: "en" };
+  expect((await change(morning.review, updated)).status).toBe(200);
+  expect((await change(morning.review, { enabled: false })).status).toBe(409);
+  const [lisbon] = await offered(f);
+  expect(lisbon).toMatchObject({ ...updated, scheduleId: morning.scheduleId, timeZone: morning.timeZone });
+  const saved = (await schedules(f)).find(row => row.id === morning.scheduleId);
+  expect(saved.recurrence).toMatchObject({ type: "daily", hour: 6, minute: 45, timeZone: morning.timeZone });
+  expect(saved.prompt).toContain("Lisbon");
+  expect((await change(lisbon.review, { ...updated, city: null })).status).toBe(200);
+  expect((await schedules(f)).find(row => row.id === morning.scheduleId).prompt).not.toContain("Lisbon");
+  const [cleared] = await offered(f);
+  expect((await change(cleared.review, { enabled: false })).status).toBe(200);
+  expect(await note(f)).toMatchObject({ city: null, enabled: false, time: "06:45", nextFireAt: null, scheduleId: morning.scheduleId });
+  expect((await offered(f))[1]).toEqual(wrap);
+  expect(requests).toHaveLength(0);
+  const previous = await routines(f);
+  process.env.OPENOX_ROUTINE_SETTINGS = "0";
+  expect((await f.json("/api/settings")).features.routineSettings).toBeUndefined();
+  expect((await f.api("/api/routines?review=1")).status).toBe(404);
+  expect((await change(cleared.review)).status).toBe(404);
+  expect((await f.api(reviewedPath(wrap.kind, true), "POST", { review: wrap.review })).status).toBe(404);
+  expect(await routines(f)).toEqual(previous);
+  expect(await schedules(f)).toHaveLength(2);
+}, checked, alone), 45_000);
+
+test("NXW-481/483 custom work is not a routine and two run clicks cannot send twice", () => fixture(async f => {
+  const { requests } = await useDeepSeek(f);
+  const original = await turnOn(f);
+  const [current] = await offered(f);
+  expect(current.review?.state).toBe("ready");
+  const run = (review: unknown) => f.api(reviewedPath(current.kind, true), "POST", { review });
+  const result = await Promise.all([run(current.review), run(current.review)]);
+  expect(result.map(res => res.status).sort()).toEqual([200, 409]);
+  expect(await result.find(res => res.ok)!.json()).toMatchObject({ started: true, scheduleId: original.scheduleId });
+  expect(await wrote(f)).toMatchObject({ lastOutcome: "succeeded", conversationId: original.conversationId, nextFireAt: original.nextFireAt });
+  expect(requests).toHaveLength(1);
+  expect((await notices(f)).filter(row => row.tag === `conversation-${original.conversationId}`)).toHaveLength(1);
+  expect((await mainChat(f))?.id).toBe(original.conversationId);
+  const [after] = await offered(f);
+  const [schedule] = await schedules(f);
+  await f.json(`/api/schedules/${original.scheduleId}`, "PATCH", { name: schedule.name, prompt: "My own check", recurrence: schedule.recurrence });
+  const [custom] = await offered(f);
+  expect(custom.review.state).toBe("custom");
+  for (const review of [after.review, custom.review]) {
+    expect((await run(review)).status).toBe(409);
+    expect((await f.api(reviewedPath(current.kind), "PUT", { review, city: "Tokyo", time: "12:00", language: "en" })).status).toBe(409);
+  }
+  expect((await schedules(f))[0].prompt).toBe("My own check");
+  expect(requests).toHaveLength(1);
+}, checked, alone), 45_000);
+
 test("PM-01 a task the person turns on from the Scheduled page runs by itself, and a rule they made for it is kept; with the gate off it is as before", async () => {
   await fixture(async f => {
     const { requests } = await useDeepSeek(f);

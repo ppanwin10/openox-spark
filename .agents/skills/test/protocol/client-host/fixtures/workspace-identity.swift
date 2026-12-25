@@ -18,6 +18,32 @@ struct AgentJourney {
             return try await WorkspaceClient.connect(api, expectedConnection: input.connection)
         }
         let client = try await paired(input.cookie), initial = try await client.index()
+        if input.action == "routines" {
+            let peer = try await paired(input.peer), first = try await client.routines()
+            guard initial.routineSettings, first.map(\.kind) == [.morning, .evening], !first[0].enabled else {
+                throw WorkspaceClient.Issue.incompatible
+            }
+            let morning = try await client.changeRoutine(first[0], .enabled(true), language: "en")
+            let second = try await peer.routines()
+            let edited = try await peer.changeRoutine(second[0], .details(time: "08:15", city: "Portland"), language: "en")
+            guard morning.scheduleId == edited.scheduleId, edited.city == "Portland" else { throw WorkspaceClient.Issue.unconfirmed }
+            do {
+                _ = try await client.changeRoutine(morning, .enabled(false), language: "en")
+                preconditionFailure("Overwrote a peer edit")
+            } catch let failure as ComputerAPI.Failure where failure.status == 409 {}
+            let current = try await client.routines()
+            let paused = try await client.changeRoutine(current[0], .enabled(false), language: "zh-Hans")
+            guard !paused.enabled, paused.language == "en" else { throw WorkspaceClient.Issue.unconfirmed }
+            let evening = try await client.changeRoutine(current[1], .enabled(true), language: "zh-Hans")
+            do {
+                _ = try await client.changeRoutine(evening, .details(time: "20:15", city: "Tokyo"), language: "en")
+                preconditionFailure("Added weather to the wrap-up")
+            } catch WorkspaceClient.Issue.incompatible {}
+            let updated = try await client.changeRoutine(evening, .details(time: "20:15", city: nil), language: "zh-Hans")
+            try await client.requestRoutine(updated)
+            print(input.action)
+            return
+        }
         if input.action == "reminders" || input.action == "reminders-off" {
             guard initial.notificationSettings == (input.action == "reminders") else { throw WorkspaceClient.Issue.incompatible }
             if initial.notificationSettings {

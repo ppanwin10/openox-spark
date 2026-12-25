@@ -1328,6 +1328,31 @@ test.if(process.platform === "darwin")("NXW-457/462 only the paired Settings off
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
 
+test.if(process.platform === "darwin")("NXW-484 paired Apple routines use the original schedules, check a peer and run one wrap-up", async () => {
+  const work = await mkdtemp(join(tmpdir(), "native-agent-"));
+  try {
+    const executable = await workspaceCaller(work, "workspace-identity");
+    await fixture(async f => {
+      const model = await useModel(f);
+      const initial = await f.json("/api/routines");
+      const input = { origin: f.origin, cookie: f.phone, peer: f.mac, connection: f.host.profile.id, work, action: "routines" };
+      const child = Bun.spawn([executable], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "inherit", timeout: 45_000 });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output.trim()).toBe("routines");
+      const wrap = await f.until(async () => (await f.json("/api/routines")).routines[1], row => !!row.lastOutcome);
+      expect(wrap).toMatchObject({ enabled: true, lastOutcome: "succeeded", city: null, language: "zh-Hans", time: "20:15" });
+      expect(model.requests).toHaveLength(1);
+      expect(lastUser(model.requests[0]!)).toContain("evening wrap-up");
+      const final = await f.json("/api/routines");
+      expect(final.finishedLine).toEqual(initial.finishedLine);
+      expect(final.routines[0]).toMatchObject({ enabled: false, city: "Portland", time: "08:15", conversationId: wrap.conversationId });
+      expect((await f.json("/api/schedules")).schedules).toHaveLength(2);
+      expect((await f.json("/api/notifications")).notifications[0].title["zh-Hans"]).toBe("晚间回顾");
+    }, { ...settings, OPENOX_UI_POLISH: "1", OPENOX_ROUTINE_SETTINGS: "1" }, { browser: false });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);
+
 const notificationTrial = { ...settings, OPENOX_UI_POLISH: "1", OPENOX_PROACTIVE_AGENT: "1", OPENOX_NOTIFICATION_SETTINGS: "1" };
 const reminderPath = "/api/todos/preferences", reviewedReminder = reminderPath + "?review=1";
 type ReminderReview = { scope: { connection: string; device: string; epoch: number }; defaultReminderTime: string | null };
