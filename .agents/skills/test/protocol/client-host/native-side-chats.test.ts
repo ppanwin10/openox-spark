@@ -6,7 +6,7 @@ import { HTTPError } from "../../../../../apps/linux/src/http";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 import { callTool, newChat, useModel, view } from "./fixtures/held-model";
 import { discoverySettings } from "./fixtures/discovery-records";
-import { fixture, shot, type Fixture } from "./fixtures/model-browser";
+import { fixture, noSideScroll, shot, type Fixture } from "./fixtures/model-browser";
 import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 
@@ -262,6 +262,12 @@ type Archive = { id: number; title: string; createdAt: number; lastActivity: num
 const rows = async (f: Fixture) => (await f.json<{ items: Archive[] }>(archives)).items;
 const restore = (f: Fixture, row: Archive) => f.api(archived(row.id), "PATCH", { review: row.review, archived: false });
 
+function listedChat(f: Fixture, title = "Walking route") {
+  return f.host.profile.adopt({ title, files: [], messages: () => [
+    { model: [{ role: "user", content: "Save the route for Saturday", timestamp: Date.now() }] },
+  ] });
+}
+
 test("NXW-531/543 only the selected paired workspace offers a reviewed Data controls page", () => fixture(async f => {
   const before = await f.json("/api/data-controls");
   const response = await f.api(overview);
@@ -293,10 +299,13 @@ test("NXW-532–534 archived metadata follows pagination and only the original c
   expect(JSON.stringify(original)).not.toContain("Only the original message");
   await f.json("/api/conversations/main", "POST", {});
   await f.json("/api/conversations", "POST", { temporary: true });
-  for (let i = 0; i < 101; i++) await newChat(f);
+  for (let i = 0; i < 100; i++) await listedChat(f);
   const second = await ask(f, "One more message");
   await f.json(path(second), "PATCH", { title: "Garden", archived: true });
   const requests = model.requests.length;
+  const top = await f.host.profile.list(100);
+  expect(top.next).toBeDefined();
+  expect(top.items.some(row => row.id === first)).toBeFalse();
   const all = await rows(f);
   expect(all.map(item => item.id)).toEqual([second, first]);
   expect(all[0]!.title).toBe(all[1]!.title);
@@ -334,8 +343,9 @@ test.if(process.platform === "darwin")("NXW-535 paired Data controls verifies a 
   try {
     const executable = await workspaceCaller(work, "workspace-identity");
     for (const on of [true, false]) await fixture(async f => {
-      const model = await useModel(f), id = await newChat(f);
-      await f.json(path(id), "PATCH", { title: "Terrace", archived: true });
+      const model = await useModel(f), id = await listedChat(f, "Terrace");
+      await f.json(path(id), "PATCH", { archived: true });
+      expect((await list(f)).find(row => row.id === id)).toMatchObject({ title: "Terrace", archived: true });
       const content = f.host.withContentRequest.bind(f.host);
       let changes = 0, checks = 0;
       f.host.withContentRequest = async (req, mutation, run) => {
@@ -360,6 +370,163 @@ test.if(process.platform === "darwin")("NXW-535 paired Data controls verifies a 
     }, { ...dataOptions, OPENOX_DATA_SETTINGS: on ? "1" : "0" }, { browser: false });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 100_000);
+
+for (const touch of [false, true]) test(`NXW-536/537/539 Data controls links review without acting on ${touch ? "touch" : "desktop"}`, () =>
+  fixture(async f => {
+    const model = await useModel(f);
+    const page = await f.open(touch ? f.phone : f.mac, touch ? 375 : 1280, { language: touch ? "zh" : "en", dark: touch, touch });
+    const id = (key: string) => page.getByTestId(key), writes: string[] = [];
+    const go = (review: string) => page.evaluate(value => { location.hash = "#/settings/data?review=" + value; }, review);
+    const back = page.locator('[data-testid="settings-back"]:visible');
+    try {
+      page.setDefaultTimeout(5500);
+      await id("composer-input").fill("Keep the garden draft");
+      page.on("request", r => {
+        if (r.method() !== "GET" && r.url().includes("/api/data-controls")) writes.push(r.method() + " " + new URL(r.url()).pathname);
+      });
+      await go("export");
+      await id("data-export-download").waitFor();
+      expect(new URL(page.url()).hash).toBe("#/settings/data");
+      await back.click();
+      await id("data-training-card").waitFor();
+      expect(await id("muse-data-training").isDisabled()).toBeTrue();
+      expect(await id("muse-data-training").isChecked()).toBeFalse();
+      expect(await id("muse-data-learn-more").evaluate(n => Math.min(n.clientHeight, n.clientWidth))).toBeGreaterThanOrEqual(44);
+      await shot(page, `data-root-${touch}`);
+      expect(await noSideScroll(page)).toBeTrue();
+      await id("muse-data-learn-more").click();
+      await id("data-use-details").waitFor();
+      await shot(page, `data-use-${touch}`);
+      await back.click();
+      for (const [request, target] of [["copy", "data-device-copy"], ["reset", "muse-data-reset"]] as const) {
+        await go(request);
+        await page.waitForFunction(key => !location.hash.includes("?") && document.activeElement?.getAttribute("data-testid") === key, target);
+        expect(await id("data-reset-phrase").count()).toBe(0);
+      }
+      await go("import&submit=1");
+      await page.waitForFunction(() => !location.hash.includes("?"));
+      await id("muse-data-import").waitFor();
+      expect(await id("data-choose-file").count()).toBe(0);
+      await go("import");
+      await id("data-choose-file").waitFor();
+      expect(writes).toEqual([]);
+      await id("data-import-file").setInputFiles({ name: "garden.txt", mimeType: "text/plain", buffer: Buffer.from("Water the mint on Friday.") });
+      const select = page.locator('[data-testid^="data-source-select-"]').first();
+      await select.check();
+      const fact = page.locator('[data-testid^="data-fact-"]').first();
+      await fact.fill("Check the terrace first");
+      await go("export");
+      await page.waitForFunction(() => !location.hash.includes("?"));
+      expect(await fact.inputValue()).toBe("Check the terrace first");
+      expect(await id("data-export-download").count()).toBe(0);
+      await id("data-import-cancel").click();
+      await id("muse-data-import").waitFor();
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toBe("POST /api/data-controls/imports");
+      expect(writes[1]).toMatch(/^DELETE \/api\/data-controls\/imports\/[a-f0-9-]+$/);
+      await id("settings-close").click();
+      expect(await id("composer-input").inputValue()).toBe("Keep the garden draft");
+      expect(model.requests).toEqual([]);
+    } finally { await page.context().close(); }
+  }, dataOptions), 45_000);
+
+test("NXW-536 Data controls refuses an invalid caller and does not turn a held reset into a ready form", () => fixture(async f => {
+  const page = await f.open(f.mac, 1280), id = (key: string) => page.getByTestId(key);
+  try {
+    await id("composer-input").waitFor();
+    let mode = "changed";
+    await page.route(f.origin + overview, async route => {
+      const result = await (await route.fetch()).json();
+      if (mode === "changed") result.caller.device = "other";
+      if (mode === "collector") result.collector.sending = true;
+      if (mode === "reset") result.resetPending = true;
+      await route.fulfill({ json: result });
+    });
+    await page.evaluate(() => { location.hash = "#/settings/data?review=import"; });
+    await id("data-retry").waitFor({ timeout: 4500 });
+    expect(await id("muse-data-training").count()).toBe(0);
+    mode = "collector";
+    await id("data-retry").click();
+    await id("data-retry").waitFor();
+    expect(await id("data-import-file").count()).toBe(0);
+    mode = "reset";
+    await id("data-retry").click();
+    await id("data-reset-pending").waitFor();
+    for (const target of ["reset", "import", "export", "archived"]) expect(await id("muse-data-" + target).isDisabled()).toBeTrue();
+    await shot(page, "data-held");
+  } finally { await page.context().close(); }
+}, dataOptions), 35_000);
+
+test("NXW-537/538 the original archive confirmation cannot delete an entry restored by a peer", () => fixture(async f => {
+  const model = await useModel(f);
+  const first = await listedChat(f, "Terrace"), second = await listedChat(f, "Terrace");
+  for (const id of [first, second]) await f.json(path(id), "PATCH", { archived: true });
+  const page = await f.open(f.mac, 1280, { hash: "#/settings/data?review=archived" });
+  const id = (key: string) => page.getByTestId(key), writes: string[] = [];
+  try {
+    page.setDefaultTimeout(5000);
+    await id("archived-list").waitFor();
+    const revision = await page.evaluate(async original => {
+      const reply = await fetch("/api/conversations/archived");
+      return (await reply.json()).items.find((row: { id: number }) => row.id === original).review.revision;
+    }, first);
+    const target = `#/settings/data?review=archived&id=${first}&revision=${revision}`;
+    const open = () => page.evaluate(value => { location.hash = value; }, target);
+    page.on("request", r => { if (r.method() !== "GET" && r.url().includes("/api/conversations/")) writes.push(new URL(r.url()).pathname); });
+    await open();
+    await page.waitForFunction(key => document.activeElement?.getAttribute("data-testid") === key, `archived-open-${first}`);
+    expect(await id(`archived-delete-${first}`).evaluate(node => Math.min(node.clientWidth, node.clientHeight))).toBeGreaterThanOrEqual(44);
+    await id(`archived-delete-${first}`).click();
+    await id("dialog-cancel").click();
+    expect(writes).toEqual([]);
+    await id(`archived-delete-${first}`).click();
+    await f.json(path(first), "PATCH", { archived: false });
+    await id("dialog-confirm").click();
+    await id("dialog-error").waitFor();
+    await id("dialog-cancel").click();
+    await open();
+    await id("data-archive-missing").waitFor();
+    expect(await id(`archived-open-${second}`).evaluate(node => node === document.activeElement)).toBeFalse();
+    expect((await view(f, first)).summary.archived).toBeUndefined();
+    await id(`archived-delete-${second}`).click();
+    await id("dialog-confirm").click();
+    await id("archived-empty").waitFor();
+    expect(writes).toEqual([archived(first), archived(second)]);
+    expect((await f.api(path(second))).status).toBe(404);
+    expect((await view(f, first)).summary.title).toBe("Terrace");
+    expect(model.requests).toEqual([]);
+  } finally { await page.context().close(); }
+}, dataOptions), 40_000);
+
+test("NXW-538/542 long archived titles wrap and a lost unarchive can only be checked", () => fixture(async f => {
+  await useModel(f);
+  const title = "Garden planning for the entire neighborhood · 讨论周六下午去公园还是码头，再决定午饭地点";
+  const chat = await listedChat(f, title);
+  await f.json(path(chat), "PATCH", { archived: true });
+  const page = await f.open(f.phone, 375, { hash: "#/settings/data?review=archived", touch: true, language: "zh", dark: true });
+  const id = (key: string) => page.getByTestId(key), methods: string[] = [];
+  try {
+    page.setDefaultTimeout(5000);
+    await id("archived-list").waitFor();
+    await page.route(f.origin + archived(chat), async route => {
+      methods.push(route.request().method());
+      if (route.request().method() === "GET") return route.continue();
+      expect((await route.fetch()).ok()).toBeTrue();
+      await route.fulfill({ status: 503, json: { error: "Reply unavailable" } });
+    });
+    const text = id(`archived-open-${chat}`).locator(".setting-title");
+    expect(await text.innerText()).toBe(title);
+    expect(await text.evaluate(n => n.clientHeight > 24 && n.scrollWidth <= n.clientWidth + 1)).toBeTrue();
+    await shot(page, "data-archive-long");
+    await id(`archived-unarchive-${chat}`).click();
+    await id("data-archive-check").waitFor();
+    expect(await id(`archived-unarchive-${chat}`).isEnabled()).toBeFalse();
+    await id("data-archive-check").click();
+    await id("archived-empty").waitFor();
+    expect(methods).toEqual(["PATCH", "GET"]);
+    expect((await view(f, chat)).summary.archived).toBeUndefined();
+  } finally { await page.context().close(); }
+}, dataOptions), 35_000);
 
 test("NXW-125/534: archiving the original moves only its recurring task and preserves the one-time reminder", () => fixture(async f => {
   const model = await useModel(f), id = await newChat(f);
