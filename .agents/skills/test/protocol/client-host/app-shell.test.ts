@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import { ROOT } from "../../../../lib.ts";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { Host } from "../../../../../apps/linux/src/host";
@@ -12463,11 +12463,289 @@ test("LPS-23: a larger protected document requires the current paired viewer and
   }));
 }, 90_000);
 
+const assetGates = { OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "1" };
+async function sheetProject(f: Fixture) {
+  const s = await projectFixture(f);
+  process.env.OPENOX_PORTABLE_SPACE = s.pin;
+  const write = (name: string, bytes: string | Uint8Array) => writeFile(join(f.host.profile.content, "artifacts", name), bytes);
+  const read = (kind: "ordinary" | "frame" | "kept" | "legacy" | "2" | "3" = "3", signal?: AbortSignal) => {
+    if (kind === "ordinary") return f.api(`/api/files/page?path=${s.entry}`);
+    if (kind === "frame" || kind === "kept")
+      return f.api(`/api/files/frame?path=${s.entry}&linked=${s.id}&epoch=${f.host.contentEpoch}${kind === "kept" ? "&kept=1" : ""}`);
+    return fetch(`${f.origin}${s.url}/portable`, { signal, headers: { cookie: f.mac, "x-openox-content-epoch": String(f.host.contentEpoch),
+      ...kind === "legacy" ? {} : { "x-openox-portable-version": kind } } });
+  };
+  return { ...s, write, read, publish: (html: string) => write("view.html", html) };
+}
+const sheetSVG = (images: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="192" height="8">${images}</svg>`;
+const imageData = (type: string, bytes: Uint8Array | string) => `data:image/${type};base64,${Buffer.from(bytes).toString("base64")}`;
+async function sheets(s: Awaited<ReturnType<typeof sheetProject>>, large: boolean) {
+  const pixels: number[] = [];
+  const make = async (count: number, side: number) => {
+    const layers = [];
+    for (let i = 0; i < count; i++) {
+      const png = noisePNG(side, side, pixels.length + 1), webp = !large && i % 3 === 0;
+      pixels.push(...inflateSync(png.subarray(41, -16)).subarray(1, 4));
+      const url = webp ? imageData("webp", await new Bun.Image(png).webp({ lossless: true }).bytes()) : imageData("png", png);
+      layers.push(`<image x="${i}" width="1" height="1" ${i % 2 ? "xlink:" : ""}href="${url}"/>`);
+    }
+    return sheetSVG(layers.join(""));
+  };
+  const sources = [imageData("svg+xml", await make(156, large ? 192 : 4))];
+  let growth = 0;
+  for (const name of ["North sea.svg", "青.svg", "Reef.svg"]) {
+    const sheet = await make(72, large ? 128 : 5);
+    await s.write(name, sheet);
+    const src = `./${encodeURIComponent(name)}?edition=2`;
+    sources.push(src);
+    growth += imageData("svg+xml", sheet).length - src.length;
+  }
+  const html = `<template>${sources.map(src => `<img src="${src}">`).join("")}</template>
+    <button>Draw layers</button><output></output><canvas width="31" height="12" style="display:block;width:310px;image-rendering:pixelated"></canvas>
+    <script>document.querySelector("button").onclick=async()=>{
+      const paint=document.querySelector("canvas").getContext("2d");let count=0,failed=0;
+      for(const source of document.querySelector("template").content.querySelectorAll("img")){
+        try{
+          const image=new Image();image.src=source.getAttribute("src");await image.decode();
+          const sheet=new DOMParser().parseFromString(atob(image.src.split(",")[1]),"image/svg+xml");
+          for(const layer of sheet.querySelectorAll("image")){
+            const tile=new Image();tile.src=layer.getAttribute("href")||layer.getAttribute("xlink:href");await tile.decode();
+            paint.drawImage(tile,0,0,1,1,count%31,Math.floor(count/31),1,1);count++;
+          }
+        }catch{failed++}
+      }
+      document.querySelector("output").textContent=count+" layers, "+failed+" failed";
+    }</script>`;
+  return { html, growth, pixels: sha256(Uint8Array.from(pixels)) };
+}
+
+async function drawSheets(f: Fixture, body: string, policy: string, pixels: string, name: string) {
+  const page = await f.browser.newPage({ viewport: { width: 390, height: 600 }, serviceWorkers: "block" });
+  const requests: string[] = [], url = f.origin + "/palette";
+  try {
+    await page.route("**/*", route => {
+      requests.push(route.request().url());
+      return requests.length === 1 && requests[0] === url
+        ? route.fulfill({ body, contentType: "text/html; charset=utf-8", headers: { "Content-Security-Policy": policy } }) : route.abort();
+    });
+    await page.goto(url);
+    expect(await page.evaluate(() => self.origin)).toBe("null");
+    await page.getByRole("button", { name: "Draw layers" }).click();
+    await page.locator("output:not(:empty)").waitFor({ timeout: 45_000 });
+    expect(await page.locator("output").innerText()).toBe("372 layers, 0 failed");
+    const rgb = await page.evaluate(() => Array.from(document.querySelector("canvas")!.getContext("2d")!.getImageData(0, 0, 31, 12).data).filter((_, i) => i % 4 !== 3));
+    expect([sha256(Uint8Array.from(rgb)), requests]).toEqual([pixels, [url]]);
+    await shot(page, name);
+  } finally { await page.context().close(); }
+}
+
+test("LPS-37: each protected version, linked frame and kept frame carry every independently decoded sheet", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), sample = await sheets(s, false);
+    await s.publish(sample.html);
+    const ordinary = await s.read("ordinary");
+    expect(ordinary.status).toBe(200);
+    await drawSheets(f, await ordinary.text(), ordinary.headers.get("content-security-policy")!, sample.pixels, "lps37-regular");
+    let digest = "";
+    for (const kind of ["legacy", "2", "3", "frame", "kept"] as const) {
+      const response = await s.read(kind);
+      expect(response.status).toBe(200);
+      const frame = kind === "frame" || kind === "kept";
+      const doc = frame ? { body: await response.text(), policy: response.headers.get("content-security-policy") }
+        : await response.json() as { body: string; policy: string };
+      expect([doc.policy, doc.body.includes("ox-call")]).toEqual([framePolicy, false]);
+      if (!frame) await drawSheets(f, doc.body, doc.policy!, sample.pixels, `lps37-${kind}`);
+      if (!digest) digest = sha256(doc.body);
+      expect(sha256(doc.body)).toBe(digest);
+    }
+  }));
+}, 150_000);
+
+test("LPS-37a: resolve a local sheet's raster relative to the sheet and an inline SVG relative to the entry", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), a = noisePNG(6, 2, 1), b = noisePNG(6, 2, 2);
+    await f.host.profile.makeDirectory("artifacts/plots");
+    await s.write("dot.png", a);
+    await s.write("plots/dot.png", b);
+    await s.write("plots/plot.svg", sheetSVG(`<image xlink:href="dot.png"/>`));
+    await s.publish(`<img src="plots/plot.svg">${sheetSVG(`<image href="dot.png"/>`)}`);
+    const response = await s.read();
+    expect(response.status).toBe(200);
+    const { body } = await response.json() as { body: string };
+    const data = /<img src="data:image\/svg\+xml;base64,([^"]+)"/.exec(body);
+    expect(data).not.toBeNull();
+    expect(Buffer.from(data![1]!, "base64").toString()).toContain(imageData("png", b));
+    expect(body).toContain(imageData("png", a));
+    await s.write("plots/plot.svg", sheetSVG(`<image href="plot.svg"/>`));
+    expect((await s.read()).status).toBe(422);
+  }));
+}, 60_000);
+
+test("LPS-38: the real multi-atlas expansion fits exactly 48 MiB; one more UTF-8 byte refuses the whole page", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), limit = 48 * 1024 * 1024;
+    const initial = (await (await s.read()).json() as { body: string }).body;
+    const { html, growth, pixels } = await sheets(s, true);
+    const fill = limit - growth - Buffer.byteLength(initial.replace(portableSample("Front"), html + "<!--色-->"));
+    expect(fill).toBeGreaterThan(0);
+    expect(fill).toBeLessThan(1024 * 1024);
+    const exact = `${html}<!--色${".".repeat(fill)}-->`;
+    await s.publish(exact);
+    const response = await s.read();
+    expect(response.status).toBe(200);
+    const doc = await response.json() as { body: string; policy: string };
+    expect(Buffer.byteLength(doc.body)).toBe(limit);
+    await drawSheets(f, doc.body, doc.policy, pixels, "lps38-limit");
+    await s.publish(exact + "x");
+    expect([(await s.read()).status, (await s.read("kept")).status]).toEqual([413, 413]);
+  }));
+}, 180_000);
+
+test("LPS-38a: repeated sheets count each time; per-file, aggregate and lookup excess never leave a partial page", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), size = 8 * 1024 * 1024;
+    const sheet = sheetSVG(`<rect width="1" height="1"/>`);
+    await s.write("panel.svg", sheet.padEnd(size));
+    await s.write("extra.svg", sheet.padEnd(size + 1));
+    const pair = `<img src="panel.svg"><img src="./panel.svg?v=2">`;
+    await s.publish(pair);
+    const response = await s.read();
+    expect(response.status).toBe(200);
+    expect(((await response.json() as { body: string }).body.match(/data:image\/svg\+xml;base64,/g) ?? []).length).toBe(2);
+    for (const html of [pair + `<img src="panel.svg">`, `<img src="extra.svg">`]) {
+      await s.publish(html);
+      expect((await s.read()).status).toBe(413);
+    }
+    const names = Array.from({ length: 201 }, (_, i) => `part-${i}.png`);
+    for (const [i, name] of names.entries()) await s.write(name, noisePNG(2, 2, i));
+    const images = names.map(name => `<img src="${name}">`);
+    await s.publish(images.slice(0, 200).join(""));
+    expect((await s.read()).status).toBe(200);
+    await s.publish(images.join(""));
+    expect((await s.read()).status).toBe(413);
+  }));
+}, 120_000);
+
+test("LPS-39: a missing, out-of-scope or undecodable image rejects the protected response including inert and nested layers", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), root = f.host.profile.content, image = noisePNG(12, 9, 7);
+    const valid = imageData("png", image), bad = Buffer.from(image);
+    bad[45] = bad[45]! ^ 32;
+    await s.write("good.png", image);
+    await s.write("bad.png", bad);
+    await s.write("short.png", image.subarray(0, -12));
+    await s.write("broken.svg", sheetSVG(`<image href="${valid}"/><g><image xlink:href="${imageData("png", bad)}"/></g>`));
+    await s.write("invalid.svg", sheetSVG("<image>"));
+    await s.write("remote.svg", sheetSVG(`<image href="https://invalid.test/tile.png"/>`));
+    await writeFile(join(root, "outside.png"), image);
+    await symlink("../outside.png", join(root, "artifacts/alias.png"));
+    await link(join(root, "outside.png"), join(root, "artifacts/copy.png"));
+    const broken = ["absent.svg", "invalid.svg", "broken.svg", "remote.svg", "short.png", "bad.png", "alias.png", "copy.png",
+      "../outside.png", "%2e%2e/outside.png", "/outside.png", "/mounts/test/map.svg", "https://invalid.test/tile.png",
+      imageData("png", bad), imageData("svg+xml", sheetSVG(`<image href="data:image/webp;base64,AA=="/>`))];
+    const outcomes = [];
+    for (const src of broken) {
+      await s.publish(`<p>Partial content</p><img src="good.png"><template><img src="${src}"></template>`);
+      const response = await s.read();
+      const doc = await response.json() as { code?: string; body?: string };
+      outcomes.push([response.status, doc.code, doc.body === undefined]);
+    }
+    expect(outcomes).toEqual(broken.map(() => [422, "page_asset_incomplete", true]));
+    await s.publish(`<p>Partial content</p><svg><image href="bad.png"/></svg>`);
+    for (const kind of ["legacy", "2", "frame", "kept"] as const) {
+      const response = await s.read(kind);
+      expect([response.status, (await response.text()).includes("Partial content")]).toEqual([422, false]);
+    }
+    await s.publish(`<img src="good.png">`);
+    expect((await (await s.read()).json() as { body: string }).body).toContain(valid);
+  }));
+}, 90_000);
+
+test("LPS-40: an equal-size sheet replacement during a read cannot mix generations", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), profile = f.host.profile;
+    const red = sheetSVG(`<rect width="1" height="1" fill="#ff0000"/>`), blue = red.replace("ff0000", "0000ff");
+    await s.write("chart.svg", red);
+    await s.publish(`<img src="chart.svg">`);
+    const original = profile.spaceEntryFile.bind(profile);
+    let reads = 0;
+    profile.spaceEntryFile = async id => {
+      if (id === s.id && ++reads === 2) await s.write("chart.svg", blue);
+      return original(id);
+    };
+    try { expect((await s.read()).status).toBe(409); } finally { profile.spaceEntryFile = original; }
+    const body = (await (await s.read()).json() as { body: string }).body;
+    expect([body.includes(imageData("svg+xml", blue)), body.includes(imageData("svg+xml", red))]).toEqual([true, false]);
+  }));
+}, 90_000);
+
+test("LPS-41: a broken replacement has one recovery action and leaves the actual dated page playable offline", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f), image = noisePNG(8, 8, 17);
+    await s.publish(`<img src="${imageData("png", image)}">${portableSample("Coast")}`);
+    const phone = await f.open(375, { native: true, phone: true, touch: true, keptViewer: true, portableViewer: 3, network: { fill: true },
+      hash: s.route, language: "zh", dark: true });
+    try {
+      const opened = async () => (await keptCalls(phone)).opens;
+      await until(async () => (await opened()).length === 1, "original presentation");
+      await finishViewer(phone, "done");
+      await until(async () => { await background(phone); return !!await storedPage(phone, s.entry); }, "original saved", 30_000);
+      const original = (await storedPage(phone, s.entry))!;
+      expect(original.text.includes(imageData("png", image))).toBeTrue();
+      await visit(phone, ["#/main"]);
+      await s.publish(`<img src="hills.png">${portableSample("Hills")}`);
+      const kept = phone.waitForResponse(r => new URL(r.url()).pathname === "/api/files/frame" && new URL(r.url()).searchParams.get("linked") === s.id);
+      await visit(phone, [s.route]);
+      expect((await kept).status()).toBe(422);
+      const tile = appTile(phone);
+      await tile.getByRole("alert").waitFor();
+      expect(await tile.getByRole("alert").innerText()).toContain("图片");
+      expect([await tile.getByRole("button").count(), (await opened()).length, await phone.locator(anyFrame).count()]).toEqual([1, 1, 0]);
+      await shot(phone, "lps41-missing-zh");
+      await visit(phone, ["#/main"]);
+      f.stopHost();
+      await until(() => hostAwayNow(phone), "away", 20_000);
+      await visit(phone, [s.route]);
+      await phone.getByTestId("kept-open").tap();
+      await until(async () => (await opened()).length === 2, "offline copy");
+      expect([(await storedPage(phone, s.entry))!.kept, (await opened())[1]!.page.sha256]).toEqual([original.kept, sha256(original.text)]);
+      await f.startHost();
+      await until(async () => (await keptCalls(phone)).backs.includes(true), "Host returned", 30_000);
+      await finishViewer(phone, "live");
+      await tile.getByRole("alert").waitFor();
+      await s.write("hills.png", noisePNG(8, 8, 27));
+      await tile.getByRole("button", { name: "重试", exact: true }).tap();
+      await until(async () => (await opened()).length === 3, "deliberate new presentation");
+      expect((await opened())[2]!.page.sha256).not.toBe(sha256(original.text));
+      await finishViewer(phone, "done");
+      await phone.getByTestId("portable-open").waitFor();
+      expect(await tile.getByRole("alert").count()).toBe(0);
+      await shot(phone, "lps41-recovered-zh");
+    } finally { await phone.context().close(); }
+  }));
+}, 120_000);
+
+test("LPS-42: a late image failure in the read-only frame replaces apparent success with an error", async () => {
+  await gatesOn(assetGates, () => keptPagesFixture(async f => {
+    const s = await sheetProject(f);
+    await s.publish(`<button onclick="const image=new Image();document.body.append(image);image.src='data:image/png;base64,AQID'">Load detail</button>`);
+    const page = await f.open(1120, { mac: true, hash: s.route });
+    try {
+      const canvas = page.getByTestId("space-canvas");
+      await canvas.frameLocator("iframe").getByRole("button", { name: "Load detail" }).click();
+      await canvas.getByTestId("canvas-placeholder").filter({ hasText: /image/i }).waitFor({ timeout: 4_000 });
+      expect(await canvas.locator("iframe").count()).toBe(0);
+      await shot(page, "lps42-error-en");
+    } finally { await page.context().close(); }
+  }));
+}, 60_000);
+
 test("LPS-28/29/33: only the pinned, current original can cross the frame limit, without file or service authority", async () => {
   await gatesOn({ OPENOX_SAFE_SPACE: "1", OPENOX_PORTABLE_SPACE: "", OPENOX_LARGE_LINKED_PAGE: "" }, () => keptPagesFixture(async f => {
     const s = await projectFixture(f), profile = f.host.profile;
     const file = join(profile.content, s.entry), epoch = f.host.contentEpoch;
-    const original = `${portableSample("Home")}<img src="poster.png"><!--${"z".repeat(32 * 1024 * 1024)}猫-->`;
+    const original = `${portableSample("Home")}<!--${"z".repeat(32 * 1024 * 1024)}猫-->`;
     await profile.writeFile("artifacts/poster.png", new Uint8Array([1, 2, 3]));
     await writeFile(file, original);
     const meta = async () => await (await f.api(s.url)).json() as { portableVersion?: number; fileId: string; modified: number };
@@ -12493,6 +12771,10 @@ test("LPS-28/29/33: only the pinned, current original can cross the frame limit,
     expect(response.status).toBe(200);
     const { body } = await response.json() as { body: string };
     expect([body.includes(original), body.includes("ox-call")]).toEqual([true, false]);
+    await writeFile(file, original.replace("<!--", `<img src="poster.png"><!--`));
+    for (const rejected of [await frame(), await portable("3")])
+      expect([rejected.status, (await rejected.text()).includes("data:image/png;base64")]).toEqual([422, false]);
+    await writeFile(file, original);
     process.env.OPENOX_PORTABLE_SPACE = `${sha256("other")}.${sha256(s.fileId)}`;
     expect([(await frame()).ok, (await portable("3")).status, await probe()]).toEqual([false, 404, null]);
     process.env.OPENOX_PORTABLE_SPACE = s.pin;

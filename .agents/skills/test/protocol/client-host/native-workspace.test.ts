@@ -6370,7 +6370,7 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
 
-async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption") {
+async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "portable-images") {
   const build = async (...args: string[]) => {
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
@@ -6395,6 +6395,18 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
     join(import.meta.dir, `fixtures/${name}.swift`), "-o", app);
   return app;
 }
+
+test.if(process.platform === "darwin")("LPS-42a: protected WebKit distinguishes navigation from decoded template images and nested layers", async () => {
+  const work = await mkdtemp(join(tmpdir(), "portable-images-"));
+  try {
+    const app = await macWorkspaceCaller(work, "portable-images");
+    const run = Bun.spawn([app, "-StateDirectory", work, "-localHostAutoStart", "NO"],
+      { cwd: work, stdin: "ignore", stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+    const output = await new Response(run.stdout).text();
+    expect(await run.exited).toBe(0);
+    expect(output.trim().split("\n")).toEqual(["loaded", "failed", "failed", "failed", "loaded"]);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 180_000);
 
 test.if(process.platform === "darwin")("PUX-02c/d/e/f/g, LPS-25: Space opening, failure and interruption neither relaunch nor silently close the viewer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-interruption-"));
