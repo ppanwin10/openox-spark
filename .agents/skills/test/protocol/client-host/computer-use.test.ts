@@ -3556,8 +3556,8 @@ test("TGP-07 review all permissions in chat, inspect from Activity and revoke fr
     for (const zh of [false, true]) await fixture(progressGates, async f => {
       const { mac } = await jobTarget(f);
       const { id } = await (await f.api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
-      const request = zh ? "每次报告生成时都加一条待办。" : "Add a to-do each time a report is ready.";
-      f.scripted.set(request, { calls: [deskLook, recurring({ watchObservation: "latest", operations: ["observeWindow", "createTodo"],
+      const request = zh ? "每次报告生成时都加一条待办。" : "Add a to-do each time a report is ready.", deadline = later(36 * 3_600_000);
+      f.scripted.set(request, { calls: [deskLook, recurring({ watchObservation: "latest", operations: ["observeWindow", "createTodo"], deadline,
         name: zh ? "检查新报告" : "Review new reports", condition: zh ? "每次报告生成" : taskTrigger, prompt: request })], say: zh ? "已安排。" : "Scheduled." });
       const context = await browser.newContext({ viewport: { width: zh ? 375 : 1280, height: 844 }, colorScheme: zh ? "dark" : "light",
         locale: zh ? "zh-CN" : "en-US", serviceWorkers: "block", reducedMotion: "reduce" });
@@ -3584,6 +3584,14 @@ test("TGP-07 review all permissions in chat, inspect from Activity and revoke fr
         };
         for (const word of ["QA Notes", "Weekly review", zh ? "待办" : "to-dos", zh ? "撤销" : "revoke"]) expect(await review.innerText()).toContain(word);
         expect(await review.getByTestId("approval-approve").innerText()).toContain(zh ? "任务" : "this task");
+        const ends = await page.evaluate(([at, language]) => new Date(at).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }), [deadline, zh ? "zh-CN" : "en-US"] as const);
+        const readable = async (view: ReturnType<typeof page.getByTestId>) => {
+          const text = await view.innerText();
+          for (const words of zh ? [ends, "有效期至", "每 10 分钟", "允许的操作"] : [ends, "Until", "Every 10 min", "It can"]) expect(text).toContain(words);
+          for (const raw of ["UTC", deadline.slice(0, 16), "600"]) expect(text).not.toContain(raw);
+          expect(await view.locator("li").count()).toBe(2);
+        };
+        await readable(review);
         await capture("review");
         await review.getByTestId("approval-approve").click();
         const [saved] = await poll(() => tasks(f), rows => rows.length === 1, "approved job");
@@ -3593,6 +3601,7 @@ test("TGP-07 review all permissions in chat, inspect from Activity and revoke fr
         const authorization = detail.getByTestId("task-authorization");
         await authorization.waitFor();
         expect(await authorization.innerText()).toContain("Weekly review");
+        await readable(authorization);
         await capture("detail");
         if (!zh) {
           await detail.getByTestId("schedule-close").click();

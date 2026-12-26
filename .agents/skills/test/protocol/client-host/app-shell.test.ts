@@ -8387,6 +8387,8 @@ test("App shell OC-10/11 (decision 0081) Data controls shows this device's copy 
     await page.evaluate(() => { location.hash = "#/settings/data"; });
     await page.getByTestId("data-device-copy").waitFor();
     await until(async () => /^\d+(\.\d)? (KB|MB) · updated /.test(await page.getByTestId("data-copy-meta").innerText().catch(() => "")), "its size and time");
+    const above = await page.getByTestId("data-actions-card").boundingBox(), copy = await page.getByTestId("data-device-copy").boundingBox();
+    expect(copy!.y - above!.y - above!.height).toBeGreaterThanOrEqual(20);
     await shot(page, "oc10-data-controls-1280");
     await page.getByTestId("data-copy-clear").click();
     await page.getByTestId("data-copy-clear-confirm").locator('button[type="submit"]').click();
