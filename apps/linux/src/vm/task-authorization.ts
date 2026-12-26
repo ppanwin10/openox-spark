@@ -99,7 +99,7 @@ export class TaskRun {
   view?: TaskView;
   reason?: string;
   private event: "checking" | "claiming" | "waiting" | "ready";
-  private read?: string;
+  private readonly reads = new Map<string, string>();
   private steps = 0;
   private requests = 0;
   private readonly context: VMContext;
@@ -157,9 +157,9 @@ export class TaskRun {
     await this.verify();
     if (this.event !== "checking") this.skip("event");
     this.requireView();
-    if (!this.grant.window && this.grant.operations.some(op => op === "readTodos" || op === "readGoals") && !this.read) this.skip("event");
+    if (!this.grant.window && this.grant.operations.some(op => op === "readTodos" || op === "readGoals") && !this.reads.size) this.skip("event");
     this.event = "claiming";
-    const key = this.view?.sample ?? this.read ?? contentRevision(this.schedule.condition!);
+    const key = contentRevision(JSON.stringify([this.view?.sample, this.reads.get("ox.todo.list"), this.reads.get("ox.goal.list")]));
     const accepted = await this.match(matched ? key : undefined);
     this.check();
     this.event = accepted ? "ready" : "waiting";
@@ -185,7 +185,7 @@ export class TaskRun {
   }
   after(call: FunctionCall, result: unknown) {
     this.check();
-    if (call.name === "ox.todo.list" || call.name === "ox.goal.list") this.read = contentRevision(JSON.stringify(result));
+    if (call.name === "ox.todo.list" || call.name === "ox.goal.list") this.reads.set(call.name, contentRevision(JSON.stringify(result)));
   }
   async authorize(call: FunctionCall, action: string) {
     if (action !== call.name || !["ox.todo.create", "ox.goal.list"].includes(action) || !this.tools.includes(action)) this.skip("outside");

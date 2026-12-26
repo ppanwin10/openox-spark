@@ -270,8 +270,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   }
   function keepAwake() {
     if (!followThroughEnabled() || store.failure) return;
-    context.computer?.()?.keepAwake(store.list().some(schedule => (schedule.followThrough?.computer || schedule.authorization?.window && taskGrantsEnabled()) &&
-      ["active", "running"].includes(schedule.state)));
+    context.computer?.()?.keepAwake(store.list().some(schedule => schedule.followThrough?.computer && ["active", "running"].includes(schedule.state)));
   }
   /** One message in the chat and one notification; the chat renders the message in the reader's language. */
   async function tell(schedule: Schedule, notice: FollowNotice) {
@@ -1115,12 +1114,12 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         const now = Date.now();
         const recurrence = recurrenceOf(input, now);
         // Decision 0073: a follow-through in this chat with no limit given waits the longest one may, not the guidance's old 2 hours.
-        const untilDone = followThroughUntilDoneEnabled() && input.deadline === undefined && input.condition != null && input.conversation === "current"
+        const untilDone = !repeating && followThroughUntilDoneEnabled() && input.deadline === undefined && input.condition != null && input.conversation === "current"
           && recurrence.type === "interval" && recurrence.seconds <= followBounds.seconds && !input.services?.length;
         const deadline = input.deadline === undefined ? untilDone ? now + followBounds.window : null : parseISODate(input.deadline) ?? null;
         if (input.deadline !== undefined && deadline === null) throw scheduleErrors.invalid();
         const condition = input.condition ?? null;
-        if (!input.name.trim() || !input.prompt.trim() || (condition !== null && (!condition.trim() || recurrence.type === "once" || deadline === null))) throw scheduleErrors.invalid();
+        if (!input.name.trim() || !input.prompt.trim() || (condition !== null && (!condition.trim() || recurrence.type === "once" || !repeating && deadline === null))) throw scheduleErrors.invalid();
         if (!validRecurrence(recurrence)) throw scheduleErrors.invalidRecurrence();
         const next = nextOccurrence(recurrence, now);
         if (next === undefined || (deadline !== null && deadline <= next)) throw scheduleErrors.future();
@@ -1434,7 +1433,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
               authorization = taskScope(body.operations, context.providers.validChoice(model, { clamp: true }));
               await permissions.current();
               if (!permittedScope(context, authorization)) throw new HTTPError(403, "A required permission is not available.");
-              await permissions.ownerDecision(context, "ox.schedule.create", "ask", key, true, null, { label: "Authorize a background task", strict: true });
+              await permissions.ownerDecision(context, "ox.schedule.create", "ask", key, true, null, { label: "Authorize a background task", strict: true, taskAuthorization: true });
             }
             const created = await store.create({ ...edit, services: [], conversationId: null, ...(space ? { space } : {}),
               ...authorization ? { authorization } : {} }, Date.now(), { key, enabled: body.enabled === true });

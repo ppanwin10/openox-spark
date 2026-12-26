@@ -422,6 +422,7 @@ export class LinuxProfile {
   private readonly supported: ReadonlySet<string>;
   private readonly contracts: ReturnType<typeof scriptContracts>;
   private readonly directNames: readonly string[];
+  private readonly workerOnly: readonly string[];
   private readonly hostContext: HostContext;
   private readonly limitations: string;
   private readonly unavailableSkills: ReadonlySet<string>;
@@ -435,9 +436,10 @@ export class LinuxProfile {
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
     this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, taskGrants: options.taskGrants === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
+    this.workerOnly = options.taskGrants && !options.planning ? ["ox.schedule.event", "ox.todo.create", "ox.todo.list", "ox.goal.list"] : [];
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
       ...options.personalLearning ? learningDirectFunctions : [],
-      ...options.taskGrants && !options.planning ? ["ox.schedule.event", "ox.todo.create", "ox.todo.list", "ox.goal.list"] : [],
+      ...this.workerOnly.length ? ["ox.schedule.create", ...this.workerOnly] : [],
       // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
       ...(options.phone ? [...phoneFunctions, ...options.planning ? [] : phoneTodoFunctions] : [])]
       .filter(name => this.supported.has(name) && (name !== "ox.space.list" || options.directSpaceList)
@@ -966,6 +968,7 @@ export class LinuxProfile {
       const metadata = await this.runtime.harness.snapshot(ConversationApplicationMetadata, id as ConversationId, context);
       if (metadata?.fields.temporary === true && metadata.fields.taskWorker === true) {
         await this.runtime.abort(this.reference(id));
+        await this.remove(id);
         continue;
       }
       this.live(id).running = true;
@@ -1090,7 +1093,8 @@ export class LinuxProfile {
   }
 
   private hiddenFunctions(id: number) {
-    const hidden = this.options.functions?.hiddenFunctions?.(id) ?? [];
+    const hidden = [...this.options.functions?.hiddenFunctions?.(id) ?? []];
+    if (this.workerOnly.length && !this.options.functions?.taskTools?.(id)) hidden.push(...this.workerOnly);
     return this.options.personalLearning && !this.lives.get(id)?.learning ? [...hidden, ...learningDirectFunctions, "ox.memory.remember", "ox.memory.propose"] : hidden;
   }
 
@@ -1158,6 +1162,8 @@ export class LinuxProfile {
         ...this.options.clearTools ? { prepareArguments: (args: unknown) => (toolName === evidenceReadNames.get("ox.web.search") ? siteScoped(withAliases(name, args)) : withAliases(name, args)) as never } : {},
         executionMode: this.options.fewerTurns && [...evidenceReadNames.values()].includes(toolName) ? "parallel" : "sequential",
         execute: async (args, api, toolContext): Promise<ToolExecutionResult> => {
+          if (this.workerOnly.includes(name) && !this.options.functions?.taskTools?.(api.conversationId))
+            throw new OxError("not_supported", `${toolName} is not available in this chat.`);
           if (!args || typeof args !== "object" || !("purpose" in args) || typeof args.purpose !== "string") {
             throw new OxError("invalid_argument", "Direct tool input requires a purpose and its declared fields.");
           }
@@ -3564,7 +3570,7 @@ export class LinuxProfile {
   }
 
   private recurringTaskPrompt() {
-    return "Ongoing work repeats by default. Create a schedule with the requested frequency, trigger condition and deadline. Include all needed operations: readTodos, readGoals, createTodo (no reminder), notify, observeWindow or scrollWindow. For a window, observe with screenshot false first and include its ID. One task review covers recurrences. Never delegate arbitrary input, credentials, transfers, payment or deletion. Explain unsupported actions instead of promising them.";
+    return "Ongoing work repeats by default. Create a schedule with the requested frequency and trigger. Use the user's deadline if provided; otherwise it runs until revoked. Include all needed operations: readTodos, readGoals, createTodo (no reminder), notify, observeWindow or scrollWindow. For a window, observe with screenshot false first and include its ID. One task review covers recurrences. Never delegate arbitrary input, credentials, transfers, payment or deletion. Explain unsupported actions instead of promising them.";
   }
 
   private followThroughPrompt() {

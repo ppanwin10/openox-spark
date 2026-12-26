@@ -581,22 +581,24 @@ export class Approvals {
    * other actions decided in the same step under the lock, each recorded only when its own rule asks (as a live call records the rule that asked); and
    * `strict`, every one checked before anything is recorded, so a Block or an unconfirmed Ask on any of them throws with nothing recorded. */
   ownerDecision(context: VMContext, action: string, fallback: Policy, requestId: string, confirmed: boolean, sourceURL: string | null,
-    options: { label?: string; strict?: boolean; asked?: { action: string; fallback: Policy; label?: string }[] } = {}) {
+    options: { label?: string; strict?: boolean; taskAuthorization?: true; asked?: { action: string; fallback: Policy; label?: string }[] } = {}) {
     return this.serial.run(async () => {
       await this.verifyOwnerPolicy();
       const decided = [{ action, fallback, label: options.label }, ...options.asked ?? []].map((item, index) => ({ ...item, index, ...this.resolution(item.action, item.fallback) }));
       const refused = decided.map(item => item.policy === "block"
-        ? new HTTPError(403, item.action === "ox.space.data.write" ? "The original action policy blocks Space data writes." : "The original action policy blocks this connector operation.")
+        ? new HTTPError(403, options.taskAuthorization ? "A required permission is not available." : item.action === "ox.space.data.write" ? "The original action policy blocks Space data writes." : "The original action policy blocks this connector operation.")
         : item.policy === "ask" && !confirmed ? new HTTPError(400, "Confirm this connector operation before continuing.") : undefined).find(error => error !== undefined);
       if (options.strict && refused) throw refused;
       let source: string | null = null;
       try { source = sourceURL ? new URL(sourceURL).origin : null; } catch {}
       for (const item of decided.filter(item => item.index === 0 || item.policy === "ask")) {
-        const decision = item.policy === "block" ? "blockedByPolicy" : item.policy === "allow" ? "allowedByPolicy" : confirmed ? "approved" : "denied";
+        const task = options.taskAuthorization && confirmed && item.index === 0 && item.policy !== "block";
+        const scope = task ? "task" : item.scope;
+        const decision = item.policy === "block" ? "blockedByPolicy" : item.policy === "allow" && !task ? "allowedByPolicy" : confirmed ? "approved" : "denied";
         const safeAction = /^ox\.[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$/.test(item.action) ? item.action : "serviceAction";
         await context.profile().approvalHistory.record({ action: safeAction, label: item.label ?? (item.action === "ox.space.data.write" ? "Write Space data"
           : item.action === "ox.service.checkAccess" ? "Verify connector" : item.action === "ox.service.detach" ? "Disconnect connector" : "Set up connector"),
-          source, decision, scope: item.scope, conversationId: null, origin: "page" }, `${requestId}:${item.action}:${source ?? ""}:${decision}:${item.scope}`);
+          source, decision, scope, conversationId: null, origin: "page" }, `${requestId}:${item.action}:${source ?? ""}:${decision}:${scope}`);
       }
       if (refused) throw refused;
     });

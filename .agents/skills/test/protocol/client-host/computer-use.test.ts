@@ -3306,7 +3306,7 @@ test("TGP-03 unlisted effects and a same-title replacement window are skipped wi
     const refused = await tick(f.api, second.id);
     expect(refused.state).toBe("active");
     expect(refused.lastError).toContain("outside");
-    expect(refused.runs[0]?.note).toBe(refused.lastError);
+    expect(refused.runs[0]?.note).toContain("outside");
     expect(await savedTodos(f)).toHaveLength(0);
     expect((await tick(f.api, first.id)).state).toBe("active");
     expect(await savedTodos(f)).toHaveLength(1);

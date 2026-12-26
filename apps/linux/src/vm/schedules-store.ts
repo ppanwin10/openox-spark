@@ -114,7 +114,8 @@ function validated(schedules: Schedule[]) {
       && (schedule.lastConversationId === null || Number.isSafeInteger(schedule.lastConversationId))
       && ["active", "running", "paused", "completed", "expired"].includes(schedule.state) && (schedule.state === "running") === (typeof schedule.token === "string")
       && (!enabled(schedule) || schedule.nextFireAt !== null) && (!["completed", "expired"].includes(schedule.state) || schedule.nextFireAt === null)
-      && (schedule.condition === null || (schedule.recurrence?.type !== "once" && schedule.deadline !== null && schedule.deadline > schedule.createdAt))
+      && (schedule.condition === null || schedule.recurrence?.type !== "once" &&
+        (schedule.deadline === null ? !!schedule.authorization : schedule.deadline > schedule.createdAt))
       && (outcome === null || ["succeeded", "cancelled"].includes(outcome.kind) || (outcome.kind === "failed" && text(outcome.message, scheduleLimits.outcome)))
       && !!schedule.recurrence && validRecurrence(schedule.recurrence)
       && (schedule.runs === undefined || Array.isArray(schedule.runs) && schedule.runs.length <= scheduleLimits.runs

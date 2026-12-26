@@ -231,14 +231,18 @@ const recurringContracts = new WeakMap<Contract, Contract>();
 function recurringContract(contract: Contract) {
   const previous = recurringContracts.get(contract);
   if (previous) return previous;
-  const schema = contract.inputSchema as unknown as { properties: Record<string, unknown> };
-  const result = { ...contract, description: "Create a schedule. One-time reminders use once and fireAt. Recurring interval, daily or weekly tasks get a single task-wide review. A condition triggers each new event; deadline is an ISO timestamp. Specify all needed operations and watchObservation for a window. Use finishAfterFirst only for a requested one-time wait. Never use asked for recurring work. Goal watches use goalId and their own review.",
-    inputSchema: { ...contract.inputSchema, properties: { ...schema.properties,
+  const schema = contract.inputSchema as TSchema & Pick<typeof scheduleCreate.inputSchema, "properties" | "anyOf">;
+  const recurring = { not: { anyOf: [
+    { properties: { frequency: { const: "once" } } }, { required: ["goalId"] },
+    { required: ["finishAfterFirst"], properties: { finishAfterFirst: { const: true } } },
+  ] } };
+  const result = { ...contract, description: "Create a schedule. One-time reminders use once and fireAt. Recurring interval, daily or weekly tasks get a single task-wide review. A condition triggers each new event. Set an ISO deadline if requested; otherwise the task continues until revoked. Specify all needed operations and watchObservation for a window. Use finishAfterFirst only for a requested one-time wait. Never use asked for recurring work. Goal watches use goalId and their own review.",
+    inputSchema: { ...schema, anyOf: [...schema.anyOf, recurring], properties: { ...schema.properties,
       finishAfterFirst: { type: "boolean", description: "Only for an explicit one-time wait ending after the first match." },
       operations: { type: "array", uniqueItems: true, maxItems: taskOperations.length, items: { type: "string", enum: taskOperations },
         description: "All extra operations for this recurring task. Omit for notification only. Window operations require a current observation. No arbitrary input or destructive actions." },
       watchObservation: { type: "string", minLength: 1, maxLength: 96, description: "Current app window's observation from this direct request with screenshot false." },
-    } } as unknown as TSchema };
+    } } };
   recurringContracts.set(contract, result);
   return result;
 }
