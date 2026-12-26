@@ -1260,6 +1260,13 @@ const watchGates = { ...talkGates, OPENOX_LOCAL_SPEECH: "1", OPENOX_RUN_SIGNALS:
 const webCallGates = { ...watchGates, OPENOX_LIVE_TALK: "1", OPENOX_WEB_WATCH_TALK: "1" };
 const screenStreams = (page: Page) => page.evaluate(() =>
   (Reflect.get(window, "streams") as EventSource[]).filter(s => s.url.includes("/screen/stream")).length);
+const actionContrast = (button: Locator) => button.evaluate(element => {
+  const style = getComputedStyle(element);
+  const luminance = (color: string) => color.match(/\d+/g)!.slice(0, 3).map(Number).reduce((sum, value, i) =>
+    sum + [.2126, .7152, .0722][i]! * (value <= 10 ? value / 3294.6 : ((value / 255 + .055) / 1.055) ** 2.4), 0);
+  const text = luminance(style.color), background = luminance(style.backgroundColor);
+  return (Math.max(text, background) + .05) / (Math.min(text, background) + .05);
+});
 
 test("VT-19g a speech-only watch follows neither a replacement stream nor a changed display", async () => {
   await fixture(true, async ({ host, api, as, phone, open, hold, chat, inputs, send }) => {
@@ -1342,6 +1349,7 @@ test("VT-16g the paired viewer asks about a different same-title chat, then stee
       expect(turns).toEqual([]);
       expect(await tracks(page)).toBe(0);
       await shot(page, "watch-choose-zh");
+      expect(await actionContrast(page.getByTestId("talk-use-task"))).toBeGreaterThanOrEqual(4.5);
       await page.getByTestId("talk-cancel").tap();
       await page.getByTestId("viewer-talk").tap();
       await page.getByTestId("talk-use-task").tap();
@@ -1393,7 +1401,7 @@ test("VT-16g the paired viewer asks about a different same-title chat, then stee
       await until(() => !host.profile.busy(actual), "chart task settled");
       await Promise.all([page.context().close(), author.context().close()]);
     }
-  }, true, webCallGates, chart);
+  }, true, { ...webCallGates, OPENOX_UI_POLISH: "1" }, chart);
 }, 90_000);
 
 for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat" : "computer page"} watch keeps review, withdrawal and exit separate`, async () => {
@@ -1457,14 +1465,7 @@ for (const compact of [true, false]) test(`VT-17g/18g/20g ${compact ? "same chat
       await enter();
       await page.getByTestId("talk-mute").waitFor();
       await shot(page, `watch-live-${name}`);
-      const contrast = await page.getByTestId("talk-end").evaluate(button => {
-        const style = getComputedStyle(button);
-        const luminance = (color: string) => color.match(/\d+/g)!.slice(0, 3).map(Number).reduce((sum, value, i) =>
-          sum + [.2126, .7152, .0722][i]! * (value <= 10 ? value / 3294.6 : ((value / 255 + .055) / 1.055) ** 2.4), 0);
-        const text = luminance(style.color), background = luminance(style.backgroundColor);
-        return (Math.max(text, background) + .05) / (Math.min(text, background) + .05);
-      });
-      expect(contrast).toBeGreaterThanOrEqual(4.5);
+      expect(await actionContrast(page.getByTestId("talk-end"))).toBeGreaterThanOrEqual(4.5);
       await hear(page, "One unfinished", false);
       if (compact) await endControl(page);
       else await page.getByTestId("control-agent-action").click();
@@ -1784,7 +1785,7 @@ for (const plan of [false, true]) for (const viewer of [false, true]) test(`VT-0
 
 const nativeGuideGates = { ...watchGates, OPENOX_COMPUTER_OUTLINE_ONLY: "1", OPENOX_TALK_GUIDE: "1", OPENOX_NATIVE_WATCH_GUIDE: "1" };
 
-test("VT-41/43: a control lookup belongs to its original direct viewer, task and picture", async () => {
+test("VT-41/43/19i: a control lookup belongs to its original direct viewer, task and picture", async () => {
   const label = "Legend position";
   stepWindow = chartWindow();
   try {
@@ -1840,6 +1841,18 @@ test("VT-41/43: a control lookup belongs to its original direct viewer, task and
         const result = await request(current.viewer);
         expect(result.status).toBe(200);
         expect(await result.json()).toMatchObject({ ...current.watchGuide, x: .3, y: .45, width: .3, height: .1 });
+        const web = await open(client.cookie, 1280);
+        try {
+          const voice = await web.evaluate(() => new Promise<{ watchTalk?: { task: string }; watchGuide?: unknown }>((resolve, reject) => {
+            const stream = new EventSource("/api/computer/screen/stream?talk=bound");
+            const timer = setTimeout(() => reject(Error("No speech offer")), 3000);
+            stream.addEventListener("status", (event: MessageEvent) => { clearTimeout(timer); resolve(JSON.parse(event.data)); }, { once: true });
+          }));
+          expect(voice.watchTalk?.task).toBe(current.watchTalk.task);
+          expect(voice.watchGuide).toBeUndefined();
+          expect((await as(client.cookie, "/api/computer/screen/guide", "POST", body)).status).toBe(409);
+          expect((await request(current.viewer)).status).toBe(200);
+        } finally { await web.context().close(); }
         frames(false);
         changePicture();
         await until(async () => !(await status()).watchGuide, "invalidation on picture change", 2000);
@@ -1847,7 +1860,7 @@ test("VT-41/43: a control lookup belongs to its original direct viewer, task and
         expect(inputs()).toEqual([]);
         expect(commands()).toEqual(["observe", "observe"]);
       } finally { release(); await run; await page.context().close(); }
-    }, true, nativeGuideGates);
+    }, true, { ...nativeGuideGates, ...webCallGates });
   } finally { stepWindow = vaultWindow; }
 }, 100_000);
 
