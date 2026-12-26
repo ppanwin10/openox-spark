@@ -6,6 +6,7 @@ import { discoveryInput } from "./discovery";
 import { discoveryPatchSchema, type DiscoveryItem, type DiscoveryKind } from "./discovery-contracts";
 import { chatSuggestionSchema, discoveryChatVisible, discoverySignalSchema, discoverySignals, discoverySourceURL, readDiscoverySignals, signalHash, watchTarget, type ChatDiscoverySignal, type ConnectorUpdates } from "./discovery-signals";
 import { OxError } from "./functions";
+import { makeRoom } from "../../core/retention";
 import { inputData } from "./message-actions";
 import { discoveryGoals } from "./goals";
 import { discoveryTodos } from "./todos";
@@ -337,7 +338,11 @@ export class QuietDiscoveryStore {
           return false;
         }
       } else if (old && JSON.stringify(old) === JSON.stringify(signal)) return false;
-      if (!previous && Object.keys(chats).length >= 500) throw new OxError("limit_exceeded", "The private chat discovery limit was reached.");
+      if (!previous && Object.keys(chats).length >= 500) {
+        const rows = await index(tx), sources = await origins(tx);
+        const left = makeRoom(chats, 500, (_, old) => !rows[old]?.loved, item => item.at) ?? makeRoom(chats, 500, () => true, item => item.at)!;
+        for (const old of left) delete sources[old];
+      }
       const next = "suggestion" in signal && old && "suggestion" in old ? { title: old.title, suggestion: signal.suggestion } : signal;
       if ("suggestion" in next) {
         const refs = await origins(tx);

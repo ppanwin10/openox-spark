@@ -14,5 +14,5 @@ export function retainedInputKind(files: boolean, quote: boolean, skill: boolean
   if (quote) return files ? "quoteFiles" : "quote";
   return files ? "files" : undefined;
 }
-export const messageActionLimits = { targets: 1_000, requests: 5_000, metadataBytes: 2 * 1_048_576,
+export const messageActionLimits = { targets: 1_000, requests: 1_000, metadataBytes: 2 * 1_048_576,
   sourceBytes: 1_048_576, projectionBytes: 512 * 1_024, reactionBodyBytes: 4_096, messageBodyBytes: 512 * 1_024, quoteScalars: 4_000, excerptScalars: 160 };

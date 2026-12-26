@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { canonical } from "../../core/file-paths";
 import { conversationRecordPath, ProfileFileState, publicDocument, removableProfileFile, type ProfileFileRecord } from "../../profile/file-store";
 import { OxError } from "./functions";
+import { makeRoom, rollReceipts } from "../../core/retention";
 import { artworkByteLimit, artworkPath, validateArtwork, type ReadArtwork } from "./artwork";
 import { podcastPatchSchema, spaceDraftSchema, spacePatchSchema, spaceRecordSchema, type LibraryCategory, type LibraryItem, type Space, type SpaceDataGrant, type SpaceConnectionGrant } from "./library-contracts";
 
@@ -166,7 +167,8 @@ export class LibraryStore {
         if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.spaces, previous.id)) throw new OxError("conflict", "This request belongs to a different or removed Space.");
         return { id: previous.id, replayed: true };
       }
-      if (Object.keys(state.spaces).length >= 500 || Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "This preview's Space or create-receipt limit was reached.");
+      if (Object.keys(state.spaces).length >= 500) throw new OxError("limit_exceeded", "You have 500 Spaces. Remove one you no longer need, then try again.", "Tell the user the list is full and ask which Space to remove.");
+      rollReceipts(state.requests, 5_000);
       const file = await entry(tx, path), id = crypto.randomUUID(), now = new Date().toISOString();
       if (draft.iconPath) await setArtwork(tx, id, draft.iconPath, this.readArtwork, input.expectedIconSha256);
       state.spaces[id] = { id, name, description: draft.description, fileId: file.id, pinned: draft.placement === undefined ? draft.pinned : draft.placement === "sidebar",
@@ -231,7 +233,12 @@ export class LibraryStore {
       if ((previous?.revision ?? 0) !== patch.expectedRevision || previous && previous.revision >= Number.MAX_SAFE_INTEGER) throw conflict();
       if ((!file || !publicLibraryFile(file, source.deletedConversations)) && (!previous || patch.podcast)) throw invalid("This Library file is unavailable.");
       if (patch.podcast && (!file || !audios.test(file.path))) throw invalid("Only an existing audio artifact can be classified as a podcast.");
-      if (!previous && Object.keys(state.podcasts).length >= 1_000) throw new OxError("limit_exceeded", "This preview's explicit audio-classification limit was reached.");
+      if (!previous && Object.keys(state.podcasts).length >= 1_000) {
+        const present = new Set(Object.values(source.files).flatMap(item => [item.id, ...(item.aliases ?? [])]));
+        if (!makeRoom(state.podcasts, 1_000, (item, id) => !item.podcast || !present.has(id), item => item.revision)) {
+          throw new OxError("limit_exceeded", "You have 1,000 podcasts. Remove one from Podcasts, then try again.");
+        }
+      }
       const revision = (previous?.revision ?? 0) + 1;
       state.podcasts[key] = { fileId: key, name: file?.path.split("/").at(-1) ?? previous!.name, podcast: patch.podcast, revision };
       return { fileId: key, podcast: patch.podcast, revision };

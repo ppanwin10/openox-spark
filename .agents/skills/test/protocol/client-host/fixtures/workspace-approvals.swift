@@ -17,21 +17,26 @@ struct ApprovalJourney {
         let client = try await WorkspaceClient.connect(ComputerAPI(origin: input.origin, cookies: [cookie], caFingerprint: nil),
                                                        expectedConnection: input.connection)
         let index = try await client.index()
-        precondition(index.approvalHistory)
+        precondition(index.approvalHistory && index.approvalArchive)
+        let archived = input.check != "stale"
         if input.check == "invalid" || input.check == "missing" {
-            do { _ = try await client.approvalHistory(); print("Accepted an invalid source"); return }
+            do { _ = try await client.approvalHistory(archived: archived); print("Accepted an invalid source"); return }
             catch WorkspaceClient.Issue.incompatible {}
             catch DecodingError.keyNotFound where input.check == "missing" {}
         } else {
-            let first = try await client.approvalHistory()
+            let first = try await client.approvalHistory(archived: archived)
             if input.check == "empty" {
                 precondition(first.records.isEmpty && first.total == 0 && first.cursor == nil)
             } else if input.check == "stale" {
-                do { _ = try await client.approvalHistory(after: first); preconditionFailure("Appended a changed history") }
+                do { _ = try await client.approvalHistory(after: first, archived: archived); preconditionFailure("Appended a changed history") }
                 catch let error as ComputerAPI.Failure where error.status == 409 {}
+            } else if input.check == "growing" || input.check == "long" {
+                var all = first
+                while all.cursor != nil { all = try await client.approvalHistory(after: all, archived: archived) }
+                precondition(all.records.count == first.total && all.total == first.total && (input.check == "growing" || all.total > 5_000))
             } else {
                 precondition(first.records.count == 30 && first.cursor != nil)
-                let all = try await client.approvalHistory(after: first)
+                let all = try await client.approvalHistory(after: first, archived: archived)
                 precondition(all.records.map(\.id) == input.ids && all.cursor == nil && all.total == input.ids.count)
                 precondition(Set(all.records.map(\.decision)).count == 6 && Set(all.records.map(\.scope)).count == 6)
                 guard let chat = all.records.first(where: { $0.conversationId == input.chat }),

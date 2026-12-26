@@ -4,6 +4,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { noticeConversationID } from "./notice-target";
+import { makeRoom } from "../../core/retention";
 import type { Todo } from "./todo-contracts";
 
 const instant = Type.String({ format: "date-time" });
@@ -51,9 +52,10 @@ export function validateInbox(state: State) {
 export function enqueueNotice(state: State, draft: InboxDraft, now: string) {
   validateInbox(state);
   if (Object.hasOwn(state.records, draft.id)) return state.records[draft.id]!;
-  if (Object.keys(state.records).length >= limit) throw new OxError("limit_exceeded", "This preview's notification inbox has reached its 1,000-notice limit.", "Keep the existing Profile intact and review inbox retention before enabling more notifications.");
   const notice: InboxNotice = { ...draft, createdAt: now, readAt: null, cancelledAt: null, delivery: { status: "pending", attempts: {} } };
   if (!Value.Check(noticeSchema, notice)) throw new OxError("invalid_argument", "Invalid notification content or destination.");
+  const age = (item: InboxNotice) => item.createdAt;
+  if (!makeRoom(state.records, limit, item => item.readAt !== null || item.cancelledAt !== null, age)) makeRoom(state.records, limit, () => true, age);
   state.records[notice.id] = notice;
   return notice;
 }

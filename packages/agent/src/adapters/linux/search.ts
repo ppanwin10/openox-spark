@@ -19,10 +19,10 @@ export type SearchChat = { id: number; title: string; mainChat: boolean; at: num
   /** Only for the agent's search: when the chat was made, where no message in it can be older than that (not a branch or an import). */
   created?: number };
 export type SearchFile = Pick<ProfileFileRecord, "id" | "aliases" | "path" | "size" | "sha256" | "mtime" | "owner"> & { physical: string };
-export type SearchInventory = { chats: SearchChat[]; files: SearchFile[]; unregistered: number; stamp: string };
+/** `skipped`: what is past the size of one search (decision 0293), the least recent chats first. */
+export type SearchInventory = { chats: SearchChat[]; files: SearchFile[]; unregistered: number; skipped: number; stamp: string };
 export type SearchPart = { source: string; text: string; entry: number; role?: "user" | "assistant" };
 const conflict = () => new OxError("conflict", "The original search source changed. Search again before opening it.");
-const limited = () => new OxError("limit_exceeded", "Search inventory exceeds 5,000 conversations, 10,000 files or 4 MiB of metadata. Narrowing cannot certify a complete inventory.");
 const physicalStamp = (info: Awaited<ReturnType<typeof lstat>>) => [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs, info.mode].join(":");
 
 export class ProfileSearch {
@@ -34,21 +34,19 @@ export class ProfileSearch {
    * marked "Don't use in other chats" (decision 0040), except the one that is asking, and learns when each normal chat was made. */
   async chats(signal: AbortSignal, asking?: number): Promise<SearchChat[]> {
     signal.throwIfAborted();
-    return (await this.scanChats((await this.runtime.files.state()).deletedConversations, signal, asking === undefined ? undefined : { asking })).chats;
+    return this.scanChats((await this.runtime.files.state()).deletedConversations, signal, asking === undefined ? undefined : { asking });
   }
 
-  private async scanChats(deleted: readonly number[], signal: AbortSignal, agent?: { asking: number }): Promise<{ chats: SearchChat[]; bytes: number }> {
+  private async scanChats(deleted: readonly number[], signal: AbortSignal, agent?: { asking: number }): Promise<SearchChat[]> {
     const indexed = (await this.runtime.harness.snapshot(ConversationIndex, context))?.rows ?? {};
-    const chats: SearchChat[] = [];
-    let cursor: Cursor | undefined, count = 0, bytes = 0;
+    const chats: SearchChat[] = [], removed = new Set(deleted);
+    let cursor: Cursor | undefined;
     do {
       signal.throwIfAborted();
       const page = await this.runtime.harness.commit(tx => tx.scanConversations({}, 100, cursor), context);
-      count += page.items.length;
-      if (count > searchOwnerLimits.conversations) throw limited();
       for (const record of page.items) {
         signal.throwIfAborted();
-        if (deleted.includes(record.id)) continue;
+        if (removed.has(record.id)) continue;
         const [presentation, metadata, latest] = await Promise.all([
           this.runtime.harness.snapshot(ConversationPresentation, record.id, context),
           this.runtime.harness.snapshot(ConversationApplicationMetadata, record.id, context),
@@ -66,32 +64,30 @@ export class ProfileSearch {
           // A branch or an import holds messages from before it was made, so only a chat that began here can be skipped for a time it was made after.
           ...(agent && typeof created === "number" && metadata?.fields.importedFrom === undefined && !(Array.isArray(lineage) && lineage.length)
             ? { created: (created + 978_307_200) * 1_000 } : {}) };
-        bytes += Buffer.byteLength(JSON.stringify(chat));
-        if (bytes > searchOwnerLimits.inventoryBytes) throw limited();
         chats.push(chat);
       }
       cursor = page.next;
     } while (cursor);
-    chats.sort((a, b) => b.at - a.at || b.id - a.id);
-    return { chats, bytes };
+    return chats.sort((a, b) => b.at - a.at || b.id - a.id);
   }
 
   async inventory(signal: AbortSignal): Promise<SearchInventory> {
     signal.throwIfAborted();
     const state = await this.runtime.files.state();
     if (state.pending.length || state.pendingIndex) throw new OxError("unavailable", "Original file publication is incomplete. Retry after it settles.");
-    const scanned = await this.scanChats(state.deletedConversations, signal), chats = scanned.chats;
-    let bytes = scanned.bytes;
-    const visible = new Set(chats.map(chat => chat.id));
+    const all = await this.scanChats(state.deletedConversations, signal), visible = new Set(all.map(chat => chat.id));
+    let bytes = 0;
+    const fits = (item: SearchChat | SearchFile) => (bytes += Buffer.byteLength(JSON.stringify(item))) <= searchOwnerLimits.inventoryBytes;
+    const chats = all.slice(0, searchOwnerLimits.conversations).filter(fits);
     const publicPath = (path: string) => {
       if (privateRoot.test(path) || conversationRecordPath(path)) return false;
       const conversation = /^conversations\/(\d+)(\/|$)/.exec(path);
       return !conversation || visible.has(Number(conversation[1]));
     };
     const records = Object.values(state.files).filter(file => !file.hidden && publicPath(file.path) && (file.owner === null || visible.has(file.owner)));
-    if (records.length > searchOwnerLimits.files) throw limited();
     const known = new Map(records.map(file => [file.path, file])), files: SearchFile[] = [];
-    let objects = 0, unregistered = 0;
+    const folders = new Set(records.flatMap(file => file.path.split("/").slice(0, -1).map((_, depth, parts) => parts.slice(0, depth + 1).join("/"))));
+    let objects = 0, unregistered = 0, skipped = all.length - chats.length;
     const root = await lstat(this.content);
     if (!root.isDirectory() || root.isSymbolicLink()) throw conflict();
     const walk = async (prefix: string) => {
@@ -100,7 +96,8 @@ export class ProfileSearch {
         signal.throwIfAborted();
         const path = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (!publicPath(path)) continue;
-        if (++objects > searchOwnerLimits.files) throw limited();
+        // Past the size of one search, only the workspace's own files and the folders that hold them are looked at (a project's installed packages are not).
+        if (++objects > searchOwnerLimits.files && !(entry.isDirectory() ? folders.has(path) : known.has(path))) { unregistered++; continue; }
         if (entry.isSymbolicLink()) { unregistered++; continue; }
         if (entry.isDirectory()) { await walk(path); continue; }
         if (!entry.isFile()) { unregistered++; continue; }
@@ -110,16 +107,15 @@ export class ProfileSearch {
         if (!info.isFile() || info.isSymbolicLink()) throw conflict();
         const file: SearchFile = { id: original.id, aliases: original.aliases, path, size: original.size, sha256: original.sha256,
           mtime: original.mtime, owner: original.owner, physical: physicalStamp(info) };
-        bytes += Buffer.byteLength(JSON.stringify(file));
-        if (bytes > searchOwnerLimits.inventoryBytes) throw limited();
-        files.push(file); known.delete(path);
+        if (fits(file)) files.push(file); else skipped++;
+        known.delete(path);
       }
     };
     await walk("");
     unregistered += known.size;
     files.sort((a, b) => b.mtime - a.mtime || (a.id < b.id ? -1 : 1));
-    const stamp = digest(new TextEncoder().encode(JSON.stringify([chats, files, unregistered])));
-    return { chats, files, unregistered, stamp };
+    const stamp = digest(new TextEncoder().encode(JSON.stringify([chats, files, unregistered, skipped])));
+    return { chats, files, unregistered, skipped, stamp };
   }
 
   async entry(id: number, before: number | null, signal: AbortSignal) {

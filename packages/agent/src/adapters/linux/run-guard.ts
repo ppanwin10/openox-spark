@@ -28,6 +28,14 @@ export class RunGuard {
 
   step() { this.steps += 1; }
 
+  /** The person has sent something else into the request (decision 0293): it has an allowance of its own, unless the request already paused or was stopped. */
+  renew() {
+    if (this.paused || this.stopped) return;
+    this.steps = 0;
+    this.workedMs = 0;
+    this.pausing = undefined;
+  }
+
   tick(waiting: boolean) {
     const now = this.clock();
     const gap = Math.min(Math.max(now - this.last, 0), this.limit.tickMs * 3);

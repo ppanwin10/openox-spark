@@ -13,6 +13,7 @@ const schema = Type.Object({
   updatedAt: Type.Union([Type.Null(), Type.String({ format: "date-time" })]), source: spaceDataSourceSchema,
 }, { additionalProperties: false });
 export type SpaceDataDocument = Static<typeof schema>;
+const spaceDataBytes = 65_536, spaceReceipts = 100;
 export const spaceDataHash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 export const spaceDataFingerprint = (value: SpaceNotes) => spaceDataHash(JSON.stringify({ notes: value.notes, items: value.items.map(({ id, text, checked }) => ({ id, text, checked })) }));
 export function spaceDataSnapshot(fileId: string, path: string, sourceRevision: string, document: SpaceDataDocument): SpaceDataSnapshot {
@@ -21,7 +22,7 @@ export function spaceDataSnapshot(fileId: string, path: string, sourceRevision: 
   return { fileId, path, sourceRevision, revision: document.revision, data: document.data, updatedAt: receipt?.at ?? null, source: receipt?.source ?? null };
 }
 export function parseSpaceData(text: string): SpaceDataDocument {
-  if (Buffer.byteLength(text) > 65_536) throw new OxError("limit_exceeded", "A Space data file is limited to 64 KiB.");
+  if (Buffer.byteLength(text) > spaceDataBytes) throw new OxError("limit_exceeded", "A Space data file is limited to 64 KiB.");
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new OxError("unavailable", "The original Space data file is not valid JSON. Nothing was replaced."); }
   if (!Value.Check(schema, value) || new Set(value.data.items.map(item => item.id)).size !== value.data.items.length
@@ -41,11 +42,13 @@ export function spaceDataCommit(document: SpaceDataDocument, requestId: string, 
   if (receipt) {
     return { historical: true, inputApplied: receipt.revision === document.revision && receipt.fingerprint === spaceDataFingerprint(document.data), document };
   }
-  if (document.receipts.length >= 256 || document.revision >= Number.MAX_SAFE_INTEGER) throw new OxError("limit_exceeded", "The original Space data receipt limit was reached. No history was pruned.");
+  if (document.revision >= Number.MAX_SAFE_INTEGER) throw new OxError("limit_exceeded", "This Space data has reached its revision limit.");
   const revision = document.revision + 1;
   const at = new Date().toISOString();
+  // Decision 0293: the newest saves prove a repeat; older proofs leave before the file outgrows its size.
   const next = { ...document, revision, data, updatedAt: at, source,
-    receipts: [...document.receipts, { id: requestId, fingerprint, sourceRevision, revision, at, source }] };
+    receipts: [...document.receipts, { id: requestId, fingerprint, sourceRevision, revision, at, source }].slice(-spaceReceipts) };
+  while (next.receipts.length > 1 && Buffer.byteLength(JSON.stringify(next)) >= spaceDataBytes) next.receipts.shift();
   parseSpaceData(JSON.stringify(next));
   return { historical: false, inputApplied: true, document: next };
 }

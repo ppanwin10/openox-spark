@@ -1291,8 +1291,12 @@ test("Muse Permissions PP-03 refuses actual original policy I/O corrupt future f
   host!.process.kill("SIGTERM"); await host!.process.exited;
   await writeFile(path, JSON.stringify(full));
   host = await startHost(true, true);
-  expect((await ppEdit({ operation: "default", target: "web", value: "ask" }, full.muse.revision)).status).toBe(409);
-  expect(await readFile(path, "utf8")).toBe(JSON.stringify(full));
+  const newest = crypto.randomUUID();
+  expect((await ppEdit({ operation: "default", target: "web", value: "ask" }, full.muse.revision, newest)).status).toBe(200);
+  const rolled = JSON.parse(await readFile(path, "utf8")).muse.requests;
+  expect(Object.keys(rolled)).toHaveLength(2_000);
+  expect(Object.keys(rolled).at(-1)).toBe(newest);
+  expect(Object.keys(rolled)).toContain(Object.keys(full.muse.requests).at(-1)!);
   host.process.kill("SIGTERM"); await host.process.exited;
   await writeFile(path, valid);
   host = await startHost(true, true);

@@ -1050,7 +1050,7 @@ async function renderHistory(body: HTMLElement, host: MuseHost, active: () => bo
     draw();
     try {
       const result = await api<{ available: boolean; records: ApprovalReceipt[]; total: number; nextCursor: string | null }>(
-        `/api/approvals/history?${new URLSearchParams({ limit: "30", ...(append && cursor ? { cursor } : {}) })}`, { signal: AbortSignal.timeout(10_000) });
+        `/api/approvals/history?${new URLSearchParams({ all: "1", limit: "30", ...(append && cursor ? { cursor } : {}) })}`, { signal: AbortSignal.timeout(10_000) });
       if (result.available !== true || !Array.isArray(result.records) || !Number.isSafeInteger(result.total) || result.total < result.records.length
         || result.nextCursor !== null && typeof result.nextCursor !== "string") throw new Error(t("personalDataInvalid"));
       result.records.forEach(validReceipt);

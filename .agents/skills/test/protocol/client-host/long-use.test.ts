@@ -2,29 +2,19 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ROOT } from "../../../../lib.ts";
 import type { ApprovalReceipt } from "../../../../../packages/agent/src/adapters/linux/approval-history";
 import { zipDecode } from "../../../../../apps/linux/src/vm/skills-package";
 import { Approvals } from "../../../../../apps/linux/src/vm/approvals";
 import { fixture, shot, type Fixture } from "./fixtures/model-browser";
 import { callTool, newChat, textOf, useModel, view, type Model } from "./fixtures/held-model";
 import { answers, lines, spin, tool, toolsThen } from "./fixtures/limits";
+import { fullHistory, hash, iso, load, start, stored } from "./fixtures/full-lists";
 
 // Decision 0293: finished work never blocks new work (LU-01–LU-16). Isolated Hosts with a scripted model and the real permission path, starting from the full lists an earlier Host saved.
 const alone = { browser: false, name: "long-use" };
-const iso = (at: number) => new Date(at).toISOString();
-const hash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
-const start = Date.parse("2026-01-01T00:00:00Z"), minute = 60_000;
-const agent = join(ROOT, "packages/agent");
-const load = (name: string) => import(Bun.resolveSync(name, agent));
+const minute = 60_000;
 const profilePath = (f: Fixture, ...parts: string[]) => join(f.host.paths.profiles, f.host.settings.profile.id, ...parts);
 
-/** Changes a list as it is stored, through the profile's own database. */
-async function stored(f: Fixture, kind: string, initial: object, change: (state: any, tx: any) => unknown, version = 1) {
-  const [{ defineDoc }, { BACKGROUND_CONTEXT }] = await Promise.all([load("@earendil-works/pi-durable"), load("@earendil-works/chord/context")]);
-  const document = defineDoc({ kind, version, scope: "session", initial: () => structuredClone(initial), checkpointWhen: () => true });
-  return await (f.host.profile as any).runtime.harness.commit(async (tx: any) => change(await tx.doc(document), tx), BACKGROUND_CONTEXT);
-}
 /** Saves permission rules as an earlier Host left them; one process keeps its rules across a restart, so it is told to read them again. */
 async function savedRules(f: Fixture, rules: object) {
   await writeFile(profilePath(f, "vm", "state", "action-policies.json"), JSON.stringify(rules), { mode: 0o600 });
@@ -72,16 +62,6 @@ async function everything(f: Fixture) {
   expect(rows.map(row => row.recordedAt)).toEqual(rows.map(row => row.recordedAt).toSorted().toReversed());
   return rows;
 }
-/** The history an earlier Host left when it stopped granting anything. */
-const fullHistory = (f: Fixture, chat: number, count = 5_000) => stored(f, "ox.approval-history", { records: {}, requests: {} }, state => {
-  for (let index = 0; index < count; index++) {
-    const id = crypto.randomUUID(), key = hash(`earlier decision ${index}`);
-    state.records[id] = { id, action: "ox.provider.list", label: "List model providers", source: null, decision: "allowedByPolicy", scope: "fallback",
-      conversationId: chat, origin: "conversation", recordedAt: iso(start + index * 1_000) };
-    state.requests[key] = { id, fingerprint: key };
-  }
-});
-
 test("LU-01 a chat with 5,000 saved permission decisions still asks, acts and records", async () => {
   await fixture(async f => {
     const model = await useModel(f), chat = await newChat(f);
@@ -463,8 +443,8 @@ test("LU-15 a request that is still working keeps its permission scope however l
     let step = 0;
     model.plan = () => step++ === 0 ? spin(1_500) : step === 2 ? callTool("execute", { purpose: "Add it", source: addTodo("After a long step") }) : undefined;
     await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Do the long part, then add it" });
-    const card = await f.until(() => view(f, chat), value => !!value.pendingPrompt || !value.busy && step > 1);
-    expect(card.pendingPrompt?.kind).toBe("approval");
+    const card = await f.until(() => view(f, chat), value => !!value.pendingPrompt || answers(value).length > 0);
+    expect(card.pendingPrompt?.options ?? []).toContain("Approve");
     await Bun.sleep(900);
     await f.json(`/api/conversations/${chat}/respond`, "POST", { promptId: card.pendingPrompt.id, answer: "Approve" });
     await f.until(() => view(f, chat), value => !value.busy);

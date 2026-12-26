@@ -88,6 +88,7 @@ export class GlobalSearch {
     if (!query.inventory) {
       query.inventory = inventory;
       if (inventory.unregistered) issue(query, "unregistered-files", inventory.unregistered);
+      if (inventory.skipped) issue(query, "scan-limit", inventory.skipped);
     }
     return inventory;
   }

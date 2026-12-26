@@ -7,6 +7,7 @@ import type { Page, Request as BrowserRequest } from "../../../../../apps/linux/
 import { ROOT } from "../../../../lib.ts";
 import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures/held-model";
 import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
+import { fullHistory } from "./fixtures/full-lists";
 import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { noisePNG } from "./fixtures/noise-png";
@@ -3167,23 +3168,28 @@ test.if(process.platform === "darwin")("NXW-167–169: paired Approvals keep ori
       };
       await run("empty");
       for (let i = 0; i < 32; i++) await record(i);
-      const list = history.list.bind(history);
+      const recent = history.recent.bind(history), page = history.page.bind(history);
       let reads = 0;
       try {
-        history.list = async () => { if (++reads === 2) await record(32); return list(); };
+        history.recent = async () => { if (++reads === 2) await record(32); return recent(); };
         await run("stale");
-        history.list = async () => (await list()).map(row => ({ ...row, source: "https://example.org/private/path" }));
+        history.page = async (limit, after) => { if (after) await record(33); return page(limit, after); };
+        await run("growing");
+        history.page = async (limit, after) => { const result = await page(limit, after); return { ...result, rows: result.rows.map(row => ({ ...row, source: "https://example.org/private/path" })) }; };
         await run("invalid");
-        history.list = async () => (await list()).map(row => { const copy = { ...row }; Reflect.deleteProperty(copy, "source"); return copy; });
+        history.page = async (limit, after) => { const result = await page(limit, after); return { ...result, rows: result.rows.map(row => { const copy = { ...row }; Reflect.deleteProperty(copy, "source"); return copy; }) }; };
         await run("missing");
-      } finally { history.list = list; }
+      } finally { history.recent = recent; history.page = page; }
       const records = async () => (await f.json<{ records: ApprovalReceipt[] }>("/api/approvals/history?limit=60")).records;
       const before = await records(), ids = before.map(row => row.id);
-      expect(ids).toHaveLength(33);
+      expect(ids).toHaveLength(34);
       await run("current", ids);
       await f.json(`/api/conversations/${chat}`, "PATCH", { archived: true });
       await run("archived", ids);
       expect(await records()).toEqual(before);
+      await fullHistory(f, chat);
+      await record(34);
+      await run("long");
       expect(model.requests).toHaveLength(1);
       expect(f.opened).toEqual([]);
     }, settings, { browser: false, name: "native-approvals" });

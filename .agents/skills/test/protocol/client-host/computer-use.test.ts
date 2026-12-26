@@ -3605,7 +3605,7 @@ test("TGP-07 review all permissions in chat, inspect from Activity and revoke fr
           await capture("activity");
         }
         const revoke = page.getByTestId("task-revoke");
-        expect(await revoke.evaluate(item => item.getBoundingClientRect().height >= 44)).toBeTrue();
+        expect(await poll(() => revoke.evaluate(item => Math.round(item.getBoundingClientRect().height)), height => height >= 44, "the settled dialog")).toBeGreaterThanOrEqual(44);
         await revoke.click();
         const current = await poll(() => rowOf(f.api, saved!.id), row => !!row.authorization?.revokedAt, "revoked");
         expect(current.state).toBe("paused");

@@ -3,6 +3,7 @@ import { defineDoc, type Harness } from "@earendil-works/pi-durable";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
+import { makeRoom, rollReceipts } from "../../core/retention";
 import { reviewCandidateSchema, reviewDraftSchema, type ReviewCandidate, type ReviewDraft } from "./review-contracts";
 
 const mutationSchema = Type.Object({
@@ -38,6 +39,9 @@ const ReviewState = defineDoc<State>({
 const context = BACKGROUND_CONTEXT;
 /** The suggestions kept (of any status), and the receipts of the requests that made them. */
 const recordLimit = 200, requestLimit = 2_000;
+const decided = (record: State["records"][string]) => ["accepted", "rejected"].includes(record.candidate.status);
+const decidedAt = (record: State["records"][string]) => record.candidate.decidedAt ?? record.candidate.createdAt;
+const waitingFull = () => new OxError("limit_exceeded", "200 suggestions are waiting for your decision. Accept or dismiss some, then try again.", "Tell the user their suggestions list is full.");
 export const contentRevision = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 export const reviewConflict = () => new OxError("conflict", "This review or its source changed. Reload and review the current version before publishing.");
 export function reviewInput<T extends TSchema>(schema: T, value: unknown): Static<T> {
@@ -100,9 +104,8 @@ export class ReviewStore {
         if (previous.fingerprint !== fingerprint) throw reviewConflict();
         return { ...this.importProof(state, requestId), replayed: true };
       }
-      if (Object.keys(state.records).length + facts.length > 200 || Object.keys(state.imports).length >= 2_000) {
-        throw new OxError("limit_exceeded", "The original review queue or import-receipt limit was reached. No partial import was created.");
-      }
+      if (!makeRoom(state.records, recordLimit - facts.length + 1, decided, decidedAt)) throw waitingFull();
+      rollReceipts(state.imports, requestLimit);
       const createdAt = new Date().toISOString(), candidateIds: string[] = [];
       for (const fact of facts) {
         const id = crypto.randomUUID(), candidate: ReviewCandidate = { id, data: { type: "memory", text: fact.text.trim(), classification: "explicit" },
@@ -145,7 +148,8 @@ export class ReviewStore {
         if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.records, previous.id)) throw reviewConflict();
         return { candidate: Value.Clone(state.records[previous.id]!.candidate), replayed: true };
       }
-      if (Object.keys(state.records).length >= recordLimit || Object.keys(state.requests).length >= requestLimit) throw new OxError("limit_exceeded", "This preview's review or request-receipt limit was reached.");
+      if (!makeRoom(state.records, recordLimit, decided, decidedAt)) throw waitingFull();
+      rollReceipts(state.requests, requestLimit);
       const id = crypto.randomUUID(), candidate: ReviewCandidate = { id, data, reason: draft.reason.trim(), status: "pending", revision: 1,
         createdAt: new Date().toISOString(), appliedAt: null, decidedAt: null, origin, note: null };
       state.records[id] = { candidate, mutation: null };
@@ -153,11 +157,10 @@ export class ReviewStore {
       return { candidate: Value.Clone(candidate), replayed: false };
     }, context);
   }
-  /** Decision 0105 (step 3, 3b): whether every suggestion with these request keys can be made: those not made already, against the suggestions and the
-   * request receipts kept. */
+  /** Decision 0105 (step 3, 3b): whether every suggestion with these request keys can be made: those not made already, against the suggestions still waiting. */
   async room(keys: readonly string[]) {
     const state = await this.state(), fresh = keys.filter(key => !Object.hasOwn(state.requests, contentRevision(key))).length;
-    return Object.keys(state.records).length + fresh <= recordLimit && Object.keys(state.requests).length + fresh <= requestLimit;
+    return Object.values(state.records).filter(record => !decided(record)).length + fresh <= recordLimit;
   }
   async claim(id: string, expectedRevision: number, mutation: Omit<ReviewMutation, "expectedRevision">) {
     return this.harness.commit(async tx => {

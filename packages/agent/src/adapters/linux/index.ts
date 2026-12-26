@@ -54,6 +54,7 @@ export { chatQuoteSchema, connectorUpdatesSchema, discoverySourceURL, type Conne
 export { defaultAgentName, identityInput } from "./identity";
 export { identityPatchSchema, soulPatchSchema } from "./identity-contracts";
 export type { AgentIdentity, SoulSnapshot } from "./identity-contracts";
-export type { ApprovalReceipt } from "./approval-history";
+export type { ApprovalReceipt, HistoryPosition } from "./approval-history";
+export { makeRoom, rollReceipts } from "../../core/retention";
 export type { LookupScope } from "./public-lookup";
 export { networkExchangeSchema, networkResolveSchema } from "./network-contracts";

@@ -858,7 +858,6 @@ export class LinuxProfile {
       do {
         const page = await tx.scanConversations({}, 100, cursor);
         records.push(...page.items);
-        if (records.length > 10_000) throw new OxError("limit_exceeded", "The complete conversation inventory exceeds 10,000 records.");
         cursor = page.next;
       } while (cursor);
       const tasks = [];
@@ -866,7 +865,6 @@ export class LinuxProfile {
       do {
         const page = await tx.scanTasks({}, 100, cursor);
         tasks.push(...page.items);
-        if (tasks.length > 10_000) throw new OxError("limit_exceeded", "The complete task inventory exceeds 10,000 records.");
         cursor = page.next;
       } while (cursor);
       return { conversations: records, tasks };
@@ -3153,6 +3151,7 @@ export class LinuxProfile {
         await conversation.submit(tx, input);
       }, context);
       else await conversation.submit(input, context);
+      this.live(id).guard?.renew();
       return true;
     } catch (error) {
       if (error instanceof Error && error.name === "ConversationIdle") return false;

@@ -37,7 +37,7 @@ extension WorkspaceClient {
         let cursor: String?
     }
 
-    nonisolated func approvalHistory(after previous: ApprovalHistory? = nil) async throws -> ApprovalHistory {
+    nonisolated func approvalHistory(after previous: ApprovalHistory? = nil, archived: Bool) async throws -> ApprovalHistory {
         struct Page: Decodable {
             struct Entry: Decodable {
                 let id, label, action, recordedAt, origin: String
@@ -70,9 +70,9 @@ extension WorkspaceClient {
             guard previous.cursor != nil, previous.records.first?.workspace == chatScope else { throw Issue.replaced }
         }
         let suffix = previous?.cursor.map { "&cursor=" + ComputerAPI.segment($0) } ?? ""
-        let page: Page = try await get("approvals/history?limit=30" + suffix)
+        let page: Page = try await get("approvals/history?limit=30" + (archived ? "&all=1" : "") + suffix)
         let count = (previous?.records.count ?? 0) + page.records.count
-        guard page.available, (0...5000).contains(page.total), page.records.count <= 30, count <= page.total,
+        guard page.available, page.total >= 0, page.records.count <= 30, count <= page.total,
               previous == nil || previous?.total == page.total, page.total == 0 || !page.records.isEmpty,
               (page.nextCursor != nil) == (count < page.total) else { throw Issue.incompatible }
         if let cursor = page.nextCursor {

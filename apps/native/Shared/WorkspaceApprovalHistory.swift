@@ -102,7 +102,7 @@ struct WorkspaceApprovalHistory: View {
             problem = nil
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let result = try await client.approvalHistory(after: history)
+                let result = try await client.approvalHistory(after: history, archived: index.approvalArchive)
                 guard !Task.isCancelled, session.uses(client) else { return }
                 history = result
             } catch {

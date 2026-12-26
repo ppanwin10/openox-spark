@@ -9,6 +9,7 @@ import { ConversationApplicationMetadata } from "../../profile/install";
 import { ConversationPresentation } from "../../profile/conversations";
 import { ProfileFileState } from "../../profile/file-store";
 import { OxError } from "./functions";
+import { makeRoom, rollReceipts } from "../../core/retention";
 import { visibleMessageParts } from "./transcript";
 import { localLookupEntry, type LocalLookupAnswer } from "./public-lookup";
 import { messageActionLimits as limits, reactionEmojis, type MessageActionsView, type MessageRef, type ReactionEmoji, type SubmissionProof } from "./message-actions-contract";
@@ -61,6 +62,11 @@ export function messageContent(text: string, files: string[], images: ImageConte
 }
 const conflict = () => new OxError("conflict", "This message or its owner changed. Select the current original message again; nothing was applied.");
 const unavailable = () => new OxError("unavailable", "Original message-action storage is unavailable or invalid. No empty replacement or automatic replay was made.");
+/** Room for one more reaction: a removed one leaves first, then the one on the oldest message. */
+function roomForReaction(reactions: Record<string, ReactionEmoji | null>) {
+  const entry = (_: unknown, source: string) => Number(source.split(":")[0]);
+  if (!makeRoom(reactions, limits.targets, emoji => emoji === null, entry)) makeRoom(reactions, limits.targets, () => true, entry);
+}
 /** The user's current reactions in a conversation, newest message first (for the agent's context). */
 export function reactedSources(fields: JsonObject | undefined) {
   if (!fields) return [];
@@ -74,8 +80,7 @@ function stateOf(fields: JsonObject): ActionState {
   if (fields.messageActions === undefined) return { version: 1, revision: 0, reactions: {}, requests: {} };
   if (!Value.Check(stateSchema, fields.messageActions)) throw unavailable();
   const state = fields.messageActions as unknown as ActionState;
-  if (Buffer.byteLength(JSON.stringify(state)) > limits.metadataBytes || Object.keys(state.reactions).length > limits.targets
-    || Object.keys(state.requests).length > limits.requests) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
+  if (Buffer.byteLength(JSON.stringify(state)) > limits.metadataBytes) throw unavailable();
   return state;
 }
 export const inputData = (entry?: EntryRecord) => {
@@ -193,14 +198,12 @@ export class ProfileMessageActions {
         return this.reactionProof(state, input.requestId);
       }
       if (state.revision !== input.expectedRevision || state.revision === Number.MAX_SAFE_INTEGER) throw conflict();
-      if (Object.keys(state.requests).length >= limits.requests || !Object.hasOwn(state.reactions, input.ref.source) && Object.keys(state.reactions).length >= limits.targets) {
-        throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
-      }
       const next = Value.Clone(state);
       next.revision++;
+      rollReceipts(next.requests, limits.requests);
+      if (!Object.hasOwn(next.reactions, input.ref.source)) roomForReaction(next.reactions);
       next.reactions[input.ref.source] = input.emoji;
       next.requests[input.requestId] = { owner, proof, source: input.ref.source, sourceRevision: input.ref.revision, revision: next.revision };
-      if (Buffer.byteLength(JSON.stringify(next)) > limits.metadataBytes) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
       metadata.fields.messageActions = next as unknown as JsonObject;
       return { ...this.reactionProof(next, input.requestId), replayed: false, inputApplied: true };
     });
@@ -214,10 +217,9 @@ export class ProfileMessageActions {
       const entry = Number.isSafeInteger(entryId) ? (await tx.scanEntries({ conversationId: id as ConversationId, minEntryId: entryId as EntryId, maxEntryId: entryId as EntryId }, 1)).items[0] : undefined;
       const part = entry ? (await this.parts(tx, id, metadata.fields, entry)).find(candidate => candidate.source === source) : undefined;
       if (part?.role !== "user") throw conflict();
-      if (!Object.hasOwn(state.agent ?? {}, source) && Object.keys(state.agent ?? {}).length >= limits.targets) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
-      const next = Value.Clone(state);
-      next.agent = { ...next.agent, [source]: emoji };
-      if (Buffer.byteLength(JSON.stringify(next)) > limits.metadataBytes) throw new OxError("limit_exceeded", "Original message-action metadata is full; nothing was pruned.");
+      const next = Value.Clone(state), agent = next.agent ??= {};
+      if (!Object.hasOwn(agent, source)) roomForReaction(agent);
+      agent[source] = emoji;
       metadata.fields.messageActions = next as unknown as JsonObject;
       return { source, emoji };
     });

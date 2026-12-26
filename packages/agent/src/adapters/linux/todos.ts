@@ -4,6 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { cancelNotice, enqueueNotice, InboxState, type InboxDraft } from "./inbox";
+import { makeRoom, rollReceipts } from "../../core/retention";
 import { todoDraftSchema, todoPatchSchema, todoSchema, type Todo, type TodoPatch } from "./todo-contracts";
 import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepConflicts, keepReceipt, keepTimes, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 
@@ -137,7 +138,10 @@ export class TodoStore {
       if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.records, previous.id)) throw new OxError("conflict", "This request key belongs to a different or deleted Todo.", "Inspect the current Todos; use a new key only for a genuinely new creation.");
       return { todo: Value.Clone(state.records[previous.id]!.todo), replayed: true };
     }
-    if (Object.keys(state.records).length >= 500 || Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "This preview's Todo or creation-receipt limit was reached.", "Keep the Profile intact and review retention before creating more Todos.");
+    const left = makeRoom(state.records, 500, record => record.todo.completed, record => record.todo.updatedAt);
+    if (!left) throw new OxError("limit_exceeded", "You have 500 open to-dos. Complete or delete one, then try again.", "Tell the user the list is full of open to-dos and ask which one to complete or delete.");
+    if (edits) for (const old of left) forgetItem(edits, old);
+    rollReceipts(state.requests, 5_000);
     const id = crypto.randomUUID(), at = Date.now(), now = new Date(at).toISOString();
     const used = draft.dueAt !== null && options.reminderUsed === true;
     const todo: Todo = { id, ...draft, completed: false, revision: 1, reminder: draft.dueAt === null ? null : used ? "queued" : "pending", reminderQueuedAt: used ? now : null,

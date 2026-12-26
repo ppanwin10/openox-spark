@@ -6,6 +6,7 @@ import { OxError } from "./functions";
 import { goalActivityLimit, goalDraftSchema, goalPatchSchema, goalSchema, type Goal, type GoalPatch } from "./goal-contracts";
 import { confirmFieldTimes, dateFields, dateNew, editsDoc, fieldsToApply, fieldTime, forgetItem, keepConflicts, keepReceipt, receiptFor, validEdits, type AppliedChange, type Edits } from "./field-times";
 import { requireTodoLinks } from "./todos";
+import { makeRoom, rollReceipts } from "../../core/retention";
 import { discoveryChatVisible, discoverySignals, signalHash } from "./discovery-signals";
 
 const stateSchema = Type.Object({
@@ -105,10 +106,14 @@ export class GoalStore {
       }
       return { goal: Value.Clone(state.records[previous.id]!), replayed: true };
     }
-    if (Object.keys(state.records).length >= 500 || Object.keys(state.requests).length >= 5_000) {
-      throw new OxError("limit_exceeded", "This preview's goal or creation-receipt limit was reached.", "Keep the Profile intact and review retention before creating more goals.");
-    }
     await requireTodoLinks(tx, draft.todoIds);
+    const left = makeRoom(state.records, 500, goal => goal.completed, goal => goal.completedAt ?? goal.updatedAt);
+    if (!left) throw new OxError("limit_exceeded", "You have 500 open goals. Complete or delete one, then try again.", "Tell the user the list is full of open goals and ask which one to complete or delete.");
+    if (left.length) {
+      const signals = (await discoverySignals(tx)).goals;
+      for (const old of left) { delete signals[old]; if (edits) forgetItem(edits, old); }
+    }
+    rollReceipts(state.requests, 5_000);
     const id = crypto.randomUUID(), at = Date.now(), now = new Date(at).toISOString();
     const first = draft.notes.split("\n").map(line => line.trim()).find(Boolean) ?? "";
     const goal: Goal = { id, ...draft, activity: [{ at: now, kind: "created", headline: "", detail: first.slice(0, 500) }], completed: false, completedAt: null, revision: 1, createdAt: now, updatedAt: now };
@@ -129,7 +134,7 @@ export class GoalStore {
   }
   /** A checked patch, in the transaction; each field it changes is dated (decision 0105, 3a). */
   private async change(tx: Tx, goal: Goal, patch: Omit<GoalPatch, "expectedRevision">, time: number, dating?: { edits: Edits; at: number | null; explicit?: string[] }) {
-    if (patch.todoIds !== undefined) await requireTodoLinks(tx, patch.todoIds);
+    if (patch.todoIds !== undefined) await requireTodoLinks(tx, patch.todoIds.filter(id => !goal.todoIds.includes(id)));
     const before = { values: datedValues(goal), updatedAt: goal.updatedAt, revision: goal.revision };
     const title = (patch.title ?? goal.title).trim(), outcome = (patch.outcome ?? goal.outcome).trim();
     if (!title || !outcome) throw invalid("Enter a goal title and explicit outcome criteria.");

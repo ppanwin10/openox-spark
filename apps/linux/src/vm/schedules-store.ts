@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { contentRevision, desktopCheckSchema, goalReportSchema, goalTaskSchema, OxError, spaceScheduleSchema, terminalCheckSchema, type DesktopCheck, type GoalRunReport, type GoalTaskBinding, type SpaceScheduleBinding, type TerminalCheck } from "@openox/agent/linux";
+import { contentRevision, desktopCheckSchema, goalReportSchema, goalTaskSchema, makeRoom, OxError, rollReceipts, spaceScheduleSchema, terminalCheckSchema, type DesktopCheck, type GoalRunReport, type GoalTaskBinding, type SpaceScheduleBinding, type TerminalCheck } from "@openox/agent/linux";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from "./schedules-recurrence";
@@ -38,7 +38,7 @@ type Verify = () => Promise<void>;
 
 export const scheduleLimits = { count: 100, text: 10_000, outcome: 500, requests: 1_000, runs: 20 };
 export const scheduleErrors = {
-  tooMany: () => new OxError("limit_exceeded", `Ox supports up to ${scheduleLimits.count} schedules on this Host.`, "Delete a schedule the user no longer needs, with their confirmation."),
+  tooMany: () => new OxError("limit_exceeded", `${scheduleLimits.count} scheduled tasks are active or paused. Delete one you no longer need, then try again.`, "Finished tasks make room by themselves. List the tasks and ask the user which active or paused one to delete."),
   invalidRecurrence: () => new OxError("invalid_argument", "Choose a valid schedule time and time zone.", "Use a supported frequency, hour 0-23, minute 0-59, and an IANA time zone such as Europe/Paris."),
   invalid: () => new OxError("invalid_argument", "The schedule is invalid.", "Check the name, prompt, condition, and deadline, then retry."),
   running: () => new OxError("conflict", "Pause this schedule before editing or running it again.", "Wait for the running check to finish."),
@@ -48,6 +48,10 @@ export const scheduleErrors = {
 };
 const interrupted = "The previous check was interrupted. Review its conversation before resuming.";
 const enabled = (schedule: Schedule) => schedule.state === "active" || schedule.state === "running";
+/** Nothing more happens with it (decision 0293): it ended, its access was taken back, or its time or its single run has passed. */
+const ended = (schedule: Schedule, now: number) => ["completed", "expired"].includes(schedule.state) || schedule.state === "paused"
+  && (!!schedule.authorization?.revokedAt || schedule.deadline !== null && schedule.deadline <= now
+    || schedule.recurrence.type === "once" && (schedule.lastRunAt !== null || schedule.recurrence.fireAt <= now));
 const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.authorization) ? 5
   : schedules.some(schedule => schedule.followThrough?.terminalApproval) ? 4
   : schedules.some(schedule => schedule.followThrough?.desktop) ? 3
@@ -253,8 +257,8 @@ export class ScheduleStore {
         if (receipt.fingerprint !== fingerprint || !schedule || owner?.id !== undefined && receipt.id !== owner.id) throw new OxError("conflict", "This request key belongs to a different or deleted scheduled task.");
         return { schedule: structuredClone(schedule), replayed: true };
       }
-      if (owner && Object.keys(this.requests).length >= scheduleLimits.requests) throw new OxError("limit_exceeded", "This preview's scheduled-task creation-receipt limit was reached.");
-      if (schedules.length >= scheduleLimits.count) throw scheduleErrors.tooMany();
+      const kept = Object.fromEntries(schedules.map(schedule => [schedule.id, schedule]));
+      if (!makeRoom(kept, scheduleLimits.count, schedule => ended(schedule, now), schedule => schedule.lastRunAt ?? schedule.createdAt)) throw scheduleErrors.tooMany();
       if (!validRecurrence(draft.recurrence)) throw scheduleErrors.invalidRecurrence();
       const next = nextOccurrence(draft.recurrence, now);
       if (next === undefined || (draft.deadline !== null && draft.deadline <= next)) throw scheduleErrors.future();
@@ -264,8 +268,9 @@ export class ScheduleStore {
       const schedule: Schedule = { id, ...base,
         ...authorization ? { authorization: { ...authorization, binding: taskBinding(id, base, authorization), revokedAt: null } } : {},
         nextFireAt: next, state: owner?.enabled === false ? "paused" : "active", token: null, createdAt: now, lastRunAt: null, lastOutcome: null, lastConversationId: null };
-      const requests = { ...this.requests, ...(key && fingerprint ? { [key]: { fingerprint, id: schedule.id } } : {}) };
-      await this.save([...schedules, schedule], requests);
+      const requests = { ...this.requests };
+      if (key && fingerprint) { rollReceipts(requests, scheduleLimits.requests); requests[key] = { fingerprint, id: schedule.id }; }
+      await this.save([...Object.values(kept), schedule], requests);
       return { schedule: structuredClone(schedule), replayed: false };
     });
   }

@@ -6,6 +6,7 @@ import { canonical } from "../../core/file-paths";
 import { ProfileFileState, type ProfileFileRecord } from "../../profile/file-store";
 import type { ReadArtwork } from "./artwork";
 import { OxError } from "./functions";
+import { makeRoom, rollReceipts } from "../../core/retention";
 import { publicLibraryFile } from "./library";
 import { discoveryPatchSchema, discoveryPromptSchema, discoveryRecordSchema, feedPublishSchema, generationDraftSchema, generationSchema, ideaPublishSchema,
   type DiscoveryItem, type DiscoveryKind, type Generation } from "./discovery-contracts";
@@ -148,7 +149,7 @@ export class DiscoveryStore {
       }
       const requested = draft.generationId ? generation(state, draft.generationId) : undefined;
       if (requested && (requested.kind !== kind || requested.conversationId !== caller)) throw invalid("Publish only to this conversation's generation request.");
-      if (Object.keys(state.publications).length >= 5_000) throw new OxError("limit_exceeded", "The publication receipt limit was reached.");
+      rollReceipts(state.publications, 5_000);
       const ids: string[] = [], seen = new Set<string>(); let created = 0, updated = 0;
       for (const raw of draft.items) {
         const name = raw.name.trim(), body = raw.body.trim();
@@ -160,7 +161,12 @@ export class DiscoveryStore {
         if (seen.has(dedupe)) continue;
         seen.add(dedupe);
         const previous = Object.values(state.items).find(item => item.dedupe === dedupe), id = previous?.id ?? crypto.randomUUID();
-        if (!previous && Object.values(state.items).filter(item => item.kind === kind).length >= 500) throw new OxError("limit_exceeded", "The Feed or Ideas item limit was reached.");
+        if (!previous) {
+          const same = Object.fromEntries(Object.entries(state.items).filter(([, item]) => item.kind === kind));
+          const left = makeRoom(same, 500, (item, old) => (!item.loved || item.hidden) && !ids.includes(old), item => item.updatedAt);
+          if (!left) throw new OxError("limit_exceeded", kind === "feed" ? "All 500 Feed items are loved. Unlove or hide one, then try again." : "All 500 Ideas are loved. Unlove or hide one, then try again.");
+          for (const old of left) delete state.items[old];
+        }
         if (previous?.revision === Number.MAX_SAFE_INTEGER) throw conflict();
         const now = new Date().toISOString();
         state.items[id] = { id, kind, name, body, sources, action, icon: raw.icon ?? (kind === "feed" ? "🗂️" : "💡"),
@@ -178,7 +184,7 @@ export class DiscoveryStore {
       return { ids, created, updated, replayed: false };
     }, context);
     const [state, files] = await Promise.all([this.state(), this.files()]);
-    return { items: saved.ids.map(id => this.view(state.items[id]!, files)), created: saved.created, updated: saved.updated, replayed: saved.replayed };
+    return { items: saved.ids.flatMap(id => state.items[id] ? [this.view(state.items[id]!, files)] : []), created: saved.created, updated: saved.updated, replayed: saved.replayed };
   }
   async replay(kind: DiscoveryKind, key: string, value: unknown, review?: string) {
     const input = discoveryInput(generationDraftSchema, value), state = await this.state(), previous = state.requests[requestKey(key)];
@@ -195,7 +201,7 @@ export class DiscoveryStore {
         return generation(state, previous.id);
       }
       if (input.expectedRevision !== (kind === "feed" ? state.prompt.revision : 1)) throw conflict();
-      if (Object.keys(state.requests).length >= 5_000) throw new OxError("limit_exceeded", "The generation receipt limit was reached.");
+      rollReceipts(state.requests, 5_000);
       const id = review === undefined ? crypto.randomUUID() : discoveryInput(generationSchema.properties.id, key);
       if (Object.hasOwn(state.generations, id)) throw conflict();
       const item: Generation = { id, kind, prompt: kind === "feed" ? state.prompt.text : "Suggest useful new ways to help using only context the user has chosen to share.",

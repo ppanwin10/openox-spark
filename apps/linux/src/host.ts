@@ -1335,14 +1335,12 @@ export class Host {
     }
     this.emit({ type: "settings" });
   }
-  renewTask(conversationId: number) { Approvals.for(join(this.paths.profiles, this.settings.profile.id, "vm/state")).renewTask(conversationId); }
   /** Decision 0076: the person's answer to the card a chat waits on, as its respond route gives it: decision 0058's secret (the Mac password) only over an
-   * encrypted connection or on this computer, and a browser job's task renewed by an answer. Decision 0105 (step 3, 3c): an answer given on a device without
+   * encrypted connection or on this computer. Decision 0105 (step 3, 3c): an answer given on a device without
    * the Host is given the same way, once the Host has it. */
   answerCard(request: Request, id: number, promptId: string, response: PromptResponse, approvedBy?: string) {
     const cancel = typeof response === "object" && "cancel" in response, pending = this.profile.pendingPrompt(id);
     if (!cancel && pending?.secure && pending.id === promptId && !encryptedTransport(request)) throw new HTTPError(403, "Send the Mac password only from this Mac or over an encrypted connection.");
-    if (browserJobsEnabled() && !cancel) this.renewTask(id);
     this.profile.respond(id, promptId, response, approvedBy);
   }
   async saveBrowserLogin(url: string, username: string, password: string) { if (!this.vm) throw new Error("The Host is not ready"); await this.vm.saveLogin(url, username, password); }

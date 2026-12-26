@@ -148,6 +148,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     return next;
   };
   const permissions = Approvals.for(context.paths.state);
+  permissions.scheduledTasks = () => started && !closed && !store.failure ? new Set(store.list().map(task => task.id)) : undefined;
   const runs = new Map<number, { id: string; token: string; space?: SpaceScheduleBinding; goal?: GoalRun; follow?: { met: boolean } }>();
   /** Decision 0097: the reply of a plain task's run, held from the end of the run until the run is recorded, for the line in the Main chat. */
   const replies = new Map<string, string>();

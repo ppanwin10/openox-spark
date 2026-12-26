@@ -289,6 +289,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var richGoals = false
         var richLibrary = false
         var approvalHistory = false
+        var approvalArchive = false
         var richPages = false
         var focusedComposer = false
         var desktopShell = false
@@ -341,6 +342,7 @@ nonisolated struct WorkspaceClient: Sendable {
             let appShell, desktopShell, uiPolish, promptClarity: Bool?
             let permissions: Bool?
             let approvalHistory: Bool?
+            let approvalArchive: Bool?
             let proactiveAgent, notificationSettings, routineSettings: Bool?
             let browserSettings, webSearch, shopping: Bool?
             let connectorSettings, folders: Bool?
@@ -589,6 +591,7 @@ nonisolated struct WorkspaceClient: Sendable {
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
                      richLibrary: settings.features?.richPages == true && settings.features?.library == true && settings.features?.spaces == true,
                      approvalHistory: settings.features?.approvalHistory == true,
+                     approvalArchive: settings.features?.approvalArchive == true,
                      richPages: settings.features?.richPages == true,
                      focusedComposer: settings.features?.uiPolish == true && settings.features?.promptClarity == true,
                      desktopShell: settings.features?.desktopShell == true,

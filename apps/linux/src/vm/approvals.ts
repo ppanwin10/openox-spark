@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { folderRequestAction, windowImageAction, OxError, type ApprovalReceipt, type FunctionCall, type QuietSourceAllowed } from "@openox/agent/linux";
+import { folderRequestAction, windowImageAction, OxError, rollReceipts, type ApprovalReceipt, type FunctionCall, type HistoryPosition, type QuietSourceAllowed } from "@openox/agent/linux";
 import { canonicalJSON, clone, fail, isObject, readJSONFile, Serial, sha256, writeJSONFile } from "./services/support";
 import { HTTPError, json } from "../http";
 import type { VMContext, VMFactory } from "./context";
@@ -34,7 +34,14 @@ type TaskScope = { id: string; expires: number; foreground: boolean; person?: bo
   audit?: { key: string; conversation: number } };
 const initialDefaults = (): RiskDefaults => ({ connectors: "some", web: "some" });
 const ownerUnavailable = () => new HTTPError(503, "The original action policy is unavailable, changed or invalid. No permission was granted.");
+/** How long one scheduled run keeps its permission scope. A person's request keeps its own until it ends (decision 0293). */
 const taskLifetime = () => Number(process.env.OX_TEST_TASK_TTL_MS) || 15 * 60_000;
+/** Decision 0293: how many permission changes a repeated request is still recognized after, and how many decisions one request remembers: the oldest leave, and only ask again. */
+const requestReceipts = 2_000, rememberedDecisions = 256, taskRule = "ox.schedule.execute:";
+const remember = (decisions: Set<string>, key: string) => {
+  if (decisions.size >= rememberedDecisions) decisions.delete(decisions.values().next().value!);
+  decisions.add(key);
+};
 /** Decision 0114: how long after a request ended the approval it was given "for this task" to run commands can still go to the follow-up that Request changes starts. */
 const carryLifetime = () => Number(process.env.OX_TEST_CARRY_TTL_MS) || 2 * 60 * 60_000;
 const carriedAction = "ox.code.run";
@@ -182,6 +189,8 @@ const searchJobFunctions = new Set(["ox.web.browser.navigate", "ox.web.browser.g
 export class Approvals {
   /** Set by the Host when rich answers and browser jobs are on: whether a chat's current turn is a search-only browser job. */
   searchJob?: (conversation: number) => boolean;
+  /** Set by the schedules: the tasks there are; undefined while they can't be read. */
+  scheduledTasks?: () => ReadonlySet<string> | undefined;
   /** Set by the Host with rich answers: whether a chat is a hidden Feed/Ideas generation run (decision 0041). */
   discoveryRun?: (conversation: number) => Promise<boolean>;
   private path: string;
@@ -202,6 +211,7 @@ export class Approvals {
   private declinedSearches = new WeakSet<FunctionCall>();
   private browserRevokers = new Set<() => Promise<void>>();
   private changes = new Set<() => void>();
+  private newTaskRules = new Set<string>();
 
   private constructor(state: string) { this.path = join(state, "action-policies.json"); }
 
@@ -319,11 +329,20 @@ export class Approvals {
   private metadata(file: PolicyFile) {
     return file.muse ??= { version: 1, revision: 0, defaults: initialDefaults(), requests: {} };
   }
+  /** Decision 0293: once there are many, the rules of scheduled tasks that are gone leave with the next change. One written since the Host started stays: its task may be written next. */
+  private dropEndedTaskRules(next: PolicyFile) {
+    const rules = Object.keys(next.actions).filter(key => key.startsWith(taskRule)), tasks = rules.length > 500 ? this.scheduledTasks?.() : undefined;
+    for (const key of rules) {
+      if (this.file.actions[key] === undefined) this.newTaskRules.add(key);
+      else if (tasks && !tasks.has(key.slice(taskRule.length)) && !this.newTaskRules.has(key)) delete next.actions[key];
+    }
+  }
   private async publish(next: PolicyFile, beforePublish?: () => Promise<void>) {
+    this.dropEndedTaskRules(next);
+    if (Object.keys(next.sources).length + Object.keys(next.actions).length > 5000) throw new HTTPError(409, "You have 5,000 saved permission rules. Remove some in Permissions, then try again.");
     if (museParityEnabled() || next.muse?.version === 1) {
       this.metadata(next).revision = this.revision + 1;
-      if (!validRevision(next.muse!.revision) || Object.keys(next.sources).length + Object.keys(next.actions).length > 5000
-        || Buffer.byteLength(JSON.stringify(next, null, 2)) + 1 > 2 * 1024 * 1024) throw ownerUnavailable();
+      if (!validRevision(next.muse!.revision) || Buffer.byteLength(JSON.stringify(next, null, 2)) + 1 > 2 * 1024 * 1024) throw ownerUnavailable();
     }
     const restricted = (previous: Policy | undefined, current: Policy | undefined) => previous !== current
       && (previous === "allow" || current === "block" || current === "ask" && previous === undefined);
@@ -362,7 +381,6 @@ export class Approvals {
         return { ...this.proof(owner, requestId), replayed: true, inputApplied: false };
       }
       if (expectedRevision !== this.revision) throw new HTTPError(409, "Permissions changed in another page. Read them before saving again.");
-      if (Object.keys(this.file.muse?.requests ?? {}).length >= 5000) throw new HTTPError(409, "Permission request history is full. Nothing was saved.");
       const next = clone(this.file), muse = this.metadata(next);
       if (change.operation === "default") muse.defaults[change.target] = change.value;
       else if (change.operation === "protocol") next.actions[protocolKey(change.id)] = change.enabled ? change.id === "dns" ? "allow" : "ask" : "block";
@@ -371,6 +389,7 @@ export class Approvals {
         const rules = change.operation === "action" ? next.actions : next.sources;
         if (change.policy === null) delete rules[change.id]; else rules[change.id] = change.policy;
       }
+      rollReceipts(muse.requests, requestReceipts);
       muse.requests[requestId] = { owner: ownerID, fingerprint, revision: this.revision + 1 };
       await this.publish(next, async () => { await this.verifyOwnerPolicy(); await guard(); });
       return { ...this.proof(owner, requestId), replayed: false, inputApplied: true };
@@ -401,9 +420,8 @@ export class Approvals {
         || !protocolEnabled(this.file.actions, protocol)) throw permissionDenied();
       const next = clone(this.file), muse = this.metadata(next);
       if (muse.requests[requestId]) throw fail("conflict", "This direct request identity was already attempted. It was not replayed.");
-      if (Object.keys(muse.requests).length >= 5000) throw fail("limit_exceeded", "Permission request history is full. No direct request was dispatched.");
+      rollReceipts(muse.requests, requestReceipts);
       muse.requests[requestId] = { owner: sha256(`direct:${task.id}`), fingerprint: sha256("direct-attempt"), revision: this.revision };
-      if (Buffer.byteLength(JSON.stringify(next, null, 2)) + 1 > 2 * 1024 * 1024) throw fail("limit_exceeded", "Permission request storage is full. No direct request was dispatched.");
       await writeJSONFile(this.path, next, async () => {
         await this.verifyOwnerPolicy();
         if (lease.revision !== this.revision || call.signal.aborted || !this.validTask(call, task)) throw permissionDenied();
@@ -414,7 +432,7 @@ export class Approvals {
   async withTask<T>(conversation: number, id: string, schedule: { id: string; active(): boolean; goal?: string; followUp?: boolean; audit?: { key: string; conversation: number } } | undefined, work: () => Promise<T>, publicLookup?: PublicLookup, foreground = false, discoveryURLs?: ReadonlySet<string>, person = false, discoveryActive?: () => boolean) {
     if (!museParityEnabled()) return work();
     if (this.tasks.has(conversation) || this.tasks.size >= 128) throw fail("conflict", "This task's original permission identity is unavailable.");
-    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: Date.now() + taskLifetime(), ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
+    const task: TaskScope = { id, foreground, ...person ? { person: true } : {}, discoveryURLs, expires: schedule ? Date.now() + taskLifetime() : Infinity, ...(schedule ? { schedule: schedule.id, active: schedule.active, ...(schedule.followUp ? { followUp: true } : {}), ...(schedule.goal ? { goal: schedule.goal } : {}), ...(schedule.audit ? { audit: schedule.audit } : {}) } : { publicLookup }),
       discoveryActive, grants: new Set([...schedule?.goal ? ["ox.goal.update"] : [], ...person && this.carried.delete(id) ? [carriedAction] : []]), denials: new Set() };
     this.tasks.set(conversation, task);
     try {
@@ -546,10 +564,6 @@ export class Approvals {
   }
   publicLookup(id: number) { return this.tasks.get(id)?.publicLookup; }
   submission(call: FunctionCall) { return this.tasks.get(call.conversationId)?.id; }
-  renewTask(conversation: number) {
-    const task = this.tasks.get(conversation);
-    if (task && !task.schedule) task.expires = Math.max(task.expires, Date.now() + taskLifetime());
-  }
   private validTask(call: FunctionCall, task: TaskScope | undefined) {
     return !task || this.tasks.get(call.conversationId) === task && task.expires > Date.now()
       && (task.quotePolicyRevision === undefined || task.quotePolicyRevision === this.revision) && (!task.active || task.active());
@@ -656,7 +670,7 @@ export class Approvals {
     const browser = options.browser ? { site: options.browser.site, capability: options.browser.capability } : null;
     const snapshot = await this.serial.run(async () => {
       await this.load(); await this.verifyOwnerPolicy();
-      if ((await call.profile.approvalHistory.list()).length >= 5000) throw fail("limit_exceeded", "Approval history is full. No unrecorded permission was granted.");
+      await call.profile.approvalHistory.ready();
       const task = this.tasks.get(call.conversationId);
       const previous = this.leases.get(call);
       if (call.signal.aborted || !this.validTask(call, task) || previous && previous.revision !== this.revision) throw permissionDenied();
@@ -761,8 +775,7 @@ export class Approvals {
         await record("denied", "once");
         await this.serial.run(async () => {
           if (!snapshot.task) return;
-          if (snapshot.task.denials.size >= 256) throw fail("limit_exceeded", "This task's denied-operation history is full. No further operation is authorized.");
-          snapshot.task.denials.add(denialKey);
+          remember(snapshot.task.denials, denialKey);
         });
         throw permissionDenied();
       }
@@ -775,8 +788,8 @@ export class Approvals {
         if (answer.text === alwaysApproveAnswer || options.standing) {
           const next = clone(this.file); next.actions[action] = "allow"; await this.publish(next);
         } else if (answer.text === "Approve for this task") {
-          if (!snapshot.task || snapshot.task.grants.size >= 256) throw permissionDenied();
-          snapshot.task.grants.add(action);
+          if (!snapshot.task) throw permissionDenied();
+          remember(snapshot.task.grants, action);
         } else if (forChat) {
           if (!chat) throw permissionDenied();
           this.giveChat(call.conversationId, chat);
@@ -833,6 +846,19 @@ export class Approvals {
   }
 }
 
+/** A page of every decision. The reader keeps the total they began with, so what is decided meanwhile neither moves nor refuses their place. */
+async function archivedPage(store: FunctionCall["profile"]["approvalHistory"], query: Record<string, string>) {
+  const limit = /^[1-9]\d{0,2}$/.test(query.limit ?? "60") ? Number(query.limit ?? "60") : 0;
+  let after: HistoryPosition & { total: number } | undefined;
+  if (query.cursor !== undefined) {
+    try { after = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8")); } catch { after = undefined; }
+    if (!after || !/^[a-f0-9-]{36}$/.test(String(after.id)) || ![after.page, after.total].every(value => Number.isSafeInteger(value) && value >= 0)) throw new HTTPError(400, "Invalid Approval history cursor.");
+  }
+  if (!limit || limit > 100) throw new HTTPError(400, "Invalid Approval history search, sort or page size.");
+  const result = await store.page(limit, after && { id: after.id, page: after.page }), total = after?.total ?? result.total;
+  return { records: result.rows, total, nextCursor: result.next && Buffer.from(JSON.stringify({ ...result.next, total })).toString("base64url") };
+}
+
 export const approvalsModule: VMFactory = async context => {
   const approvals = Approvals.for(context.paths.state);
   await approvals.load();
@@ -861,13 +887,15 @@ export const approvalsModule: VMFactory = async context => {
       approvals: async (request, _url, parts) => {
         if (parts.length === 1 && parts[0] === "history" && request.method === "GET") {
           if (!museParityEnabled()) return json({ available: false });
-          if ([..._url.searchParams.keys()].some(key => !["q", "sort", "limit", "cursor"].includes(key))) throw new HTTPError(400, "Unknown approval-history query field.");
-          let records: ApprovalReceipt[];
-          try { records = await context.profile().approvalHistory.list(); }
-          catch (error) { throw error instanceof OxError ? new HTTPError(503, error.message) : error; }
-          const result = metadataPage(records.map(row => ({ ...row, name: row.label, modified: Date.parse(row.recordedAt) })),
-            Object.fromEntries(_url.searchParams), "approvalHistory");
-          return json({ available: true, records: result.items.map(({ name: _name, modified: _modified, ...row }) => row), total: result.total, nextCursor: result.nextCursor });
+          const { all, ...query } = Object.fromEntries(_url.searchParams), store = context.profile().approvalHistory;
+          if (Object.keys(query).some(key => !["q", "sort", "limit", "cursor"].includes(key)) || all !== undefined && all !== "1") throw new HTTPError(400, "Unknown approval-history query field.");
+          try {
+            // Decision 0293: a client that asks for all of it reads on through the archive; an earlier one keeps its bounded list of the recent decisions.
+            if (all && !query.q && (query.sort ?? "modified") === "modified") return json({ available: true, ...await archivedPage(store, query) });
+            const records = await (all ? store.list() : store.recent());
+            const result = metadataPage(records.map(row => ({ ...row, name: row.label, modified: Date.parse(row.recordedAt) })), query, "approvalHistory");
+            return json({ available: true, records: result.items.map(({ name: _name, modified: _modified, ...row }) => row), total: result.total, nextCursor: result.nextCursor });
+          } catch (error) { throw error instanceof OxError ? new HTTPError(error.code === "conflict" ? 409 : 503, error.message) : error; }
         }
         if (!parts.length && request.method === "GET") return json({ approvals: approvals.entries() });
         if (!parts.length && request.method === "DELETE") { await approvals.forgetAll(); context.emit({ type: "services" }); return json({ cleared: true }); }

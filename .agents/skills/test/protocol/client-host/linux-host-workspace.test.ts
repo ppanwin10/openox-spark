@@ -991,7 +991,7 @@ const profilePath = (...parts: string[]) => join(data, "profiles", profileID, ..
 const approve = () => ({ answer: "Approve" });
 const always = () => ({ answer: "Always approve" });
 type HistoryState = { records: Record<string, ApprovalReceipt>; requests: Record<string, { id: string; fingerprint: string }> };
-async function historyFixture(change: (state: HistoryState) => void) {
+async function historyFixture(change: (state: HistoryState) => void, forgetArchive = false) {
   expect(host).toBeUndefined();
   const resolve = (name: string) => Bun.resolveSync(name, join(ROOT, "packages/agent"));
   const [{ Harness, defineDoc, createRegistry }, { SqliteStorage }, { BACKGROUND_CONTEXT }] = await Promise.all([
@@ -1002,8 +1002,10 @@ async function historyFixture(change: (state: HistoryState) => void) {
     { models: providers.models, registry: createRegistry() }, BACKGROUND_CONTEXT);
   try {
     const document = defineDoc({ kind: "ox.approval-history", version: 1, scope: "session", initial: () => ({ records: {}, requests: {} }), checkpointWhen: () => true });
+    const archive = defineDoc({ kind: "ox.approval-history.index", version: 1, scope: "session", initial: () => ({ pages: 0, rows: 0 }), checkpointWhen: () => true });
     return await harness.commit(async (tx: { doc(value: unknown): Promise<HistoryState> }) => {
       const state = await tx.doc(document), saved = Value.Clone(state);
+      if (forgetArchive) Object.assign(await tx.doc(archive), { pages: 0, rows: 0 });
       change(state); return saved;
     }, BACKGROUND_CONTEXT) as HistoryState;
   } finally { await harness.close(BACKGROUND_CONTEXT); }
@@ -8039,7 +8041,7 @@ test("Muse message actions MR-04 reject forged, changed, deleted and old-epoch R
   expect((await read<any>("/api/conversations")).items).toEqual([]);
 }), 60_000);
 
-test("Muse message actions MR-02 preserve bad, future and full original metadata without empty replacement or pruning", async () => dataControlsFixture(async () => {
+test("Muse message actions MR-02 preserve bad and future original metadata without empty replacement, and make room in a full list", async () => dataControlsFixture(async () => {
   const { id } = await mrSeed(), target = mrRef(await mrView(id));
   expect(target).toBeDefined();
   for (const metadata of [{ version: 2, revision: 0, reactions: {}, requests: {} }, { version: 1, revision: -1, reactions: {}, requests: {} }]) {
@@ -8048,10 +8050,12 @@ test("Muse message actions MR-02 preserve bad, future and full original metadata
   }
   await mrMetadata(id, fields => { fields.messageActions = { version: 1, revision: 0,
     reactions: Object.fromEntries(Array.from({ length: 1_000 }, (_, index) => [`${100_000 + index}:0:0`, null])), requests: {} }; });
-  expect((await mrReact(id, target.ref, "👍", 0)).status).toBe(507);
-  let retained = 0;
-  await mrMetadata(id, fields => { retained = Object.keys(fields.messageActions.reactions).length; delete fields.messageActions; });
-  expect(retained).toBe(1_000);
+  expect((await mrReact(id, target.ref, "👍", 0)).status).toBe(200);
+  let retained: string[] = [];
+  await mrMetadata(id, fields => { retained = Object.keys(fields.messageActions.reactions); delete fields.messageActions; });
+  expect(retained).toHaveLength(1_000);
+  expect(retained).toContain(target.ref.source);
+  expect(retained).not.toContain("100000:0:0");
   expect((await mrReact(id, target.ref, "👍", 0)).status).toBe(200);
 }), 90_000);
 
@@ -10080,9 +10084,9 @@ test("Muse approval history records original browser site gates with actual safe
   }
 }, 60_000);
 
-test("Muse approval history fails closed for full and corrupt receipts through both actual authorization paths", async () => {
+test("Muse approval history keeps asking after 5,000 receipts and fails closed for corrupt ones through both actual authorization paths", async () => {
   await stopHost(); host = await startHost(true, true);
-  const id = await conversation(), todos = await read("/api/todos");
+  const id = await conversation();
   await stopHost();
   const saved = await historyFixture(state => {
     state.records = {}; state.requests = {};
@@ -10096,14 +10100,11 @@ test("Muse approval history fails closed for full and corrupt receipts through b
   try {
     host = await startHost(true, true);
     expect((await read<{ total: number }>("/api/approvals/history")).total).toBe(5_000);
-    const rejected = await turn(id, `return await ox.todo.create({purpose:"IA refuse an unrecorded mutation",title:"Must not exist"});`, approve);
-    expect(rejected.output).toContain("history is full"); expect(await read("/api/todos")).toEqual(todos);
-    const generic = await turn(id, `return await ox.provider.list({purpose:"IA refuse a built-in policy authorization"});`);
-    expect(generic.prompts).toHaveLength(0); expect(generic.output).toContain("history is full");
-    const policy = await turn(id, `return await ox.identity.get({purpose:"IA Always must not survive failed audit"});`, always);
-    expect(policy.output).toContain("history is full");
-    const allowed = await turn(id, `return await ox.identity.get({purpose:"IA retry is still refused"});`);
-    expect(allowed.prompts).toHaveLength(0); expect(allowed.output).toContain("history is full");
+    const asked = await turn(id, `return await ox.identity.get({purpose:"IA a full history still asks"});`, approve);
+    expect(asked.prompts).toHaveLength(1); expect(asked.output).not.toContain("history is");
+    const generic = await turn(id, `return await ox.provider.list({purpose:"IA a built-in policy authorization is recorded"});`);
+    expect(generic.prompts).toHaveLength(0); expect(generic.output).not.toContain("history is");
+    expect((await read<{ total: number }>("/api/approvals/history?all=1")).total).toBe(5_002);
     await stopHost();
     const policyText = await readFile(profilePath("vm", "state", "action-policies.json"), "utf8"), policyFile = JSON.parse(policyText);
     expect(policyFile.format).toBe(2);
@@ -10115,11 +10116,13 @@ test("Muse approval history fails closed for full and corrupt receipts through b
     host = await startHost(true, true);
     const corrupt = await api("/api/approvals/history");
     expect(corrupt.status).toBe(503); expect(await corrupt.text()).toContain("invalid");
-    const refused = await turn(id, `return await ox.identity.get({purpose:"IA invalid receipt owner must not grant"});`);
+    const refused = await turn(id, `return await ox.identity.get({purpose:"IA invalid receipt owner must not grant"});`, always);
     expect(refused.prompts).toHaveLength(0); expect(refused.output).toContain("history is invalid");
+    const mechanical = await turn(id, `return await ox.provider.list({purpose:"IA refuse a built-in policy authorization"});`);
+    expect(mechanical.prompts).toHaveLength(0); expect(mechanical.output).toContain("history is invalid");
     await stopHost();
     const corruptState = await historyFixture(() => {});
-    expect(Object.keys(corruptState.records)).toHaveLength(5_000);
+    expect(Object.keys(corruptState.records)).toHaveLength(502);
     await historyFixture(state => {
       Object.assign(state, fullState);
       Object.values(state.records)[0]!.source = "https://example.com/private?fixture=not-a-credential";
@@ -10133,7 +10136,7 @@ test("Muse approval history fails closed for full and corrupt receipts through b
     expect(Object.values(retained.records)[0]!.source).toContain("private?fixture");
     expect(await readFile(profilePath("vm", "state", "action-policies.json"), "utf8")).toBe(policyText);
   } finally {
-    await stopHost(); await historyFixture(state => Object.assign(state, saved));
+    await stopHost(); await historyFixture(state => Object.assign(state, saved), true);
     host = await startHost(true, true);
     expect((await api("/api/permissions", { method: "PUT", json: { scope: "action", id: "ox.identity.get", policy: null } })).status).toBe(200);
     await stopHost(); host = await startHost(true, false);

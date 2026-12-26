@@ -4,6 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OxError } from "./functions";
 import { enqueueNotice, InboxState, type InboxDraft, type InboxNotice } from "./inbox";
+import { rollReceipts } from "../../core/retention";
 import { contentRevision } from "./review";
 import { watchDraftSchema, watchPatchSchema, watchSchema, type WatchView } from "./watch-contracts";
 import { discoverySignals, discoverySourceURL, watchTarget } from "./discovery-signals";
@@ -87,7 +88,8 @@ export class WatchStore {
         if (previous.fingerprint !== fingerprint || !Object.hasOwn(state.records, previous.id)) throw new OxError("conflict", "This request key belongs to a different or deleted watch.");
         return { watch: presented(state.records[previous.id]!), replayed: true };
       }
-      if (Object.keys(state.records).length >= 20 || Object.keys(state.requests).length >= 2_000) throw new OxError("limit_exceeded", "This preview's watch or creation-receipt limit was reached.");
+      if (Object.keys(state.records).length >= 20) throw new OxError("limit_exceeded", "You have 20 page watches. Delete one you no longer need, then try again.", "Tell the user the list is full and ask which watch to delete.");
+      rollReceipts(state.requests, 2_000);
       const id = crypto.randomUUID(), now = new Date().toISOString();
       const watch: Watch = { id, ...draft, revision: 1, createdAt: now, updatedAt: now, ...emptyObservation(), nextCheckAt: draft.enabled ? now : null };
       state.records[id] = { watch, claim: null }; state.requests[request] = { id, fingerprint };

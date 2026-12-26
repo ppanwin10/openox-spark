@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, type Harness, type ConversationId, type EntryDraft, type Tx } from "@earendil-works/pi-durable";
 import { FileError, type FileInfo } from "@earendil-works/pi-durable/env";
 import { canonical } from "../core/file-paths";
+import { rollReceipts } from "../core/retention";
 import type { FileRecord } from "./file-record";
 import { RESERVED_SKILL_NAMES } from "@openox/protocol/skills";
 import { ConversationReadState } from "./conversations";
@@ -194,7 +195,7 @@ export class ProfileFileStore {
       const removal = current.pendingIndex?.removal;
       if (checked && !removal) throw new FileError("invalid", "Checked file recovery is missing its original receipt");
       if (removal) {
-        current.removals ??= {};
+        rollReceipts(current.removals ??= {}, fileRemovalLimits.receipts);
         current.removals[removal.requestId] = { ...removal, status: checked?.rollback ? "conflict" : "committed" };
       }
       if (current.pendingIndex && !checked?.rollback) {
@@ -571,7 +572,6 @@ export class ProfileFileStore {
         if (previous.fingerprint !== fingerprint || !sameRemovalScope(previous, frozen)) throw new FileError("invalid", "This removal UUID belongs to different input or owner scope");
         return { receipt: previous, historical: true };
       }
-      if (Object.keys(receipts).length >= fileRemovalLimits.receipts) throw new FileError("invalid", "The original file removal receipt limit was reached");
       const receipt: FileRemovalReceipt = {
         version: 1, hostId: frozen.hostId, profileId: frozen.profileId, callerId: frozen.callerId, epoch: frozen.epoch,
         requestId: frozen.requestId, fingerprint, files: frozen.files, status: "committed",
@@ -587,7 +587,8 @@ export class ProfileFileStore {
       if (changed) {
         await admit(); signal.throwIfAborted();
         await this.harness.commit(async tx => {
-          const current = await tx.doc(ProfileFileState); current.removals ??= {};
+          const current = await tx.doc(ProfileFileState);
+          rollReceipts(current.removals ??= {}, fileRemovalLimits.receipts);
           current.removals[frozen.requestId] = { ...receipt, status: "conflict" };
         }, context);
       } else {
