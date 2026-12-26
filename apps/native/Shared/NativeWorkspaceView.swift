@@ -1128,7 +1128,7 @@ private struct WorkspaceChat: View {
             #endif
             let requests = session.sourceTranscript?.requests ?? chat.requests
             let compact = requests.count <= 4 && requests.allSatisfy { $0.body.count <= 1 } && session.chatUpdates?.cards.isEmpty != false
-            let readPrompt = session.sourceWindow == nil && chat.decision?.scopedRead == true ? chat.pendingPrompt?.id : nil
+            let readPrompt = session.sourceWindow == nil && chat.decision?.scopedPermission == true ? chat.pendingPrompt?.id : nil
             ScrollView {
                 transcriptStack(compact: compact) {
                     ForEach(requests) { request in

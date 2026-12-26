@@ -148,7 +148,7 @@ const productSchema = { type: "object", description: "The product and price this
   price: { type: "number" }, currency: { type: "string" }, availability: { type: "string" }, highPrice: { type: "number" }, offers: { type: "number" } }, required: ["price"] };
 let fetchWithProduct: Contract | undefined;
 /** Contract variants a Host's gates choose. */
-export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
+export type ContractOptions = { fastComputerUse?: boolean; followThroughUntilDone?: boolean; desktopProgress?: boolean; watchPreflight?: boolean; nonblockingHandoffs?: boolean; clearTools?: boolean; computerTrust?: boolean };
 /** Decision 0093 (OPENOX_COMPUTER_TRUST): where a key goes, and what the Host asks before on this computer, as it is with the gate. */
 const trustedActs = new WeakMap<Contract, Contract>();
 function trustedAct(contract: Contract): Contract {
@@ -201,9 +201,11 @@ const withHandBack = (name: string, contract: Contract) => {
   return noted;
 };
 // Decision 0073: a follow-through with no deadline waits 24 hours, and the final step the person asked for is named so it runs without the card.
-const scheduleUntilDone: Partial<Record<"ordinary" | "desktop", Contract>> = {};
-const untilDone = (contract: Contract, desktop: boolean) => scheduleUntilDone[desktop ? "desktop" : "ordinary"] ??= { ...contract,
-  description: `${contract.description} A follow-through in this conversation (condition, frequency interval, conversation current) may leave out deadline: it then waits up to 24 hours. When the user's own message asked for its final step (for example "wait until it's finished, then send this"), add asked with that step's app, its exact text and the key that sends it; that one key press then runs without the Run a command card. Leave asked out otherwise.`,
+const scheduleUntilDone: Partial<Record<`${boolean}:${boolean}`, Contract>> = {};
+const untilDone = (contract: Contract, desktop: boolean, preflight: boolean) => scheduleUntilDone[`${desktop}:${preflight}`] ??= { ...contract,
+  description: `${contract.description} A follow-through in this conversation (condition, frequency interval, conversation current) may leave out deadline: it then waits up to 24 hours. ` +
+    (preflight ? "Only for an explicitly requested Terminal line: observe with screenshot false now, name Terminal in the condition, and include asked with Terminal, the exact line and Enter for one setup approval. Never authorize a future choice."
+      : `When the user's own message asked for its final step (for example "wait until it's finished, then send this"), add asked with that step's app, its exact text and the key that sends it; that one key press then runs without the Run a command card. Leave asked out otherwise.`),
   inputSchema: { ...contract.inputSchema,
     // A condition needs a deadline, except in a follow-through in this conversation.
     anyOf: [...(contract.inputSchema as unknown as { anyOf: unknown[] }).anyOf,
@@ -226,7 +228,7 @@ function contractFor(name: string, supported: ReadonlySet<string>, options: Cont
   if (supported.has("ox.skill.update") && Object.hasOwn(personalSkillContracts, name)) return personalSkillContracts[name as keyof typeof personalSkillContracts];
   // Decision 0106: where children are offered, start hands a task to a child of this chat.
   if (name === "ox.conversation.start" && supported.has("ox.conversation.wait")) return childStart as unknown as Contract;
-  if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract, options.desktopProgress === true);
+  if (options.followThroughUntilDone && name === "ox.schedule.create") return untilDone(contract, options.desktopProgress === true, options.watchPreflight === true);
   if (options.clearTools && name === "ox.service.inspect") return withActionIndex(contract);
   if (name === "ox.web.fetch" && supported.has("ox.shop.search")) {
     const output = contract.outputSchema as unknown as { properties: Record<string, unknown> };

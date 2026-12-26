@@ -8882,6 +8882,46 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许分享这个窗口吗？" } }
       }
     },
+    "Allow one Terminal step?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "允许在终端里执行一次操作吗？" } }
+      }
+    },
+    "Check this Terminal window for:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在这个终端窗口里等到以下条件满足：" } }
+      }
+    },
+    "Type this line and press Return once:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入下面这行文字，然后按一次回车：" } }
+      }
+    },
+    "Minimum interval (seconds):": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最短检查间隔（秒）：" } }
+      }
+    },
+    "Stop checking at (UTC):": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止检查时间（UTC）：" } }
+      }
+    },
+    "Checks can use your existing Mac unlock permission.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "检查时可按你之前的授权解锁 Mac。" } }
+      }
+    },
+    "Checks wait while this Mac is locked.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Mac 锁定时会暂停检查，解锁后继续。" } }
+      }
+    },
+    "A new question or a different window is not approved.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "遇到新问题或切换窗口时，不会代你操作。" } }
+      }
+    },
     "Send one image of this window to the selected model. Deny if it shows sensitive information.": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅向所选模型发送这个窗口的一张截图。如果窗口里有敏感信息，请拒绝。" } }

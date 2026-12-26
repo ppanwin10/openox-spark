@@ -13,14 +13,17 @@ export type FollowNotice = { kind: "blocked"; reason: Blocker } | { kind: "expir
 export type AskedStep = { app: string; text: string; key: string };
 export const terminalCondition = (condition: string | null) => terminalProgressEnabled() && /\bTerminal\b|终端/iu.test(condition ?? "");
 export const askedInTerminal = (step?: AskedStep) => !!step && /^(?:Terminal|com\.apple\.Terminal|终端)$/iu.test(step.app);
-export type TerminalView = { range: "visible" | "visible-tail"; target: string; sample: string; decision: boolean; at: number; current(): boolean };
+export const terminalLine = (text: string) => text.length > 0 && text.length <= 4_000 && text === text.trim() &&
+  !/[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(text);
+export type TerminalView = { range: "visible" | "visible-tail"; target: string; binding?: string; sample: string; decision: boolean; at: number; current(): boolean };
 export type TerminalWatch = { bound?: boolean; unlockedByHost?: boolean; view?: TerminalView; confirmed?: TerminalView;
-  expected?: Pick<TerminalView, "target" | "sample">; sent?: boolean; uncertainInput?: boolean };
+  expected?: Pick<TerminalView, "target" | "sample">; sent?: boolean; uncertainInput?: boolean;
+  scope?: { target: string; unlock: boolean; active(): boolean } };
 const choice = /(?:\[|\()(?:y\/n|n\/y|yes\/no)(?:\]|\))|\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|accept)\b|\benter to submit\b.*\besc\b|(?:回车|按下回车键)(?:以)?(?:选择|确认|提交)/iu;
-export function terminalView(pid: number, title: string, value: string, range: TerminalView["range"], current: () => boolean): TerminalView | undefined {
+export function terminalView(pid: number, title: string, value: string, range: TerminalView["range"], current: () => boolean, binding?: string): TerminalView | undefined {
   if (!/[\p{L}\p{N}]/u.test(value)) return;
-  const target = contentRevision(JSON.stringify([pid, title]));
-  return { range, target, sample: contentRevision(target + value), decision: choice.test(value), at: Date.now(), current };
+  const target = contentRevision(JSON.stringify(binding ? [pid, title, binding] : [pid, title]));
+  return { range, target, binding, sample: contentRevision(target + value), decision: choice.test(value), at: Date.now(), current };
 }
 
 export function terminalStatus(watch: TerminalWatch, reply: string): TerminalCheck["status"] {
@@ -84,6 +87,11 @@ export class FollowThroughRuns {
   }
   private readonly runs = new Map<number, Run>();
   candidate?: { conversation: number; request: string; id: string; view: DesktopView };
+  terminalCandidate?: { conversation: number; request: string; view: TerminalView };
+  clearCandidate(conversation: number) {
+    if (this.candidate?.conversation === conversation) this.candidate = undefined;
+    if (this.terminalCandidate?.conversation === conversation) this.terminalCandidate = undefined;
+  }
   begin(conversation: number, run: Run) { this.runs.set(conversation, run); return run; }
   end(conversation: number, run: Run) { if (this.runs.get(conversation) === run) this.runs.delete(conversation); }
   get(conversation: number) { return this.runs.get(conversation); }

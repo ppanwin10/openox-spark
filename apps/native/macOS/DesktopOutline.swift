@@ -167,25 +167,39 @@ nonisolated struct DesktopOutline {
               AXUIElementCopyParameterizedAttributeValue(node, kAXStringForRangeParameterizedAttribute as CFString, range, &result) == .success,
               let text = result as? String, text.utf16.count == length,
               let last = visible(), first.location == last.location, first.length == last.length else { return unavailable }
+        return terminalExcerpt(text, clipped: first.length > length, limit: limit, compact: compact)
+    }
+
+    private static func terminalExcerpt(_ text: String, clipped: Bool, limit: Int, compact: Bool) -> (text: String?, status: String) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let partial = first.length > length || trimmed.utf16.count > limit
+        let partial = clipped || trimmed.utf16.count > limit
         if compact && partial {
             trimmed = trimmed.replacingOccurrences(of: #"(?m)^[ \t─━═┄┈╭╮╰╯┌┐└┘│┃\-]{8,}$"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"[ \t]{8,}"#, with: "  ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard !trimmed.isEmpty else { return unavailable }
+        guard !trimmed.isEmpty else { return (nil, "unavailable") }
         return (String(decoding: trimmed.utf16.suffix(limit), as: UTF16.self), partial ? "visible-tail" : "visible")
     }
 
-    func currentTerminalFocus(_ pid: pid_t?, target: AXUIElement?, starting: Bool) -> Bool {
+    static func showsInsertion(_ line: String, before: String, now: String) -> Bool {
+        guard !line.isEmpty, now != before, let range = now.range(of: line, options: [.literal, .backwards]) else { return false }
+        let rest = now.replacingCharacters(in: range, with: "")
+        return terminalExcerpt(rest, clipped: now.utf16.count == 4_096, limit: 500, compact: true).text == before
+    }
+
+    func currentTerminalFocus(_ pid: pid_t?, target: AXUIElement?, starting: Bool, inserted: String? = nil) -> AXUIElement? {
         guard let app, app.processIdentifier == pid, app.bundleIdentifier == "com.apple.Terminal", app.isActive,
               let checkedWindow, Self.element(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) == checkedWindow,
               let focused = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
               target == nil || target == focused, !IsSecureEventInputEnabled(),
               let item = elements.first(where: { $0.element == focused && $0.terminalText != nil && !$0.secure }),
-              let current = Self.terminalSample(focused, limit: 500, compact: true).text else { return false }
-        return (!starting || current == item.value) && !Self.focusIsSecure()
+              let current = Self.terminalSample(focused, limit: inserted == nil ? 500 : 4_096, compact: inserted == nil).text,
+              !starting || current == item.value, !Self.focusIsSecure() else { return nil }
+        if let inserted {
+            guard let before = item.value, Self.showsInsertion(inserted, before: before, now: current) else { return nil }
+        }
+        return focused
     }
 
     /// The focused control's whole value, to tell whether typing or a key changed it (nil for a secure field, or none).

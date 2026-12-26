@@ -4,14 +4,14 @@ import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import type { VMContext, VMFactory } from "./context";
 import { conversationUUID } from "./conversations";
 import { hostTimeZone, isoDate, nextOccurrence, parseISODate, recurrenceSummary, validRecurrence, validTimeZone, weekdays, type Recurrence } from "./schedules-recurrence";
-import { scheduleErrors, scheduleLimits, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
+import { askedFor, scheduleErrors, scheduleLimits, ScheduleStore, type Schedule, type ScheduleEdit, type ScheduleOutcome } from "./schedules-store";
 import { FunctionApprovals } from "./skills-approval";
 import { attentionTitle, preview, replyStart } from "../notifications";
 import { alwaysOnEnabled, assistantVoiceEnabled, richAnswersEnabled, evidenceGoalChecksEnabled, evidenceOnlyEnabled, followThroughEnabled, followThroughUntilDoneEnabled, goalSoftBudgetEnabled, macUnlockEnabled, museParityEnabled, personalAgentEnabled, proactiveAgentEnabled, terminalProgressEnabled } from "../config";
 import { isDesktopKey } from "../computer";
-import { desktopProgressEnabled, finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled } from "../config";
+import { desktopProgressEnabled, finishedLineWindowMs, proactiveMessagesEnabled, remoteAccessScreenEnabled, routineLateMs, routinePatienceMs, routineRetryMs, routineSettingsEnabled, watchPreflightEnabled, watchPreflightRequested } from "../config";
 import { defaultRoutineTimes, parseTime, routineFields, routineId, routineKindOf, routineKinds, routineName, routinePrompt, routineReads, skippedNotice, skippedWhenLate, timeOf, validCity, type RoutineKind, type RoutineLanguage } from "./routines";
-import { askedInTerminal, desktopStatus, FollowThroughRuns, noticeBody, sameAskedStep, terminalCondition, terminalStatus, type AskedStep, type Blocker, type DesktopWatch, type FollowNotice, type TerminalView, type TerminalWatch } from "./follow-through";
+import { askedInTerminal, desktopStatus, FollowThroughRuns, noticeBody, sameAskedStep, terminalCondition, terminalLine, terminalStatus, type AskedStep, type Blocker, type DesktopWatch, type FollowNotice, type TerminalView, type TerminalWatch } from "./follow-through";
 import { Approvals } from "./approvals";
 import { isObject, same } from "./services/support";
 
@@ -108,7 +108,12 @@ Check it now by looking only: observe the screen with ox.computer.observe (bring
 If the condition is true, call ox.schedule.complete({ purpose: "Condition met" }) and end with one sentence on what you saw; Ox then does the final step in the user's chat.
 If it's false, or you can't tell yet, end with one short line; Ox checks again later. Don't sleep or poll.
 For context only, the final step (don't do it now): ${schedule.prompt}`;
-const finalIntent = (schedule: Schedule, evidence: string, asked?: AskedStep) => `Follow-through: do this now for the user, as they asked earlier in this chat: ${schedule.prompt}
+const finalIntent = (schedule: Schedule, evidence: string, asked?: AskedStep) => schedule.followThrough?.terminalApproval && asked
+  ? `Follow-through: the user approved one Terminal step: type ${JSON.stringify(asked.text)} and press Enter once.
+Condition: ${schedule.condition}
+${evidence}
+Only observe with screenshot false, then type the exact line once without a target and press Enter once. Do not answer choices or use other tools. If anything changed, stop. Report only confirmed results; dispatch does not prove acceptance.`
+  : `Follow-through: do this now for the user, as they asked earlier in this chat: ${schedule.prompt}
 A quiet check found what you were waiting for (${schedule.condition}). What it saw: ${evidence.trim().slice(0, 1_000) || "the condition is met"}
 Look again before you act, in case things changed. Don't ask the user to confirm what they already asked for; a card appears by itself when a step needs their approval.
 If the computer is locked or unavailable, say so in one sentence; Ox continues on its own once it's back, so don't ask the user to tell you.
@@ -155,14 +160,63 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   const uuid = (id: number) => conversationUUID(context.settings().profile.id, id);
   const following = (schedule: Schedule | undefined) => !!schedule?.followThrough && followThroughEnabled();
   /** What keeps a follow-through that uses the Mac from looking at it, without asking the model. */
-  const blockerNow = (): Blocker | undefined => {
+  const blockerNow = (unlock = true): Blocker | undefined => {
     const computer = context.computer?.();
     if (!computer) return "bridge";
     if (!computer.agentEnabled) return "off";
     const state = computer.desktop;
     // Decision 0058: with a saved password the check unlocks the Mac itself, so a lock doesn't hold it back.
-    return !state.bridge ? "bridge" : state.locked && !(macUnlockEnabled() && state.unlockSaved) ? "locked" : !state.screen ? "screen" : !state.accessibility ? "accessibility" : undefined;
+    return !state.bridge ? "bridge" : state.locked && !(unlock && macUnlockEnabled() && state.unlockSaved) ? "locked" : !state.screen ? "screen" : !state.accessibility ? "accessibility" : undefined;
   };
+  function terminalAllowed() {
+    const command = permissions.resolution("ox.computer.terminal", "ask");
+    return (command.policy === "allow" || command.policy === "ask" && command.scope === "fallback") &&
+      permissions.policy("ox.computer.app:com.apple.Terminal", "allow") === "allow";
+  }
+  async function approveTerminal(call: FunctionCall, step: AskedStep, condition: string, deadline: number, seconds: number) {
+    if (!watchPreflightEnabled() || !askedInTerminal(step) || step.key !== "Enter" || !terminalLine(step.text) ||
+        !terminalCondition(condition) || !terminalLine(condition.trim()) || context.relayOrigin?.(call.conversationId))
+      throw new OxError("invalid_argument", "Only one exact line and Return in Terminal can be approved in advance here.",
+        "Do not substitute a different action or weaker wait. Other steps keep their normal confirmation.");
+    const candidate = follows.terminalCandidate;
+    if (!candidate || candidate.conversation !== call.conversationId || candidate.request !== permissions.requestOf(call))
+      throw new OxError("invalid_state", "This request needs a fresh, visible Terminal window. The watch was not started.");
+    const unlock = () => macUnlockEnabled() && context.computer?.()?.desktop.unlockSaved === true;
+    const saved = unlock();
+    const verify = async () => {
+      await permissions.guard(call);
+      if (!terminalAllowed()) throw new OxError("permission_denied", "The current computer rules do not permit an unattended Terminal step.");
+      if (candidate.request !== permissions.requestOf(call) || !permissions.byPerson(call) || candidate.view.decision ||
+          !candidate.view.current() || blockerNow() ||
+          !watchPreflightEnabled() || saved !== unlock() || context.relayOrigin?.(call.conversationId) || deadline <= Date.now())
+        throw new OxError("invalid_state", "No current Terminal window and input could be confirmed for this request.",
+          "Check the original window with screenshot false. A missing permission or a pending choice is not consent.");
+    };
+    await verify();
+    follows.terminalCandidate = undefined;
+    await permissions.require(call, "ox.schedule.create", "ask", {
+      once: true, explicit: true, grants: true, title: "Allow one Terminal step?",
+      body: ["Check this Terminal window for:", JSON.stringify(condition.trim()), "Type this line and press Return once:", JSON.stringify(step.text),
+        "Minimum interval (seconds):", String(seconds), "Stop checking at (UTC):", isoDate(deadline),
+        saved ? "Checks can use your existing Mac unlock permission." : "Checks wait while this Mac is locked.",
+        "A new question or a different window is not approved."].join("\n"),
+    });
+    await verify();
+    return { grant: { target: candidate.view.target, text: step.text, unlock: saved }, verify };
+  }
+  function terminalScope(schedule: Schedule, token: string): TerminalWatch["scope"] {
+    const approval = schedule.followThrough?.terminalApproval;
+    if (!approval) return;
+    const { target, unlock } = approval;
+    return { target, unlock, active: () => {
+      const current = store.get(schedule.id);
+      const rule = permissions.resolution(`ox.schedule.execute:${schedule.id}`, "ask");
+      return !closed && watchPreflightEnabled() && terminalAllowed() && rule.scope === "action" && rule.policy === "allow" &&
+        current?.state === "running" && current.token === token && current.followThrough?.terminalApproval?.target === target &&
+        current.conversationId !== null && current.conversationId === schedule.conversationId && current.deadline !== null &&
+        current.deadline > Date.now() && !context.relayAuthored?.(schedule.id) && !context.relayOrigin?.(current.conversationId);
+    } };
+  }
   function keepAwake() {
     if (!followThroughEnabled() || store.failure) return;
     context.computer?.()?.keepAwake(store.list().some(schedule => schedule.followThrough?.computer && ["active", "running"].includes(schedule.state)));
@@ -229,7 +283,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     if (!followThroughEnabled() || store.failure || blockerNow()) return;
     let fired = false;
     for (const schedule of store.list()) {
-      if (!schedule.followThrough?.blocked || schedule.state !== "active") continue;
+      if (!schedule.followThrough?.blocked || schedule.state !== "active" || blockerNow(schedule.followThrough.terminalApproval?.unlock)) continue;
       await store.fireNow(schedule.id, Date.now()).then(() => { fired = true; }, log);
     }
     if (fired) void refresh();
@@ -254,7 +308,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   }
 
   const boundGoal = (goal: GoalTaskBinding) => ({ ...goal, model: context.providers.boundChoice(goal.model) });
-  const nextCheck = (schedule: Schedule) => schedule.followThrough?.desktop && schedule.deadline !== null &&
+  const nextCheck = (schedule: Schedule) => (schedule.followThrough?.desktop || schedule.followThrough?.terminalApproval) && schedule.deadline !== null &&
     schedule.nextFireAt !== null && schedule.nextFireAt >= schedule.deadline ? null : schedule.nextFireAt;
   const result = (schedule: Schedule) => ({
     id: schedule.id, name: schedule.name, prompt: schedule.prompt, status: schedule.state, enabled: schedule.state === "active" || schedule.state === "running",
@@ -279,9 +333,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     runs: alwaysOnEnabled() ? schedule.runs ?? [] : (schedule.runs ?? []).map(({ asleepAt: _, ...run }) => run),
     // Decision 0073: the step asked for shows only while it would run without asking; Keep waiting only while the wait can start again.
     ...(schedule.followThrough ? { followThrough: { ...schedule.followThrough,
-      desktop: undefined, ...!desktopProgressEnabled() ? { desktopCheck: undefined } : {},
+      desktop: undefined, terminalApproval: undefined, ...!desktopProgressEnabled() ? { desktopCheck: undefined } : {},
+      ...schedule.followThrough.terminalApproval && watchPreflightEnabled() ? { asked: askedFor(schedule.followThrough) } : {},
       ...!followThroughUntilDoneEnabled() ? { asked: undefined } : {}, ...!terminalProgressEnabled() ? { terminalCheck: undefined } : {} } } : {}),
-    ...(followThroughUntilDoneEnabled() && schedule.followThrough && schedule.state === "expired" ? { renewable: !superseded(schedule) } : {}),
+    ...(followThroughUntilDoneEnabled() && schedule.followThrough && schedule.state === "expired" ? { renewable: !schedule.followThrough.terminalApproval && !superseded(schedule) } : {}),
     ...(schedule.space ? { space: schedule.space, lastCommit: schedule.lastCommit ?? null, modelAvailable: !!context.defaultModel() } : {}),
     ...(schedule.goal ? { goal: boundGoal(schedule.goal), limits: limits(), lastReport: schedule.lastReport ?? null,
       modelAvailable: !!context.providers.savedChoice(schedule.goal.model) } : {}) });
@@ -566,6 +621,11 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     if (!summary) return { outcome: failed("The chat this follow-through belongs to is gone.") };
     // One permission receipt per follow-through, not one per check.
     if (museParityEnabled()) await permissions.backgroundDecision(context, `ox.schedule.execute:${schedule.id}`, `follow:${schedule.id}`, false);
+    const scope = terminalScope(schedule, token);
+    if (scope && !scope.active()) {
+      await tell(schedule, { kind: "terminal", reason: "changed" });
+      return { outcome: { kind: "cancelled" }, conversationId: chat };
+    }
     const model = summary.model ?? context.defaultModel();
     if (!model) return { outcome: failed("Choose a default model in Settings so this follow-through can check."), conversationId: chat };
     const conversationId = await profile.create(model, { temporary: true });
@@ -573,7 +633,7 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     context.relayInherit?.(chat, conversationId);
     if (context.relayAuthored?.(schedule.id)) context.relayMark?.(conversationId);
     const desktop = desktopWatch(schedule, token);
-    const terminal: TerminalWatch | undefined = !desktop && terminalCondition(schedule.condition)
+    const terminal: TerminalWatch | undefined = scope ? { bound: true, scope } : !desktop && terminalCondition(schedule.condition)
       ? { bound: schedule.followThrough?.computer || askedInTerminal(schedule.followThrough?.asked) } : undefined;
     const run = follows.begin(conversationId, { schedule: schedule.id, chat, phase: "check", terminal, desktop }), state = { met: false };
     let outcome: Awaited<ReturnType<typeof settled>>;
@@ -594,6 +654,10 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
     const current = store.get(schedule.id) ?? schedule;
     if (terminal && (closed || current.state !== "running" || current.token !== token || current.conversationId !== chat))
       return { outcome: { kind: "cancelled" }, conversationId: chat };
+    if (scope && (!scope.active() || terminal?.uncertainInput)) {
+      await tell(current, { kind: "terminal", reason: "changed" });
+      return { outcome: { kind: "cancelled" }, conversationId: chat };
+    }
     // Stop at the Mac: the person doesn't want it used for this now, so it pauses until resumed from its card.
     if (run.stopped) { await tell(current, { kind: "stopped" }); return { outcome: { kind: "cancelled" }, conversationId: chat }; }
     if (run.blocked && !desktop) {
@@ -627,18 +691,24 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
   async function finish(schedule: Schedule, token: string, evidence: string, expected?: Pick<TerminalView, "target" | "sample">, expectedApp?: string) {
     const profile = context.profile(), chat = schedule.conversationId!;
     const desktop = desktopWatch(schedule, token, expectedApp);
+    const scope = terminalScope(schedule, token);
     const live = () => { const current = store.get(schedule.id); return !closed && current?.state === "running" && current.token === token; };
     // Unset when nothing should be written: the Host is closing (so a restart pauses it as interrupted), or the person paused or deleted it.
     let outcome: ScheduleOutcome | undefined;
     try {
       await store.finishing(schedule.id, token, true);
-      while (live() && (!desktop || desktop.active()) && profile.busy(chat)) await Bun.sleep(1_000);
+      while (live() && (!desktop || desktop.active()) && (!scope || scope.active()) && (profile.busy(chat) || follows.get(chat))) await Bun.sleep(1_000);
       if (!live()) return;
       if (desktop && (!expectedApp || !desktop.active())) { outcome = { kind: "cancelled" }; return; }
       // Decision 0084: the step of a follow-through the relay wrote is relay work in the person's chat, however the chat has been marked since.
       if (context.relayAuthored?.(schedule.id)) context.relayMark?.(chat);
-      const asked = followThroughUntilDoneEnabled() ? store.get(schedule.id)?.followThrough?.asked : undefined;
-      const terminal = expected && askedInTerminal(asked) ? { expected } : undefined;
+      const asked = followThroughUntilDoneEnabled() ? askedFor(store.get(schedule.id)?.followThrough) : undefined;
+      if (scope && (!scope.active() || !asked || expected?.target !== scope.target)) {
+        outcome = { kind: "cancelled" };
+        await tell(schedule, { kind: "terminal", reason: "changed" });
+        return;
+      }
+      const terminal: TerminalWatch | undefined = expected && askedInTerminal(asked) ? { expected, scope } : undefined;
       const run = follows.begin(chat, { schedule: schedule.id, chat, phase: "final", token, terminal, desktop, ...asked ? { asked } : {} });
       let result: Awaited<ReturnType<VMContext["submit"]>>;
       try { result = await context.continueChat!(chat, finalIntent(schedule, evidence, asked), { title: schedule.name }); }
@@ -646,6 +716,12 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       if (!live()) return;
       if (run.computer) await store.followUpdate(schedule.id, { computer: true });
       if (run.stopped) { outcome = { kind: "cancelled" }; return; }
+      if (scope && (terminal?.uncertainInput || !scope.active() || terminal?.sent && (run.retry || run.blocked) ||
+          !terminal?.sent && !store.get(schedule.id)?.followThrough?.terminalApproval?.text)) {
+        outcome = { kind: "cancelled" };
+        await tell(schedule, { kind: "terminal", reason: "changed" });
+        return;
+      }
       if (desktop && (desktop.changed || desktop.input === "pending" || desktop.input && (run.blocked || run.retry))) {
         outcome = { kind: "cancelled" };
         await tell(schedule, { kind: "desktop", reason: "changed" });
@@ -777,13 +853,14 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
       }
       postponed.delete(due.id);
       // With the gate off, a saved follow-through doesn't run as an ordinary schedule; it pauses until the gate is back.
-      if (waiting.followThrough && (!followThroughEnabled() || waiting.followThrough.desktop && !desktopProgressEnabled())) {
+      if (waiting.followThrough && (!followThroughEnabled() || waiting.followThrough.desktop && !desktopProgressEnabled() ||
+          waiting.followThrough.terminalApproval && !watchPreflightEnabled())) {
         await store.setEnabled(due.id, false, Date.now()).catch(log);
         continue;
       }
       if (following(waiting) && waiting.followThrough!.computer) {
         // Decision 0057: while the Mac can't be used, a follow-through that needs it waits without asking the model; the chat hears it once.
-        const blocker = blockerNow();
+        const blocker = blockerNow(waiting.followThrough?.terminalApproval?.unlock);
         if (blocker) { await tellBlocked(waiting, blocker).catch(log); await store.defer(due.id, Date.now()).catch(log); continue; }
       }
       active = { id: due.id };
@@ -970,11 +1047,15 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
               "Name the app, copy the text exactly as in prompt, and give the key; or leave asked out.");
           }
           // One wait per step: a second would do it twice.
-          const twin = store.list().find(other => other.conversationId === call.conversationId && ["active", "running"].includes(other.state)
-            && !!other.followThrough?.asked && sameAskedStep(other.followThrough.asked, asked));
+          const twin = store.list().find(other => {
+            const prior = askedFor(other.followThrough);
+            return other.conversationId === call.conversationId && ["active", "running"].includes(other.state) && prior && sameAskedStep(prior, asked);
+          });
           if (twin) throw new OxError("conflict", `A follow-through in this chat already waits to do that step${twin.deadline === null ? "" : ` (until ${isoDate(twin.deadline)})`}.`,
             "Don't set up another. Tell the user it's still waiting and that you'll do it once it's ready.");
         }
+        const preflight = asked && watchPreflightRequested() && condition !== null && deadline !== null && recurrence.type === "interval"
+          ? await approveTerminal(call, asked, condition, deadline, recurrence.seconds) : undefined;
         const beyondFollowUp = richAnswersEnabled() && assistantVoiceEnabled() && input.goalId === undefined && !followUp;
         // A one-time follow-up the user asked for in this chat carries consent for that single run, as creating a Goal watch does: approving it writes that
         // consent (decision 0105, 3c: so its card is answered only at the Host).
@@ -986,10 +1067,11 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         const usedComputer = context.computer?.()?.agentTask?.conversation === call.conversationId;
         const { schedule } = await store.create({ name: input.name, prompt: input.prompt, services: input.services ?? [], condition, deadline,
           conversationId: input.conversation === "current" ? call.conversationId : null, recurrence,
-          ...(followThrough ? { followThrough: { computer: usedComputer, blocked: null, finishing: false, ...asked ? { asked } : {},
+          ...(followThrough ? { followThrough: { computer: !!preflight || usedComputer, blocked: null, finishing: false,
+            ...preflight ? { terminalApproval: preflight.grant } : asked ? { asked } : {},
             ...candidate ? { desktop: candidate.view.target } : {} } } : {}) }, Date.now(), undefined, candidate ? async () => {
               if (!candidate.view.current() || call.signal.aborted) throw new OxError("conflict", "The original desktop observation changed.");
-            } : undefined);
+            } : preflight?.verify);
         // Decision 0084: a task a relay chat's agent writes starts relay work whenever it runs.
         if (context.relayOrigin?.(call.conversationId)) context.relayAuthor?.(schedule.id);
         if (followThrough) await permissions.set(`ox.schedule.execute:${schedule.id}`, "allow");
@@ -1092,9 +1174,17 @@ export const schedulesModule: VMFactory = (context: VMContext) => {
         if (++current.run.models > limits().requests) failScope(current.run, "This Goal check reached its model request limit.", "limit_exceeded");
       },
     } : {}),
-    ...(proactiveAgentEnabled() || desktopProgressEnabled() ? {
+    ...(proactiveAgentEnabled() || desktopProgressEnabled() || watchPreflightEnabled() ? {
       beforeFunction: async (call: FunctionCall) => {
         const follow = follows.get(call.conversationId);
+        if (follow?.terminal?.scope) {
+          await permissions.current();
+          if (!follow.terminal.scope.active()) throw new OxError("cancelled", "The original Terminal watch is no longer authorized.");
+          if (call.name === "ox.computer.observe" && call.args.screenshot === false ||
+              call.name === "ox.computer.open_app" && ["Terminal", "com.apple.Terminal"].includes(String(call.args.app)) ||
+              call.name === (follow.phase === "check" ? "ox.schedule.complete" : "ox.computer.act")) return;
+          throw new OxError("permission_denied", "This watch is limited to the original Terminal task.");
+        }
         if (follow?.phase === "check" && follow.desktop) {
           if (!follow.desktop.active()) throw new OxError("cancelled", "This desktop check is no longer active.");
           if (!["ox.computer.open_app", "ox.computer.observe", "ox.schedule.complete"].includes(call.name))

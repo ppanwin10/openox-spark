@@ -538,14 +538,15 @@ struct WorkspaceMessageMenu: View {
 }
 
 extension WorkspaceClient.Block {
-    var scopedRead: Bool {
-        kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates" || kind.title == "Share one window?")
+    var scopedPermission: Bool {
+        kind.promptKind == "approval" && (kind.title == "Read a folder for this request" || kind.title == "Check Spaces and updates" ||
+            kind.title == "Share one window?" || kind.title == "Allow one Terminal step?")
     }
 
     func permissionText(_ text: String, ui: WorkspaceStrings) -> String {
-        guard scopedRead else { return text }
+        guard scopedPermission else { return text }
         return text.components(separatedBy: "\n").map { line in
-            if line.isEmpty || line.hasPrefix("~/") { return line }
+            if line.isEmpty || line.hasPrefix("~/") || line.hasPrefix("\"") { return line }
             return ui.catalog(line)
         }.joined(separator: "\n")
     }
@@ -740,7 +741,7 @@ struct WorkspaceDecisionCard: View {
                 ForEach(Array((simple ? ["Deny", "Approve"] : prompt.options).enumerated()), id: \.offset) { index, option in
                     let approval = prompt.allowsCustomAnswer ? nil : WorkspaceClient.Chat.Approval(rawValue: option)
                     let title = spaces != nil && approval == .always ? ui("Always allow listing Spaces") :
-                        spaces != nil && approval == .approve ? ui("Approve once") :
+                        (spaces != nil || block.kind.title == "Allow one Terminal step?") && approval == .approve ? ui("Approve once") :
                         approval?.label(site: block.kind.persistentScope == "site", ui: ui) ?? option
                     Button { Task { await session.respond(to: chat, option: option, review: review) } } label: {
                         Text(verbatim: title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -752,7 +753,7 @@ struct WorkspaceDecisionCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspacePress())
-                    .accessibilityHint(block.scopedRead ? block.permissionText(block.kind.prompt ?? "", ui: ui) : "")
+                    .accessibilityHint(block.scopedPermission ? block.permissionText(block.kind.prompt ?? "", ui: ui) : "")
                     .accessibilityIdentifier(simple ? "workspace.\(option.lowercased())" : "workspace.option.\(index)")
                 }
             }

@@ -5,8 +5,8 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { nextOccurrence, validRecurrence, validTimeZone, type Recurrence } from "./schedules-recurrence";
 import { contentState, resetSource, syncContentState } from "./content-state";
-import { desktopProgressEnabled } from "../config";
-import { askedInTerminal, sameAskedStep, terminalCondition, type AskedStep, type Blocker, type DesktopTarget } from "./follow-through";
+import { desktopProgressEnabled, watchPreflightEnabled } from "../config";
+import { askedInTerminal, sameAskedStep, terminalCondition, terminalLine, type AskedStep, type Blocker, type DesktopTarget } from "./follow-through";
 
 export type ScheduleState = "active" | "running" | "paused" | "completed" | "expired";
 export type SpaceCommit = { fileId: string; requestId: string; revision: number; fingerprint: string; at: string; submissionId: string };
@@ -14,7 +14,9 @@ export type ScheduleOutcome = { kind: "succeeded"; commit?: SpaceCommit; report?
 /** Decision 0057: a condition check the user asked for in a chat; checks run quietly and the step runs in that chat. */
 /** `asked`: decision 0073, the final step the person asked for, which runs without the "Run a command" card. */
 export type FollowThrough = { computer: boolean; blocked: Blocker | null; finishing: boolean; asked?: AskedStep; terminalCheck?: TerminalCheck;
-  desktop?: DesktopTarget; desktopCheck?: DesktopCheck };
+  desktop?: DesktopTarget; desktopCheck?: DesktopCheck; terminalApproval?: { target: string; unlock: boolean; text?: string } };
+export const askedFor = (follow?: FollowThrough): AskedStep | undefined => follow?.terminalApproval?.text
+  ? { app: "com.apple.Terminal", text: follow.terminalApproval.text, key: "Enter" } : follow?.asked;
 export interface Schedule {
   id: string; name: string; prompt: string; services: string[]; condition: string | null; deadline: number | null; conversationId: number | null;
   recurrence: Recurrence; nextFireAt: number | null; state: ScheduleState; token: string | null; createdAt: number;
@@ -44,17 +46,33 @@ export const scheduleErrors = {
 };
 const interrupted = "The previous check was interrupted. Review its conversation before resuming.";
 const enabled = (schedule: Schedule) => schedule.state === "active" || schedule.state === "running";
-const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.followThrough?.desktop) ? 3
+const formatOf = (schedules: readonly Schedule[]) => schedules.some(schedule => schedule.followThrough?.terminalApproval) ? 4
+  : schedules.some(schedule => schedule.followThrough?.desktop) ? 3
   : schedules.some(schedule => schedule.goal !== undefined || schedule.lastReport !== undefined
   || schedule.lastOutcome?.kind === "succeeded" && schedule.lastOutcome.report !== undefined) ? 2 : 1;
+function validFormat(version: unknown, schedules: readonly Schedule[]) {
+  const required = formatOf(schedules);
+  return version === 4 ? required === 4 : (version === 1 || version === 2 || version === 3) && version >= required;
+}
 const desktopTargetSchema = Type.Object({
   bundleID: Type.String({ minLength: 1, maxLength: 200, pattern: "^[A-Za-z0-9.-]+$" }),
   pid: Type.Integer({ minimum: 1, maximum: 2147483647 }),
   window: Type.String({ pattern: "^[0-9a-f]{64}$" }),
 }, { additionalProperties: false });
-function requireDesktop(schedule: Schedule) {
+const newApproval = () => new OxError("conflict", "Start a new Terminal watch in the original chat to approve this step.");
+function requireWatch(schedule: Schedule) {
+  const approval = schedule.followThrough?.terminalApproval;
+  if (approval && (!watchPreflightEnabled() || !approval.text || !enabled(schedule))) throw newApproval();
   if (schedule.followThrough?.desktop && !desktopProgressEnabled())
     throw new OxError("conflict", "Checked desktop monitoring is unavailable. The task was not started.");
+}
+function validTerminalApproval(schedule: Schedule, follow: FollowThrough) {
+  const value = follow.terminalApproval;
+  return value === undefined || !!value && typeof value.unlock === "boolean" && typeof value.target === "string" && /^[a-f0-9]{64}$/.test(value.target) &&
+    follow.computer && follow.asked === undefined && follow.desktop === undefined && schedule.deadline !== null &&
+    schedule.deadline > schedule.createdAt && schedule.deadline - schedule.createdAt <= 86_400_000 &&
+    schedule.recurrence.type === "interval" && schedule.recurrence.seconds <= 3_600 && schedule.services.length === 0 &&
+    (value.text === undefined ? schedule.state !== "active" : typeof value.text === "string" && terminalLine(value.text) && schedule.prompt.includes(value.text));
 }
 const text = (value: unknown, maximum: number) => typeof value === "string" && !!value.trim() && value.length <= maximum;
 const instant = (value: unknown) => value === null || (typeof value === "number" && Number.isFinite(value));
@@ -63,6 +81,7 @@ const followThroughValid = (schedule: Schedule) => schedule.followThrough === un
   && typeof schedule.followThrough.computer === "boolean" && typeof schedule.followThrough.finishing === "boolean"
   && (schedule.followThrough.blocked === null || blockers.includes(schedule.followThrough.blocked))
   && (schedule.followThrough.terminalCheck === undefined || Value.Check(terminalCheckSchema, schedule.followThrough.terminalCheck))
+  && validTerminalApproval(schedule, schedule.followThrough)
   && (schedule.followThrough.desktop === undefined ? schedule.followThrough.desktopCheck === undefined
     : schedule.followThrough.computer && schedule.followThrough.asked === undefined && schedule.followThrough.terminalCheck === undefined
       && schedule.recurrence.type === "interval" && !schedule.services.length && Value.Check(desktopTargetSchema, schedule.followThrough.desktop)
@@ -134,9 +153,9 @@ export class ScheduleStore {
     try {
       const raw = await readFile(this.path, "utf8").catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; });
       const stored = raw === undefined ? { version: 1, schedules: [] } : JSON.parse(raw) as { version?: unknown; schedules?: unknown; requests?: unknown };
-      if (stored.version !== 1 && stored.version !== 2 && stored.version !== 3 || !Array.isArray(stored.schedules)) throw new Error("unsupported storage version");
+      if (!Array.isArray(stored.schedules)) throw new Error("unsupported storage version");
       const schedules = validated(structuredClone(stored.schedules as Schedule[]));
-      if (stored.version < formatOf(schedules)) throw new Error("Scoped schedules require their original storage version; no legacy fallback is permitted.");
+      if (!validFormat(stored.version, schedules)) throw new Error("Scoped schedules require their original storage version; no legacy fallback is permitted.");
       this.schedules = schedules;
       this.requests = receipts(stored.requests);
       this.failure = undefined;
@@ -154,7 +173,7 @@ export class ScheduleStore {
     if (this.failure) throw new OxError("unavailable", "The original schedules owner is unavailable.");
     const file = await contentState(this.path);
     const source = file ? JSON.parse(new TextDecoder().decode(file.data)) : { version: 1, schedules: [] };
-    if (source.version !== 1 && source.version !== 2 && source.version !== 3 || !Array.isArray(source.schedules) || source.version < formatOf(source.schedules)
+    if (!Array.isArray(source.schedules) || !validFormat(source.version, source.schedules)
       || JSON.stringify(validated(source.schedules)) !== JSON.stringify(this.schedules)
       || JSON.stringify(receipts(source.requests)) !== JSON.stringify(this.requests)) throw new OxError("conflict", "The original schedules file changed.");
     return { data: { schedules: { version: source.version, schedules: this.list(), requests: structuredClone(this.requests) } },
@@ -190,6 +209,10 @@ export class ScheduleStore {
   }
 
   private async save(schedules: Schedule[], requests = this.requests) {
+    for (const schedule of schedules) {
+      const approval = schedule.followThrough?.terminalApproval;
+      if (approval && !enabled(schedule)) delete approval.text;
+    }
     validated(schedules);
     receipts(requests);
     await mkdir(join(this.path, ".."), { recursive: true, mode: 0o700 });
@@ -241,6 +264,7 @@ export class ScheduleStore {
       const schedule = ScheduleStore.find(schedules, id);
       if (schedule.state === "running") throw scheduleErrors.running();
       const name = edit.name.trim(), prompt = edit.prompt.trim(), condition = edit.condition?.trim() || null;
+      if (schedule.followThrough?.terminalApproval) throw newApproval();
       if (schedule.followThrough?.desktop && (prompt !== schedule.prompt || condition !== schedule.condition || edit.recurrence.type !== "interval"))
         throw new OxError("conflict", "Start a new desktop check from the original chat to change the task.");
       if (!name || name.length > 500 || !prompt || prompt.length > scheduleLimits.text || (condition !== null && condition.length > scheduleLimits.text)) throw scheduleErrors.invalid();
@@ -263,7 +287,7 @@ export class ScheduleStore {
   rebind(from: number, to: number) {
     return this.mutate(async schedules => {
       if (!schedules.some(schedule => schedule.conversationId === from || schedule.lastConversationId === from)) return;
-      await this.save(schedules.map(schedule => schedule.followThrough?.desktop ? schedule : ({ ...schedule, ...(schedule.conversationId === from ? { conversationId: to } : {}),
+      await this.save(schedules.map(schedule => schedule.followThrough?.desktop || schedule.followThrough?.terminalApproval ? schedule : ({ ...schedule, ...(schedule.conversationId === from ? { conversationId: to } : {}),
         ...(schedule.lastConversationId === from ? { lastConversationId: to } : {}) })));
     });
   }
@@ -297,7 +321,7 @@ export class ScheduleStore {
       const schedule = ScheduleStore.find(schedules, id);
       if (value && schedule.state === "running") return structuredClone(schedule);
       if (value) {
-        requireDesktop(schedule);
+        requireWatch(schedule);
         if (schedule.deadline !== null && schedule.deadline <= now) throw scheduleErrors.future();
         const next = nextOccurrence(schedule.recurrence, now);
         if (next === undefined) throw scheduleErrors.future();
@@ -370,7 +394,7 @@ export class ScheduleStore {
     return this.mutate(async schedules => {
       if (verify) await verify();
       const schedule = ScheduleStore.find(schedules, id);
-      requireDesktop(schedule);
+      requireWatch(schedule);
       if (schedule.state === "running") throw scheduleErrors.running();
       if (schedule.deadline !== null && schedule.deadline <= now) throw scheduleErrors.future();
       schedule.nextFireAt = now;
@@ -382,7 +406,7 @@ export class ScheduleStore {
   claim(id: string, now: number) {
     return this.mutate(async schedules => {
       const schedule = ScheduleStore.find(schedules, id);
-      requireDesktop(schedule);
+      requireWatch(schedule);
       if (schedule.state !== "active" || (schedule.deadline !== null && schedule.deadline <= now)) throw scheduleErrors.missing();
       const token = crypto.randomUUID();
       Object.assign(schedule, { state: "running", token, lastConversationId: null });
@@ -439,9 +463,11 @@ export class ScheduleStore {
   spendAsked(id: string, token: string | undefined) {
     return this.mutate(async schedules => {
       const schedule = schedules.find(entry => entry.id === id);
-      if (!schedule?.followThrough?.asked || !schedule.followThrough.finishing || !token || schedule.token !== token) throw scheduleErrors.missing();
-      const { asked: _used, ...rest } = schedule.followThrough;
-      schedule.followThrough = rest;
+      if (!schedule?.followThrough?.finishing || !askedFor(schedule.followThrough) || !token || schedule.token !== token) throw scheduleErrors.missing();
+      if (schedule.followThrough.terminalApproval) {
+        if (!watchPreflightEnabled() || schedule.state !== "running" || !schedule.deadline || schedule.deadline <= Date.now()) throw newApproval();
+        delete schedule.followThrough.terminalApproval.text;
+      } else delete schedule.followThrough.asked;
       await this.save(schedules);
     });
   }
@@ -465,7 +491,7 @@ export class ScheduleStore {
   renew(id: string, deadline: number, now: number) {
     return this.mutate(async schedules => {
       const schedule = ScheduleStore.find(schedules, id);
-      requireDesktop(schedule);
+      requireWatch(schedule);
       if (!schedule.followThrough || schedule.state !== "expired" || deadline <= now) throw scheduleErrors.invalid();
       Object.assign(schedule, { state: "active", token: null, deadline, nextFireAt: now });
       schedule.followThrough = { ...schedule.followThrough, blocked: null, finishing: false };
@@ -491,8 +517,12 @@ export class ScheduleStore {
   recover(followThrough = false) {
     return this.mutate(async schedules => {
       const running = schedules.filter(schedule => schedule.state === "running");
-      for (const schedule of running) Object.assign(schedule, followThrough && schedule.followThrough && !schedule.followThrough.finishing ? { state: "active", token: null }
-        : { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
+      for (const schedule of running) {
+        const follow = schedule.followThrough;
+        const unspent = !follow?.terminalApproval || !!follow.terminalApproval.text;
+        Object.assign(schedule, followThrough && follow && !follow.finishing && unspent ? { state: "active", token: null }
+          : { state: "paused", token: null, lastOutcome: { kind: "failed", message: interrupted } });
+      }
       if (running.length) await this.save(schedules);
       return running.length;
     });

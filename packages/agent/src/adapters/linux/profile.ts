@@ -183,6 +183,7 @@ export interface LinuxProfileOptions {
   followThroughUntilDone?: boolean;
   terminalProgress?: boolean;
   desktopProgress?: boolean;
+  watchPreflight?: boolean;
   /** Decision 0074: the chat's view marks where a follow-through's own step begins. */
   clearStatus?: boolean;
   /** Decision 0076: a card the person hands back doesn't hold the person's own turn; its answer starts a new turn (onHandoff). */
@@ -432,7 +433,7 @@ export class LinuxProfile {
     this.state = join(options.directory, "state");
     this.names = supportedFunctions(Object.keys(options.functions?.handlers ?? {}));
     this.supported = new Set(this.names);
-    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
+    this.contracts = scriptContracts(this.names, { fastComputerUse: options.fastComputerUse === true, followThroughUntilDone: options.followThroughUntilDone === true, desktopProgress: options.desktopProgress === true, watchPreflight: options.watchPreflight === true, computerTrust: options.computerTrust === true, nonblockingHandoffs: options.nonblockingHandoffs === true, clearTools: options.clearTools === true });
     this.directNames = options.directTools ? [...directFunctions, ...(options.planning ? planningDirectFunctions : []), ...(options.browserJobs ? browserJobFunctions : []), ...computerUseFunctions,
       ...options.personalLearning ? learningDirectFunctions : [],
       // Decision 0082 (12b): This iPhone sets reminders (local notifications) without the proactive agent's planning.
@@ -1509,7 +1510,7 @@ export class LinuxProfile {
   private async invoke(id: number, name: string, args: unknown, signal: AbortSignal, clock: ExecutionClock, step: Step, publish: () => Promise<void>, execution: ExecutionBudget, dispatch: ScriptCall, requestID: string) {
     if (this.options.clearTools) args = withAliases(name, args);
     const fn = checkedCall(name, args, this.supported, { fastComputerUse: this.options.fastComputerUse === true, followThroughUntilDone: this.options.followThroughUntilDone === true, computerTrust: this.options.computerTrust === true, nonblockingHandoffs: this.options.nonblockingHandoffs === true,
-      desktopProgress: this.options.desktopProgress === true, clearTools: this.options.clearTools === true });
+      desktopProgress: this.options.desktopProgress === true, watchPreflight: this.options.watchPreflight === true, clearTools: this.options.clearTools === true });
     if (this.options.browserJobs && this.live(id).evidenceMode === "act") {
       if (fn === "ox.web.browser.executeScript") throw new OxError("permission_denied", "Browser jobs do not run raw page scripts. Use ox.web.browser.interact to click, type, select or press, and ox.web.browser.readText or getPageState to read the page.");
       if (fn === "ox.web.browser.showPage") throw new OxError("permission_denied", "In a browser job, hand the page to the user with ox.web.browser.waitForUserInteraction (or signIn/humanCheck) so they can take over and hand back; do not just show the page.");
@@ -3546,12 +3547,15 @@ export class LinuxProfile {
       "Follow through on what the user asks, the way a dependable assistant would.",
       "When the user tells you to do something (\"tell the agent …\", \"send it\", \"reply to …\"), do it; don't ask whether they want you to. Cards for final send, pay, order, book and delete steps, Terminal commands and the user's own Ask rules appear by themselves, so don't ask in text first.",
       `When the step can only happen after something else finishes or changes (an app or agent finishes, a download completes, a page changes) and your tools can check it, look now. If it's already true, do the step now. If not, set up a follow-through: call ${create} with frequency interval, intervalSeconds 60 (up to 600 for slow things), a condition saying what must be true, ${untilDone ? "the user's deadline if they gave one (within 24 hours; leave it out otherwise, and it waits 24 hours)" : "a deadline within 24 hours (2 hours from now if the user gave none)"}, conversation current, and a self-contained prompt with the exact final step, including the full text to type or send. Then tell the user in one plain sentence what you're waiting for and that you'll do it and tell them here, without naming follow-throughs, schedules or checks. Ox checks quietly, does the step in this chat once the condition is met, tells the user if it gets blocked (for example the Mac is locked) and carries on by itself once it's unblocked.`,
-      ...untilDone ? [
+      ...untilDone && this.options.watchPreflight ? [
+        "Only for a Terminal line the user explicitly requested, first observe the intended window with screenshot false in this request. Include asked with app Terminal, that exact single line from prompt, and key Enter. Name Terminal in the condition. A one-use approval is shown before starting. Never include credentials, approvals, choices or unrelated steps. If denied, expired or unavailable, do not substitute a weaker wait or promise delivery. A new request needs a new check.",
+      ] : untilDone ? [
         "When the user's own message asked for that final step (\"wait until it's finished, then send this\"), add asked with the app, the exact text and the key that sends it (the text must appear in prompt exactly). That step then runs without a card: type the text, then press the key once, with nothing else in that app before or between (a click, scroll or other key there makes it ask).",
         `If a follow-through ran out of time before it was done and the user asks about it or still wants the step, look now, and check ${list}: if one already waits for it again, just say so. If it's done, do the step; if not, set the follow-through up again with ${create} (with the same asked step if they had asked for it). Don't ask whether to keep waiting.`,
       ] : [],
       "Never say you're watching, waiting or will do something later unless you set up a follow-through or a scheduled check in this turn: once you reply, nothing else runs. You can't wait or sleep inside a step.",
-      "If the Mac is locked or unavailable when you need it, set up the follow-through anyway and say it will carry on once the Mac is back. Don't ask the user to tell you when it's unlocked.",
+      this.options.watchPreflight ? "If the Mac is unavailable, explain the blocker. An ordinary read-only reminder is not authorization for future input."
+        : "If the Mac is locked or unavailable when you need it, set up the follow-through anyway and say it will carry on once the Mac is back. Don't ask the user to tell you when it's unlocked.",
       `When the user asks whether something you're following through on is done, check it with ${list} before answering.`,
       ...this.options.desktopProgress ? [
         `When the user asks to monitor a desktop app, first observe its current work with screenshot false. Include that observation ID as watchObservation in ${create}, with an interval, conversation current, and the actual condition in the app. The deadline is a hard stop, not the condition. Never promise a check at or after it. If the view cannot be verified, explain that instead of creating a weaker wait. Do not use watchObservation for Terminal, public pages or ordinary reminders.`,

@@ -199,7 +199,8 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
       confirm: t("done"), cancel: false, testID: "arguments-dialog" }) },
     icon("info", 18)) : null;
   const keeps = (option: string) => context.keeps?.(kind, { answer: option }) === true;
-  const scopedRead = kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates" || kind.title === "Share one window?";
+  const terminal = kind.title === "Allow one Terminal step?";
+  const scopedRead = terminal || kind.title === "Read a folder for this request" || kind.title === "Check Spaces and updates" || kind.title === "Share one window?";
   const card = h("div", { className: `request-card${watch ? " watch-approval" : scopedRead ? " roomy scoped-read" : ""}`, "data-testid": "pending-approval", "data-keeps": kind.options.some(keeps) ? "" : null,
     "data-chat": kind.options.includes("Approve for this chat") ? "" : null },
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },
@@ -211,7 +212,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,
     "data-keeps": keeps(option) ? "" : null, onclick: () => void respond(context, card, { promptId: kind.promptId, answer: option }) },
     kind.persistentScope === "site" && option === "Always approve" ? t("ppAllowSite")
-      : spaces && option === "Always approve" ? t("spaceReadAlways") : spaces && option === "Approve" ? t("approveOnce") : approvalLabels[option]!()))));
+      : spaces && option === "Always approve" ? t("spaceReadAlways") : (spaces || terminal) && option === "Approve" ? t("approveOnce") : approvalLabels[option]!()))));
   return card;
 }
 

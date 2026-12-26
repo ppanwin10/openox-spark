@@ -2,7 +2,7 @@ import { OxError, windowImageAction, type FunctionCall, type PromptAnswer, type 
 import { localDeviceID } from "../auth";
 import { clearStatusEnabled, computerOutlineOnly, computerPageEnabled, computerTakeOverEnabled, computerTrustEnabled, computerUseEnabled, fastComputerUseEnabled, macUnlockEnabled } from "../config";
 import { isDesktopKey, type AgentTask, type CommandResult, type Computer } from "../computer";
-import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, terminalProgressEnabled, visibleTerminalEnabled, windowViewEnabled, windowViewRequested } from "../config";
+import { computerEventsEnabled, computerFastFieldsEnabled, computerFieldProgressEnabled, computerPlansEnabled, createJSON, remoteAccessScreenEnabled, talkGuideEnabled, terminalProgressEnabled, visibleTerminalEnabled, watchPreflightEnabled, windowViewEnabled, windowViewRequested } from "../config";
 import { unlink } from "node:fs/promises";
 import { approvalAnswer, Approvals, recordApproval } from "./approvals";
 import { commitLabel, secretField } from "./browser/session";
@@ -354,7 +354,7 @@ export const computerUseModule: VMFactory = context => {
     }
   };
   const forget = (conversation: number) => {
-    if (follows.candidate?.conversation === conversation) follows.candidate = undefined;
+    follows.clearCandidate(conversation);
     if (owner?.conversation !== conversation) return;
     latest = undefined;
     front = unknownFront();
@@ -377,7 +377,12 @@ export const computerUseModule: VMFactory = context => {
     }
     const follow = follows.get(call.conversationId);
     if (follow) follows.usedComputer(call.conversationId);
-    if (follows.candidate?.conversation === call.conversationId) follows.candidate = undefined;
+    follows.clearCandidate(call.conversationId);
+    if (follow?.terminal?.scope && (!follow.terminal.scope.active() || context.relayOrigin?.(call.conversationId) ||
+        op === "open_app" && !["Terminal", "com.apple.Terminal"].includes(String(call.args.app)) ||
+        op === "observe" && (call.name !== "ox.computer.observe" || call.args.screenshot !== false) ||
+        op !== "act" && follow.typed !== undefined && !follow.terminal.sent))
+      throw new OxError("permission_denied", "Only the approved Terminal window and step are available.");
     if (follow?.desktop) {
       const watch = follow.desktop;
       if (op !== "act") watch.view = undefined;
@@ -457,7 +462,7 @@ export const computerUseModule: VMFactory = context => {
         return paused || handed ? { paused: true } : undefined;
       }
       // Nobody sees a quiet check, so it doesn't wait on a card: it ends, and the next check tries again.
-      if (follows.check(call.conversationId)) { log(call, "paused", app, " by=check"); return { paused: true }; }
+      if (follows.check(call.conversationId) || follows.get(call.conversationId)?.terminal?.scope) { log(call, "paused", app, " by=check"); return { paused: true }; }
       paused = true;
       // Decision 0092: who paused it is kept (the device that took control, after it has let go), so the card says what happened.
       const before = computerTakeOverEnabled() && task.state.kind === "paused" ? task.state : undefined;
@@ -503,8 +508,9 @@ export const computerUseModule: VMFactory = context => {
   /** Decision 0058: the Mac is locked. With a saved password the Mac app unlocks it. Decision 0059: otherwise, in a chat the user can see,
    * the unlock card waits until it's unlocked (never in a quiet check). `asked`: the user asked for it (ox.computer.unlock), so the model says so. */
   const unlockFor = async (call: FunctionCall, computer: Computer, asked = false) => {
-    const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check";
+    const follow = follows.get(call.conversationId), chat = follow?.chat ?? call.conversationId, quiet = follow?.phase === "check" || !!follow?.terminal?.scope;
     let note = "", missed = false;
+    if (follow?.terminal?.scope?.unlock === false) return;
     if (computer.desktop.unlockSaved) {
       const outcome = await computer.unlock();
       log(call, "unlock", null, ` result=${outcome}`);
@@ -829,9 +835,12 @@ export const computerUseModule: VMFactory = context => {
     const follow = follows.get(call.conversationId);
     const progress = !after && call.name === "ox.computer.observe" && terminalProgressEnabled() && (!follow || !!follow.terminal);
     const terminal = progress ? follow?.terminal : undefined;
+    const watchTerminal = progress && watchPreflightEnabled() && !wanted && !call.page &&
+      (!!terminal?.scope || !follow && approvals.byPerson(call) && !approvals.liveSpeech(call) && !context.relayOrigin?.(call.conversationId));
     const result = await send(call, computer, task, "observe", { screenshot: images, maxWidth: 1280, maxHeight: 800, maxElements: limits.elements,
       ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
       ...progress ? { terminalProgress: true } : {},
+      ...watchTerminal ? { watchTerminal: true } : {},
       ...review ? { checkedPlan: 1, reviewWindow: true } : {},
       ...run && outlineOnly ? { checkedPlan: 1, ...frame || named ? { checkVisibility: true } : {} } : {} });
     if (result === "stopped") return "stopped" as const;
@@ -925,17 +934,36 @@ export const computerUseModule: VMFactory = context => {
       }
     }
     latest = { ...observation, ...(screenshot ? { screenshot } : {}) };
-    if (terminal && observation.app?.bundleID === "com.apple.Terminal" && observation.window && data.truncated === false && !truncated &&
+    if ((terminal || watchTerminal) && observation.app?.bundleID === "com.apple.Terminal" && observation.window && data.truncated === false && !truncated &&
       Array.isArray(data.elements) && data.elements.length === observation.elements.size) {
-      const areas = [...observation.elements.values()].filter(item => item.terminalText && item.terminalText !== "unavailable");
+      const elements = [...observation.elements.values()];
+      const areas = elements.filter(item => item.terminalText && item.terminalText !== "unavailable");
       const area = areas[0];
-      if (areas.length === 1 && area?.value?.trim() && (area.terminalText === "visible" || area.terminalText === "visible-tail")) {
+      const binding = watchTerminal && typeof data.terminalTarget === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(data.terminalTarget) &&
+        observation.window.title.trim() && observation.window.title.length < 300 && !secretField.test(observation.window.title) && !elements.some(secret)
+        ? data.terminalTarget : undefined;
+      if ((!watchTerminal || binding) && areas.length === 1 && area?.value?.trim() && (area.terminalText === "visible" || area.terminalText === "visible-tail")) {
         const at = Date.now();
-        terminal.view = terminalView(observation.app.pid, observation.window.title, area.value, area.terminalText, () =>
+        const view = terminalView(observation.app.pid, observation.window.title, area.value, area.terminalText, () =>
           latest?.id === observation.id && computer.agentTask === task && !task.stopped.aborted && task.state.kind !== "paused" &&
           computer.personEpoch === person && computer.planEpoch === bridge && !computer.controllers.length && computer.agentEnabled &&
-          computer.desktop.bridge && !computer.desktop.locked && computer.desktop.screen && computer.desktop.accessibility && Date.now() - at < 60_000);
+          computer.desktop.bridge && !computer.desktop.locked && computer.desktop.screen && computer.desktop.accessibility && Date.now() - at < 60_000 &&
+          (!binding || watchPreflightEnabled() && verdict(computer, observation.app) === "allow"), binding);
+        if (view && binding && (secretField.test(area.value) || /密码|验证码|动态口令|支付口令|银行卡号/u.test(area.value))) {
+          view.decision = true;
+          delete area.value;
+        }
+        if (terminal) terminal.view = view;
+        else {
+          const request = approvals.requestOf(call);
+          if (view?.current() && request) follows.terminalCandidate = { conversation: call.conversationId, request, view };
+        }
       }
+    }
+    if (terminal?.scope && (!terminal.scope.active() || !terminal.view?.current() || terminal.view.target !== terminal.scope.target)) {
+      terminal.uncertainInput = true;
+      forget(call.conversationId);
+      throw new OxError("invalid_state", "The approved Terminal window or tab changed. No content was shared.");
     }
     binned = false;
     log(call, "observe", observation.app, ` elements=${observation.elements.size}${truncated ? " truncated" : ""}${observation.windowImage ? " window-image" : screenshot ? " screenshot" : ""}`);
@@ -963,14 +991,16 @@ export const computerUseModule: VMFactory = context => {
       };
       let target: Named = { name };
       const picked = computerTrustEnabled() && Object.keys((await approvals.current()).actions).some(key => key.startsWith("ox.computer.app:"));
-      const desktop = follows.get(call.conversationId)?.desktop;
-      if (desktop || policy.mode === "allowlist" || Object.keys(policy.rules).length || picked) {
+      const desktop = follows.get(call.conversationId)?.desktop, scope = follows.get(call.conversationId)?.terminal?.scope;
+      if (scope || desktop || policy.mode === "allowlist" || Object.keys(policy.rules).length || picked) {
         const resolved = await send(call, computer, task, "open_app", { app: name, resolve: true });
         if (resolved === "stopped") return halted(call, task);
         if (!resolved.ok) throw missing(resolved);
         const found = appOf(isObject(resolved.data) ? resolved.data.app : undefined);
         if (desktop && (!desktop.active() || found?.bundleID !== desktop.target.bundleID || found.pid !== desktop.target.pid))
           throw new OxError("invalid_state", "The original application is no longer running. Nothing was opened.");
+        if (scope && (!scope.active() || found?.bundleID !== "com.apple.Terminal" || verdict(computer, found) !== "allow"))
+          throw new OxError("invalid_state", "Terminal is no longer available for this watch.");
         target = found ?? target;
       }
       const asking = await enforce(call, computer, [target]), install = isInstaller(target);
@@ -1014,6 +1044,9 @@ export const computerUseModule: VMFactory = context => {
         }
       };
       const checkTerminal = () => {
+        if (terminal?.scope && (!terminal.scope.active() || terminal.sent || !terminal.expected || !terminal.view?.binding ||
+            terminal.view.target !== terminal.scope.target || terminal.uncertainInput))
+          throw new OxError("invalid_state", "The approved Terminal step is unavailable or already used. Do not retry.");
         if (!terminal?.expected || terminal.sent) return;
         const view = terminal.view;
         if (!terminalProgressEnabled() || terminal.uncertainInput || !view?.current() || view.decision || view.target !== terminal.expected.target ||
@@ -1046,6 +1079,13 @@ export const computerUseModule: VMFactory = context => {
       const subject = element ?? (point ? at(point, call.conversationId) : ["type", "press"].includes(action) ? focused : undefined);
       const drop = action === "drag" ? at({ x: Number(call.args.toX), y: Number(call.args.toY) }, call.conversationId) : undefined;
       const asking = await enforce(call, computer, apps);
+      if (terminal?.scope && (asking || planned || !follow?.asked || checked.bundleID !== "com.apple.Terminal" ||
+          target || commits || call.args.observe === true || subject && secret(subject) ||
+          !(action === "type" && follow.typed === undefined && typed === follow.asked.text ||
+            action === "press" && key === "Enter" && follow.typed === follow.asked.text))) {
+        terminal.uncertainInput = true;
+        throw new OxError("permission_denied", "Only the original line followed by Return once was approved. No input sent.");
+      }
       if (planned && (asking || !element || secret(element) || element.enabled === false || cardAnswered || isTerminal(checked) || isInstaller(checked) || isSettings(checked)))
         throw new OxError("permission_denied", "This control needs a separate decision. No planned input was sent.");
       if (subject && secret(subject) && typesInto(action, key)) return handOver(call, computer, task, checked, "secure", subject.label);
@@ -1080,9 +1120,11 @@ export const computerUseModule: VMFactory = context => {
         checkDesktop();
         checkTerminal();
         if (desktop) desktop.view = undefined;
+        if (terminal?.scope) terminal.uncertainInput = true;
         return send(call, computer, task, "act", { action, ...(element ? { element: element.id } : point ?? {}),
           ...visibleTerminalEnabled() ? { visibleTerminal: true } : {},
           ...terminal?.expected && !terminal.sent ? { terminalInput: true, terminalStart: follow?.typed === undefined } : {},
+          ...terminal?.scope ? { terminalTarget: terminal.view?.binding, ...action === "press" ? { terminalLine: follow?.typed } : {} } : {},
           ...(action === "drag" ? { toX: call.args.toX, toY: call.args.toY } : {}), ...(action === "type" ? { text: call.args.text } : {}), ...(action === "press" ? { key } : {}),
           ...(action === "scroll" ? { deltaX: call.args.deltaX ?? 0, deltaY: call.args.deltaY ?? 0 } : {}), pid: checked.pid, ...cardAnswered ? { activate: true } : {}, ...trash ? { trash: true } : {},
           ...planned ? { checkedPlan: 1, stepID: planned.stepID, windowID: planned.windowID, controlID: planned.controlID,
@@ -1095,7 +1137,14 @@ export const computerUseModule: VMFactory = context => {
       if (planned && (committing || found)) throw new OxError("permission_denied", "Use the ordinary approval path for this action.");
       // Decision 0073: the key the person asked a follow-through to press, in that app, right after exactly the text they asked for, runs without the
       // "Run a command" card; once (a final step has an asked-for step only with the gate on). Any other commit step, or an app with its own Ask rule, still asks.
-      const asked = action === "press" && found?.kind === "terminal" && apps.length === 1 && !committing && !asking && await follows.askedStep(call.conversationId, checked, key);
+      if (terminal?.scope) {
+        if (!follow || !follows.spent || committing || (action === "type" ? !!found : found?.kind !== "terminal"))
+          throw new OxError("permission_denied", "This step requires a separate decision.");
+        if (action === "type") await follows.spent(follow.schedule, follow.token);
+        await approvals.current();
+      }
+      const asked = action === "press" && found?.kind === "terminal" && apps.length === 1 && !committing && !asking &&
+        (!!terminal?.scope || await follows.askedStep(call.conversationId, checked, key));
       if ((committing || found && permission !== "allow" || asking) && !asked) {
         const answer = await decide(found?.kind, trash);
         if (answer) return answer;
@@ -1119,6 +1168,7 @@ export const computerUseModule: VMFactory = context => {
       }
       if (result === "stopped") return halted(call, task);
       if (!result.ok) {
+        if (terminal?.scope) throw new OxError("invalid_state", "The Terminal step could not be verified. Do not retry.");
         // Decision 0071: an own_app refusal says what of OpenOx's covers the point; with nothing said, OpenOx itself is the app in front.
         const covering = result.error === "own_app" && (result.message === "notice" || result.message === "window") ? result.message : undefined;
         log(call, "act", checked, ` action=${action} error=${result.error}${covering ? ` covering=${covering}` : ""}`);
@@ -1144,6 +1194,11 @@ export const computerUseModule: VMFactory = context => {
         throw failure(call, result.error, "act", result.message);
       }
       const data = isObject(result.data) ? result.data : {}, next = appOf(data.app);
+      if (terminal?.scope) {
+        if (!terminal.scope.active() || !sameApp(next, checked) || data.terminalTarget !== terminal.view?.binding ||
+            action === "type" && data.changed !== true) throw new OxError("invalid_state", "The Terminal input was not confirmed. Do not repeat it.");
+        terminal.uncertainInput = false;
+      }
       if (desktop) {
         if (!sameApp(next, checked) || data.changed === false) {
           desktop.changed = true;
@@ -1380,7 +1435,7 @@ export const computerUseModule: VMFactory = context => {
     },
     conversationRemoved: async id => { forget(id); },
     requestSettled: async id => {
-      if (follows.candidate?.conversation === id) follows.candidate = undefined;
+      follows.clearCandidate(id);
       if (latest?.conversation === id) delete latest.windowImage;
     },
   };

@@ -56,6 +56,7 @@ final class DesktopAgent {
     private var observations = 0
     private var windowID: String?
     private var controlIDs: [AXUIElement: String] = [:]
+    private var terminalTargets: [(window: AXUIElement, field: AXUIElement, id: String, expires: Date)] = []
     private var usedStep: String?
     private var readiness: InputReadiness?
 
@@ -98,11 +99,21 @@ final class DesktopAgent {
         observations += 1
         let checking = message["checkedPlan"] != nil
         let reviewWindow = checking && message["reviewWindow"] as? Bool == true
+        let watchTerminal = message["watchTerminal"] as? Bool == true && message["terminalProgress"] as? Bool == true && !screenshot
         let previous = outline.checkedWindow
         outline = DesktopOutline.read(NSWorkspace.shared.frontmostApplication, limit: limit, prefix: "o\(observations)e", checked: checking,
-                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow,
+                                      visibleTerminal: message["visibleTerminal"] as? Bool == true, reviewWindow: reviewWindow || watchTerminal,
                                       terminalProgress: message["terminalProgress"] as? Bool == true)
         var data = outline.json
+        if watchTerminal, !outline.truncated, !outline.protectedContent, let window = outline.checkedWindow,
+           let field = outline.currentTerminalFocus(outline.app?.processIdentifier, target: nil, starting: true) {
+            terminalTargets.removeAll { $0.expires <= Date() }
+            let index = terminalTargets.firstIndex { $0.window == window && $0.field == field }
+            let id = index.map { terminalTargets.remove(at: $0).id } ?? UUID().uuidString
+            if terminalTargets.count >= 32 { terminalTargets.removeFirst() }
+            terminalTargets.append((window, field, id, Date().addingTimeInterval(86_400)))
+            data["terminalTarget"] = id
+        }
         if reviewWindow {
             invalidatePlan()
             reviewed = ReviewedWindow(outline)
@@ -224,10 +235,19 @@ final class DesktopAgent {
             point = CGPoint(x: x, y: y)
         }
         if let checked, let aim = action == "scroll" ? point ?? CGPoint(x: 0.5, y: 0.5) : point, let refused = Self.owner(at: aim, checked: checked) { return refused }
-        if message["terminalInput"] as? Bool == true {
+        let terminalTarget = message["terminalTarget"] as? String
+        if message["terminalInput"] as? Bool == true || terminalTarget != nil {
+            let starting = message["terminalStart"] as? Bool == true
+            let line = message["terminalLine"] as? String
             guard point == nil, action == "press" || action == "type",
-                  outline.currentTerminalFocus(checked, target: target?.element, starting: message["terminalStart"] as? Bool == true),
+                  let field = outline.currentTerminalFocus(checked, target: target?.element, starting: starting, inserted: line),
                   !stopped() else { return Self.failure("front_changed") }
+            if let terminalTarget {
+                guard target == nil, !checking, message["activate"] == nil,
+                      terminalTargets.contains(where: { $0.id == terminalTarget && $0.window == outline.checkedWindow && $0.field == field && $0.expires > Date() }),
+                      starting ? action == "type" && line == nil : action == "press" && message["key"] as? String == "Enter" && line != nil
+                else { return Self.failure("front_changed") }
+            }
         }
         let events = checking && message["waitForChange"] as? Bool == true
         if events, let target, let checked {
@@ -303,6 +323,7 @@ final class DesktopAgent {
             return DesktopOutline.element(root, kAXFocusedWindowAttribute).flatMap { DesktopOutline.string($0, kAXTitleAttribute) }
         }
         var data: [String: Any] = ["app": front.map(DesktopOutline.describe) as Any? ?? NSNull(), "window": window.map { ["title": $0] } as Any? ?? NSNull()]
+        if let terminalTarget { data["terminalTarget"] = terminalTarget }
         data["focused"] = DesktopOutline.focusedSummary(visibleTerminal: visibleTerminal) as Any? ?? NSNull()
         if checking, let windowID, let front, DesktopOutline.element(AXUIElementCreateApplication(front.processIdentifier), kAXFocusedWindowAttribute) == outline.checkedWindow {
             data["windowID"] = windowID
