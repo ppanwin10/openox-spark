@@ -3234,6 +3234,7 @@ test("TGP-02 one task grant covers real operations on each event, never the iden
     expect((await viewOf(f.api, made.chat)).pendingPrompt).toBeFalsy();
     const records = await f.host.profile.approvalHistory.list();
     expect(records.filter(item => item.decision === "approved")).toHaveLength(1);
+    expect(records.find(item => item.decision === "approved")?.scope).toBe("task");
     expect(JSON.stringify(f.requests)).not.toContain(window);
   });
 }, 70_000);
@@ -3412,6 +3413,45 @@ test("TGP-07b direct task editor authorization stays local, declarative and revo
     expect((await f.local(`/api/schedules/${schedule.id}/authorization`, "DELETE")).ok).toBeTrue();
     expect((await f.api(`/api/schedules/${schedule.id}/run`, "POST")).status).toBe(409);
   });
+}, 60_000);
+
+test("TGP-07c the manual recurring editor lists permissions without a switch and submits just the selected operations", async () => {
+  const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
+  try {
+    await fixture({ rich: true, planning: true, shell: true }, async f => {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US", serviceWorkers: "block" });
+      const [name, ...value] = f.localCookie.split("=");
+      await page.context().addCookies([{ name: name!, value: value.join("="), url: f.origin }]);
+      page.setDefaultTimeout(8_000);
+      await page.goto(`${f.origin}/#/activity`);
+      const start = page.getByTestId("onboarding-start");
+      if (await start.waitFor({ timeout: 3000 }).then(() => true, () => false)) await start.click();
+      await page.getByTestId("automation-new").click();
+      await page.getByTestId("automation-new-schedule").click();
+      const form = page.getByTestId("schedule-editor"), scope = form.getByTestId("task-grant-review");
+      await scope.waitFor();
+      await form.getByTestId("schedule-repeat").selectOption("once");
+      expect(await scope.isVisible()).toBeFalse();
+      await form.getByTestId("schedule-repeat").selectOption("interval");
+      await form.getByTestId("schedule-name").fill("Local task list");
+      await form.getByTestId("schedule-prompt-field").fill("Summarize my tasks.");
+      await scope.getByTestId("task-operation-readTodos").check();
+      expect(await form.getByTestId("schedule-enabled").isChecked()).toBeTrue();
+      expect(await form.getByTestId("dialog-confirm").innerText()).toContain("Authorize");
+      expect(await scope.innerText()).toContain("revoke");
+      expect(await tasks(f)).toEqual([]);
+      if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, "tgp-manual.png"), animations: "disabled" });
+      const saved = page.waitForResponse(response => response.url().endsWith("/api/schedules") && response.request().method() === "POST");
+      await form.getByTestId("dialog-confirm").click();
+      expect((await saved).status()).toBe(201);
+      const rows = await tasks(f);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.authorization?.operations).toEqual(["notify", "readTodos"]);
+      expect(rows[0]!.state).toBe("active");
+      await page.context().close();
+    });
+  } finally { await browser.close(); }
 }, 60_000);
 
 test("TGP-07 review all permissions in chat, inspect from Activity and revoke from the task itself", async () => {
