@@ -48,20 +48,23 @@ struct InterruptionJourney {
         guard let chat = URL(string: "#/c/7", relativeTo: host.home)?.absoluteURL else { throw Failure.page(#line) }
         paint.begin()
         try await wait { paint.state == .delayed }
-        let ordinary = paint.delayMessage
+        let ordinary = paint.message
         web.load(URLRequest(url: chat))
         try await wait { paint.state == .visible && !web.isLoading }
         coordinator.webViewWebContentProcessDidTerminate(web)
+        try await wait { paint.asks == 1 }
+        web.load(URLRequest(url: chat))
         try await wait { paint.state == .visible && !web.isLoading }
         guard try await web.evaluateJavaScript("document.body.innerText.trim()") as? String == "Visit 2",
               web.url?.fragment == "/c/7", stopped == 0 else { throw Failure.page(#line) }
         _ = try await web.evaluateJavaScript("history.pushState(null, '', '#/spaces/room')")
         try await wait { web.url?.fragment == "/spaces/room" }
         coordinator.webViewWebContentProcessDidTerminate(web)
-        let live = stopped == 1 ? "live stopped" : "live retried"
+        try await Task.sleep(for: .seconds(2.5))
+        let live = stopped == 1 && paint.asks == 1 ? "live stopped" : "live retried"
         paint.begin()
         try await wait { paint.state == .delayed }
-        guard paint.delayMessage != ordinary else { throw Failure.page(#line) }
+        guard paint.message != ordinary else { throw Failure.page(#line) }
         web.load(URLRequest(url: host.home))
         try await wait { paint.state == .visible && !web.isLoading }
         guard web.url == host.home, try await web.evaluateJavaScript("document.body.innerText.trim()") as? String == "Visit 3" else {
@@ -69,7 +72,7 @@ struct InterruptionJourney {
         }
         paint.begin()
         try await wait { paint.state == .delayed }
-        guard paint.delayMessage == ordinary else { throw Failure.page(#line) }
+        guard paint.message == ordinary else { throw Failure.page(#line) }
 
         let rulesURL = folder.appending(path: "rules")
         try FileManager.default.createDirectory(at: rulesURL, withIntermediateDirectories: false)
@@ -133,7 +136,42 @@ struct InterruptionJourney {
             original.close(.done)
         }
         guard endings == [.done, .done, .done], model.keptViewer == nil else { throw Failure.page(#line) }
+
+        // OWP-05: a page that arrives while the next start waits is kept. The third in a row gives up after 12 seconds and waits for two.
+        func wait(seconds: Double, line: Int = #line, _ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !ready() {
+                guard .now < deadline else { throw Failure.timeout(line) }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        paint.fresh()
+        let before = paint.asks
+        for (turn, late) in [30.0, 30, 13.6].enumerated() {
+            paint.begin()
+            web.load(URLRequest(url: host.home.appending(queryItems: [URLQueryItem(name: "late", value: "\(late)")])))
+            if turn < 2 { try await wait(seconds: 14) { paint.asks == before + turn + 1 } }
+        }
+        try await wait(seconds: 16) { paint.state == .visible }
+        try await Task.sleep(for: .seconds(2.5))
+        let kept2 = paint.asks == before + 2 && paint.state == .visible ? "late page kept" : "late page closed"
+
+        // OWP-07: a Space that no longer answers is left to the person, like one that ended.
+        _ = try await web.evaluateJavaScript("history.pushState(null, '', '/#/spaces/room')")
+        try await wait(seconds: 6) { web.url?.fragment == "/spaces/room" && web.url?.query == nil }
+        web.evaluateJavaScript("setTimeout(() => { const end = Date.now() + 13000; while (Date.now() < end); }, 0)") { _, _ in }
+        try await Task.sleep(for: .milliseconds(300))
+        paint.leaveFront()
+        paint.resume()
+        try await wait(seconds: 12) { stopped == 2 || paint.asks > before + 2 }
+        let frozen = stopped == 2 && paint.asks == before + 2 ? "frozen Space left" : "frozen Space started again"
+
+        let cut = URL(string: "https://127.0.0.1:\(UserDefaults.standard.integer(forKey: "CutOffPort"))")!
+        var handshake = "cut handshake answered"
+        do { _ = try await HostProbe.soonest(origin: cut, cookies: [], connectionID: nil, caFingerprint: nil, tries: 0) }
+        catch HostProbeError.unreachable { handshake = "cut handshake unreachable" }
+        catch { handshake = "cut handshake: \(error)" }
         guard !app.isActive, app.windows.allSatisfy({ !$0.isVisible }) else { throw Failure.isolation(#line) }
-        print([live, kept, "linked navigation settled", "closed once each"].joined(separator: ", "))
+        print([live, kept, "linked navigation settled", "closed once each", kept2, frozen, handshake].joined(separator: ", "))
     }
 }

@@ -9,9 +9,11 @@ import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures
 import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
 import { fullHistory } from "./fixtures/full-lists";
 import { completions, native } from "./fixtures/provider-fakes";
+import { weakNetwork, type Weather } from "./fixtures/weak-network";
 import { workspaceCaller } from "./fixtures/workspace-caller";
 import { noisePNG } from "./fixtures/noise-png";
 import { HTTPError } from "../../../../../apps/linux/src/http";
+import { startServer } from "../../../../../apps/linux/src/server";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 import type { ApprovalReceipt } from "../../../../../packages/agent/src/adapters/linux/approval-history";
 
@@ -6418,7 +6420,7 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
 
-async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "workspace-unseen" | "portable-images") {
+async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "workspace-unseen" | "workspace-opening" | "portable-images") {
   const build = async (...args: string[]) => {
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
@@ -6430,11 +6432,11 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
     const base = join(ROOT, "apps/native", directory);
     for (const file of await readdir(base)) if (file.endsWith(".swift")) sources.push(join(base, file));
   }
-  await build(...(name === "workspace-main" ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
+  await build(...(name === "workspace-main" || name === "workspace-opening" ? ["-D", "DEBUG"] : []), "-D", "OX_NATIVE_WORKSPACE", "-enable-testing", "-module-name", "WorkspaceApp",
     "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
   const info = join(work, "Info.plist");
   const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string><key>OXNativeDiscovery</key><string>YES</string>" : "";
-  const recovery = name === "workspace-interruption" || name === "workspace-unseen" ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
+  const recovery = ["workspace-interruption", "workspace-unseen", "workspace-opening"].includes(name) ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
   await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
     <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}${recovery}</dict></plist>`);
   const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);
@@ -6459,21 +6461,26 @@ test.if(process.platform === "darwin")("LPS-42a: protected WebKit distinguishes 
 test.if(process.platform === "darwin")("PUX-02c/d/e/f/g, LPS-25: Space opening, failure and interruption neither relaunch nor silently close the viewer", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-interruption-"));
   let requests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    if (request.method !== "GET" || new URL(request.url).pathname !== "/") return new Response(null, { status: 404 });
-    return new Response(`<div id="app" data-workspace-ready="1"><main><button>Visit ${++requests}</button></main></div>`,
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 60, async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method !== "GET" || url.pathname !== "/") return new Response(null, { status: 404 });
+    const visit = ++requests;
+    await Bun.sleep(Number(url.searchParams.get("late") ?? 0) * 1_000);
+    return new Response(`<div id="app" data-workspace-ready="1"><main><button>Visit ${visit}</button></main></div>`,
       { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
   } });
+  // Something that ends every connection as soon as a secure one is asked for.
+  const cut = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(socket) { socket.terminate(); } } });
   try {
     const app = await macWorkspaceCaller(work, "workspace-interruption");
     await writeFile(join(work, "launch.json"), JSON.stringify({ name: "Desk", dataDirectory: join(work, "data"), port: server.port, environment: {} }));
-    const run = Bun.spawn([app, "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO", `http://127.0.0.1:${server.port}`],
-      { cwd: work, stdin: "ignore", stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+    const run = Bun.spawn([app, "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO", "-CutOffPort", `${cut.port}`, `http://127.0.0.1:${server.port}`],
+      { cwd: work, stdin: "ignore", stdout: "pipe", stderr: "inherit", timeout: 90_000 });
     const output = await new Response(run.stdout).text();
     expect(await run.exited).toBe(0);
-    expect([output.trim(), requests]).toEqual(["live stopped, saved retained, linked navigation settled, closed once each", 3]);
-  } finally { server.stop(true); await rm(work, { recursive: true, force: true }); }
-}, 180_000);
+    expect([output.trim(), requests]).toEqual(["live stopped, saved retained, linked navigation settled, closed once each, late page kept, frozen Space left, cut handshake unreachable", 6]);
+  } finally { server.stop(true); cut.stop(true); await rm(work, { recursive: true, force: true }); }
+}, 240_000);
 
 test.if(process.platform === "darwin")("PUX-02h: a Mac app started out of sight has opened its workspace by the time it is looked at", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-unseen-"));
@@ -6489,6 +6496,175 @@ test.if(process.platform === "darwin")("PUX-02h: a Mac app started out of sight 
     }, { OPENOX_PHONE_RECOVERY: "1" }, { browser: false, name: "unseen" });
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 240_000);
+
+test.if(process.platform === "darwin")("OWP-01–08: the workspace opens by itself after a weak, silent, refused or changed connection, a Host that is late or updated, and a page the system closed", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-opening-"));
+  try {
+    const app = await macWorkspaceCaller(work, "workspace-opening");
+    await fixture(async f => {
+      await useModel(f);
+      // The same Host after an update: its page has other bytes, so another build name.
+      const bundle = Bun.build, next = await (async () => {
+        try { Bun.build = options => bundle({ ...options, banner: "/* next */" }); return await startServer(f.host, { hostname: "127.0.0.1", port: 0 }); } finally { Bun.build = bundle; }
+      })();
+      const ports = [Number(new URL(f.origin).port), next.port!];
+      let version = 0;
+      const road = weakNetwork(() => ports[version]!), control = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+        const { mode, delay, kbps, version: to, die, drop } = Object.fromEntries(new URL(request.url).searchParams);
+        if (to) version = Number(to) - 1;
+        if (to || drop) road.drop();
+        if (die) road.die();
+        road.set({ ...mode && { mode: mode as Weather["mode"] }, ...delay && { delay: Number(delay) }, ...kbps && { kbps: Number(kbps) } });
+        return new Response();
+      } });
+      try {
+        const run = Bun.spawn([app, "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO", "-OpenOxAutomation", "YES"],
+          // Its web storage lasts, as on a phone, in a home of its own.
+          { cwd: work, env: { ...process.env, CFFIXED_USER_HOME: work }, stdin: new Blob([JSON.stringify({ origin: road.origin, control: control.url.href, cookie: f.phone, release: latestRelease, chat: await newChat(f) })]), stdout: "pipe", stderr: "inherit", timeout: 420_000 });
+        const output = await new Response(run.stdout).text();
+        expect(await run.exited).toBe(0);
+        const seconds = JSON.parse(output) as Record<string, number>, within = (limits: Record<string, number>) =>
+          Object.fromEntries(Object.entries(limits).map(([name, limit]) => [name, seconds[name] !== undefined && seconds[name]! >= 0 && seconds[name]! <= limit ? "opened" : `${seconds[name]}`]));
+        const limits = { cold: 4, updated: 4, "updated-newest": 25, "updated-away": 2, restarting: 4, "restarting-live": 7, lost: 4, "lost-dead": 5, "lost-dead-live": 5, "lost-twice": 9, "lost-away": 4,
+          died: 9, "changed-network": 4, "first-timeout": 7, "late-refused": 7, "late-starting": 7, "left-and-back": 20 };
+        expect({ ...within(limits), kept: seconds["restarting-kept"], place: seconds["lost-place"], untouched: seconds["lost-away-untouched"], patient: seconds["left-and-back-patient"] })
+          .toEqual({ ...Object.fromEntries(Object.keys(limits).map(name => [name, "opened"])), kept: 1, place: 1, untouched: 1, patient: 1 });
+      } finally { control.stop(true); road.stop(); next.stop(true); }
+    }, { OPENOX_PHONE_RECOVERY: "1", OPENOX_OFFLINE_COPY: "1", OPENOX_FAST_OPEN: "1", OPENOX_CLIENT_REFRESH: "1", OPENOX_CHANGE_FEED: "1", OPENOX_FULL_COPY: "1" }, { browser: false, name: "opening" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 600_000);
+
+const recovery = { OPENOX_PHONE_RECOVERY: "1", OPENOX_CLIENT_REFRESH: "1" };
+/** The app's bridge from iPhone build 31 and Mac build 65: what the page asks of the app, and what the test answers. */
+const appBridge = () => {
+  const app = { updates: 0, opened: 0, from: "", answer(_build: string | null) {} };
+  Reflect.set(window, "__app", app);
+  Reflect.set(window, "openoxNative", { platform: "ios", version: "0.1.0", showHosts() {}, fullControl() {}, haptic() {}, edgeToEdge() {}, fastOpen() {}, offlineCopy() {},
+    update: () => { app.updates++; return new Promise(resolve => { app.answer = resolve; }); }, openLive(from: string) { app.opened++; app.from = from; }, discard: async () => true, pick: () => new Promise(() => {}),
+    async upload(_id: string, path: string, headers: Record<string, string>) { const saved = await fetch(path, { method: "POST", headers, body: "a photo" }); return { status: saved.status, body: await saved.text() }; } });
+};
+const asked = (page: Page) => page.evaluate(() => { const { updates, opened } = Reflect.get(window, "__app"); return { updates, opened }; });
+/** The app's page: a new view shares this device's storage and nothing else. */
+async function appPage(f: Fixture, from?: Page, hash = "#/main") {
+  const page = from ? await from.context().newPage() : await f.open(f.phone, 390, { touch: true, hash });
+  await page.addInitScript(appBridge);
+  if (from) { await from.close(); await page.goto(`${f.origin}/${hash}`); } else await page.reload();
+  await page.getByTestId("composer-input").waitFor();
+  return page;
+}
+const box = (page: Page) => page.getByTestId("composer-input"), carried = (page: Page) => page.evaluate(() => localStorage.getItem("ox.live-carry") ?? "");
+
+test("OWP-02: the app fetches an update while the page stays in use, opens it once it is here and never loops; without one to keep, the page reloads as before", () => fixture(async f => {
+  const page = await appPage(f), own = await page.evaluate(() => document.querySelector<HTMLMetaElement>('meta[name="openox-web"]')!.content);
+  let loads = 0;
+  page.on("load", () => { loads++; });
+  await page.route(url => url.pathname.startsWith("/api/") && url.pathname !== "/api/events", async route => {
+    try { const response = await route.fetch(); await route.fulfill({ response, headers: { ...response.headers(), "x-openox-web": "1111222233334444" } }); } catch {}
+  });
+  const look = async () => { await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await page.waitForTimeout(600); };
+  const answer = async (build: string | null) => { await page.evaluate(build => Reflect.get(window, "__app").answer(build), build); await page.waitForTimeout(200); };
+  await look(); await look();
+  expect(await asked(page)).toEqual({ updates: 1, opened: 0 });
+  // It couldn't be fetched, and then what's on the device is still this page: nothing opens.
+  await answer(null); await look(); await answer(own);
+  expect(await asked(page)).toEqual({ updates: 2, opened: 0 });
+  await look();
+  // It's here, but something is being written.
+  await box(page).fill("Half a thought"); await answer("1111222233334444"); await look();
+  expect(await asked(page)).toEqual({ updates: 3, opened: 0 });
+  await box(page).fill(""); await look(); await look();
+  expect([await asked(page), loads]).toEqual([{ updates: 3, opened: 1 }, 0]);
+  // The app is told which page is leaving, so it opens the newer one it has without asking the network again.
+  expect(await page.evaluate(() => Reflect.get(window, "__app").from)).toBe(own);
+  // The app couldn't open it: this page goes on, and asks again.
+  await page.evaluate(() => window.dispatchEvent(new Event("openox-stays")));
+  await look();
+  expect([await asked(page), loads]).toEqual([{ updates: 4, opened: 1 }, 0]);
+  const reload = page.waitForEvent("load", { timeout: 8_000 });
+  await page.evaluate(() => Reflect.get(window, "__app").answer(""));
+  await reload; await box(page).waitFor();
+  expect([await asked(page), loads]).toEqual([{ updates: 0, opened: 0 }, 1]);
+}, recovery), 60_000);
+
+test("OWP-09: a page the system closed gives back the unsent message and the photo; what was sent, a temporary chat and an unpaired device leave nothing", () => fixture(async f => {
+  await useModel(f);
+  let page = await appPage(f);
+  await box(page).fill("Half a thought");
+  expect(await f.until(() => carried(page), text => text.includes("Half a thought"))).toContain("Half a thought");
+  page = await appPage(f, page);
+  // It's kept again by the time it shows: this page may be closed at once too.
+  const taken = await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === "Half a thought" && [localStorage.getItem("ox.live-carry")]);
+  expect(await taken.jsonValue()).toEqual([expect.stringContaining("Half a thought")]);
+  // A photo taken meanwhile joins it.
+  const photo = { id: "p1", name: "Garden.jpg", size: 7, type: "image/jpeg" };
+  expect(await page.evaluate(photo => (Reflect.get(window, "openoxTakePicks") as (files: unknown[]) => Promise<boolean>)([photo]), photo)).toBeTrue();
+  await page.getByTestId("attachment-chip").waitFor();
+  expect(await f.until(() => carried(page), text => text.includes("Garden"))).toContain("Garden");
+  page = await appPage(f, page);
+  await page.getByTestId("attachment-chip").waitFor();
+  expect(await box(page).inputValue()).toBe("Half a thought");
+  // Another reached the Host just as its page was closed: it isn't sent up again.
+  const main = (await f.json<{ id: number }>("/api/conversations/main")).id, target = `/api/conversations/${main}/attachments?name=Gate.jpg`;
+  const answer = await (await f.api(target, "POST", "a photo")).text();
+  expect(await page.evaluate(stored => (Reflect.get(window, "openoxTakePicks") as (files: unknown[], stored: unknown[]) => Promise<boolean>)([], [stored]), { target, answer })).toBeTrue();
+  expect(await page.getByTestId("attachment-chip").allInnerTexts()).toEqual([expect.stringContaining("Garden"), expect.stringContaining("Gate")]);
+  await page.getByTestId("send").tap();
+  await page.getByText("Answer 1", { exact: true }).first().waitFor();
+  expect(await carried(page)).not.toContain("Half a thought");
+  page = await appPage(f, page);
+  await page.waitForTimeout(600);
+  expect([await box(page).inputValue(), await page.getByTestId("attachment-chip").count()]).toEqual(["", 0]);
+}, recovery), 60_000);
+
+test("OWP-09: an edit of a sent message, a temporary chat and a device that was removed keep nothing that isn't the chat's own draft", () => fixture(async f => {
+  await useModel(f);
+  let page = await appPage(f);
+  await box(page).fill("Plan the garden"); await page.getByTestId("send").tap();
+  await page.getByText("Answer 1", { exact: true }).first().waitFor();
+  await box(page).fill("Dinner at 8?");
+  await f.until(() => carried(page), text => text.includes("Dinner"));
+  // The system closes the page while an older message is being edited.
+  const sent = page.getByTestId("user-message").first();
+  await sent.getByText("Plan the garden", { exact: true }).tap();
+  await sent.getByTestId("message-more").click();
+  await page.getByTestId("edit-message").click();
+  await page.getByTestId("editing-chip").waitFor(); await page.waitForTimeout(700);
+  expect(await box(page).inputValue()).toBe("Plan the garden");
+  page = await appPage(f, page);
+  await page.waitForFunction(() => !!document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value);
+  expect(await box(page).inputValue()).toBe("Dinner at 8?");
+  await box(page).fill("");
+  // A temporary chat: while it's open, and after leaving it with words in the box.
+  const { id } = await f.json<{ id: number }>("/api/conversations", "POST", { temporary: true });
+  const opened = page.waitForResponse(response => new URL(response.url()).pathname === `/api/conversations/${id}`);
+  await page.evaluate(id => { location.hash = `#/c/${id}`; }, id);
+  await opened; await page.waitForTimeout(300);
+  await box(page).fill("Between us"); await page.waitForTimeout(700);
+  expect(await carried(page)).not.toContain("Between us");
+  const ended = page.waitForRequest(request => request.method() === "DELETE" && request.url().endsWith(`/api/conversations/${id}`));
+  await page.evaluate(() => { location.hash = "#/main"; });
+  await ended;
+  await page.getByText("Answer 1", { exact: true }).first().waitFor();
+  await box(page).fill("Before it was removed");
+  expect(await f.until(() => carried(page), text => text.includes("Before"))).not.toContain("Between us");
+  // The Host removes this device while something is being written.
+  await page.route("**/api/session", route => route.fulfill({ json: { paired: false, device: null } }));
+  const phone = (await f.json<{ devices: { id: string; name: string }[] }>("/api/devices")).devices.find(device => device.name === "QA phone")!;
+  await box(page).fill("Not kept any more");
+  await f.json(`/api/devices/${encodeURIComponent(phone.id)}`, "DELETE");
+  await page.getByTestId("pair-code").waitFor(); await page.waitForTimeout(900);
+  expect(await carried(page)).toBe("");
+}, recovery), 60_000);
+
+test("OWP-06: told that the device changed network, an open page asks its Host again on a new stream at once", () => fixture(async f => {
+  const page = await appPage(f), asks: string[] = [];
+  await f.until(() => page.evaluate(() => !document.querySelector("[data-testid=connection-pill]:not([hidden])")), Boolean);
+  await page.waitForTimeout(800);
+  page.on("request", request => { asks.push(new URL(request.url()).pathname); });
+  await page.evaluate(() => window.dispatchEvent(new Event("openox-network")));
+  await f.until(async () => asks, seen => seen.includes("/api/events") && seen.includes("/api/health"));
+  expect([asks.filter(path => path === "/api/events").length, asks.includes("/api/health"), await box(page).isVisible()]).toEqual([1, true, true]);
+}, recovery), 40_000);
 
 test.if(process.platform === "darwin")("NXW-74b/89c, NXW-76c/d: Mac Host commands respect sheets, the open Feed form and parked drafts", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-selection-"));

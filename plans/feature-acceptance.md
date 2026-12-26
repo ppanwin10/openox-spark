@@ -27,6 +27,22 @@ Run in isolated Apple clients against an actual paired test Host. `OX_NATIVE_WOR
 | SPP-01 | Let the assistant type, or press a key that types, while a Keychain or administrator prompt is in front, without looking at it first. | Nothing is typed. The person gets the "Your turn" card. |
 | SPP-02 | In control from a device, type the password into that prompt and press Return. | Accepted, as at the Mac's own keyboard. |
 
+## Opening by itself (OWP)
+
+`OX_PHONE_RECOVERY` in the app and `OPENOX_PHONE_RECOVERY` on the Host. Drive the app's real workspace view against a real Host through a connection the test can break. Nobody taps: a case that needs Try Again fails. Repeat on the paired Simulator, filmed, in both languages.
+
+| Case | Journey | Required outcome |
+| --- | --- | --- |
+| OWP-01 | Cold start with this device's page and copy, good and weak signal. | The workspace at once, from the device. It goes live in place. |
+| OWP-02 | Cold start after the computer was updated, weak signal. | The page on the device stays in use while the newer one is fetched, which then opens from the device at the same place. The network is never waited for behind an empty screen. |
+| OWP-03 | Cold start with no page on this device while the Host isn't ready: nothing listens, nothing answers, or Tailscale answers 502 for it. | The reason and what to do, meanwhile. It opens by itself within seconds of the Host being ready. |
+| OWP-04 | Cold start with this device's page while the Host restarts (502). | The page stays and goes live by itself. No "not an OpenOx Host". |
+| OWP-05 | The first connection never answers; the next would. | It gives that one up and opens by itself. |
+| OWP-06 | Change network while a page loads, while the Host can't be reached and with the workspace open. | A connection that died is dropped for a new one at once, not after the system's own timeout. |
+| OWP-07 | The system ends the page's process: in front, in the background, twice in a row, with the camera open, and again and again. | It opens again at the same place, once the app is in front and the camera is closed. After five quick losses it says why and waits for the person or the next return. A Space never starts again by itself. |
+| OWP-08 | Leave the app while it opens; return after a minute. | Time away doesn't count: no "Still opening" on return. |
+| OWP-09 | Lose the page with a half-written message, and with a photo just taken. | Both are back in the same chat. Nothing is sent, nothing sent comes back, and a temporary chat leaves nothing. |
+
 ## Paired phone keyboard and controls (RKI)
 
 | Case | Journey | Required outcome |
@@ -659,12 +675,12 @@ Isolated loopback Host, empty profile, scripted provider. Check the existing pat
 | PUX-Q | Run the optional shell review on phone, touch tablet and desktop. Make a required control unavailable. | Settings returns to the list before Help on phones, Search opens, the Space and navigation row menus open. A missing state fails the walk even if other screenshots succeed. |
 | PUX-01 | `OPENOX_PHONE_RECOVERY`: delay session and initial workspace reads, or withhold the main module. Repeat light/dark, English/Chinese, enabled/disabled. | Loading before the first request finishes, actionable recovery within five seconds, same route on retry or late success. No automatic resubmission. |
 | PUX-01a / CS-15 | Reload a paired chat during background reads and a pending read receipt. Cancel a second navigation with a draft. Return 503 on a live summary read and a pin change. WebKit and Chromium, phone and desktop. | No follow-up probe from the outgoing page. The replacement renders the original reply, marks it read and sends nothing. A live failure checks the Host. A failed read must not claim a write failed; an unsuccessful change still warns. |
-| PUX-02 | `OX_PHONE_RECOVERY`: terminate web content on an open chat and return from background. Stall the next load, then restore it. | Bounded recovery in the selected workspace. Never treat navigation completion alone as content or keep retrying a crashed page. |
+| PUX-02 | `OX_PHONE_RECOVERY`: terminate web content on an open chat and return from background. Stall the next load, then restore it. | It opens again by itself in the selected workspace (OWP-07), and stops after five quick losses. Never treat navigation completion alone as content. |
 | PUX-02a | Return a valid session and an empty, scrollable document on loopback. Keep `data-workspace-ready` pending for ten seconds, then replace the placeholder with a visible workspace and mark it ready. Inspect at six and twelve seconds. | Retry and Switch Host by five seconds, then the late workspace without a second request or a persistent overlay. An independent deadline also covers a stalled document load. |
 | PUX-02b | Combine `OX_PHONE_RECOVERY=YES`, `OPENOX_PHONE_RECOVERY` and `OPENOX_UI_POLISH`. Pair to a test Host, open a chat with the skip link before the shell, then open Talk without starting the mic. Background the app, return to the same process and check immediately and after the deadline. Repeat on cold open of the paired chat. | The chat stays visible and usable, without Try Again or a new send. Talk does not restart. Keep the keyboard skip link. A link alone or a pending document still cannot prove the workspace painted. |
-| PUX-02c | With Apple recovery enabled, interrupt the web process after a chat and after opening a direct Space on the selected Host. Return to the workspace. | The chat can recover once. A stopped Space has an immediate native exit instead of automatic execution or a launch timeout. The same paired Host opens without another Space request or send. |
+| PUX-02c | With Apple recovery enabled, interrupt the web process after a chat and after opening a direct Space on the selected Host. Return to the workspace. | The chat opens again by itself (OWP-07). A stopped Space has an immediate native exit instead of automatic execution or a launch timeout. The same paired Host opens without another Space request or send. |
 | PUX-02d | Interrupt the separate saved viewer. Check the title, connection line and Done. Compare ordinary close and recovery off. | The stopped page explains the loss without dismissing itself. Done closes once; the original copy stays available. No new permission, request or page policy. |
-| PUX-02e | Hold a first open, interrupt the rendered Space, hold its replacement past the deadline and finally let Main paint. Delay again. | Only a wait after confirmed content loss explains how to reopen the app without removing the Host. Later recovery clears the hint. Never relaunch a Space or submit work on a timeout. |
+| PUX-02e | Hold a first open, interrupt the rendered Space, hold its replacement past the deadline and finally let Main paint. Delay again. | Only a wait after confirmed content loss says that the page was closed to free memory. Later recovery clears that. Never relaunch a Space or submit work on a timeout. |
 | PUX-03 | Open a saved page with valid, missing and expired copies. Try unpairing or a different Host identity. | Only valid copies open. Trust failures never cause a Host switch or data replay. |
 | PUX-04 | Open and resume the app on a phone and in the Simulator; rotate and zoom. | First visible frame, controls and any recovery fit the viewport. Distinguish physical-device evidence from simulated results. |
 | PUX-05 | `OPENOX_PROMPT_CLARITY`: steer during approval, cancel another correction, answer and reload. | One Activity history in chronological order. Waiting and consumed corrections are distinct. An ordinary next message starts its own history. |
