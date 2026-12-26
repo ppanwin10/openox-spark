@@ -672,6 +672,16 @@ const en = {
   taskGrantReadTodos: "Read local to-dos",
   taskGrantReadGoals: "Read local goals",
   taskGrantCreateTodo: "Add local to-dos without reminders",
+  taskScopeWhen: "When",
+  taskScopeChecks: "Checks",
+  taskScopeRuns: "Runs",
+  taskScopeUntil: "Until",
+  taskScopeUntilRevoked: "You revoke access",
+  taskScopeWindow: "App and window",
+  taskScopeNoWindow: "None",
+  taskScopeModel: "Model",
+  taskScopeSaves: "{model}. Results are saved in this task.",
+  taskScopeCan: "It can",
   taskNotRun: "Has not run yet",
   taskTrigger: "scheduled",
   taskViewPermissions: "View permissions",
@@ -4311,6 +4321,16 @@ const zh: Strings = {
   taskGrantReadTodos: "读取本地待办",
   taskGrantReadGoals: "读取本地目标",
   taskGrantCreateTodo: "添加不带提醒的本地待办",
+  taskScopeWhen: "触发条件",
+  taskScopeChecks: "检查频率",
+  taskScopeRuns: "运行时间",
+  taskScopeUntil: "有效期至",
+  taskScopeUntilRevoked: "你撤销授权为止",
+  taskScopeWindow: "应用和窗口",
+  taskScopeNoWindow: "不访问",
+  taskScopeModel: "使用模型",
+  taskScopeSaves: "{model}，结果保存在此任务中",
+  taskScopeCan: "允许的操作",
   taskNotRun: "还没运行过",
   taskTrigger: "按时运行",
   taskViewPermissions: "查看权限",
@@ -7742,5 +7762,7 @@ export function hostText(text: string | undefined) {
     if (text === en.goalChanged) return t("goalChanged");
     if (text === en.desktopReadFailure) return t("desktopReadFailure");
   }
-  return text && locale === "zh-Hans" ? text.split("\n").map(hostLine).join("\n") : text;
+  const shown = text && locale === "zh-Hans" ? text.split("\n").map(hostLine).join("\n") : text;
+  // iPhones draw a bare Return arrow as an emoji tile; this asks for the plain letter form.
+  return shown?.replace(/↩(?!\uFE0E)/g, "↩\uFE0E");
 }

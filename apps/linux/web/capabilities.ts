@@ -446,6 +446,33 @@ const sheetRow = (title: string, options: { value?: string; description?: string
       options.description ? h("div", { className: "setting-description" }, options.description) : null),
     options.value ? h("span", { className: "setting-value" }, options.value) : null);
 
+const scopeRows: Record<string, StringKey> = { "Each new match:": "taskScopeWhen", "Access ends (UTC):": "taskScopeUntil", "App and window:": "taskScopeWindow",
+  "Run the selected model and save results in this task:": "taskScopeModel" };
+const scopeNotes = new Set(["These permissions apply only to this task. You can revoke them at any time.",
+  "Other actions are skipped and recorded. No passwords, payments, sending or deletion."]);
+/** A recurring task's permission, a labelled row each, with times on this device's clock; then what the task may do. A line it doesn't know is shown as it came. */
+export function taskScope(description: string) {
+  const lines = description.split("\n"), rows: [string, string][] = [], can: string[] = [], notes: string[] = [];
+  const plain = (line = "") => { try { return String(JSON.parse(line)); } catch { return line; } };
+  let once = false;
+  for (let index = 2; index < lines.length; index++) {
+    const line = lines[index]!, key = scopeRows[line], seconds = /^every (\d+) seconds$/.exec(line)?.[1];
+    if (key) {
+      const value = plain(lines[++index]);
+      rows.push([t(key), key === "taskScopeUntil" ? dateTime(value) || `${value} (UTC)` : key === "taskScopeModel" ? t("taskScopeSaves", { model: value }) : value]);
+    } else if (seconds) rows.push([t(once ? "taskScopeRuns" : "taskScopeChecks"), recurrenceText({ type: "interval", seconds: Number(seconds) })]);
+    else if (/^(daily|weekly) /.test(line)) rows.push([t(once ? "taskScopeRuns" : "taskScopeChecks"), hostText(line)]);
+    else if (line === "Until you revoke access.") rows.push([t("taskScopeUntil"), t("taskScopeUntilRevoked")]);
+    else if (line === "No app or window access.") rows.push([t("taskScopeWindow"), t("taskScopeNoWindow")]);
+    else if (line === "At every scheduled run:") once = true;
+    else (scopeNotes.has(line) ? notes : can).push(hostText(line));
+  }
+  return h("div", { className: "task-scope", "data-testid": "task-scope" },
+    h("div", {}, h("strong", {}, plain(lines[0])), h("p", {}, plain(lines[1]))),
+    h("dl", {}, ...rows.flatMap(([label, value]) => [h("dt", {}, label), h("dd", { dir: "auto" }, value)])),
+    can.length ? h("div", {}, h("div", { className: "task-scope-label" }, t("taskScopeCan")), h("ul", {}, ...can.map(line => h("li", {}, icon("check", 14), h("span", {}, line))))) : null,
+    h("p", { className: "task-scope-note" }, notes.join(locale === "zh-Hans" ? "" : " ")));
+}
 export function taskAuthorization(schedule: ScheduleRow, changed: () => void) {
   const grant = schedule.authorization;
   if (!grant) return null;
@@ -460,7 +487,7 @@ export function taskAuthorization(schedule: ScheduleRow, changed: () => void) {
     } catch (error) { revoke.disabled = false; failed(error); }
   } }, t("taskGrantRevoke"));
   return h("section", { className: "task-authorization", "data-testid": "task-authorization" },
-    h("h3", {}, t("taskGrantTitle")), h("div", { className: "task-scope" }, hostText(grant.description)),
+    h("h3", {}, t("taskGrantTitle")), taskScope(grant.description),
     grant.revokedAt !== null ? revoked() : schedule.state === "expired" || schedule.state === "completed" ? null : revoke);
 }
 

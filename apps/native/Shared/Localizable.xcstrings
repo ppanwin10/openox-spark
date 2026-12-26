@@ -8927,6 +8927,11 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "有效期至你撤销授权。" } }
       }
     },
+    "Access ends:": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有效期至：" } }
+      }
+    },
     "Access ends (UTC):": {
       "localizations": {
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "授权截止时间（UTC）：" } }

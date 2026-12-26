@@ -544,7 +544,7 @@ extension WorkspaceClient.Block {
     }
 
     func permissionText(_ text: String, ui: WorkspaceStrings) -> String {
-        guard scopedPermission else { return text }
+        guard scopedPermission else { return text.replacingOccurrences(of: "↩", with: "↩\u{FE0E}") }
         if kind.title == "Allow this background task?" { return ui.taskPermissionText(text) }
         return text.components(separatedBy: "\n").map { line in
             if line.isEmpty || line.hasPrefix("~/") || line.hasPrefix("\"") { return line }

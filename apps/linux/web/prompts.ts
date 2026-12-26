@@ -1,4 +1,4 @@
-import { recurrenceText } from "./capabilities";
+import { recurrenceText, taskScope } from "./capabilities";
 import { api, failed, formDialog, privateConnection } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { hostText, spacedLatin, t } from "./i18n";
@@ -207,7 +207,7 @@ export function approvalCard(kind: PromptKind, context: PromptContext) {
     h("div", { className: "request-head" }, icon("shield", 16), h("span", { className: "request-source", "data-testid": "approval-source" },
       sourceLine(hostText(kind.title) || t("approve")), spaces ? h("span", { className: "space-read-filter", "data-testid": "space-read-filter" },
         t("spaceReadFilter"), ": ", h("bdi", {}, spaces.filter)) : null), info),
-    ...promptView(kind),
+    ...recurring && kind.prompt.startsWith('"') ? [taskScope(kind.prompt)] : promptView(kind),
     watch ? watchSummary(kind) : kind.title === "Publish Feed updates" || kind.title === "Save actionable Ideas" ? publicationSummary(kind) : scheduleSummary(kind));
   card.append(h("div", { className: "request-options" }, ...kind.options.filter(option => option in approvalLabels).map(option => h("button", { type: "button",
     className: `button ${option === "Approve" || option === "Approve once" || option === "Let OpenOx try" ? "primary" : "secondary"}`, "data-testid": `approval-${option.toLowerCase().replaceAll("'", "").replaceAll(" ", "-")}`,

@@ -33,8 +33,15 @@ nonisolated struct WorkspaceStrings: Equatable, Sendable {
     }
 
     func taskPermissionText(_ text: String) -> String {
-        text.components(separatedBy: "\n").map { line in
+        let lines = text.components(separatedBy: "\n")
+        func end(_ index: Int) -> Date? {
+            guard lines.indices.contains(index), index > 0, lines[index - 1] == "Access ends (UTC):" else { return nil }
+            return try? Date(lines[index], strategy: .iso8601)
+        }
+        return lines.enumerated().map { index, line in
             if line.isEmpty || line.hasPrefix("\"") { return line }
+            if end(index + 1) != nil { return self("Access ends:") }
+            if let date = end(index) { return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: formatLocale)) }
             let parts = line.split(separator: " ")
             if parts.count == 3, parts[0] == "every", parts[2] == "seconds", let seconds = Int(parts[1]) {
                 return WorkspaceClient.ScheduledTask.Recurrence.interval(seconds).description(self)
