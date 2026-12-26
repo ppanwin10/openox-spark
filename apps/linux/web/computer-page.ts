@@ -29,7 +29,7 @@ export type ComputerConnection = {
   later(): string;
 };
 export type ComputerPageOptions = { features: NonNullable<Settings["features"]>; control: boolean; pair: boolean; openActivity(): void; signedOut(): void;
-  connection?: ComputerConnection;
+  connection?: ComputerConnection; fromChat?: number;
   /** Decision 0088: the agent's name, as the header shows it, and whether the Host is a Mac. */
   agent?: () => string | null; machine?: "mac" | "computer";
   /** Decision 0092: control was opened from a chat; Done goes back there. */ leave?(): void };
@@ -98,7 +98,8 @@ class ComputerPage {
     context.main.replaceChildren(this.element);
     if (screen) renderDesktop(context, options.control, screen, this.simple ? { agent: () => this.agentName(), openActivity: () => this.options.openActivity() } : undefined,
       // Decision 0092: watching the agent, Take over and Hand back.
-      options.features.computerTakeOver ? { agent: () => this.agentName(), mac: options.machine !== "computer", ...options.leave ? { leave: options.leave } : {} } : undefined);
+      options.features.computerTakeOver ? { agent: () => this.agentName(), mac: options.machine !== "computer", leave: options.leave,
+        webWatchTalk: options.features.webWatchTalk, fromChat: options.fromChat } : undefined);
     if (this.simple) addEventListener("ox-agent-identity", this.onIdentity);
     if (options.pair) this.pair();
     this.refresh();

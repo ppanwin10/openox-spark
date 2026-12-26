@@ -16,6 +16,7 @@ import { bindPointer, type PointerInput, type Zoom } from "./stage-input";
 export type DesktopDisplay = { id: number; name: string; x: number; y: number; width: number; height: number; main: boolean };
 export type DesktopStatus = { name: string; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; locked: boolean;
   guide?: string;
+  watchTalk?: { chat: number; task: string; viewer?: string };
   display: { width: number; height: number } | null; displays?: DesktopDisplay[]; local: boolean; sessions: { device: string; since: string; you: boolean }[];
   /** `by` (decision 0092): what a paused agent waits for: a device in control, or someone at the computer itself. */
   agent?: { chat: string; mainChat?: true; state: "working" | "paused" | "stopped"; by?: "control" | "local" } | null;
@@ -42,7 +43,7 @@ export function desktopAway(note: string | null) { awayNote = note; view?.away(n
 /** Decision 0088: the Computer page's screen, where the page is from the device's point of view: the agent's name for the lines under it, and its Activity. */
 export type SimpleScreen = { agent(): string; openActivity(): void };
 /** Decision 0092: taking over from the agent: its name, the kind of computer, and where Done goes when control was opened from a chat. */
-export type TakeOver = { agent(): string; mac: boolean; leave?(): void };
+export type TakeOver = { agent(): string; mac: boolean; leave?(): void; webWatchTalk?: boolean; fromChat?: number };
 export function renderDesktop(context: PageHost, control = false, section?: HTMLElement, simple?: SimpleScreen, takeOver?: TakeOver) {
   closeDesktopView();
   view = new DesktopView(context, control && !awayNote, section, simple, takeOver);
@@ -205,6 +206,7 @@ class DesktopView {
     h("button", { type: "button", className: "desktop-zoom-tool", "data-testid": "desktop-zoom-in", "aria-label": t("desktopZoomIn"), title: t("desktopZoomIn"),
       onclick: () => this.zoomStep(1.25) }, icon("plus", 16)));
   private events?: EventSource;
+  private watchFrame = false;
   private current?: DesktopStatus;
   private control = false;
   // Decision 0069: in the app shell, touches while controlling are read as Trackpad or Touch.
@@ -218,7 +220,13 @@ class DesktopView {
   private resizing?: ReturnType<typeof setTimeout>;
   private readonly onVisibility = () => { if (document.visibilityState === "hidden") this.disconnect(); else void this.start(); };
   // A new size reconnects only when it asks for noticeably larger or smaller frames, and then without a gap (connect's handover).
-  private readonly onResize = () => { clearTimeout(this.resizing); this.resizing = setTimeout(() => { if (this.events && this.resized()) this.connect(true); }, 400); };
+  private readonly onResize = () => {
+    clearTimeout(this.resizing);
+    this.resizing = setTimeout(() => {
+      if (this.events && this.resized()) this.connect(true);
+      else if (this.takeOver?.webWatchTalk) this.renderTakeOver();
+    }, 400);
+  };
   private requested?: { width: number; height: number };
 
   constructor(context: PageHost, control: boolean, section?: HTMLElement, simple?: SimpleScreen, takeOver?: TakeOver) {
@@ -900,12 +908,18 @@ class DesktopView {
     const local = this.current?.local === true, screens = local ? this.previewScreens : this.screens;
     const size = this.wanted();
     this.requested = size;
-    const events = new EventSource(`/api/computer/screen/stream?width=${size.width}&height=${size.height}${local ? "&preview=1" : this.phoneLock() ? "&control=ios" : ""}`);
+    const speech = !local && this.takeOver?.webWatchTalk ? "&talk=bound" : "";
+    const events = new EventSource(`/api/computer/screen/stream?width=${size.width}&height=${size.height}${local ? "&preview=1" : this.phoneLock() ? "&control=ios" : ""}${speech}`);
     this.events = events;
+    this.watchFrame = false;
+    if (speech && previous) this.renderTakeOver();
     let first = true;
     events.addEventListener("status", event => {
       if (this.events !== events) return;
+      const previousWatch = this.current?.watchTalk;
       this.current = JSON.parse((event as MessageEvent).data) as DesktopStatus;
+      if (previousWatch?.viewer !== this.current.watchTalk?.viewer || previousWatch?.task !== this.current.watchTalk?.task)
+        this.watchFrame = false;
       // Decision 0092: back after being away (hidden, or the stream dropped) once the agent was handed back elsewhere: watching, not control again,
       // which would pause it. The agent at work means no device is in control.
       if (first && !previous && this.takeOver && this.control && this.current.agent?.state === "working") this.controlEnded();
@@ -931,7 +945,10 @@ class DesktopView {
       if (screens === this.screens) this.controlView.checkPoint(frame.display, frame.stamp);
       screens.show(frame);
       if (locked) { this.lockCopies.set(frame.display ?? -1, frame.data); this.checkLock(); }
+      const watchReady = speech && this.current?.watchTalk?.viewer && !this.watchFrame && !this.current.locked && screens.live;
+      if (watchReady) this.watchFrame = true;
       if (first && !local && this.current) this.render(this.current);
+      else if (watchReady) this.renderTakeOver();
     });
     events.addEventListener("control", event => {
       if (this.events !== events) return;
@@ -952,6 +969,7 @@ class DesktopView {
   }
 
   private disconnect() {
+    this.watchFrame = false;
     this.controlView.agentLine(null);
     this.events?.close();
     this.events = undefined;
@@ -1031,7 +1049,14 @@ class DesktopView {
       : { state: "waiting", text: spacedLatin(t("computerAgentWaiting", { agent: name })), ...handBack };
     this.watchAction = !this.control && line.state === "working" ? line.action : undefined;
     const watching = this.watchingAgent && line.state === "working" && !!this.current?.bridge && !this.current.locked && this.current.screen;
-    this.controlView.agentLine({ ...line, talk: watching, ...watching && this.current?.guide ? {
+    let talk: AgentLine["talk"] = watching;
+    if (takeOver.webWatchTalk) {
+      const offer = this.current?.watchTalk;
+      talk = watching && this.watchFrame && this.screens.live && offer?.viewer && this.current && !this.resized() &&
+        Number.isSafeInteger(offer.chat) && offer.chat > 0 && offer.task ? { chat: offer.chat, task: offer.task, viewer: offer.viewer,
+          title: chat, host: this.current.name, confirm: takeOver.fromChat !== offer.chat } : false;
+    }
+    this.controlView.agentLine({ ...line, talk, ...watching && this.current?.guide ? {
       guide: { reference: this.current.guide, point: (display, x, y, stamp) => this.screens.clientPoint(display, x, y, stamp) },
     } : {} });
   }

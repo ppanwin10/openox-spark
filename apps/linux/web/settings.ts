@@ -83,6 +83,7 @@ export type Settings = { host: { id: string; version: string; platform?: string 
     deviceContinuity?: boolean;
     voiceSteer?: boolean;
     liveTalk?: boolean;
+    webWatchTalk?: boolean;
     localSpeech?: boolean;
     /** Decision 0105 (step 3, 3b): memory changed without the Host waits too. */ offlineMemory?: boolean;
     /** Decision 0105 (step 3, 3c): a card answered without the Host waits too. */ offlineCards?: boolean;

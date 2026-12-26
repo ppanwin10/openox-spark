@@ -5,10 +5,11 @@ import { recognizer, type Recognition, type SpeechChoice } from "./local-speech"
 import type { ModelChoice } from "./settings";
 import { claimMicrophone } from "./voice";
 
-export type SpeechTarget = { chat: number; title: string; model: ModelChoice; activity: number | null; task?: string; input?: string; inputID?: string; answer?: string };
+export type SpeechTarget = { chat: number; title: string; model: ModelChoice; activity: number | null; task?: string; viewer?: string; input?: string; inputID?: string; answer?: string };
 type Source = Exclude<SpeechChoice, { kind: "unavailable" }>;
-type Ticket = { id: string; live: true; engine: "auto"; chat: number; target: "chat" | "task"; checkedFor?: string;
+export type SpeechReceipt = { id: string; live?: boolean; watched?: boolean; engine: "auto" | "browser"; chat: number; target: "chat" | "task"; checkedFor?: string;
   state: "ready" | "waiting" | "sending" | "sent" | "read" | "review" | "cancelled" | "unknown" };
+type Ticket = SpeechReceipt & { live: true; engine: "auto" };
 type Panel = {
   read(): SpeechTarget | undefined;
   current(): boolean;
@@ -20,14 +21,21 @@ type Panel = {
   status: HTMLElement; words: HTMLTextAreaElement; stop: HTMLButtonElement;
 };
 const path = (turn: Ticket) => `/api/talk/${encodeURIComponent(turn.id)}`;
-const match = (a: SpeechTarget, b: SpeechTarget) => a.chat === b.chat && a.model.connectionId === b.model.connectionId &&
+const match = (a: SpeechTarget, b: SpeechTarget) => a.chat === b.chat && a.viewer === b.viewer && a.model.connectionId === b.model.connectionId &&
   a.model.provider === b.model.provider && a.model.modelId === b.model.modelId && (a.model.thinkingLevel ?? "off") === (b.model.thinkingLevel ?? "off");
 export const sameSpeechTarget = (a: SpeechTarget, b?: SpeechTarget) => !!b && match(a, b) && a.task === b.task &&
   a.inputID === b.inputID && (!!a.task || a.activity === b.activity);
-const completes = (before: SpeechTarget, now: SpeechTarget) => !!before.task && !now.task && match(before, now) &&
+const completes = (before: SpeechTarget, now: SpeechTarget) => !before.viewer && !!before.task && !now.task && match(before, now) &&
   !!before.inputID && before.inputID === now.inputID && before.input === now.input && !!now.answer;
-export const speechTargetBody = ({ chat, model, task, activity }: SpeechTarget) =>
-  ({ chat, expectedModel: model, ...task ? { task } : { activity } });
+export const speechBinding = ({ chat, model, task, activity, viewer }: SpeechTarget, live: boolean) => ({
+  json: { version: live ? viewer ? 6 : 5 : viewer ? 4 : 3, chat, expectedModel: model, ...task ? { task } : { activity } },
+  ...viewer ? { headers: { "x-openox-viewer": viewer, "x-openox-locked": "false" } } : {},
+});
+export const checkedSpeech = (ticket: SpeechReceipt, original: SpeechTarget, live: boolean) =>
+  ticket.live === (live ? true : undefined) && ticket.watched === (original.viewer ? true : undefined) &&
+  ticket.engine === "auto" && ticket.chat === original.chat && ticket.checkedFor === original.task &&
+  ticket.target === (original.task ? "task" : "chat") && /^[a-f0-9-]{36}$/u.test(ticket.id) &&
+  (original.task ? ticket.state !== "sent" : ticket.state !== "read" && ticket.state !== "waiting");
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]/gu, "");
 
 export function localOutput(source: Source) {
@@ -51,8 +59,6 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
   preview.setAttribute("aria-live", "off");
   const active = (rev: number) => !closed && revision === rev && panel.current();
   const eligible = () => panel.current() && !document.hidden && document.hasFocus() && window.isSecureContext;
-  const valid = (ticket: Ticket, original: SpeechTarget) => ticket.live === true && ticket.engine === "auto" && ticket.chat === original.chat &&
-    ticket.target === (original.task ? "task" : "chat") && ticket.checkedFor === original.task && /^[a-f0-9-]{36}$/u.test(ticket.id);
 
   function cutOutput() {
     if (!playback) return;
@@ -79,7 +85,8 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
   }
   async function discard(ticket: Ticket) {
     const result = await api<Ticket>(path(ticket), { method: "DELETE", live: true, keepalive: true, signal: AbortSignal.timeout(5000) });
-    if (result.id !== ticket.id || result.state !== "cancelled" && result.state !== "review") throw new Error(t("talkUnknown"));
+    if (result.id !== ticket.id || !checkedSpeech(result, target, true) ||
+      result.state !== "cancelled" && result.state !== "review") throw new Error(t("talkUnknown"));
   }
   function endCall() {
     if (closed) return;
@@ -113,7 +120,7 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     window.speechSynthesis.speak(sound);
   }
   function showReady() {
-    panel.stop.hidden = !target.task;
+    panel.stop.hidden = !target.task || !!target.viewer;
     panel.draw("live", t("talkLiveListening"), panel.button("mute", t("talkLiveMute"), mute), end);
     panel.status.append(preview);
   }
@@ -149,7 +156,7 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     try {
       const status = await api<Ticket>(path(ticket), { live: true, signal: AbortSignal.timeout(5000) });
       if (!active(rev)) return;
-      if (status.id !== ticket.id || !valid(status, target) || status.state !== "ready") { hold(t("talkChanged"), transcript); return; }
+      if (status.id !== ticket.id || !checkedSpeech(status, target, true) || status.state !== "ready") { hold(t("talkChanged"), transcript); return; }
       const idle = performance.now() - lastSpeech;
       if (idle >= 300_000) { mute(); return; }
       if (idle >= 285_000 && !speaking) panel.status.textContent = t("talkLiveSoon");
@@ -158,7 +165,7 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
   }
   async function continueAfter(ticket: Ticket, rev: number) {
     if (!active(rev)) return;
-    if (!valid(ticket, target) || pending?.id !== ticket.id || !eligible()) { hold(t("talkUnknown"), transcript, true); return; }
+    if (!checkedSpeech(ticket, target, true) || pending?.id !== ticket.id || !eligible()) { hold(t("talkUnknown"), transcript, true); return; }
     if (ticket.state === "waiting" || ticket.state === "sending") {
       panel.draw("waiting", t("talkWaiting"), ...ticket.state === "waiting" ? [panel.button("withdraw", t("talkWithdraw"), () => void withdraw(ticket))] : [], end);
       poll = setTimeout(() => void receipt(ticket, rev), 500);
@@ -177,6 +184,12 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
     if (!active(rev)) return;
     const displayed = panel.read();
     if (!eligible() || performance.now() - awaitingSince > 6000 || displayed && !match(first, displayed)) { hold(t("talkChanged")); return; }
+    if (target.viewer) {
+      if (!sameSpeechTarget(target, displayed)) { hold(t("talkChanged")); return; }
+      if (muted) showMuted();
+      else await rearm();
+      return;
+    }
     if (!displayed || displayed.input !== accepted || !displayed.inputID || displayed.inputID === target.inputID) {
       poll = setTimeout(() => void resumeWhenShown(rev), 150);
       return;
@@ -312,10 +325,10 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
       if (!eligible() || !shown || !sameSpeechTarget(target, shown) && !completes(target, shown)) { hold(t("talkChanged")); return; }
       target = shown;
       panel.name(target.title);
-      const ticket = await api<Ticket>("/api/talk", { method: "POST", live: true, signal: AbortSignal.timeout(5000), json: { version: 5, ...speechTargetBody(target) } });
+      const ticket = await api<Ticket>("/api/talk", { method: "POST", live: true, signal: AbortSignal.timeout(5000), ...speechBinding(target, true) });
       if (!active(rev)) { await discard(ticket); return; }
       armed = ticket;
-      if (!valid(ticket, target) || ticket.state !== "ready" || !eligible()) { hold(t("talkChanged")); return; }
+      if (!checkedSpeech(ticket, target, true) || ticket.state !== "ready" || !eligible()) { hold(t("talkChanged")); return; }
       const after = panel.read();
       if (after && completes(target, after)) { await rearm(); return; }
       if (!sameSpeechTarget(target, after)) { hold(t("talkChanged")); return; }
@@ -349,7 +362,7 @@ export function foregroundConversation(panel: Panel, first: SpeechTarget, source
   }
   async function stop() {
     const ticket = pending ?? armed;
-    if (!ticket || !target.task || !sameSpeechTarget(target, panel.read())) { hold(t("talkStopUnknown")); return; }
+    if (!ticket || !target.task || target.viewer || !sameSpeechTarget(target, panel.read())) { hold(t("talkStopUnknown")); return; }
     if (ticket === armed) armed = undefined;
     endCall(); panel.stop.hidden = true;
     panel.draw("stopping", t("talkStopping"));

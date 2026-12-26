@@ -3267,7 +3267,7 @@ function showComputerPage(pair: boolean) {
   const env = connectionEnv();
   const back = desktopControlRequested ? computerReturn : null;
   computerReturn = null;
-  renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair, ...back ? { leave: () => go(back) } : {},
+  renderComputerPage(pageHost, { features: state.settings.features, control: desktopControlRequested, pair, ...back ? { leave: () => go(back.path), fromChat: back.chat } : {},
     openActivity: () => museHost.openAgent("activity", true),
     // Decision 0088: the simple page names the agent as the header does, and says "Mac" only for a Mac Host.
     agent: () => museAgentKnown(museHost) || !museHost.identityAvailable() ? museAgentName(museHost) : null, machine: env.machine,
@@ -3571,7 +3571,8 @@ const museHost: MuseHost = {
 // Decision 0092: the chat's computer icon on a paired phone: full-screen control of the computer the agent uses, or the Computer page when that isn't
 // possible right now; Done comes back to the chat.
 type ChatComputer = { local: boolean; enabled: boolean; bridge: boolean; screen: boolean; accessibility: boolean; agent?: { state: string } | null };
-let chatComputer: ChatComputer | null = null, chatComputerReading: Promise<void> | null = null, chatComputerAgain = false, computerReturn: string | null = null;
+let chatComputer: ChatComputer | null = null, chatComputerReading: Promise<void> | null = null, chatComputerAgain = false;
+let computerReturn: { path: string; chat?: number } | null = null;
 const takeOverOn = () => appShell() && state.paired && state.settings?.features?.computerTakeOver === true && !state.settings.features.phone && !awaySpace();
 function drawChatComputer() {
   const shown = takeOverOn() && state.route.name === "chat" && !contextRoute() && !desktopShell() && !wide.matches && !!chatComputer && !chatComputer.local;
@@ -3589,10 +3590,12 @@ function readChatComputer() {
   });
 }
 async function openChatComputer() {
+  const origin = state.route, chat = shownId();
   const status = await api<ChatComputer>("/api/computer").catch(() => null);
+  if (state.settings?.features?.webWatchTalk && (state.route !== origin || chat !== shownId())) return;
   if (status) chatComputer = status;
   const ready = !!status && status.enabled && status.bridge && status.screen && status.accessibility && !hostAway();
-  computerReturn = ready ? location.hash || "#/main" : null;
+  computerReturn = ready ? { path: location.hash || "#/main", chat: chat === state.view?.summary.id ? chat : undefined } : null;
   desktopControlRequested = ready;
   go("#/computer");
 }

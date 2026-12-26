@@ -3,7 +3,7 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { encryptedTransport, localDeviceID, requestChannels, requestToken, sameOrigin, type DeviceInfo } from "./auth";
-import { nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled } from "./config";
+import { nativeAppsEnabled, nativeWatchGuideEnabled, nativeWatchTalkEnabled, quickUnlockEnabled, talkGuideEnabled, webWatchTalkEnabled } from "./config";
 import { alwaysOnEnabled, appShellEnabled, computerTakeOverEnabled, computerUseEnabled, followThroughEnabled, macUnlockEnabled, remoteControlEnabled, type AppPolicy, type AppRule } from "./config";
 import type { Host, HostPower } from "./host";
 import { HTTPError, json, payload } from "./http";
@@ -68,7 +68,7 @@ export function readinessOf(computer: string, readings: Readings | null, keepAwa
 /** A preview is the Host computer's own view of its screens: no session, no input, about a frame a second. */
 const boundViewerEnabled = () => nativeAppsEnabled() && appShellEnabled() && remoteControlEnabled() && computerUseEnabled();
 type Viewer = { id: string; device: DeviceInfo; token: string | undefined; since: number; width: number; height: number; preview: boolean; touch: Touch; control: boolean;
-  binding?: string; discardFrames?(): void; handoff?: { pause: AgentState; reference: string };
+  binding?: string; speechBinding?: string; discardFrames?(): void; handoff?: { pause: AgentState; reference: string };
   phoneControl?: boolean; unlockReference?: string;
   held: Modifier[];
   /** Decision 0092: the Host ended this device's control (handed back): until it asks for control again, input still on its way takes nothing. */
@@ -443,25 +443,30 @@ export class Computer {
     this.guide = undefined;
     if (announce) this.broadcast();
   }
+  private talkReference(viewer?: Viewer) {
+    return viewer?.binding ?? (viewer?.speechBinding && webWatchTalkEnabled() ? viewer.speechBinding : undefined);
+  }
+
   watchedTask(owner: string, binding?: string) {
     return computerTakeOverEnabled() && this.bridge && this.agentEnabled && this.enabled && !this.state.locked && this.state.screen &&
       this.task?.state.kind === "working" && !this.controllers.length &&
       (binding === undefined || nativeWatchTalkEnabled() && this.confirmedUnlocked && !this.task.asking && !this.host.profile.waitingOnPerson(this.task.conversation)) &&
       [...this.viewers.values()].some(viewer => viewer.device.id === owner && !viewer.preview && !viewer.control &&
-        (binding === undefined || viewer.binding === binding)) ? this.task : undefined;
+        (binding === undefined || this.talkReference(viewer) === binding)) ? this.task : undefined;
   }
 
   talkBinding(request: Request, device: DeviceInfo) {
-    const viewer = this.inputViewer(request, device);
-    if (viewer?.binding && !viewer.control) return viewer.binding;
+    const viewer = this.inputViewer(request, device, "talk");
+    if (viewer && !viewer.control) return this.talkReference(viewer);
   }
 
   private watchTalk(viewer?: Viewer) {
-    if (!viewer?.binding || !nativeWatchTalkEnabled()) return;
-    const chat = this.watchedTask(viewer.device.id, viewer.binding)?.conversation;
+    const binding = this.talkReference(viewer);
+    if (!viewer || !binding || !nativeWatchTalkEnabled()) return;
+    const chat = this.watchedTask(viewer.device.id, binding)?.conversation;
     if (chat === undefined) return;
     const task = this.host.queueTarget(chat);
-    if (task) return { chat, task };
+    if (task) return { chat, task, ...viewer.speechBinding ? { viewer: binding } : {} };
   }
   private checkedVersion = 0;
   private checkedEpoch = 0;
@@ -679,6 +684,7 @@ export class Computer {
         JSON.stringify(before.displays) !== JSON.stringify(displays);
       if (changedDisplay || before.locked !== this.state.locked || before.screen !== this.state.screen || before.accessibility !== this.state.accessibility) {
         for (const viewer of this.viewers.values()) {
+          if (viewer.speechBinding) viewer.speechBinding = crypto.randomUUID();
           if (!viewer.binding) continue;
           viewer.discardFrames?.();
           if (viewer.control && (changedDisplay || !this.state.accessibility || !this.state.screen || this.state.locked && !this.lockScreenShared())) {
@@ -791,7 +797,7 @@ export class Computer {
       ...watchTalk ? { watchTalk } : {},
       ...viewer?.handoff ? { handBack: viewer.handoff.reference } : {},
       ...guide ? { guide: guide.reference } : {},
-      ...guide && watchTalk && nativeWatchGuideEnabled() ? {
+      ...guide && viewer?.binding && watchTalk && nativeWatchGuideEnabled() ? {
         watchGuide: { reference: guide.reference, display: guide.display, stamp: guide.stamp },
       } : {},
       display: this.state.display, displays: this.state.displays, local: device.id === localDeviceID,
@@ -820,7 +826,9 @@ export class Computer {
       const matches = () => {
         if (!guide || this.currentGuide(device.id) !== guide || guide.reference !== body.reference) return false;
         if (!boundGuide) return true;
-        const target = this.watchTalk(this.inputViewer(request, device));
+        const viewer = this.inputViewer(request, device);
+        if (!viewer?.binding) return false;
+        const target = this.watchTalk(viewer);
         return nativeWatchGuideEnabled() && target?.chat === guide.task.conversation && target.task === body.task &&
           guide.stamp === body.stamp && guide.display === body.display;
       };
@@ -1017,11 +1025,12 @@ export class Computer {
     }
   }
 
-  private inputViewer(request: Request, device: DeviceInfo) {
+  private inputViewer(request: Request, device: DeviceInfo, purpose: "control" | "talk" = "control") {
     const viewer = [...this.viewers.values()].filter(item => item.device.id === device.id && !item.preview).at(-1);
     const binding = request.headers.get("x-openox-viewer");
-    if (binding === null && viewer?.binding === undefined) return viewer;
-    if (!binding || !viewer || viewer.binding !== binding || !boundViewerEnabled() || !this.directViewer(request, device) ||
+    const expected = purpose === "talk" ? this.talkReference(viewer) : viewer?.binding;
+    if (binding === null && expected === undefined) return viewer;
+    if (!binding || !viewer || expected !== binding || !boundViewerEnabled() || !this.directViewer(request, device) ||
       !request.headers.has("origin") || viewer.token !== requestToken(request, this.host.browserCookieName) ||
       request.headers.get("x-openox-locked") !== String(this.state.locked) || request.signal.aborted) {
       throw new HTTPError(409, "The screen session changed. Open the current viewer.");
@@ -1033,6 +1042,7 @@ export class Computer {
   private stream(request: Request, url: URL, device: DeviceInfo) {
     const preview = url.searchParams.get("preview") === "1";
     const bound = url.searchParams.get("viewer") === "bound";
+    const speech = !preview && !bound && url.searchParams.get("talk") === "bound" && webWatchTalkEnabled() && this.directViewer(request, device);
     if (bound && !boundViewerEnabled()) throw new HTTPError(404, "Not found");
     if (bound && (preview || !this.directViewer(request, device))) throw new HTTPError(403, "Use the direct, paired viewer.");
     if (preview && device.id !== localDeviceID) throw new HTTPError(403, "Only the Host computer previews its own screens.");
@@ -1047,12 +1057,13 @@ export class Computer {
     const limit = preview ? throttled(deliver, previewInterval) : undefined;
     const viewer: Viewer = { id: crypto.randomUUID(), device, token: requestToken(request, this.host.browserCookieName), since: Date.now(), width, height, preview,
       ...bound ? { binding: crypto.randomUUID(), discardFrames: () => frames.clear() } : {},
+      ...speech ? { speechBinding: crypto.randomUUID() } : {},
       phoneControl: quickUnlockEnabled() && !preview && device.kind === "browser" && url.searchParams.get("control") === "ios"
         && !requestChannels.has(request) && sameOrigin(request) && encryptedTransport(request),
       touch: { pending: null, dragging: false, last: null, pair: null, display: undefined }, control: false, held: [],
       frame: limit?.push ?? deliver,
       notice: (event, data) => { notices.push({ event, data }); wake?.(); },
-      end: reason => { viewer.phoneControl = false; viewer.unlockReference = undefined; if (bound) viewer.binding = ""; ending ??= reason; wake?.(); } };
+      end: reason => { viewer.phoneControl = false; viewer.unlockReference = undefined; viewer.speechBinding = undefined; if (bound) viewer.binding = ""; ending ??= reason; wake?.(); } };
     const kind = preview ? "screen preview" : "remote session";
     const finish = () => {
       if (stopped) return;
@@ -1068,6 +1079,11 @@ export class Computer {
       wake?.();
     };
     request.signal.addEventListener("abort", finish, { once: true });
+    if (!preview) for (const prior of this.viewers.values()) {
+      if (prior.device.id !== device.id || !prior.speechBinding) continue;
+      prior.speechBinding = undefined;
+      prior.notice("status", this.status(prior.device, prior));
+    }
     this.viewers.set(viewer.id, viewer);
     this.host.logs.info("computer", `${kind} started device=${device.id}`);
     this.sync();
@@ -1148,6 +1164,7 @@ export class Computer {
     if (viewer.control === on || !computerUseEnabled()) return;
     viewer.control = on;
     if (!on && viewer.binding) this.refreshBinding(viewer);
+    if (viewer.speechBinding) viewer.speechBinding = crypto.randomUUID();
     viewer.unlockReference = undefined;
     if (!on) this.personEpoch++;
     this.host.logs.info("computer", `remote control ${on ? "taken" : "ended"} device=${viewer.device.id}`);

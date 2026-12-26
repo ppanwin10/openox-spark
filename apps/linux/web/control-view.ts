@@ -2,7 +2,7 @@ import { actionSheet, api, menu, nativeShell, sheet } from "./client";
 import { h, icon, type IconName } from "./dom";
 import { t, type StringKey } from "./i18n";
 import { appShellOn, haptic, phoneKit } from "./overlay-kit";
-import { closeTalk, openTalk, talkAvailable } from "./talk";
+import { closeTalk, openTalk, talkAvailable, type WatchTalk } from "./talk";
 import type { PointerWay } from "./screen-gestures";
 
 /** Decision 0055: control opens full screen, with a toolbar for moving around the Mac, a keys panel whose modifiers stay held, typing that reaches the
@@ -33,7 +33,7 @@ type Options = {
 /** Decision 0092: the line at the top while the agent has a computer task: what's happening, and the one thing to do (Take over, or Hand back). */
 type Guide = { reference: string; point(display: number, x: number, y: number, stamp: string): { x: number; y: number } | undefined };
 type Mark = { stamp: string; display: number; x: number; y: number; width: number; height: number; remaining: number };
-export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; talk?: boolean; guide?: Guide; run(): void };
+export type AgentLine = { state: "working" | "idle" | "yours" | "local" | "waiting"; text: string; action: string; talk?: boolean | WatchTalk; guide?: Guide; run(): void };
 
 const specialKeys = new Set(["Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Delete", "Home", "End", "PageUp", "PageDown"]);
 const codeKeys: Record<string, string> = { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`", Backslash: "\\" };
@@ -125,6 +125,7 @@ export class ControlView {
   private readonly agentAction: HTMLButtonElement;
   private readonly agentHint: HTMLElement;
   private agentRun?: () => void;
+  private watch?: WatchTalk;
   private guide?: Guide;
   private mark?: { element: HTMLElement; display: number; stamp: string };
   private pointing = 0;
@@ -336,6 +337,11 @@ export class ControlView {
         this.agentAction.before(show);
       }
     }
+    const watch = typeof line?.talk === "object" ? line.talk : undefined;
+    if (watch?.viewer !== this.watch?.viewer || watch?.task !== this.watch?.task || watch?.chat !== this.watch?.chat ||
+      watch?.title !== this.watch?.title || watch?.host !== this.watch?.host) closeTalk(this.agentElement);
+    this.watch = watch;
+    this.agentElement.toggleAttribute("data-watch", !!watch);
     const talk = this.agentElement.querySelector(".viewer-talk");
     if (line?.talk && this.element.hasAttribute("data-watching") && talkAvailable()) {
       if (!talk) {
@@ -344,7 +350,7 @@ export class ControlView {
             this.clearPoint();
             this.agentElement.querySelector(".guide-query")?.remove();
             const reference = this.guide?.reference;
-            void openTalk(this.agentElement, undefined, reference ? label => {
+            void openTalk(this.agentElement, this.watch, reference ? label => {
               if (reference === this.guide?.reference) void this.point(label); else this.agentNote(t("guideMissing"));
             } : undefined);
           } }, icon("mic", 16), t("talk"));

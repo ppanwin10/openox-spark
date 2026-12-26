@@ -1,12 +1,12 @@
 import { api, APIError, nativeShell, returnFocus } from "./client";
 import { h, icon } from "./dom";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
 import { automaticSpeech, localSpeech, recognizer, type Recognition, type SpeechChoice } from "./local-speech";
 import { claimMicrophone } from "./voice";
-import { foregroundConversation, localOutput, sameSpeechTarget, speechTargetBody, type SpeechTarget } from "./live-talk";
+import { checkedSpeech, foregroundConversation, localOutput, sameSpeechTarget, speechBinding, type SpeechReceipt, type SpeechTarget } from "./live-talk";
+import type { ModelChoice } from "./settings";
 
-type Receipt = { id: string; chat: number; title: string; host: string; engine: "browser" | "auto"; target: "chat" | "task";
-  state: "ready" | "waiting" | "sending" | "read" | "sent" | "review" | "cancelled" | "unknown" };
+type Receipt = SpeechReceipt & { title: string; host: string };
 let current: { root: HTMLElement; close(): void; interrupt(): void } | undefined;
 
 export function closeTalk(within?: HTMLElement) {
@@ -17,10 +17,26 @@ export const talkAvailable = () => document.documentElement.hasAttribute("data-v
   && !document.documentElement.hasAttribute("data-host-away") && window.isSecureContext && !document.hidden;
 
 type FirstChat = { title: string; host: string; reserve(): Promise<number | null> };
+export type WatchTalk = { chat: number; task: string; viewer: string; title: string; host: string; confirm: boolean };
 
-export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, guide?: (label: string) => void, displayed?: () => SpeechTarget | undefined) {
+async function watchedTarget(watch: WatchTalk): Promise<SpeechTarget | undefined> {
+  const view = await api<{ busy: boolean; queueTarget?: string; pendingPrompt?: unknown; modelChanged?: boolean;
+    summary: { id: number; title: string; mainChat?: boolean; model?: ModelChoice; temporary?: boolean; archived?: boolean; background?: boolean } }>(
+    `/api/conversations/${watch.chat}`, { live: true, signal: AbortSignal.timeout(5000) });
+  const { summary } = view;
+  if (!view.busy || view.pendingPrompt || view.modelChanged || view.queueTarget !== watch.task || summary.id !== watch.chat ||
+    summary.archived || summary.temporary || summary.background || !summary.model?.connectionId ||
+    (summary.mainChat ? t("museMainChat") : summary.title) !== watch.title) return;
+  const { provider, connectionId, modelId, thinkingLevel } = summary.model;
+  return { chat: watch.chat, task: watch.task, viewer: watch.viewer, title: watch.title, model: { provider, connectionId, modelId, thinkingLevel }, activity: null };
+}
+
+export async function openTalk(parent: HTMLElement, destination?: number | FirstChat | WatchTalk, guide?: (label: string) => void, displayed?: () => SpeechTarget | undefined) {
   if (!talkAvailable() || !parent.isConnected) return;
   if (current) { current.root.querySelector<HTMLElement>("textarea:not([hidden]),button")?.focus(); return; }
+  const watch = typeof destination === "object" && "viewer" in destination ? destination : undefined;
+  const chat = typeof destination === "object" && "viewer" in destination ? undefined : destination;
+  let checked: SpeechTarget | undefined;
   const before = document.activeElement, lifetime = new AbortController(), options = { signal: lifetime.signal };
   const title = h("strong", { className: "talk-title" }, t("talk"));
   const status = h("p", { role: "status", "data-testid": "talk-status" }, t("previewLoading"));
@@ -80,7 +96,8 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     state("unknown", t("talkUnknown"), button("check", t("mrCheckResult"), () => void check()));
   }
   function refresh(ticket: Receipt) {
-    if (!live() || stopping || ticket.id !== turn?.id || ticket.chat !== turn.chat) return;
+    if (!live() || stopping || !turn) return;
+    if (ticket.id !== turn.id || ticket.chat !== turn.chat || checked && !checkedSpeech(ticket, checked, false)) { unconfirmed(); return; }
     turn = ticket;
     clearTimeout(poll);
     if (ticket.state === "ready" && !submitted) {
@@ -114,7 +131,7 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     try { refresh(await cancel(ticket)); } catch { await check(); }
   }
   async function stopTask() {
-    if (!turn || turn.target !== "task" || stopping || !live()) return;
+    if (!turn || watch || turn.target !== "task" || stopping || !live()) return;
     revision++; stopping = true; stopButton.hidden = true;
     clearTimeout(poll); cut();
     state("stopping", t("talkStopping"));
@@ -158,16 +175,17 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     if (!sameSpeechTarget(original, displayed?.())) { state("review", t("talkChanged")); return; }
     state("checking", t("previewLoading"));
     try {
-      const receipt = await api<Receipt & { checkedFor?: string }>("/api/talk", { method: "POST", live: true,
-        json: { version: 3, ...speechTargetBody(original) }, signal: AbortSignal.timeout(5000) });
+      const receipt = await api<Receipt>("/api/talk", { method: "POST", live: true,
+        ...speechBinding(original, false), signal: AbortSignal.timeout(5000) });
       if (!live() || !talkAvailable() || !sameSpeechTarget(original, displayed?.()) || receipt.state !== "ready" ||
-        receipt.chat !== original.chat || receipt.checkedFor !== original.task || receipt.engine !== "auto") {
+        !checkedSpeech(receipt, original, false)) {
         await cancel(receipt);
         if (live()) state("review", t("talkChanged"));
         return;
       }
       turn = receipt;
-      stopButton.hidden = turn.target !== "task";
+      checked = original;
+      stopButton.hidden = turn.target !== "task" || !!watch;
       words.readOnly = false;
       review(t("talkReview"));
       poll = setTimeout(() => void check(), 1500);
@@ -180,8 +198,13 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     turn = undefined;
     stopButton.hidden = true;
     state("checking", t("speechPreparing"));
-    try { await cancel(previous); }
-    catch { if (live()) state("failed", t("speechCheckFailed")); return; }
+    try {
+      const result = await cancel(previous);
+      if (result.id !== previous.id || result.state !== "cancelled" || checked && !checkedSpeech(result, checked, false)) {
+        if (live()) state("failed", t("talkChanged"));
+        return;
+      }
+    } catch { if (live()) state("failed", t("speechCheckFailed")); return; }
     if (!live()) return;
     if (!sameSpeechTarget(original, displayed())) { state("failed", t("talkChanged")); return; }
     conversation = foregroundConversation({ read: displayed, current: live, close, draw: state, button, status, words, stop: stopButton,
@@ -190,18 +213,19 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     await conversation.start();
   }
   async function bind(id?: number, expected?: Receipt["engine"]) {
-    const opened = await api<Receipt>("/api/talk", { method: "POST", json: { version: trial ? 2 : 1,
-      ...id === undefined ? { watch: true } : { chat: id }, ...expected ? { first: true } : {} },
-      live: true, signal: AbortSignal.timeout(5000) });
+    const bindTarget = checked ? speechBinding(checked, false) : { json: { version: trial ? 2 : 1,
+      ...id === undefined ? { watch: true } : { chat: id }, ...expected ? { first: true } : {} } };
+    const opened = await api<Receipt>("/api/talk", { method: "POST", ...bindTarget, live: true, signal: AbortSignal.timeout(5000) });
     if (!live() || !talkAvailable() || opened.engine !== "browser" && !(trial && opened.engine === "auto")
+      || checked && !checkedSpeech(opened, checked, false)
       || opened.state !== "ready" || id !== undefined && opened.chat !== id || expected && (opened.engine !== expected || opened.target !== "chat")) {
       await cancel(opened);
       throw new APIError(409, t("talkChanged"), "talk_changed");
     }
     turn = opened;
     root.dataset.chat = String(turn.chat);
-    stopButton.hidden = opened.target !== "task";
-    title.replaceChildren(typeof chat === "object" ? chat.title : turn.title || t("untitled"), h("span", {}, turn.host));
+    stopButton.hidden = opened.target !== "task" || !!watch;
+    title.replaceChildren(typeof destination === "object" ? destination.title : turn.title || t("untitled"), h("span", {}, turn.host));
     return opened;
   }
   async function start(choice: Exclude<SpeechChoice, { kind: "unavailable" }>, engine: Receipt["engine"]) {
@@ -285,7 +309,24 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     else state("failed", t(code === "talk_busy" ? "talkBusy" : turn ? "speechCheckFailed" : "talkChanged"));
   }
   try {
-    if (typeof chat === "object") title.replaceChildren(chat.title, h("span", {}, chat.host));
+    if (typeof destination === "object") title.replaceChildren(destination.title, h("span", {}, destination.host));
+    if (watch) {
+      root.dataset.watch = "";
+      if (watch.confirm) {
+        await new Promise<void>(resolve => {
+          lifetime.signal.addEventListener("abort", () => resolve(), { once: true });
+          const use = button("use-task", t("talkUseTask"), resolve, true);
+          state("confirm", t("talkWatchConfirm"), button("cancel", t("cancel"), close), use);
+          use.focus({ preventScroll: true });
+        });
+        if (!live() || !talkAvailable()) return;
+        state("checking", t("previewLoading"));
+      }
+      checked = await watchedTarget(watch);
+      if (!live()) return;
+      if (!checked || !talkAvailable()) { state("failed", t("talkChanged")); return; }
+      displayed = () => live() ? checked : undefined;
+    }
     const { engine } = typeof chat === "object"
       ? await api<{ engine: string }>("/api/media/dictation?version=2", { live: true, signal: AbortSignal.timeout(5000) }) : await bind(chat);
     if (!live()) return;
@@ -297,6 +338,10 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
       : { kind: "unavailable", message: t("talkUnavailable") };
     if (!live() || stopping) return;
     if (choice.kind === "unavailable") { state("unavailable", choice.message); return; }
+    if (watch && choice.kind !== "local") {
+      state("unavailable", t("speechNotLocal", { language: t(locale === "zh-Hans" ? "speechChinese" : "speechEnglish") }));
+      return;
+    }
     const once = engine === "auto" && choice.kind === "service";
     const begin = button(once ? "service" : "start", t(once ? "speechServiceOnce" : "talkStart"), () => void start(choice, engine), true);
     const original = turn && engine === "auto" ? displayed?.() : undefined;
@@ -304,7 +349,7 @@ export async function openTalk(parent: HTMLElement, chat?: number | FirstChat, g
     if (original && voice) {
       root.dataset.duplex = "";
       begin.textContent = t("talkLiveReview");
-      state("ready", `${choice.message} ${t("talkLiveNotice")}`, begin,
+      state("ready", `${choice.message} ${t(watch ? "talkWatchNotice" : "talkLiveNotice")}`, begin,
         button("handsfree", t("talkLiveStart"), () => void startLive(choice, voice, original)));
     } else state("ready", engine === "auto" ? `${choice.message} ${t("talkReviewHint")}` : choice.message, begin);
     if (turn) poll = setTimeout(() => void check(), 1500);
