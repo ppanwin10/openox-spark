@@ -2380,6 +2380,15 @@ test("AS-36g a full-resolution JPEG reaches the working model while the original
       expect((await image.png().bytes()).length).toBeGreaterThan(1_000);
       const saved = await (await f.host.profile.openFile(photo)).file.bytes();
       expect(createHash("sha256").update(saved).digest("hex")).toEqual(createHash("sha256").update(bytes).digest("hex"));
+      const invalid = `conversations/${chat}/Broken.jpg`;
+      await f.host.profile.writeFile(invalid, new Uint8Array(4_000_001));
+      const { summary } = await f.json<{ summary: { model: object } }>(`/api/conversations/${chat}`);
+      const failed = await f.api(`/api/conversations/${chat}/messages`, "POST", {
+        text: "Inspect this", attachments: [invalid], expectedModel: summary.model, requestId: crypto.randomUUID(),
+      });
+      expect(failed.status).toBe(400);
+      expect(await failed.text()).toContain("prepare this photo");
+      expect(images).toHaveLength(1);
     }, settings, { browser: false, name: "camera-photo" });
   } finally { model.stop(true); }
 }, 60_000);

@@ -11312,12 +11312,12 @@ test("App shell CF-30b (decision 0107, 2c) in the iPhone app a full copy keeps t
     await until(async () => held.length > 0, "the page asked for");
     stopHost();
     await until(async () => await hostAwayNow(page), "the Host away again", 20_000);
+    const surface = () => page.getByTestId("canvas-surface").first().innerText().catch(() => "");
+    await until(async () => (await surface()).includes(awayLine), "the pending frame waits even without a load event", 15_000);
     await page.unroute(frames, hold);
     for (const route of held) await route.abort().catch(() => {});
-    const surface = () => page.getByTestId("canvas-surface").first().innerText().catch(() => "");
-    await until(async () => (await surface()).includes(awayLine), "the frame waits for the Host", 15_000);
     await startHost();
-    await until(async () => await page.getByTestId("canvas-frame").count() > 0 && !(await surface()).includes(awayLine), "the frame again", 30_000);
+    await until(async () => await page.locator(".canvas-surface:not(.loading) .canvas-frame").count() > 0 && !(await surface()).includes(awayLine), "the frame again", 30_000);
     // A page the agent wrote after its folder was listed here (nothing names the change): without the Host, the copy's list doesn't name it, which isn't its
     // being deleted.
     const late = at("late.html"), lateChat = ((await (await api("/api/conversations", "POST", {})).json()) as { id: number }).id;
