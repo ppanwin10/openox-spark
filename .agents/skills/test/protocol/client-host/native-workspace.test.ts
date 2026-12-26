@@ -6418,7 +6418,7 @@ test.if(process.platform === "darwin")("NXW-77–80a: a paired native sender che
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 90_000);
 
-async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "portable-images") {
+async function macWorkspaceCaller(work: string, name: "workspace-main" | "workspace-selection" | "workspace-interruption" | "workspace-unseen" | "portable-images") {
   const build = async (...args: string[]) => {
     const compile = Bun.spawn(["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-default-isolation", "MainActor",
       "-target", `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`, "-module-cache-path", join(work, "modules"),
@@ -6434,7 +6434,7 @@ async function macWorkspaceCaller(work: string, name: "workspace-main" | "worksp
     "-emit-module", "-emit-library", "-whole-module-optimization", ...sources, "-o", join(work, "libWorkspaceApp.dylib"));
   const info = join(work, "Info.plist");
   const hostSwitch = name === "workspace-selection" ? "<key>OXNativeHostSwitch</key><string>YES</string><key>OXNativeDiscovery</key><string>YES</string>" : "";
-  const recovery = name === "workspace-interruption" ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
+  const recovery = name === "workspace-interruption" || name === "workspace-unseen" ? "<key>OXPhoneRecovery</key><string>YES</string>" : "";
   await writeFile(info, `<plist version="1.0"><dict><key>OXNativeWorkspace</key><string>YES</string>
     <key>OXMacWorkspaceChrome</key><string>YES</string><key>OXMacNativeMain</key><string>YES</string>${hostSwitch}${recovery}</dict></plist>`);
   const app = join(work, name === "workspace-main" ? "workspace" : `selection-${crypto.randomUUID()}`);
@@ -6474,6 +6474,21 @@ test.if(process.platform === "darwin")("PUX-02c/d/e/f/g, LPS-25: Space opening, 
     expect([output.trim(), requests]).toEqual(["live stopped, saved retained, linked navigation settled, closed once each", 3]);
   } finally { server.stop(true); await rm(work, { recursive: true, force: true }); }
 }, 180_000);
+
+test.if(process.platform === "darwin")("PUX-02h: a Mac app started out of sight has opened its workspace by the time it is looked at", async () => {
+  const work = await mkdtemp(join(tmpdir(), "workspace-unseen-"));
+  try {
+    const app = await macWorkspaceCaller(work, "workspace-unseen");
+    await fixture(async f => {
+      await writeFile(join(work, "launch.json"), JSON.stringify({ name: "Desk", dataDirectory: join(work, "data"), port: Number(new URL(f.origin).port), environment: {} }));
+      const run = Bun.spawn([app, "-StateDirectory", work, "-LocalHostHome", work, "-localHostAutoStart", "NO"],
+        { cwd: work, stdin: new Blob([JSON.stringify({ origin: f.origin, cookie: f.mac })]), stdout: "pipe", stderr: "inherit", timeout: 30_000 });
+      const output = await new Response(run.stdout).text();
+      expect(await run.exited).toBe(0);
+      expect(output.trim()).toBe("hidden true, loaded true, visible");
+    }, { OPENOX_PHONE_RECOVERY: "1" }, { browser: false, name: "unseen" });
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 240_000);
 
 test.if(process.platform === "darwin")("NXW-74b/89c, NXW-76c/d: Mac Host commands respect sheets, the open Feed form and parked drafts", async () => {
   const work = await mkdtemp(join(tmpdir(), "workspace-selection-"));

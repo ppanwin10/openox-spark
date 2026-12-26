@@ -7533,7 +7533,8 @@ function startFailed(error: unknown) {
   if (local && museMode()) message.focus({ preventScroll: true });
 }
 void start().catch(startFailed).then(() => {
-  if (openingPanel) requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (!openingPanel.isConnected && app.firstElementChild) app.dataset.workspaceReady = "1";
-  }));
+  if (!openingPanel) return;
+  const ready = () => { if (!openingPanel.isConnected && app.firstElementChild) app.dataset.workspaceReady = "1"; };
+  // Two drawn frames, for the native app. A page nobody can see (the app started behind the lock screen or on another desktop) isn't drawn until it's seen.
+  if (document.hidden) ready(); else requestAnimationFrame(() => requestAnimationFrame(ready));
 });
