@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../../../../lib.ts";
@@ -1924,7 +1924,7 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
 }, 180_000);
 
 // Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
-type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string }[];
+type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string; note?: string }[];
   authorization?: { operations: string[]; description: string; revokedAt: number | null };
   lastError?: string | null;
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
@@ -3209,6 +3209,25 @@ test("TGP-01 recurring work defaults to a single task review even with no reques
   });
 }, 60_000);
 
+test("TGP-01b ongoing event tasks work without planning or wait switches, and only the worker sees the event tool", async () => {
+  await fixture({}, async f => {
+    const made = await f.chat([recurring({ deadline: undefined, operations: ["readTodos", "notify"] })], { answer: () => "Approve" });
+    expect(parameters(f.requests[0], "ox_schedule_create")).toContain('"operations"');
+    expect(parameters(f.requests[0], "ox_schedule_event")).toBeUndefined();
+    expect(made.prompts).toHaveLength(1);
+    expect(made.prompts[0]!.prompt).toContain("Until you revoke access.");
+    const task = parsed(made.results[0]!).id;
+    expect(task).toBeString();
+    f.scripted.set(taskTrigger, { calls: [{ name: "ox_todo_list", arguments: { purpose: "Read the task list" } }, jobEvent()], say: "Ready." });
+    const first = f.requests.length;
+    expect(await tick(f.api, task)).toMatchObject({ state: "active", deadline: null, lastError: null });
+    for (const request of f.requests.slice(first)) {
+      expect(request.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(["ox_schedule_event", "ox_todo_list"]);
+    }
+    expect(f.notices.filter(n => n.tag === `task-${task}`)).toHaveLength(1);
+  });
+}, 60_000);
+
 test("TGP-02 one task grant covers real operations on each event, never the identical poll", async () => {
   await fixture({ ...progressGates, routed: true }, async f => {
     const { mac, state, window } = await jobTarget(f);
@@ -3230,6 +3249,7 @@ test("TGP-02 one task grant covers real operations on each event, never the iden
     script("Review B");
     expect((await tick(f.api, made.id)).state).toBe("active");
     expect([count(), notices()]).toEqual([2, 2]);
+    expect(mac.messages.some(message => message.type === "awake" && message.on)).toBeFalse();
     expect((await savedTodos(f)).map(todo => todo.title).sort()).toEqual(["Review A", "Review B"]);
     expect((await viewOf(f.api, made.chat)).pendingPrompt).toBeFalsy();
     const records = await f.host.profile.approvalHistory.list();
@@ -3240,11 +3260,12 @@ test("TGP-02 one task grant covers real operations on each event, never the iden
 }, 70_000);
 
 test("TGP-02b a new occurrence of an identical condition rearms after a verified non-match", async () => {
-  await fixture({ rich: true, shell: true, planning: true }, async f => {
+  await fixture({ rich: true, shell: true, planning: true, follow: true, until: true }, async f => {
     const trigger = "Each time all work is done";
-    const made = await f.chat([recurring({ condition: trigger, operations: ["readTodos", "readGoals", "notify"] })], { answer: () => "Approve" });
+    const made = await f.chat([recurring({ condition: trigger, deadline: undefined, operations: ["readTodos", "readGoals", "notify"] })], { answer: () => "Approve" });
     const id = parsed(made.results[0]!).id;
     expect(id).toBeString();
+    expect((await rowOf(f.api, id)).deadline).toBeNull();
     for (const [matched, count] of [[true, 1], [true, 1], [false, 1], [true, 2]] as const) {
       f.scripted.set(trigger, { calls: [{ name: "ox_todo_list", arguments: { purpose: "Check tasks" } },
         { name: "ox_goal_list", arguments: { purpose: "Check goals" } }, jobEvent(matched)], say: matched ? "Ready." : "Waiting." });
@@ -3252,6 +3273,26 @@ test("TGP-02b a new occurrence of an identical condition rearms after a verified
       expect(f.notices.filter(n => n.tag === `task-${id}`)).toHaveLength(count);
     }
     expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toHaveLength(1);
+  });
+}, 60_000);
+
+test("TGP-02c a change in either observed list counts, but reading the same lists in another order does not", async () => {
+  await fixture({ planning: true }, async f => {
+    const condition = "Whenever there is a new report in either list";
+    const made = await f.chat([recurring({ condition, operations: ["readTodos", "readGoals", "notify"] })], { answer: () => "Approve" });
+    const id = parsed(made.results[0]!).id;
+    expect(id).toBeString();
+    const read = ["ox_todo_list", "ox_goal_list"].map(name => ({ name, arguments: { purpose: "Look for reports" } }));
+    const check = async (calls: Call[], count: number) => {
+      f.scripted.set(condition, { calls: [...calls, jobEvent()], say: "Checked." });
+      expect((await tick(f.api, id)).lastError).toBeNull();
+      expect(f.notices.filter(n => n.tag === `task-${id}`)).toHaveLength(count);
+    };
+    await f.host.profile.todos.create({ title: "Report A" }, crypto.randomUUID());
+    await check(read, 1);
+    await f.host.profile.todos.create({ title: "Report B" }, crypto.randomUUID());
+    await check(read, 2);
+    await check([...read].reverse(), 2);
   });
 }, 60_000);
 
@@ -3265,6 +3306,7 @@ test("TGP-03 unlisted effects and a same-title replacement window are skipped wi
     const refused = await tick(f.api, second.id);
     expect(refused.state).toBe("active");
     expect(refused.lastError).toContain("outside");
+    expect(refused.runs[0]?.note).toBe(refused.lastError);
     expect(await savedTodos(f)).toHaveLength(0);
     expect((await tick(f.api, first.id)).state).toBe("active");
     expect(await savedTodos(f)).toHaveLength(1);
@@ -3394,6 +3436,56 @@ test("TGP-06 event state survives reload but an expired, altered or downgraded g
   });
 }, 60_000);
 
+test("TGP-06b restarting during a window read pauses the task and discards the isolated worker without resuming it as a chat", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f);
+    const task = await approveJob(f, ["observeWindow", "createTodo"]);
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Not after a restart")], say: "Done." });
+    state.hold = true;
+    await runNow(f.api, task.id);
+    await until(() => mac.commands.length === 2, "held worker read");
+    const worker = f.host.computer!.agentTask!.conversation;
+    expect((await f.host.profile.summary(worker)).temporary).toBeTrue();
+    const data = await mkdtemp(join(tmpdir(), "task-recovery-"));
+    try {
+      await cp(f.data, data, { recursive: true, filter: source => !source.endsWith("-shm") });
+      expect((await f.api(`/api/schedules/${task.id}/authorization`, "DELETE")).ok).toBeTrue();
+      const before = f.requests.length;
+      const reopened = await Host.open({ data, hostID: hostName, version: "fixture", quiet: true });
+      try {
+        const file = join(reopened.paths.profiles, reopened.settings.profile.id, "vm/state/schedules.json");
+        const { schedules } = JSON.parse(await readFile(file, "utf8")) as { schedules: Row[] };
+        expect(schedules.find(s => s.id === task.id)?.state).toBe("paused");
+        await expect(reopened.profile.summary(worker)).rejects.toThrow("Conversation not found");
+        expect((await reopened.profile.summary(task.chat)).temporary).toBeFalsy();
+        expect(await reopened.profile.todos.list()).toEqual([]);
+        expect(f.requests).toHaveLength(before);
+      } finally { await reopened.close(); }
+    } finally { await rm(data, { recursive: true, force: true }); }
+  });
+}, 60_000);
+
+test("TGP-06c the clock fires an authorized job without an extra card and expiry cancels its outstanding read", async () => {
+  await fixture({ trust: true, outlineOnly: true, planning: true }, async f => {
+    const { mac, state } = await jobTarget(f);
+    const request = recurring({ watchObservation: "latest", operations: ["observeWindow", "createTodo"], intervalSeconds: 30, deadline: later(37_000) });
+    const made = await f.chat([deskLook, request], { answer: () => "Approve" });
+    const id = parsed(made.results[1]!).id;
+    expect(id).toBeString();
+    state.hold = true;
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Too late")], say: "Ready" });
+    await until(() => mac.commands.length === 2, "natural tick", 36_000);
+    const held = mac.commands[1]!;
+    await until(() => mac.messages.some(m => m.type === "cancel" && m.id === held.id), "expiry cancellation", 12_000);
+    mac.reply(held, { ok: true, data: { app: notes, taskWindow: state.window } });
+    await poll(() => rowOf(f.api, id), row => row.state === "expired" && row.nextFireAt === null, "expiry");
+    expect((await f.api(`/api/schedules/${id}/run`, "POST")).status).toBe(409);
+    expect((await viewOf(f.api, made.id)).pendingPrompt).toBeFalsy();
+    expect(await savedTodos(f)).toEqual([]);
+    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toHaveLength(1);
+  });
+}, 65_000);
+
 test("TGP-07b direct task editor authorization stays local, declarative and revocable", async () => {
   await fixture({ rich: true, shell: true, planning: true }, async f => {
     const post = (operations: string[]) => fetch(`${f.origin}/api/schedules`, { method: "POST", headers: { cookie: f.localCookie,
@@ -3408,6 +3500,7 @@ test("TGP-07b direct task editor authorization stays local, declarative and revo
     expect(created.status).toBe(201);
     const { schedule } = await created.json() as { schedule: Row };
     expect(schedule.authorization?.operations).toEqual(["readTodos", "notify"]);
+    expect((await f.host.profile.approvalHistory.list()).find(row => row.action === "ox.schedule.create")?.scope).toBe("task");
     f.scripted.set("Morning summary", { calls: [{ name: "ox_todo_list", arguments: { purpose: "Read tasks" } }], say: "Checked." });
     expect((await tick(f.api, schedule.id)).lastError).toBeNull();
     expect((await f.local(`/api/schedules/${schedule.id}/authorization`, "DELETE")).ok).toBeTrue();
@@ -3436,6 +3529,7 @@ test("TGP-07c the manual recurring editor lists permissions without a switch and
       await form.getByTestId("schedule-repeat").selectOption("interval");
       await form.getByTestId("schedule-name").fill("Local task list");
       await form.getByTestId("schedule-prompt-field").fill("Summarize my tasks.");
+      await form.getByTestId("schedule-condition").fill("When a new report appears");
       await scope.getByTestId("task-operation-readTodos").check();
       expect(await form.getByTestId("schedule-enabled").isChecked()).toBeTrue();
       expect(await form.getByTestId("dialog-confirm").innerText()).toContain("Authorize");
@@ -3448,6 +3542,7 @@ test("TGP-07c the manual recurring editor lists permissions without a switch and
       const rows = await tasks(f);
       expect(rows).toHaveLength(1);
       expect(rows[0]!.authorization?.operations).toEqual(["notify", "readTodos"]);
+      expect(rows[0]!.authorization?.description).toContain("Until you revoke access.");
       expect(rows[0]!.state).toBe("active");
       await page.context().close();
     });
