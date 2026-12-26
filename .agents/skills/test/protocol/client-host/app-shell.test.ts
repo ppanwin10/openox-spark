@@ -3135,6 +3135,66 @@ test("App shell AS-36 in the iPhone app (build 9) the \"+\" sheet's choices open
   });
 }, 120_000);
 
+test("App shell AS-36f a camera selection survives a layout change in the same chat and still needs Send", async () => {
+  await fixture(true, async ({ ids, open, api }) => {
+    const chat = ids.sides[0]!, page = await open(390, { hash: `#/c/${chat}`, native: true, phone: true, nativeFiles: true });
+    try {
+      const field = page.getByTestId("composer-input");
+      await field.fill("Inspect this capture");
+      await page.evaluate(() => {
+        Reflect.get(window, "__picks").push(new Promise(resolve => Reflect.set(window, "returnCapture", () =>
+          resolve([{ id: "capture", name: "Photo.jpg", type: "image/jpeg", size: 6, text: "sample" }]))));
+      });
+      await page.getByTestId("attach").tap();
+      await page.getByTestId("plus-camera").tap();
+      await until(async () => (await calls(page)).picks.includes("camera"), "camera");
+      await page.setViewportSize({ width: 1180, height: 810 });
+      await page.waitForFunction(() => matchMedia("(min-width: 900px)").matches);
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      await page.getByTestId("composer-input").waitFor();
+      await page.evaluate(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        Reflect.get(window, "returnCapture")();
+      });
+      await until(async () => { const result = await calls(page); return !!(result.uploads.length || result.discards.length); }, "camera returned");
+      expect((await calls(page)).uploads).toEqual(["capture"]);
+      await page.getByTestId("attachment-chip").filter({ hasText: "Photo.jpg" }).waitFor();
+      expect(await field.inputValue()).toBe("Inspect this capture");
+      expect((await userTexts(api, chat)).some(t => t.includes("Inspect this capture"))).toBeFalse();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await shot(page, "as36f-photo");
+      await page.getByTestId("send").tap();
+      await until(async () => (await userTexts(api, chat)).some(t => t.includes("Inspect this capture") && t.includes("Photo.jpg")), "camera message");
+      expect((await calls(page)).uploads).toEqual(["capture"]);
+    } finally { await page.context().close(); }
+  });
+}, 60_000);
+
+test("DLC-01 file menu requests a download rather than a workspace navigation, with both names and bodies intact", async () => {
+  await fixture(true, async ({ host, open }) => {
+    const names = ["Field notes.txt", "海岸.txt"];
+    for (const name of names) await host.profile.writeFile(`artifacts/${name}`, `One file: ${name}`);
+    const page = await open(390, { native: true, phone: true, hash: "#/files/artifacts" });
+    try {
+      const original = page.url();
+      await page.evaluate(() => {
+        const downloads: string[] = [];
+        Reflect.set(window, "__downloadNames", downloads);
+        document.addEventListener("click", event => {
+          const link = event.target instanceof Element && event.target.closest("a[download]");
+          if (link instanceof HTMLAnchorElement) downloads.push(link.download);
+        }, true);
+      });
+      for (const name of names) {
+        await page.locator(".file-row").filter({ hasText: name }).getByTestId("file-menu").click();
+        const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("menu-download").click()]);
+        expect([download.suggestedFilename(), await readFile((await download.path())!, "utf8"), page.url()]).toEqual([name, `One file: ${name}`, original]);
+      }
+      expect(await page.evaluate(() => Reflect.get(window, "__downloadNames"))).toEqual(names);
+    } finally { await page.context().close(); }
+  });
+}, 90_000);
+
 test("App shell AS-36b a delayed photo cannot move into another chat", async () => {
   await fixture(true, async ({ ids, open }) => {
     const page = await open(390, { hash: `#/c/${ids.sides[0]}`, native: true, nativeFiles: true });

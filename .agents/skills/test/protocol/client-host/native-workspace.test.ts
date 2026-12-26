@@ -9,6 +9,7 @@ import { callTool, lastUser, newChat, useModel, view, working } from "./fixtures
 import { fixture, latestRelease, noSideScroll, shot, shots, simulatedSpeech, type Fixture } from "./fixtures/model-browser";
 import { completions, native } from "./fixtures/provider-fakes";
 import { workspaceCaller } from "./fixtures/workspace-caller";
+import { noisePNG } from "./fixtures/noise-png";
 import { HTTPError } from "../../../../../apps/linux/src/http";
 import type { MessageActionsView } from "../../../../../packages/agent/src/adapters/linux/message-actions-contract";
 import type { ApprovalReceipt } from "../../../../../packages/agent/src/adapters/linux/approval-history";
@@ -2350,6 +2351,38 @@ test("NXW-255–258, NXW-263/267: desktop Chats keeps three separate drafts and 
   expect(model.requests).toHaveLength(1);
   await page.context().close();
 }, agentOptions, { name: "chat-list-drafts" }), 60_000);
+
+test("AS-36g a full-resolution JPEG reaches the working model while the original file stays intact", async () => {
+  const images: string[] = [];
+  const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/models")) return Response.json({ data: [{ id: "fixture" }] });
+    const body = await request.json() as { messages: { role: string; content: string | { image_url?: { url: string } }[] }[] };
+    const input = body.messages.filter(message => message.role === "user").at(-1)!.content;
+    if (Array.isArray(input)) for (const part of input) if (part.image_url) images.push(part.image_url.url);
+    return completions("Received");
+  } });
+  try {
+    await fixture(async f => {
+      await f.host.setCustomProvider({ name: "Fixture", baseUrl: `http://127.0.0.1:${model.port}/v1`, models: ["fixture"], images: true });
+      const chat = await newChat(f), photo = `conversations/${chat}/Capture.jpg`;
+      const bytes = await new Bun.Image(noisePNG(2400, 1800, 17)).jpeg({ quality: 97 }).bytes();
+      expect(bytes.length).toBeGreaterThan(4_000_000);
+      await f.host.profile.writeFile(photo, bytes);
+      await f.json(`/api/conversations/${chat}/messages`, "POST", { text: "Describe it", attachments: [photo] });
+      expect((await f.until(() => view(f, chat), result => !result.busy)).busy).toBeFalse();
+      expect(images).toHaveLength(1);
+      expect(images[0]!.startsWith("data:image/jpeg;base64,")).toBeTrue();
+      const preview = Buffer.from(images[0]!.split(",")[1]!, "base64");
+      expect(preview.length).toBeLessThanOrEqual(4_000_000);
+      const image = new Bun.Image(preview);
+      const { width, height } = await image.metadata();
+      expect(width / height).toBeCloseTo(4 / 3, 2);
+      expect((await image.png().bytes()).length).toBeGreaterThan(1_000);
+      const saved = await (await f.host.profile.openFile(photo)).file.bytes();
+      expect(createHash("sha256").update(saved).digest("hex")).toEqual(createHash("sha256").update(bytes).digest("hex"));
+    }, settings, { browser: false, name: "camera-photo" });
+  } finally { model.stop(true); }
+}, 60_000);
 
 test("AS-36d checked native Send delivers the selected photo, not just its name, once", async () => {
   const inputs: unknown[] = [];
