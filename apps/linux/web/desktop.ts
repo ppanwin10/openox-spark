@@ -280,7 +280,7 @@ class DesktopView {
     this.actions = h("div", { className: section ? "computer-card-action" : "desktop-actions", "data-testid": "desktop-actions" });
     this.controlButton = h("button", { type: "button", className: "button primary", "data-testid": "desktop-control", onclick: () => this.setControl(!this.control) }, t("desktopControl"));
     // Decision 0055: Control opens the full-screen view, which has the keys, the keyboard and the ways around the Mac.
-    this.controlView = new ControlView({ name: () => this.current?.name ?? "", stage: this.stage, displays: () => this.screens.displays,
+    this.controlView = new ControlView({ name: () => this.current?.name ?? "", locked: () => this.current?.locked !== false, stage: this.stage, displays: () => this.screens.displays,
       zoomed: () => this.screens.zoom, zoom: id => this.zoom(id), send: input => this.send(input), release: () => this.release(), end: () => void this.leaveControl(),
       zoomLevel: () => this.screens.magnification, zoomToggle: () => this.zoomToggle(), wayChanged: way => this.wayChanged(way), pickScreens: () => this.screens.pickable,
       touched: () => this.noteWatching() });
@@ -969,6 +969,7 @@ class DesktopView {
   }
 
   private disconnect() {
+    this.controlView.letGo();
     this.watchFrame = false;
     this.controlView.agentLine(null);
     this.events?.close();
@@ -1137,7 +1138,8 @@ class DesktopView {
       Object.assign(tail, input);
     else this.outbox.push(input);
     // Decision 0069 (S13): any click (a mouse's too) lets go of a modifier held for one click, after the click.
-    if (this.reader && input.type === "mouse" && input.kind === "up") this.controlView.clicked();
+    if (input.type === "mouse" && (input.kind === "up" || input.kind === "cancel") ||
+      input.type === "touch" && input.events.some(event => event.kind === "cancel" || event.kind === "end" && !event.points.length)) this.controlView.clicked();
     void this.pump();
   }
 
@@ -1148,7 +1150,13 @@ class DesktopView {
       while (this.outbox.length && (this.control && !this.closed || !!this.reader && releases(this.outbox[0]!))) {
         const input = this.outbox.shift()!;
         await api("/api/computer/screen/input", { method: "POST", json: input.type === "touch" ? { ...input, sentAt: performance.now() } : input }).catch(error => {
-          if (error instanceof APIError && error.status === 409) { this.outbox = []; void this.start(); } else failed(error);
+          if (input.type === "modifiers") {
+            this.outbox = [];
+            this.setControl(false);
+            this.disconnect();
+            failed(error);
+            void this.start();
+          } else if (error instanceof APIError && error.status === 409) { this.outbox = []; void this.start(); } else failed(error);
         });
       }
     } finally { this.pumping = false; }

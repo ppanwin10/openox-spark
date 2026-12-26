@@ -158,6 +158,7 @@ private final class ScreenWatch {
     private(set) var keyboard = false
     private(set) var modifiers: Set<String> = []
     private(set) var sticky: Set<String> = []
+    private var switching: Task<Void, Never>?
     private var lastTap: [String: ContinuousClock.Instant] = [:]
     var controlling: Bool { status?.control == true && status?.canControl == true && watching && !changing }
     var canHandBack: Bool { controlling && status?.agent?.state == "paused" && status?.handBack != nil }
@@ -199,7 +200,7 @@ private final class ScreenWatch {
                         close()
                         return false
                     }
-                    if status?.viewer != update.viewer || status?.control != update.control {
+                    if status?.viewer != update.viewer || status?.control != update.control || status?.locked != update.locked {
                         clearInput()
                         changing = false
                     }
@@ -326,6 +327,7 @@ private final class ScreenWatch {
     }
 
     private func setHeld(_ held: Set<String>) {
+        if !held.contains("Meta") { switching?.cancel(); switching = nil }
         guard modifiers != held else { return }
         sticky.formIntersection(held)
         modifiers = held
@@ -333,6 +335,10 @@ private final class ScreenWatch {
     }
 
     func modifier(_ name: String) {
+        if switching != nil && name != "Shift" {
+            finishSwitch()
+            if name == "Meta" { return }
+        }
         let now = ContinuousClock.now
         if !modifiers.contains(name) { setHeld(modifiers.union([name])) }
         else if !sticky.contains(name), let last = lastTap[name], last.duration(to: now) < .milliseconds(400) {
@@ -350,16 +356,42 @@ private final class ScreenWatch {
     }
 
     func key(_ key: String) {
+        if switching != nil {
+            if key == "Tab" || key == "Shift+Tab" {
+                holdSwitch()
+                send(.key(key))
+                setHeld(sticky.union(["Meta"]))
+                return
+            }
+            if key != "Escape" {
+                finishSwitch()
+                if key == "Enter" { return }
+            }
+        }
         send(.key(key))
         setHeld(sticky)
+    }
+
+    private func holdSwitch() {
+        switching?.cancel()
+        switching = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            self?.finishSwitch()
+        }
+    }
+
+    func finishSwitch() {
+        if switching != nil { setHeld(modifiers.subtracting(["Meta"])) }
     }
 
     func shortcut(_ name: String) {
         if name == "ControlOrMeta+Tab" {
             keyboard = true
+            lastTap.removeAll()
+            sticky.removeAll()
             setHeld(["Meta"])
-            sticky = ["Meta"]
-            key("Tab")
+            holdSwitch()
+            send(.key("Tab"))
         } else {
             setHeld([])
             key(name)
@@ -369,6 +401,7 @@ private final class ScreenWatch {
     func type(_ text: String) {
         guard !text.isEmpty else { return }
         if text == "\n" || text == "\r" { key("Enter"); return }
+        finishSwitch()
         if !modifiers.isEmpty, text.utf8.count == 1 {
             if text == " " { key("Space"); return }
             if "abcdefghijklmnopqrstuvwxyz0123456789-=[];',./`\\".contains(text.lowercased()) {
@@ -387,6 +420,8 @@ private final class ScreenWatch {
 
     private func clearInput() {
         generation += 1
+        switching?.cancel()
+        switching = nil
         sender?.cancel()
         sender = nil
         pending.removeAll()
@@ -511,7 +546,7 @@ private struct WorkspaceScreenViewer: View {
         .onChange(of: watch.session.uses(watch.client)) { _, valid in if !valid { watch.close() } }
         .onChange(of: watch.display) { _, _ in zoom = 1 }
         .onChange(of: watch.status?.viewer) { _, _ in showActions = false }
-        .onChange(of: showActions) { _, open in if open { watch.clearMark() } }
+        .onChange(of: showActions) { _, open in if open { watch.finishSwitch(); watch.clearMark() } }
         .task(id: watch.watching) { if watch.watching && phase == .active { await watch.watch() } }
         .onDisappear { watch.close() }
         .interactiveDismissDisabled()
@@ -630,12 +665,13 @@ private struct WorkspaceScreenViewer: View {
     private var bar: some View {
         HStack(spacing: 0) {
             Button {
+                watch.finishSwitch()
                 if watch.canHandBack { leaving = true } else { finish() }
             } label: { item(ui("Done"), "xmark") }
             .accessibilityIdentifier("workspace.screen-done")
             if let status = watch.status {
                 #if os(iOS)
-                Button { mode = mode == .trackpad ? .touch : .trackpad } label: {
+                Button { watch.finishSwitch(); mode = mode == .trackpad ? .touch : .trackpad } label: {
                     item(mode == .trackpad ? ui("Trackpad") : ui("Touch"),
                          mode == .trackpad ? "cursorarrow" : "hand.tap")
                 }
@@ -648,7 +684,7 @@ private struct WorkspaceScreenViewer: View {
                 .opacity(watch.controlling && watch.hasPicture ? 1 : 0.45)
                 .accessibilityAddTraits(watch.keyboard ? .isSelected : [])
                 .accessibilityIdentifier("workspace.screen-keyboard")
-                Button { zoom = zoom == 1 ? 2 : 1 } label: {
+                Button { watch.finishSwitch(); zoom = zoom == 1 ? 2 : 1 } label: {
                     item(zoom == 1 ? ui("Zoom") : Double(zoom).formatted(.percent.precision(.fractionLength(0))),
                          zoom == 1 ? "plus.magnifyingglass" : "minus.magnifyingglass")
                 }

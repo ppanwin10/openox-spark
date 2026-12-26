@@ -2026,6 +2026,8 @@ button.data-reset { width: 100%; border: 0; text-align: left; color: light-dark(
 .control-gestures-sheet dd { margin: 0; }
 /* The device keyboard types into this field; it stays out of sight, and 16px keeps iOS from zooming. */
 .control-typing { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; caret-color: transparent; }
+.control-spelling { flex: none; overflow: hidden; padding: 5px 12px; background: #1c1c1e; color: #fff; font-size: 17px;
+  line-height: 24px; white-space: pre; text-decoration: underline; text-underline-offset: 3px; pointer-events: none; }
 .muse-desktop-thumb { display: grid; place-items: center; color: var(--text-secondary); background: var(--surface-secondary); }
 @media (max-width: 599px) {
   .muse-desktop-page { padding: 16px 12px 12px; gap: 10px; overflow-y: auto; }

@@ -6828,7 +6828,7 @@ test("App shell RKI-02 non-cancelable mobile input commits once, then a composed
 test("App shell RKI-06/07 switching holds Command only through navigation and releases before the next operation", async () => {
   await fixture(true, async ({ open, bridgeMessages }) => {
     for (const phone of [true, false]) {
-      const page = await open(phone ? 390 : 1210, { hash: "#/computer", phone, touch: phone, native: phone, reducedMotion: true });
+      const page = await open(phone ? 390 : 1210, { hash: "#/computer", phone: true, touch: phone, native: phone, reducedMotion: true });
       try {
         await takeControl(page);
         const key = (name: string) => page.getByTestId(`control-key-${name}`), field = page.getByTestId("control-typing");

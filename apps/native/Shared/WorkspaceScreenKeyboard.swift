@@ -9,8 +9,14 @@ struct ScreenKeyboard: View {
     let key: (String) -> Void
     let type: (String) -> Void
     @State private var functions = false
+    @State private var spelling = ""
 
     var body: some View {
+        if !locked && !spelling.isEmpty {
+            Text(verbatim: spelling).font(.body).underline().lineLimit(1).truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 5)
+                .background(Color(white: 0.11)).accessibilityIdentifier("workspace.screen-spelling")
+        }
         HStack(spacing: 0) {
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
@@ -53,9 +59,10 @@ struct ScreenKeyboard: View {
         .padding(.horizontal, 2)
         .buttonStyle(WorkspacePress())
         .background {
-            ScreenKeyReceiver(locked: locked, key: key, type: type)
+            ScreenKeyReceiver(locked: locked, key: key, type: type, spelling: $spelling)
                 .frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
         }
+        .onChange(of: locked) { _, _ in spelling = "" }
     }
 
     private func cap(_ name: String, _ glyph: String, _ label: String, isModifier: Bool = false, symbol: Bool = false) -> some View {
@@ -106,6 +113,7 @@ private struct ScreenKeyReceiver: UIViewRepresentable {
     let locked: Bool
     let key: (String) -> Void
     let type: (String) -> Void
+    @Binding var spelling: String
 
     func makeUIView(context: Context) -> Field {
         let field = Field()
@@ -124,7 +132,10 @@ private struct ScreenKeyReceiver: UIViewRepresentable {
         return field
     }
 
-    func updateUIView(_ field: Field, context: Context) { field.receiver = self }
+    func updateUIView(_ field: Field, context: Context) {
+        field.receiver = self
+        if field.isSecureTextEntry != locked { field.text = nil; field.isSecureTextEntry = locked }
+    }
 
     static func dismantleUIView(_ field: Field, coordinator: ()) {
         field.receiver = nil
@@ -145,10 +156,23 @@ private struct ScreenKeyReceiver: UIViewRepresentable {
         }
 
         @objc func commit() {
-            guard isFirstResponder, markedTextRange == nil, let value = text, !value.isEmpty else { return }
+            guard isFirstResponder, let receiver else { return }
+            if let range = markedTextRange {
+                receiver.spelling = receiver.locked ? "" : text(in: range) ?? ""
+                return
+            }
+            receiver.spelling = ""
+            guard let value = text, !value.isEmpty else { return }
             text = ""
-            receiver?.type(value)
+            receiver.type(value)
         }
+
+        override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+            super.setMarkedText(markedText, selectedRange: selectedRange)
+            if markedTextRange != nil { commit() }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) { receiver?.spelling = "" }
 
         override func unmarkText() {
             super.unmarkText()
@@ -207,6 +231,7 @@ private struct ScreenKeyReceiver: NSViewRepresentable {
     let locked: Bool
     let key: (String) -> Void
     let type: (String) -> Void
+    @Binding var spelling: String
 
     func makeNSView(context: Context) -> Field {
         let field = Field()
@@ -231,6 +256,20 @@ private struct ScreenKeyReceiver: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let window { window.makeFirstResponder(self) }
+        }
+        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            guard let receiver else { return }
+            receiver.spelling = !receiver.locked && hasMarkedText() ? (self.string as NSString).substring(with: markedRange()) : ""
+        }
+        override func unmarkText() {
+            super.unmarkText()
+            receiver?.spelling = ""
+        }
+        override func resignFirstResponder() -> Bool {
+            let resigned = super.resignFirstResponder()
+            if resigned { receiver?.spelling = "" }
+            return resigned
         }
         override func insertText(_ string: Any, replacementRange: NSRange) {
             let value = (string as? NSAttributedString)?.string ?? (string as? String)

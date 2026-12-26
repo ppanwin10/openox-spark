@@ -11,6 +11,7 @@ export type Modifier = "Meta" | "Control" | "Alt" | "Shift";
 export type ControlInput = { type: "key"; key: string } | { type: "text"; text: string } | { type: "modifiers"; held: Modifier[] };
 type Options = {
   name(): string;
+  locked(): boolean;
   stage: HTMLElement;
   displays(): { id: number | undefined; name: string }[];
   zoomed(): number | undefined;
@@ -96,6 +97,9 @@ export class ControlView {
   private readonly panel: HTMLElement;
   private readonly hint: HTMLElement;
   private readonly typing: HTMLTextAreaElement;
+  private readonly spelling = h("div", { className: "control-spelling", "data-testid": "control-spelling", hidden: true, "aria-hidden": "true" });
+  private composing = false;
+  private committed = false;
   private readonly keysButton: HTMLButtonElement;
   private readonly keyboardButton: HTMLButtonElement;
   private readonly screensButton: HTMLButtonElement;
@@ -106,7 +110,8 @@ export class ControlView {
   private sentHeld = "";
   private typed = "";
   private typingTimer?: ReturnType<typeof setTimeout>;
-  private switching = false;
+  private switchTimer?: ReturnType<typeof setTimeout>;
+  private get switching() { return this.switchTimer !== undefined; }
   private opened = false;
   // Decision 0069 (app shell): one bar (Done, Trackpad or Touch, Keyboard, Zoom, Mac), one keys row, and tips. A modifier tapped once is held for the next key
   // or click (`panelHeld` without `locked`); tapped twice quickly, it stays held (`locked`).
@@ -196,6 +201,8 @@ export class ControlView {
       autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "enter" });
     this.typing.value = sentinel;
     this.typing.addEventListener("beforeinput", event => this.beforeInput(event));
+    this.typing.addEventListener("compositionstart", () => { this.finishSwitch(); this.composing = true; this.committed = false; });
+    this.typing.addEventListener("compositionupdate", event => this.showSpelling(event.data));
     this.typing.addEventListener("compositionend", event => this.composed(event));
     this.typing.addEventListener("input", event => this.input(event as InputEvent));
     this.typing.addEventListener("focus", () => {
@@ -203,6 +210,7 @@ export class ControlView {
       else this.keyboardButton.setAttribute("aria-pressed", "true");
     });
     this.typing.addEventListener("blur", () => {
+      this.clearSpelling();
       // Decision 0069 (S12): the device keyboard going away takes the keys row with it, unless a switch between apps is under way.
       if (this.shell) { if (this.opened && !this.switching && this.row && !this.row.hidden && touchScreen()) this.showRow(false); return; }
       this.keyboardButton.setAttribute("aria-pressed", "false");
@@ -239,7 +247,9 @@ export class ControlView {
       h("div", { className: "control-agent-row" }, this.agentText, this.agentAction), this.agentHint);
     this.area.addEventListener("pointerdown", () => this.options.touched?.());
     this.element = h("div", { className: "control-view", role: "dialog", "aria-modal": "true", "data-testid": "control-view", tabindex: -1 },
-      this.area, this.agentElement, this.tip ?? null, keys, toolbar, this.typing);
+      this.area, this.agentElement, this.tip ?? null, this.spelling, keys, toolbar, this.typing);
+    toolbar.addEventListener("click", () => this.finishSwitch(), true);
+    this.area.addEventListener("pointercancel", () => this.finishSwitch());
     // Decision 0092: what sits at the top of the screen (the lock bar) goes under the line about the agent, however tall it is.
     new ResizeObserver(() => this.element.style.setProperty("--control-agent-space", `${this.agentElement.offsetHeight}px`)).observe(this.agentElement);
     // Buttons never take focus from the typing field: the device keyboard stays up for ⌘ then a letter, and iOS doesn't swallow the tap
@@ -255,6 +265,7 @@ export class ControlView {
       const value = event.clipboardData?.getData("text/plain");
       if (value) {
         event.preventDefault();
+        this.finishSwitch();
         this.flush();
         this.options.send({ type: "text", text: value.slice(0, 4_000) });
         this.releaseOneShots();
@@ -379,7 +390,7 @@ export class ControlView {
     if (!on) { this.clearPoint(); closeTalk(this.agentElement); }
     this.element.toggleAttribute("data-watching", on);
     for (const button of [this.keyboardButton, this.wayButton, this.macButton, this.keysButton, this.screensButton]) if (button) button.disabled = on;
-    if (on) { this.typing.blur(); if (this.shell) this.showRow(false); this.hideTip(); }
+    if (on) { this.letGo(); this.typing.blur(); if (this.shell) this.showRow(false); this.hideTip(); }
   }
 
   /** Moves the screens into the full-screen view; the page's own place for them is kept for when control ends. */
@@ -421,7 +432,9 @@ export class ControlView {
     this.flush();
     if (this.panelHeld.size || this.hardwareHeld.size || this.sentHeld) { this.panelHeld.clear(); this.hardwareHeld.clear(); this.sentHeld = ""; this.options.release(); }
     this.opened = false;
-    this.switching = false;
+    clearTimeout(this.switchTimer);
+    this.switchTimer = undefined;
+    this.clearSpelling();
     this.typing.blur();
     this.panel.hidden = true;
     this.keysButton.setAttribute("aria-pressed", "false");
@@ -458,8 +471,15 @@ export class ControlView {
 
   private key(name: string) {
     this.flush();
+    if (this.switching) {
+      if (name === "Tab" || name === "Shift+Tab") this.holdSwitch();
+      else if (name !== "Escape") {
+        this.finishSwitch();
+        if (name === "Enter") return;
+      }
+    }
     this.options.send({ type: "key", key: name });
-    if (this.switching && name !== "Tab" && name !== "Shift+Tab") this.switching = false;
+    if (name === "Escape") this.finishSwitch();
     this.releaseOneShots();
   }
 
@@ -474,7 +494,7 @@ export class ControlView {
   }
 
   /** After a click, a right-click or the end of a drag on the screen. */
-  clicked() { this.releaseOneShots(); }
+  clicked() { this.finishSwitch(); this.releaseOneShots(); }
 
   private type(text: string) {
     this.typed += text;
@@ -484,7 +504,7 @@ export class ControlView {
 
   /** Sends the held set when it changes: the keys panel's toggles and the hardware keys together. */
   private syncHeld() {
-    const held = modifiers.filter(modifier => this.panelHeld.has(modifier) || this.hardwareHeld.has(modifier)), key = held.join("+");
+    const held = modifiers.filter(modifier => this.panelHeld.has(modifier) || this.hardwareHeld.has(modifier) || modifier === "Meta" && this.switching), key = held.join("+");
     if (key === this.sentHeld) return;
     this.sentHeld = key;
     this.flush();
@@ -497,50 +517,57 @@ export class ControlView {
   }
 
   private toggleModifier(modifier: Modifier) {
+    if (this.switching && modifier !== "Shift") {
+      this.finishSwitch();
+      if (modifier === "Meta") return;
+    }
     if (this.shell) {
       const now = performance.now(), quick = now - (this.tapped.get(modifier) ?? -1e9) < 400;
       this.tapped.set(modifier, now);
       if (this.locked.has(modifier)) { this.locked.delete(modifier); this.panelHeld.delete(modifier); }
       else if (this.panelHeld.has(modifier)) { if (quick) this.locked.add(modifier); else this.panelHeld.delete(modifier); }
       else this.panelHeld.add(modifier);
-      if (modifier === "Meta" && !this.panelHeld.has("Meta")) this.switching = false;
       haptic("selection");
       this.renderModifiers();
       this.syncHeld();
       return;
     }
     if (this.panelHeld.has(modifier)) this.panelHeld.delete(modifier); else this.panelHeld.add(modifier);
-    if (modifier === "Meta" && !this.panelHeld.has("Meta")) this.switching = false;
     this.renderModifiers();
     this.syncHeld();
   }
 
   private renderModifiers() {
     for (const [modifier, button] of this.modifierButtons) {
-      button.setAttribute("aria-pressed", String(this.panelHeld.has(modifier)));
-      button.toggleAttribute("data-locked", this.locked.has(modifier));
+      const temporary = modifier === "Meta" && this.switching;
+      button.setAttribute("aria-pressed", String(temporary || this.panelHeld.has(modifier)));
+      button.toggleAttribute("data-locked", temporary || this.locked.has(modifier));
     }
     const held = modifiers.filter(modifier => this.panelHeld.has(modifier));
-    this.hint.hidden = !held.length;
-    this.hint.textContent = this.switching && this.panelHeld.has("Meta") ? t("controlSwitchHint") : held.length ? t("controlHeld", { keys: held.map(modifier => symbols[modifier]).join(" ") }) : "";
+    this.hint.hidden = !this.switching && !held.length;
+    this.hint.textContent = this.switching ? t("controlSwitchHint") : held.length ? t("controlHeld", { keys: held.map(modifier => symbols[modifier]).join(" ") }) : "";
   }
 
   /** Releases held keys when the viewer looks away (another window, app or tab), so nothing stays down on the Mac. */
   /** Lets go of every held modifier (the window lost focus, or the Mac locked). */
   letGo() {
-    if (!this.panelHeld.size && !this.hardwareHeld.size) return;
+    this.clearSpelling();
+    if (!this.switching && !this.panelHeld.size && !this.hardwareHeld.size) return;
     this.hardwareHeld.clear();
     this.releasePanel();
   }
 
   private releasePanel() {
-    this.panelHeld.clear(); this.locked.clear(); this.tapped.clear(); this.switching = false;
+    clearTimeout(this.switchTimer);
+    this.switchTimer = undefined;
+    this.panelHeld.clear(); this.locked.clear(); this.tapped.clear();
     this.renderModifiers();
     this.syncHeld();
   }
 
   private togglePanel(open = this.panel.hidden) {
     if (this.shell) { this.showRow(open === true); return; }
+    if (!open) this.releasePanel();
     this.panel.hidden = !open;
     this.keysButton.setAttribute("aria-pressed", String(open));
   }
@@ -570,12 +597,26 @@ export class ControlView {
 
   /** ⌘ stays held and Tab opens the app switcher; more taps on Tab move along, and tapping ⌘ again switches, as on a keyboard. */
   private switchApp() {
-    this.switching = true;
-    if (this.shell) this.locked.add("Meta");
-    if (!this.panelHeld.has("Meta")) { this.panelHeld.add("Meta"); this.syncHeld(); }
+    this.panelHeld.clear(); this.locked.clear(); this.tapped.clear();
+    this.holdSwitch();
+    this.syncHeld();
+    this.showFn(false);
     this.togglePanel(true);
     this.renderModifiers();
     this.options.send({ type: "key", key: "Tab" });
+  }
+
+  private holdSwitch() {
+    clearTimeout(this.switchTimer);
+    this.switchTimer = setTimeout(() => this.finishSwitch(), 30_000);
+  }
+
+  private finishSwitch() {
+    if (!this.switching) return;
+    clearTimeout(this.switchTimer);
+    this.switchTimer = undefined;
+    this.renderModifiers();
+    this.syncHeld();
   }
 
   /** Decision 0069: the way a finger works on the screen (Trackpad or Touch), kept on this device. */
@@ -643,6 +684,7 @@ export class ControlView {
 
   private showFn(on: boolean) {
     if (!this.rowMain || !this.rowFn) return;
+    if (on) this.finishSwitch();
     this.rowMain.hidden = on;
     this.rowFn.hidden = !on;
   }
@@ -700,7 +742,7 @@ export class ControlView {
   }
 
   private beforeInput(event: InputEvent) {
-    if (!event.cancelable || event.isComposing || event.inputType === "insertCompositionText") return;
+    if (!event.cancelable || this.composing || event.isComposing || event.inputType === "insertCompositionText") return;
     const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
     if (this.editKey(event.inputType)) event.preventDefault();
     else if (text && (event.inputType === "insertText" || event.inputType === "insertReplacementText")) {
@@ -719,21 +761,44 @@ export class ControlView {
   }
 
   private insert(text: string) {
+    this.finishSwitch();
     const key = this.holdsShortcut() ? shortcutKey(text) : null;
     if (key) this.key(key);
     else { this.type(text); this.releaseOneShots(); }
   }
 
-  /** A word built in an input method (Chinese pinyin, for example) goes once it's chosen. */
-  private composed(event: CompositionEvent) {
-    if (event.data) { this.type(event.data); this.releaseOneShots(); }
+  private showSpelling(value: string) {
+    const visible = this.composing && !this.options.locked() && document.activeElement === this.typing && !!value;
+    this.spelling.textContent = visible ? value : "";
+    this.spelling.hidden = !visible;
+    if (visible) this.spelling.scrollLeft = this.spelling.scrollWidth;
+  }
+
+  private clearSpelling() {
+    this.composing = false;
+    this.committed = false;
+    this.showSpelling("");
     this.resetTyping();
+  }
+
+  private composed(event: CompositionEvent) {
+    const active = this.composing;
+    this.clearSpelling();
+    this.committed = true;
+    if (active && event.data) { this.type(event.data); this.releaseOneShots(); }
   }
 
   /** Keyboards that skip the cancelable events (some Android ones) leave text in the field; it goes as typed text. */
   private input(event: InputEvent) {
-    if (event.isComposing) return;
     const value = this.typing.value.replaceAll(sentinel, "");
+    if (this.composing || event.isComposing) {
+      this.composing = true;
+      this.showSpelling(value || event.data || "");
+      return;
+    }
+    const duplicate = this.committed && (!event.inputType || event.inputType === "insertFromComposition");
+    this.committed = false;
+    if (duplicate) { this.resetTyping(); return; }
     if (!this.editKey(event.inputType) && value) this.insert(value);
     this.resetTyping();
   }
@@ -745,7 +810,7 @@ export class ControlView {
   }
 
   private keyDown(event: KeyboardEvent) {
-    if (event.isComposing || (event.target as HTMLElement | null)?.closest(".menu")) return;
+    if (this.composing || event.isComposing || event.keyCode === 229 || (event.target as HTMLElement | null)?.closest(".menu")) return;
     const modifier = modifierOf(event);
     if (modifier) {
       event.preventDefault();
@@ -760,6 +825,7 @@ export class ControlView {
     if (event.target === this.typing) return;
     if (event.key.length !== 1 || event.metaKey || event.ctrlKey) return;
     event.preventDefault();
+    this.finishSwitch();
     const shortcut = this.holdsShortcut() ? shortcutKey(event.key) : null;
     if (shortcut) this.key(shortcut); else { this.type(event.key); this.releaseOneShots(); }
   }
@@ -767,7 +833,7 @@ export class ControlView {
   /** After the screen stream reconnects, the Host has let go of this viewer's keys; held ones go again. */
   resync() {
     this.sentHeld = "";
-    if (this.panelHeld.size || this.hardwareHeld.size) this.syncHeld();
+    if (this.switching || this.panelHeld.size || this.hardwareHeld.size) this.syncHeld();
   }
 
   private keyUp(event: KeyboardEvent) {
