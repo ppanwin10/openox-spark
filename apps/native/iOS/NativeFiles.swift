@@ -124,7 +124,7 @@ final class NativeFilePicker: NSObject, PHPickerViewControllerDelegate, UIDocume
             picker.sourceType = .camera
             picker.mediaTypes = [UTType.image.identifier]
             picker.delegate = self
-            if AppModel.shared.previewPresented { picker.modalPresentationStyle = .overFullScreen }
+            picker.modalPresentationStyle = .overFullScreen
             controller = picker
         case .photos, .videos:
             var configuration = PHPickerConfiguration()

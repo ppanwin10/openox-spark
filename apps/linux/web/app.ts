@@ -7418,7 +7418,8 @@ wide.addEventListener("change", () => {
   if (desktopShell() || document.documentElement.hasAttribute("data-desktop-shell")) { updateDesktopLayout(); return; }
   if (!wide.matches && proactiveMode()) { automaticAgentPanel = false; state.agent = null; closeMuseAgent(); }
   state.drawer = false;
-  if (contextRoute() || state.route.name === "space") syncDrawer(); else renderShell();
+  if (contextRoute() || state.route.name === "space") syncDrawer();
+  else renderShell(nativePicking && state.route.name === "chat" ? composerRefs?.textarea : undefined);
   reflowSettings();
 });
 window.addEventListener("ox-files", () => { if (museMode()) { refreshLibrary(); refreshDiscovery(); } });

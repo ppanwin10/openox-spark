@@ -542,7 +542,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
         let name = Self.safeName(suggestedFilename)
         #if os(iOS)
         let directory = FileManager.default.temporaryDirectory.appending(path: "download-\(UUID().uuidString)", directoryHint: .isDirectory)
-        guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return nil }
+        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        catch {
+            model.show(String(localized: "The download didn't finish. \(error.localizedDescription)"))
+            return nil
+        }
         let destination = directory.appending(path: name)
         #else
         let destination = Self.uniqueDownload(name)
@@ -562,7 +566,7 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     func downloadDidFinish(_ download: WKDownload) {
         guard let destination = destinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
         #if os(iOS)
-        model.download = DownloadedFile(directory: destination.deletingLastPathComponent(), file: destination)
+        model.receivedDownload(DownloadedFile(directory: destination.deletingLastPathComponent(), file: destination, host: host))
         #else
         DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: destination.path)
         model.show(String(localized: "Downloaded \(destination.lastPathComponent)"), reveal: destination)
@@ -570,10 +574,11 @@ final class WorkspaceCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, 
     }
 
     func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
-        guard let destination = destinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let destination = destinations.removeValue(forKey: ObjectIdentifier(download))
         #if os(iOS)
-        try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
+        if let destination { try? FileManager.default.removeItem(at: destination.deletingLastPathComponent()) }
         #endif
+        if destination == nil, (error as? URLError)?.code == .cancelled { return }
         model.show(String(localized: "The download didn't finish. \(error.localizedDescription)"))
     }
 

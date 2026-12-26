@@ -435,6 +435,13 @@ export async function feedPicture(post: string, slot: string, ref: string, signa
   return picture;
 }
 
+export function downloadLink(url: string, name: string) {
+  const link = h("a", { href: url, download: name, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
 export async function download(path: string, fallback: string, init: RequestInit & { json?: unknown } = {}) {
   const { json, ...rest } = init;
   const response = await fetch(path, { ...rest, credentials: "same-origin",
@@ -449,10 +456,7 @@ export async function download(path: string, fallback: string, init: RequestInit
   const blob = await response.blob();
   init.signal?.throwIfAborted();
   const url = URL.createObjectURL(blob);
-  const link = h("a", { href: url, download: name, hidden: true });
-  document.body.append(link);
-  link.click();
-  link.remove();
+  downloadLink(url, name);
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 

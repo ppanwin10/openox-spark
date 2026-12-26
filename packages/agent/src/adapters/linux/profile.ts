@@ -2036,11 +2036,32 @@ export class LinuxProfile {
   private async attachedImages(files: string[]) {
     const types: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" };
     const images: { type: "image"; data: string; mimeType: string }[] = [];
+    const limit = 4_000_000;
+    const photoError = (cause?: unknown) => Object.assign(new OxError("invalid_argument", "Couldn’t prepare this photo. Choose a smaller JPEG and try again."), { cause });
     for (const path of files) {
       const mimeType = types[path.split(".").pop()?.toLowerCase() ?? ""];
       if (!mimeType || images.length === 4) continue;
-      const data = await this.runtime.files.read(path).catch(() => undefined);
-      if (data instanceof Uint8Array && data.length > 0 && data.length <= 4_000_000) images.push({ type: "image", data: Buffer.from(data).toString("base64"), mimeType });
+      const photo = !this.options.phone && mimeType === "image/jpeg";
+      const data = await this.runtime.files.read(path).catch(error => {
+        if (photo) throw photoError(error);
+        this.options.onReport?.(error);
+      });
+      if (typeof data === "string") {
+        if (photo && Buffer.byteLength(data) > limit) throw photoError();
+        continue;
+      }
+      if (!data?.length) continue;
+      let bytes = data;
+      if (data.length > limit) {
+        if (!photo) continue;
+        if (data[0] !== 0xff || data[1] !== 0xd8) throw photoError();
+        try {
+          bytes = await new Bun.Image(data, { autoOrient: true, maxPixels: 64_000_000 })
+            .resize(1568, 1568, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).bytes();
+        } catch (cause) { throw photoError(cause); }
+        if (!bytes.length || bytes.length > limit) throw photoError();
+      }
+      images.push({ type: "image", data: Buffer.from(bytes).toString("base64"), mimeType });
     }
     return images;
   }

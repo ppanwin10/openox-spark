@@ -7286,6 +7286,7 @@ const hostZh: Record<string, string> = {
   "That display isn't connected to the Host computer.": "这个显示器已不再连接到主机。",
   "Only the Host computer previews its own screens.": "只能在主机本身上预览它的屏幕。",
   "The selected image changed. Choose it again before saving.": "所选图片已更改或不存在，请重新选择后再保存。",
+  "Couldn’t prepare this photo. Choose a smaller JPEG and try again.": "无法处理这张照片，请选择较小的 JPEG 图片后重试。",
   "Artwork was not changed. Choose a complete image up to 2 MiB and 16 megapixels.": "图片未更改。请选择完整的图片，文件不超过 2 MiB，总像素不超过 1600 万。",
   "The original file is changing. Refresh before saving the portrait.": "原图片正在更新，请刷新后再保存头像。",
   "Publish Feed updates": "发布动态",

@@ -1,12 +1,35 @@
 import OSLog
 import SwiftUI
 import WebKit
+#if os(iOS)
+import UIKit
+#endif
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.scenePhase) private var scenePhase
+    @State private var offeredDownload: DownloadedFile?
+
+    private var nextDownload: UUID? {
+        guard scenePhase == .active, model.sheet == nil, model.popup == nil, model.keptViewer == nil,
+              !model.previewPresented, !model.fullControl, AwayCenter.shared.shown == nil else { return nil }
+        return model.download?.id
+    }
+
+    private func offerDownload() async {
+        guard let file = model.download else { return }
+        while !Task.isCancelled, nextDownload == file.id, offeredDownload == nil {
+            guard file.belongs(to: model.store.selected) else { model.finishDownload(); return }
+            if let root = model.webView?.window?.rootViewController, root.presentedViewController == nil, !root.isBeingDismissed,
+               root.viewIfLoaded?.window != nil, model.filesInFlight == 0 {
+                offeredDownload = file
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        }
+    }
     #endif
 
     var body: some View {
@@ -53,7 +76,11 @@ struct RootView: View {
         .sheet(item: $model.keptViewer) { KeptViewerView(viewer: $0) }
         #endif
         #if os(iOS)
-        .sheet(item: $model.download) { DownloadSheet(file: $0) }
+        .task(id: nextDownload) { await offerDownload() }
+        .sheet(item: $offeredDownload, onDismiss: model.finishDownload) { DownloadSheet(file: $0) }
+        .onChange(of: offeredDownload?.belongs(to: model.store.selected)) { _, valid in
+            if valid == false { offeredDownload = nil }
+        }
         .fullScreenCover(isPresented: $model.previewPresented, onDismiss: model.finishPreviewDismissal) {
             NativeWorkspaceView(systemScheme: systemScheme)
         }
@@ -617,11 +644,11 @@ struct DownloadSheet: View {
             .navigationTitle(String(localized: "Download Ready"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Done")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Done")) { dismiss() }.accessibilityIdentifier("download.done") }
             }
         }
         .presentationDetents([.medium])
-        .onDisappear { try? FileManager.default.removeItem(at: file.directory) }
+        .onDisappear { if file.host == nil { file.discard() } }
     }
 }
 #endif

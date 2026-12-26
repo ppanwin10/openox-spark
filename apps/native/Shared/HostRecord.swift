@@ -127,6 +127,11 @@ struct HostRecord: Codable, Identifiable, Hashable, Sendable {
 
     var home: URL { origin.appending(path: "/") }
 
+    func sameWorkspace(as other: HostRecord) -> Bool {
+        id == other.id && origin == other.origin && kind == other.kind &&
+            caFingerprint == other.caFingerprint && connectionID == other.connectionID
+    }
+
     /// This iPhone's pages are on the app's own scheme; a computer's, on its origin.
     func owns(_ url: URL) -> Bool {
         if kind == .thisIPhone { return url.scheme?.lowercased() == "openox-local" && url.host(percentEncoded: false) == "app" }

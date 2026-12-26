@@ -151,8 +151,7 @@ final class WorkspaceSession {
     init(host: HostRecord) { self.host = host }
 
     func matches(_ other: HostRecord) -> Bool {
-        host.id == other.id && host.origin == other.origin && host.kind == other.kind &&
-            host.caFingerprint == other.caFingerprint && host.connectionID == other.connectionID
+        host.sameWorkspace(as: other)
     }
     private var current: Bool {
         let app = AppModel.shared

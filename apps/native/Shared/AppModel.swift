@@ -1,4 +1,5 @@
 import Observation
+import OSLog
 import SwiftUI
 import WebKit
 #if os(macOS)
@@ -56,6 +57,17 @@ struct DownloadedFile: Identifiable {
     let id = UUID()
     let directory: URL
     let file: URL
+    var host: HostRecord?
+
+    func belongs(to selected: HostRecord?) -> Bool {
+        guard let host, let selected else { return false }
+        return host.sameWorkspace(as: selected)
+    }
+
+    func discard() {
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Log.workspace.warning("finished download cleanup failed code=\((error as NSError).code)") }
+    }
 }
 
 struct Banner: Identifiable, Equatable {
@@ -123,7 +135,20 @@ final class AppModel {
         didSet { if oldValue != sheet { hostSwitch = nil } }
     }
     var navigation: NavigationRequest?
-    var download: DownloadedFile?
+    private var downloads: [DownloadedFile] = []
+    var download: DownloadedFile? { downloads.first }
+
+    func receivedDownload(_ file: DownloadedFile) {
+        guard file.belongs(to: store.selected) else { file.discard(); return }
+        downloads.append(file)
+    }
+
+    func finishDownload() {
+        guard let download else { return }
+        downloads.removeFirst()
+        download.discard()
+    }
+
     var popup: Popup?
     var banner: Banner?
     /// Decision 0107 (2d-2): a Space page kept on this device, in the app's own viewer.

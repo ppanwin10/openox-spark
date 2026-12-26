@@ -1,4 +1,4 @@
-import { api, APIError, ask, download, failed, formDialog, getContentEpoch, sheet, toast } from "./client";
+import { api, APIError, ask, download, downloadLink, failed, formDialog, getContentEpoch, sheet, toast } from "./client";
 import { highlight } from "./code";
 import { h, icon, type IconName } from "./dom";
 import { fileSize, hostText, spacedLatin, t } from "./i18n";
@@ -141,17 +141,14 @@ document.addEventListener("click", event => {
 async function saveKept(path: string, name: string) {
   const blob = await copiedFile(path);
   if (!blob) { toast(needsHost(), "info", undefined, { icon: needsHostSign() }); return; }
-  const address = URL.createObjectURL(blob), link = h("a", { href: address, download: name, hidden: true });
-  document.body.append(link);
-  link.click();
-  link.remove();
+  const address = URL.createObjectURL(blob);
+  downloadLink(address, name);
   setTimeout(() => URL.revokeObjectURL(address), 30_000);
 }
 /** A file saved to this device (Files' Download): from the Host, and kept with a full copy; without it, from the copy. */
 export function saveFile(path: string) {
   if (hostAway()) { void saveKept(path, path.split("/").at(-1) ?? path); return; }
-  copyFile(path);
-  location.href = fileURL(path, true);
+  downloadLink(fileURL(path, true), path.split("/").at(-1) ?? path);
 }
 const images = /\.(png|jpe?g|gif|webp|svg)$/i, videos = /\.(mp4|webm|mov)$/i, audios = /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i, pages = /\.html?$/i;
 const languages: Record<string, string> = { json: "json", py: "python", sh: "bash", bash: "bash", zsh: "bash", swift: "swift", js: "javascript", mjs: "javascript",
@@ -542,7 +539,7 @@ class CanvasCard extends Embed {
     // The Host back while a kept page shows: never swapped by itself (the page's own state would be lost); the line offers Show live.
     if (this.kept) { this.kept.back(!away); return; }
     if (!away) this.keptTried = false;
-    if (away && this.surface?.classList.contains("failed")) this.fromCopy();
+    if (away && (this.surface?.classList.contains("failed") || this.frame && this.surface?.classList.contains("loading"))) this.fromCopy();
     if (!away && this.awaitingHost) { this.awaitingHost = false; this.load(this.version ?? ""); }
   };
   private readonly retryKept = () => {
