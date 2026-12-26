@@ -58,7 +58,7 @@ struct WorkspaceQueueOptions: View {
     var body: some View {
         if session.quote != nil || session.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
             Text(ui("Replies and skills can be sent after this task finishes.")).font(.callout)
-        } else if inline {
+        } else if inline && session.index?.focusedComposer != true {
             if session.canSend {
                 sendAfter.font(.system(size: 13)).foregroundStyle(Theme.workspaceSecondary)
                     .padding(.horizontal, 8).padding(.bottom, 2)
@@ -70,7 +70,7 @@ struct WorkspaceQueueOptions: View {
                 Label(ui("Send to task"), systemImage: "arrow.up.circle")
                     .foregroundStyle(Theme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                sendAfter
+                if session.index?.focusedComposer != true { sendAfter }
             }.font(.callout)
         }
     }

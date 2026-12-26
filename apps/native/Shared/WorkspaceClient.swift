@@ -290,6 +290,7 @@ nonisolated struct WorkspaceClient: Sendable {
         var richLibrary = false
         var approvalHistory = false
         var richPages = false
+        var focusedComposer = false
         var desktopShell = false
         var polishedIdentity = false
         var settingsSections: [SettingsSection] = []
@@ -337,7 +338,7 @@ nonisolated struct WorkspaceClient: Sendable {
     private struct Settings: Decodable {
         struct Profile: Decodable { let id: String }
         struct Features: Decodable {
-            let appShell, desktopShell, uiPolish: Bool?
+            let appShell, desktopShell, uiPolish, promptClarity: Bool?
             let permissions: Bool?
             let approvalHistory: Bool?
             let proactiveAgent, notificationSettings, routineSettings: Bool?
@@ -588,7 +589,9 @@ nonisolated struct WorkspaceClient: Sendable {
                      richGoals: settings.features?.richPages == true && settings.features?.goals == true,
                      richLibrary: settings.features?.richPages == true && settings.features?.library == true && settings.features?.spaces == true,
                      approvalHistory: settings.features?.approvalHistory == true,
-                     richPages: settings.features?.richPages == true, desktopShell: settings.features?.desktopShell == true,
+                     richPages: settings.features?.richPages == true,
+                     focusedComposer: settings.features?.uiPolish == true && settings.features?.promptClarity == true,
+                     desktopShell: settings.features?.desktopShell == true,
                      polishedIdentity: polished,
                      settingsSections: polished && settings.features?.permissions == true && chatScope != nil ? SettingsSection.allCases : [],
                      clearStatus: settings.features?.clearStatus == true,

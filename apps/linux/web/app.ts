@@ -179,7 +179,7 @@ const state = {
   uploading: 0,
   uploads: new Map<object, HTMLElement>(),
   expanded: new Set<string>(),
-  optimistic: null as { id: number; text: string; files: string[]; users: number; skill?: { name: string; argument: string }; element?: HTMLElement } | null,
+  optimistic: null as { id: number; text: string; files: string[]; users: number; afterEntry?: number; skill?: { name: string; argument: string }; element?: HTMLElement } | null,
   online: true,
   sending: false,
   unconfirmedSends: new Map<string, string>(),
@@ -229,6 +229,7 @@ const codingAskOn = () => state.settings?.features?.codingAsk === true;
 /** Decision 0056: the Muse app shell (tab bar, one sidebar, glass header). */
 const appShell = () => museMode() && state.settings?.features?.appShell === true && state.settings.features.richPages === true;
 const uiPolish = () => appShell() && state.settings?.features?.uiPolish === true;
+const focusedComposer = () => uiPolish() && promptClarity();
 const safeSpace = () => appShell() && state.settings?.features?.safeSpace === true;
 const continuity = () => appShell() && state.settings?.features?.deviceContinuity === true;
 const desktopShell = () => appShell() && state.settings?.features?.desktopShell === true && finePointer.matches && railWidth.matches && !awaySpace() && !contextRoute();
@@ -353,6 +354,20 @@ const draftKey = (route = state.route) => route.name === "chat" && route.id !== 
   : route.name === "chat" && route.discussion ? `discussion:${routeHash(route.discussion)}`
   : route.name === "chat" && route.main ? "main" : "new";
 const userCount = (view: View) => view.blocks.filter(block => block.kind.type === "userText").length;
+function newestUserEntry(view: View) {
+  const entry = view.blocks.findLast(block => block.kind.type === "userText")?.kind.entry;
+  return typeof entry === "number" ? entry : undefined;
+}
+function includesSend(view: View, outgoing: NonNullable<typeof state.optimistic>) {
+  const after = outgoing.afterEntry;
+  if (after === undefined) return userCount(view) > outgoing.users;
+  return view.blocks.some(({ kind }) => {
+    if (kind.type !== "userText" || typeof kind.entry !== "number" || kind.entry <= after) return false;
+    const skill = kind.skill as { name: string; argument: string } | undefined;
+    return outgoing.skill ? skill?.name === outgoing.skill.name && skill.argument === outgoing.skill.argument
+      : !skill && kind.text === outgoing.text && JSON.stringify(kind.files ?? []) === JSON.stringify(outgoing.files);
+  });
+}
 const copyLabel = () => t("copyReply");
 type ReplySend = { id: number; requestId: string; epoch: number; phase: "sending" | "unknown" | "failed"; signature?: string; message?: string; admitted?: true; checking?: boolean };
 const replySends = new Map<string, ReplySend>();
@@ -1264,7 +1279,7 @@ async function loadView() {
       if (state.route.name !== "chat" || state.route.id !== id || searched !== (searchAnchor?.id === id && !searchAnchor.failed ? searchAnchor : undefined)) return;
       const outgoing = state.optimistic;
       if (appShell() && outgoing?.id === id && requested <= replyAccepted && !view.busy && !view.pendingPrompt && !view.error
-        && !view.queued?.length && userCount(view) === outgoing.users) return;
+        && !view.queued?.length && !includesSend(view, outgoing)) return;
       viewCache.delete(id);
       viewCache.set(id, view);
       state.unavailableChats.delete(id);
@@ -4242,7 +4257,7 @@ function renderComposer(id: number | null, parked?: HTMLTextAreaElement) {
   queueMicrotask(resizeComposer);
   const suggestions = h("div", { className: "suggestions", "data-testid": "suggestions" }, ...[t("suggestion1"), t("suggestion2"), t("suggestion3")].map(text =>
     h("button", { type: "button", className: "suggestion", onclick: () => { if (composerRefs) { composerRefs.textarea.value = text; void send(); } } }, text)));
-  box = h("div", { className: "composer", "data-testid": "composer" }, modelWarning, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row, afterRow);
+  box = h("div", { className: "composer", "data-testid": "composer" }, modelWarning, follow, id === null ? suggestions : null, museMode() ? reply : null, chips, row, focusedComposer() ? null : afterRow);
   // Decision 0085: the away chat takes no files (they wait for the computer; its "+" is hidden by its page's style); its banner, or the computer page's,
   // goes above the box.
   awaySlot = h("div", { className: "away-slot", "data-testid": "away-slot", hidden: true });
@@ -4309,7 +4324,7 @@ function syncFilesChip() {
 }
 
 function conversationFiles(view: View | null) {
-  if (!view) return [];
+  if (!view || focusedComposer()) return [];
   const id = view.summary.id;
   const absolute = (path: string) => normalize(path.replace(/^\/+/, ""));
   const files: string[] = [];
@@ -4424,7 +4439,7 @@ function updateComposer() {
   if (composerRefs.send.dataset.state !== mode) composerRefs.send.replaceChildren(icon(mode, mode === "stop" ? 14 : 20));
   const steering = waiting && canSteer();
   composerRefs.send.setAttribute("aria-label", mode === "stop" ? t("stop") : steering ? t("steerSend") : t("send"));
-  composerRefs.afterRow.hidden = !(steering && ready);
+  composerRefs.afterRow.hidden = focusedComposer() || !(steering && ready);
   composerRefs.after.textContent = t("steerAfter");
   composerRefs.send.dataset.state = mode;
   composerRefs.send.disabled = disabled;
@@ -5126,7 +5141,7 @@ async function send(direct?: { skill: string; title: string }, after = false) {
   const users = current ? userCount(current) : 0;
   const invocation = direct ? { name: direct.skill, argument: "" } : slashInvocation(text);
   state.view = current ? { ...current, busy: true, follow: [], error: null } : placeholder(direct?.title ?? (invocation ? text : text || files[0] || ""), shown);
-  state.optimistic = { id: shown, text, files, users, ...(invocation ? { skill: invocation } : {}) };
+  state.optimistic = { id: shown, text, files, users, afterEntry: current ? newestUserEntry(current) : undefined, ...(invocation ? { skill: invocation } : {}) };
   // Decision 0061 (L1, L3–L5): the app shell keeps no blank space for the answer; it goes to the newest message and follows the reply instead.
   if (appShell()) { replyFollow = shown; replyAccepted = Number.POSITIVE_INFINITY; } else anchor = { id: shown, users: users + 1 };
   pendingScroll = true;
@@ -5646,8 +5661,7 @@ function renderConversation(initial = false) {
     busyChecked = view.summary.id;
     void openForLivePage();
   }
-  const users = userCount(view);
-  if (state.optimistic && (state.optimistic.id !== view.summary.id || users > state.optimistic.users)) state.optimistic = null;
+  if (state.optimistic && (state.optimistic.id !== view.summary.id || includesSend(view, state.optimistic))) state.optimistic = null;
   const resolve = resolver(view.summary.id);
   const pending = !!view.pendingPrompt;
   if (pending) closeTalk();
@@ -5721,12 +5735,6 @@ function renderConversation(initial = false) {
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && renewable(item.followThrough)) ? ":renew" : "")
       // Decision 0100: a line that is the newest thing in its chat offers Keep going or Continue, and loses it when anything follows.
       + (kind.type === "agentContent" && ((kind.items as Item[] | undefined) ?? []).some(item => item.followThrough && goingOnOffered(item.followThrough)) ? ":going" : "");
-    const skillKind = kind.skill as { name: string; argument: string } | undefined;
-    const matches = state.optimistic?.skill ? skillKind?.name === state.optimistic.skill.name && skillKind.argument === state.optimistic.skill.argument : String(kind.text ?? "") === state.optimistic?.text;
-    if (kind.type === "userText" && state.optimistic?.element && !blockCache.has(block.id) && matches) {
-      blockCache.set(block.id, { signature, element: state.optimistic.element });
-      state.optimistic.element.classList.remove("appear");
-    }
     const cachedUser = museMode() && kind.type === "userText" && blockCache.get(block.id)?.content === content ? blockCache.get(block.id) : undefined;
     const element = cachedUser ? cachedUser.element : kind.type === "agentContent" ? cachedBlock(block, signature, previous => agentContent(block, previous, resolve, pending, recovery))
       : cachedBlock(block, signature, () => blockElement(block, resolve, pending, liveTrace, editable));

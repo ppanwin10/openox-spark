@@ -930,7 +930,7 @@ private struct WorkspaceChat: View {
 
     private var inlineQueue: Bool {
         #if os(macOS)
-        desktop && typeSize < .xxLarge && session.chat?.steerable == true && session.chat?.queued?.count != 5 &&
+        desktop && session.index?.focusedComposer != true && typeSize < .xxLarge && session.chat?.steerable == true && session.chat?.queued?.count != 5 &&
             session.delivery == nil && session.outbox == nil
         #else
         false
@@ -1533,7 +1533,7 @@ private struct WorkspaceChat: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if session.messageEdit != nil || session.offersServices || !session.stagedServices.isEmpty && session.chatID == nil ||
-                session.index?.richPages == true && !session.chatFiles.isEmpty {
+                session.index?.richPages == true && session.index?.focusedComposer != true && !session.chatFiles.isEmpty {
                 WorkspaceServiceBar(menu: services, session: session, editing: $editing, covered: chatCovered,
                                     choosingFile: $choosingChatFile, openFile: openFile)
             }

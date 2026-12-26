@@ -111,7 +111,7 @@ struct WorkspaceServiceBar: View {
         return menu.entries.filter { $0.conversation == session.chatID && $0.attached }
     }
     private var files: [String] {
-        guard session.index?.richPages == true, session.chatID == session.chat?.summary.id else { return [] }
+        guard session.index?.richPages == true, session.index?.focusedComposer != true, session.chatID == session.chat?.summary.id else { return [] }
         return session.chatFiles
     }
     private var request: String { "\(session.chatID ?? -1)-\(session.serviceRevision)-\(session.reload)-\(query != nil)-\(retry)-\(session.offersServices)" }
