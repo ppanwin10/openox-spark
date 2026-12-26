@@ -1925,6 +1925,8 @@ test("Computer use UI CU-06/08/10/12/14 the turn-on row, the hand-over and pause
 
 // Decision 0057, follow-through (FT-01–FT-10): a wait-then-act request becomes quiet checks; the step itself runs in the chat, and a block or an ending is told once.
 type Row = { id: string; state: string; nextFireAt: number | null; deadline: number | null; conversationId: number | null; runs: { at: number; outcome: string }[];
+  authorization?: { operations: string[]; description: string; revokedAt: number | null };
+  lastError?: string | null;
   followThrough?: { blocked: string | null; computer: boolean; finishing: boolean; asked?: { app: string; text: string; key: string };
     terminalCheck?: { at: number; range: string; status: string; unlockedByHost: boolean };
     desktopCheck?: { at: number; status: string; unlockedByHost: boolean } } };
@@ -3143,6 +3145,281 @@ test("FTP-05 only a current Terminal check and a matching fresh look release the
     }
   });
 }, 60_000);
+
+const taskTrigger = "Each time the current report is ready";
+const recurring = (changes: Record<string, unknown> = {}) => scheduleCall("create", {
+  name: "Review completed reports", prompt: "Track each finished report", frequency: "interval", intervalSeconds: 600,
+  conversation: "current", condition: taskTrigger, deadline: later(36 * 3_600_000), ...changes,
+});
+const jobEvent = (matched = true) => scheduleCall("event", { matched });
+const jobTodo = (title: string): Call => ({ name: "ox_todo_create", arguments: { purpose: "Record the report", title } });
+const jobScroll = call("act", { action: "scroll", deltaY: 1 });
+const jobTarget = async (f: Fixture) => {
+  const window = crypto.randomUUID();
+  const state = { window, text: "Building the report", hold: false };
+  const mac = await f.bridge(ready, command => {
+    if (command.op === "observe") {
+      if (state.hold) return;
+      return { ok: true, data: { app: notes, window: { title: "Weekly review" }, truncated: false,
+        ...command.watchWindow ? { taskWindow: state.window, canScroll: true } : {},
+        elements: [{ id: "report", role: "AXStaticText", label: state.text, x: .1, y: .1, width: .8, height: .5 }] } };
+    }
+    if (command.op === "task_scroll" && command.taskWindow === state.window && command.pid === notes.pid)
+      return { ok: true, data: { taskWindow: state.window, scrolled: true } };
+    return { ok: false, error: "unavailable" };
+  });
+  return { mac, state, window };
+};
+const tasks = async (f: Fixture) => ((await (await f.api("/api/schedules")).json()) as { schedules: Row[] }).schedules;
+const savedTodos = async (f: Fixture) => ((await (await f.api("/api/todos")).json()) as { todos: { title: string; id: string; revision: number }[] }).todos;
+const approveJob = async (f: Fixture, operations: string[]) => {
+  const result = await f.chat([deskLook, recurring({ watchObservation: "latest", operations })], { answer: () => "Approve" });
+  expect(result.prompts).toHaveLength(1);
+  const id = parsed(result.results[1]!).id;
+  expect(id).toBeString();
+  return { id: String(id), chat: result.id };
+};
+
+test("TGP-01 recurring work defaults to a single task review even with no requested extra powers", async () => {
+  await fixture(progressGates, async f => {
+    const deadline = later(6 * 3_600_000);
+    const denied = await f.chat([recurring({ deadline })], { answer: async prompt => {
+      expect((await tasks(f)).length).toBe(0);
+      expect(prompt.options).toEqual(["Approve", "Deny"]);
+      for (const line of ["background task", taskTrigger, "Review completed reports", deadline.slice(0, 16), "Notify", "revoke"])
+        expect(prompt.prompt).toContain(line);
+      return "Deny";
+    } });
+    expect(denied.prompts).toHaveLength(1);
+    expect((await tasks(f)).length).toBe(0);
+    const accepted = await f.chat([recurring({ condition: undefined, operations: ["createTodo"], prompt: "Prepare a checklist" })], { answer: () => "Approve" });
+    expect(accepted.prompts).toHaveLength(1);
+    const id = parsed(accepted.results[0]!).id;
+    expect(id).toBeString();
+    f.scripted.set("Prepare a checklist", { calls: [jobTodo("Check the result")], say: "Saved" });
+    for (let i = 1; i <= 2; i++) {
+      const row = await tick(f.api, id);
+      expect(row.state).toBe("active");
+      expect(row.authorization?.operations).toEqual(["createTodo"]);
+      expect(await savedTodos(f)).toHaveLength(i);
+    }
+    const ordinary = await f.chat([jobTodo("Still needs its own decision")], { answer: () => "Deny" });
+    expect(ordinary.prompts).toHaveLength(1);
+    expect(await savedTodos(f)).toHaveLength(2);
+  });
+}, 60_000);
+
+test("TGP-02 one task grant covers real operations on each event, never the identical poll", async () => {
+  await fixture({ ...progressGates, routed: true }, async f => {
+    const { mac, state, window } = await jobTarget(f);
+    const operations = ["observeWindow", "scrollWindow", "createTodo", "notify"];
+    const made = await approveJob(f, operations);
+    const initial = await rowOf(f.api, made.id);
+    for (const word of ["QA Notes", "Weekly review", "Scroll", "to-dos", "Notify"]) expect(initial.authorization?.description).toContain(word);
+    expect(JSON.stringify(initial)).not.toContain(window);
+    const count = () => mac.commands.filter(command => command.op === "task_scroll").length;
+    const notices = () => f.notices.filter(n => n.tag === `task-${made.id}`).length;
+    const script = (title: string) => f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobScroll, jobTodo(title)], say: "Filed." });
+    state.text = "Report A ready";
+    script("Review A");
+    expect((await tick(f.api, made.id)).state).toBe("active");
+    expect([count(), notices()]).toEqual([1, 1]);
+    await tick(f.api, made.id);
+    expect([count(), notices()]).toEqual([1, 1]);
+    state.text = "Report B ready";
+    script("Review B");
+    expect((await tick(f.api, made.id)).state).toBe("active");
+    expect([count(), notices()]).toEqual([2, 2]);
+    expect((await savedTodos(f)).map(todo => todo.title).sort()).toEqual(["Review A", "Review B"]);
+    expect((await viewOf(f.api, made.chat)).pendingPrompt).toBeFalsy();
+    const records = await f.host.profile.approvalHistory.list();
+    expect(records.filter(item => item.decision === "approved")).toHaveLength(1);
+    expect(JSON.stringify(f.requests)).not.toContain(window);
+  });
+}, 70_000);
+
+test("TGP-03 unlisted effects and a same-title replacement window are skipped with a reason, not another card", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f);
+    const first = await approveJob(f, ["observeWindow", "createTodo"]);
+    const second = await approveJob(f, ["observeWindow"]);
+    state.text = "Ready to review";
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Private to first job")], say: "Claimed success" });
+    const refused = await tick(f.api, second.id);
+    expect(refused.state).toBe("active");
+    expect(refused.lastError).toContain("outside");
+    expect(await savedTodos(f)).toHaveLength(0);
+    expect((await tick(f.api, first.id)).state).toBe("active");
+    expect(await savedTodos(f)).toHaveLength(1);
+    state.window = crypto.randomUUID();
+    state.text = "Foreign report detail";
+    const changed = await tick(f.api, first.id);
+    expect(changed.lastError).toContain("window");
+    expect(JSON.stringify(f.requests)).not.toContain(state.text);
+    expect((await viewOf(f.api, second.chat)).pendingPrompt).toBeFalsy();
+    expect(acts(mac)).toEqual([]);
+    expect(await savedTodos(f)).toHaveLength(1);
+  });
+}, 60_000);
+
+test("TGP-04 revoke cancels an outstanding bridge read and permanently fences this task alone", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f);
+    const task = await approveJob(f, ["observeWindow", "scrollWindow", "createTodo"]);
+    const other = await approveJob(f, ["observeWindow", "createTodo"]);
+    const path = `/api/schedules/${task.id}`;
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Only one surviving job")], say: "Ready" });
+    const before = mac.commands.length;
+    state.hold = true;
+    await runNow(f.api, task.id);
+    await until(() => mac.commands.length > before, "in-flight task observation");
+    const held = mac.commands[before]!;
+    const revoked = await f.api(`${path}/authorization`, "DELETE");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toMatchObject({ id: task.id, revoked: true });
+    await until(() => mac.messages.some(m => m.type === "cancel" && m.id === held.id), "only that bridge operation cancelled");
+    state.hold = false;
+    mac.reply(held, { ok: true, data: { app: notes, taskWindow: state.window } });
+    expect((await f.api(`${path}/authorization`, "DELETE")).ok).toBeTrue();
+    expect((await f.api(`${path}/run`, "POST")).status).toBe(409);
+    expect((await f.api(path, "PUT", { enabled: true })).status).toBe(409);
+    expect((await f.api(path, "PATCH", { name: "Changed", prompt: "Do more", condition: taskTrigger, deadline: Date.now() + 86_400_000, recurrence: { type: "interval", seconds: 60 } })).status).toBe(409);
+    expect((await tick(f.api, other.id)).state).toBe("active");
+    expect(await savedTodos(f)).toHaveLength(1);
+    const row = await rowOf(f.api, task.id);
+    expect(row.state).toBe("paused");
+    expect(row.authorization?.revokedAt).toBeNumber();
+    expect(row.nextFireAt).toBeNull();
+    expect(acts(mac)).toHaveLength(0);
+  });
+}, 60_000);
+
+test("TGP-05 an approved recurring task cannot type, pay, delete, or override a more restrictive app rule", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f);
+    const task = await approveJob(f, ["observeWindow", "scrollWindow", "createTodo", "readTodos"]);
+    const created = await f.host.profile.todos.create({ title: "Keep this task" }, crypto.randomUUID());
+    const remove = { name: "execute", arguments: { purpose: "Delete", source: `return await ox.todo.delete({purpose:"Delete",id:"${created.todo.id}",expectedRevision:1})` } };
+    const steps = [typeText("a password"), call("act", { action: "click", target: { x: .5, y: .2 }, commits: "Pay now" }),
+      press("Enter"), remove, call("act", { action: "scroll", deltaY: 1, commits: "Confirm payment" })];
+    for (const [index, step] of steps.entries()) {
+      state.text = `Ready ${index}`;
+      f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), step], say: "Done" });
+      const result = await tick(f.api, task.id);
+      expect(result.lastError).toContain("high-risk");
+      expect(result.state).toBe("active");
+      expect((await viewOf(f.api, task.chat)).pendingPrompt).toBeFalsy();
+    }
+    for (const rule of ["ask", "block"]) {
+      expect((await f.local("/api/computer/agent/apps", "PUT", { mode: "all", rules: { [notes.bundleID]: rule } })).ok).toBeTrue();
+      f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobScroll], say: "Done" });
+      expect((await tick(f.api, task.id)).lastError).toContain("permission");
+    }
+    expect(mac.commands.filter(command => command.op !== "observe")).toEqual([]);
+    expect((await savedTodos(f)).map(todo => todo.title)).toEqual(["Keep this task"]);
+    expect((await f.host.profile.approvalHistory.list()).filter(row => row.decision === "approved")).toHaveLength(1);
+  });
+}, 75_000);
+
+test("TGP-06 event state survives reload but an expired, altered or downgraded grant cannot run", async () => {
+  await fixture(progressGates, async f => {
+    const { window } = await jobTarget(f);
+    const task = await approveJob(f, ["observeWindow", "createTodo"]);
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("one receipt")], say: "Saved" });
+    await tick(f.api, task.id);
+    const source = (await readdir(f.data, { recursive: true })).find(p => p.endsWith(join("vm", "state", "schedules.json")))!;
+    const original = await readFile(join(f.data, source), "utf8");
+    expect(original).not.toContain("Building the report");
+    expect(original).not.toContain(window);
+    const copy = await mkdtemp(join(tmpdir(), "task-permission-"));
+    try {
+      const file = join(copy, "schedules.json");
+      const { ScheduleStore } = await import("../../../../../apps/linux/src/vm/schedules-store");
+      await Bun.write(file, original);
+      const store = new ScheduleStore(copy, () => {});
+      await store.load();
+      const saved = store.get(task.id)!;
+      expect(saved.runs).toHaveLength(1);
+      await store.expire(saved.deadline! + 1);
+      await expect(store.fireNow(task.id, Date.now())).rejects.toThrow();
+      const doc = JSON.parse(original);
+      await Bun.write(file, JSON.stringify({ ...doc, version: 4 }));
+      await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
+      doc.schedules.find((s: Row) => s.id === task.id).prompt = "A different job";
+      await Bun.write(file, JSON.stringify(doc));
+      await expect(new ScheduleStore(copy, () => {}).load()).rejects.toThrow();
+    } finally { await rm(copy, { recursive: true, force: true }); }
+  });
+}, 60_000);
+
+test("TGP-07 review all permissions in chat, inspect from Activity and revoke from the task itself", async () => {
+  const engine = await import(Bun.resolveSync("playwright-core", join(ROOT, "apps/linux"))) as typeof import("../../../../../apps/linux/node_modules/playwright-core");
+  const browser = await answered(process.env.OX_ENGINE === "webkit" ? engine.webkit : engine.chromium).launch({ headless: true });
+  try {
+    for (const zh of [false, true]) await fixture(progressGates, async f => {
+      const { mac } = await jobTarget(f);
+      const { id } = await (await f.api("/api/conversations/main", "POST", { model: { provider: "custom", modelId: "fixture" } })).json() as { id: number };
+      const request = zh ? "每次报告生成时都加一条待办。" : "Add a to-do each time a report is ready.";
+      f.scripted.set(request, { calls: [deskLook, recurring({ watchObservation: "latest", operations: ["observeWindow", "createTodo"],
+        name: zh ? "检查新报告" : "Review new reports", condition: zh ? "每次报告生成" : taskTrigger, prompt: request })], say: zh ? "已安排。" : "Scheduled." });
+      const context = await browser.newContext({ viewport: { width: zh ? 375 : 1280, height: 844 }, colorScheme: zh ? "dark" : "light",
+        locale: zh ? "zh-CN" : "en-US", serviceWorkers: "block", reducedMotion: "reduce" });
+      try {
+        const [name, ...value] = f.localCookie.split("=");
+        await context.addCookies([{ name: name!, value: value.join("="), url: f.origin }]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8_000);
+        await page.goto(`${f.origin}/#/c/${id}`);
+        await page.evaluate(language => localStorage.setItem("ox.language", language), zh ? "zh-Hans" : "en");
+        await page.reload();
+        const start = page.getByTestId("onboarding-start");
+        if (await start.waitFor({ timeout: 3_000 }).then(() => true, () => false)) await start.click();
+        const draft = page.getByTestId("composer-input");
+        await draft.fill("Keep this draft");
+        expect((await f.api(`/api/conversations/${id}/messages`, "POST", { text: request })).status).toBe(202);
+        const reply = await poll(() => viewOf(f.api, id), v => !!v.pendingPrompt || !v.busy && v.messages.length >= 2, "creation decision");
+        expect(reply.pendingPrompt?.options).toEqual(["Approve", "Deny"]);
+        const review = page.getByTestId("pending-approval");
+        await review.waitFor();
+        const capture = async (stage: string) => {
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTrue();
+          if (process.env.OPENOX_TEST_ARTIFACTS) await page.screenshot({ path: join(process.env.OPENOX_TEST_ARTIFACTS, `tgp-${zh ? "zh" : "en"}-${stage}.png`), animations: "disabled" });
+        };
+        for (const word of ["QA Notes", "Weekly review", zh ? "待办" : "to-dos", zh ? "撤销" : "revoke"]) expect(await review.innerText()).toContain(word);
+        expect(await review.getByTestId("approval-approve").innerText()).toContain(zh ? "任务" : "this task");
+        await capture("review");
+        await review.getByTestId("approval-approve").click();
+        const [saved] = await poll(() => tasks(f), rows => rows.length === 1, "approved job");
+        const card = page.locator(`[data-testid="schedule-card"][data-schedule="${saved!.id}"]`);
+        await card.click();
+        const detail = page.getByTestId("schedule-details");
+        const authorization = detail.getByTestId("task-authorization");
+        await authorization.waitFor();
+        expect(await authorization.innerText()).toContain("Weekly review");
+        await capture("detail");
+        if (!zh) {
+          await detail.getByTestId("schedule-close").click();
+          const panel = page.getByTestId("muse-agent");
+          if (!await panel.isVisible()) await page.getByTestId("agent-presence-avatar").click();
+          const count = page.getByTestId("muse-task-count");
+          if (await count.getAttribute("aria-expanded") !== "true") await count.click();
+          await page.getByTestId(`muse-task-${saved!.id}`).click();
+          expect(await page.getByTestId("task-dialog").getByTestId("task-authorization").innerText()).toContain("Weekly review");
+          await capture("activity");
+        }
+        const revoke = page.getByTestId("task-revoke");
+        expect(await revoke.evaluate(item => item.getBoundingClientRect().height >= 44)).toBeTrue();
+        await revoke.click();
+        const current = await poll(() => rowOf(f.api, saved!.id), row => !!row.authorization?.revokedAt, "revoked");
+        expect(current.state).toBe("paused");
+        await page.getByTestId("task-revoked").waitFor();
+        await capture("revoked");
+        expect(await draft.inputValue()).toBe("Keep this draft");
+        expect(acts(mac)).toEqual([]);
+      } finally { await context.close(); }
+    });
+  } finally { await browser.close(); }
+}, 90_000);
 
 const preflightGates = { ...progressGates, watchPreflight: true };
 const handoff = (options: Record<string, unknown> = {}) => followThrough({ condition: terminalCondition, prompt: askedPrompt, asked: askedStep, ...options });
