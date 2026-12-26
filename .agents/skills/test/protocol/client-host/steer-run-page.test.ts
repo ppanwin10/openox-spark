@@ -990,6 +990,76 @@ test("VT-08/10 an approval suspends speech and a spoken yes cannot authorize it"
   }, speech);
 }, 90_000);
 
+const focused = { ...on, OPENOX_PROMPT_CLARITY: "1", OPENOX_UI_POLISH: "1", OPENOX_SAFE_SPACE: "1" };
+for (const approval of [false, true]) test(`CUI-0${approval ? 2 : 1} a rolling view places the send before its ${approval ? "approval" : "reply"} after a return`, async () => {
+  await fixture(async f => {
+    const model = await useModel(f), chat = await newChat(f);
+    await f.json(messages(chat), "POST", { text: "First" });
+    expect((await f.until(() => view(f, chat), item => !item.busy)).busy).toBeFalse();
+    if (approval) model.plan = () => callTool("execute", { purpose: "Inspect Spaces", source: 'return await ox.space.list({purpose:"Inspect Spaces"});' });
+    const page = await open(f, f.phone, 390, chat, { touch: true, dark: approval });
+    try {
+      await page.getByTestId("agent-message").filter({ hasText: "Answer 1" }).waitFor();
+      await page.route(`${f.origin}/api/conversations/${chat}`, async route => {
+        const response = await route.fetch(), body = await response.json();
+        const start = body.blocks.findLastIndex((item: { kind: { type: string } }) => item.kind.type === "userText");
+        await route.fulfill({ response, json: { ...body, blocks: body.blocks.slice(Math.max(0, start)) } });
+      });
+      const text = approval ? "Ask before reading" : "First";
+      model.hold();
+      await box(page).fill(text);
+      await button(page, "send").click();
+      expect(await f.until(async () => model.requests.length, n => n === 2)).toBe(2);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      model.release();
+      const result = approval ? page.getByTestId("pending-approval") : page.getByTestId("agent-message").filter({ hasText: "Answer 2" });
+      for (const reload of [false, true]) {
+        if (reload) await page.reload();
+        await result.waitFor({ timeout: 10_000 });
+        const turns = await page.locator('[data-testid="user-message"], [data-testid="pending-approval"], [data-testid="agent-message"]')
+          .evaluateAll(nodes => nodes.map(node => node.getAttribute("data-testid")));
+        expect(turns).toEqual(["user-message", approval ? "pending-approval" : "agent-message"]);
+        expect(await said(page)).toEqual([text]);
+        if (!reload) await shot(page, approval ? "cui02-decision" : "cui01-reply");
+      }
+      expect(model.requests).toHaveLength(2);
+    } finally {
+      model.release();
+      if (approval) await f.api(`/api/conversations/${chat}/stop`, "POST", {});
+      await page.context().close();
+    }
+  }, focused);
+}, 45_000);
+
+test("CUI-03 matched composers keep the attachment and one send, without count and deferred-send chips", async () => {
+  await fixture(async f => {
+    const model = await useModel(f);
+    for (const phone of [true, false]) {
+      const chat = await newChat(f), path = `conversations/${chat}/Trail.txt`;
+      await f.host.profile.writeFile(path, "Trail");
+      model.hold();
+      await f.json(messages(chat), "POST", { text: "Review this", attachments: [path] });
+      const page = await open(f, phone ? f.phone : f.mac, phone ? 375 : 1200, chat, { touch: phone, dark: phone, language: phone ? "zh" : "en" });
+      try {
+        await page.getByTestId("user-message").getByRole("link", { name: "Trail.txt" }).waitFor();
+        await box(page).fill("Add the distance");
+        await button(page, "send").waitFor();
+        expect([await page.getByTestId("files-chip").count(), await page.getByTestId("send-after").count()]).toEqual([0, 0]);
+        await shot(page, phone ? "cui03-phone" : "cui03-desktop");
+        await button(page, "send").click();
+        const queued = page.getByTestId("queued-message");
+        await queued.waitFor();
+        expect(await queued.getAttribute("data-steer")).not.toBeNull();
+        await page.getByTestId("queued-cancel").click();
+        await queued.waitFor({ state: "detached" });
+        expect(await box(page).inputValue()).toBe("Add the distance");
+      } finally { model.release(); await page.context().close(); }
+      expect((await f.until(() => view(f, chat), value => !value.busy)).busy).toBeFalse();
+    }
+    expect(model.requests).toHaveLength(2);
+  }, focused);
+}, 60_000);
+
 test("PUX-05 a correction sent during approval stays with the original request through a second tool and reload", async () => {
   await fixture(async f => {
     const model = await useModel(f);
