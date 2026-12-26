@@ -3310,6 +3310,31 @@ test("TGP-04 revoke cancels an outstanding bridge read and permanently fences th
   });
 }, 60_000);
 
+test("TGP-04b removing a running task's permission in Settings also cancels its read and cannot rearm it", async () => {
+  await fixture(progressGates, async f => {
+    const { mac, state } = await jobTarget(f);
+    const task = await approveJob(f, ["observeWindow", "createTodo"]);
+    f.scripted.set(taskTrigger, { calls: [deskLook, jobEvent(), jobTodo("Not authorized now")], say: "No action." });
+    state.hold = true;
+    await runNow(f.api, task.id);
+    await until(() => mac.commands.length === 2, "second read held");
+    const held = mac.commands[1]!;
+    const change = async (policy: string | null) => {
+      const { revision } = await (await f.api("/api/permissions/@muse")).json();
+      expect((await f.api("/api/permissions/@muse", "POST", { requestId: crypto.randomUUID(), expectedRevision: revision,
+        operation: "action", id: `ox.schedule.execute:${task.id}`, policy })).status).toBe(200);
+    };
+    await change("block");
+    try {
+      await poll(() => rowOf(f.api, task.id), row => row.authorization?.revokedAt != null, "permanent revocation", 2_000);
+      expect(mac.messages.some(item => item.type === "cancel" && item.id === held.id)).toBeTrue();
+    } finally { mac.reply(held, { ok: false, error: "cancelled" }); }
+    await change("allow");
+    expect((await f.api(`/api/schedules/${task.id}/run`, "POST")).status).toBe(409);
+    expect(await savedTodos(f)).toEqual([]);
+  });
+}, 60_000);
+
 test("TGP-05 an approved recurring task cannot type, pay, delete, or override a more restrictive app rule", async () => {
   await fixture(progressGates, async f => {
     const { mac, state } = await jobTarget(f);
