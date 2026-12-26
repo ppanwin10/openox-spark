@@ -29,19 +29,19 @@ export async function validateArtwork(path: string, record: FileRecord, read: Re
   if (!artworkPath.test(path) || !record.size || record.size > artworkByteLimit) throw invalid();
   const expected = path.toLowerCase().split(".").pop()!.replace(/^jpg$/, "jpeg");
   const bytes = Buffer.from(await read(record));
+  try { await decodeImage(bytes, expected, pixelLimit); }
+  catch (cause) { throw Object.assign(invalid(), { cause }); }
+}
+
+export async function decodeImage(bytes: Buffer, expected: string, limitInputPixels?: number) {
   // Some decoders render all available pixels even when the container's end is missing.
   if ((expected === "png" && !bytes.subarray(-12).equals(pngEnd))
     || (expected === "gif" && bytes.at(-1) !== 0x3b)
-    || (expected === "webp" && (bytes.length < 12 || bytes.readUInt32LE(4) + 8 !== bytes.length))) throw invalid();
+    || (expected === "webp" && (bytes.length < 12 || bytes.readUInt32LE(4) + 8 !== bytes.length))) throw new Error("Incomplete image");
 
   const { default: sharp } = await import("sharp");
-  const image = sharp(bytes, { animated: true, failOn: "warning", limitInputPixels: pixelLimit });
-  try {
-    const { format, width, height } = await image.metadata();
-    if (format !== expected || !width || !height || width * height > pixelLimit) throw invalid();
-    await image.stats(); // Force a full decode; metadata alone accepts incomplete pixel data.
-  } catch (cause) {
-    if (cause instanceof OxError) throw cause;
-    throw Object.assign(invalid(), { cause });
-  }
+  const image = sharp(bytes, { animated: true, failOn: "warning", limitInputPixels });
+  const { format, width, height } = await image.metadata();
+  if (format !== expected || !width || !height || limitInputPixels && width * height > limitInputPixels) throw new Error("Invalid image");
+  await image.stats(); // Force a full decode; metadata alone accepts incomplete pixel data.
 }

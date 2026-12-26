@@ -22,6 +22,7 @@ final class KeptViewer: Identifiable {
         let back: String
         let needsHost: String
         let startupError: String
+        let assetError: String?
     }
 
     let id = UUID()
@@ -40,6 +41,7 @@ final class KeptViewer: Identifiable {
     var back: Bool
     /// The page said its start failed (a script stopped): the viewer says so above it.
     var startupError = false
+    private(set) var failureMessage: String?
     var phase: Phase
     let page: Data
     let policy: String
@@ -110,7 +112,13 @@ final class KeptViewer: Identifiable {
         func word(_ key: String) -> String? { (text[key] as? String).map { String($0.prefix(500)) } }
         guard let done = word("done"), let showLive = word("showLive"), let line = word("line"), let back = word("back"), let needsHost = word("needsHost"),
               let startupError = word("startupError") else { return nil }
-        return Words(done: done, showLive: showLive, line: line, back: back, needsHost: needsHost, startupError: startupError)
+        return Words(done: done, showLive: showLive, line: line, back: back, needsHost: needsHost, startupError: startupError, assetError: word("assetError"))
+    }
+
+    func imagesFailed() {
+        guard ended != nil, portable || words.assetError != nil, phase != .interrupted else { return }
+        failureMessage = words.assetError
+        phase = .failed
     }
 
     /// A source answer is kept by its arguments as the page asked (without the purpose), compared as JSON with sorted keys.
@@ -331,7 +339,8 @@ final class KeptBridge: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
         if body["type"] as? String == "ox-page" {
-            if body["startupError"] as? Bool == true { viewer.startupError = true }
+            if body["unavailable"] as? String == "assets" { viewer.imagesFailed() }
+            else if body["startupError"] as? Bool == true { viewer.startupError = true }
             if body["key"] as? String == "Escape" { viewer.close(.done) }
             replyHandler(nil, nil)
             return
@@ -496,10 +505,45 @@ final class KeptCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func finish(_ navigation: WKNavigation?, _ phase: KeptViewer.Phase) {
         guard let navigation, navigation === initialNavigation else { return }
         initialNavigation = nil
-        viewer.phase = phase
+        if viewer.phase == .opening || viewer.phase == .delayed { viewer.phase = phase }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(navigation, .loaded) }
+    private static let checkImages = #"""
+    const checked = new Set();
+    async function check(root) {
+        for (const node of root.querySelectorAll("template,img[src],video[poster],image,feImage")) {
+            if (node instanceof HTMLTemplateElement) { await check(node.content); continue; }
+            const source = (node.getAttribute("poster") ?? node.getAttribute("src") ?? node.getAttribute("href") ?? node.getAttribute("xlink:href"))?.trim();
+            if (!source || !/^(data:image\/|blob:|#)/i.test(source)) throw new Error("Missing page image");
+            if (source.startsWith("#") || checked.has(source)) continue;
+            checked.add(source);
+            const image = new Image();
+            image.src = source;
+            await image.decode();
+            if (!/^data:image\/svg\+xml[;,]/i.test(source)) continue;
+            const split = source.indexOf(","), payload = decodeURIComponent(source.slice(split + 1).split("#", 1)[0]);
+            const xml = /;base64$/i.test(source.slice(0, split)) ? new TextDecoder().decode(Uint8Array.fromBase64(payload)) : payload;
+            const sheet = new DOMParser().parseFromString(xml, "image/svg+xml");
+            if (sheet.documentElement.localName !== "svg") throw new Error("Invalid page image");
+            await check(sheet);
+        }
+    }
+    await check(document);
+    return true;
+    """#
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let navigation, navigation === initialNavigation else { return }
+        webView.callAsyncJavaScript(Self.checkImages, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, navigation === self.initialNavigation else { return }
+            if case .success(let ready) = result, ready as? Bool == true {
+                self.finish(navigation, .loaded)
+            } else {
+                self.initialNavigation = nil
+                self.viewer.imagesFailed()
+            }
+        }
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failed) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failed) }
 
@@ -574,7 +618,7 @@ struct KeptViewerView: View {
                 ContentUnavailableView {
                     Label(String(localized: "Couldn’t open this Space"), systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(String(localized: "Choose Done, then open the Space again."))
+                    Text(verbatim: viewer.failureMessage ?? String(localized: "Choose Done, then open the Space again."))
                 }
                 .accessibilityIdentifier("kept.failed")
             case .opening, .delayed, .loaded:

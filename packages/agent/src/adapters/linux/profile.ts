@@ -16,7 +16,7 @@ import { ConversationApplicationMetadata } from "../../profile/install";
 import { ConversationPresentation, ConversationReadState, type ConversationReference } from "../../profile/conversations";
 import type { ConversationIndexCursor } from "../../profile/conversation-index";
 import { profileMounts } from "../../profile/filesystem";
-import { conversationRecordPath, publicDocument, removableProfileFile } from "../../profile/file-store";
+import { conversationRecordPath, publicDocument, removableProfileFile, type ProfileFileRecord } from "../../profile/file-store";
 import { fileRemovalInput, fileRemovalLimits, type FileRemovalLimits, type FileRemovalRequest, type FileRemovalScope } from "../../profile/file-removal";
 import { mountedFileSystem, type FileBackend, type FileMount } from "../../core/file-mounts";
 import { canonical } from "../../core/file-paths";
@@ -30,7 +30,7 @@ import computerUsePlaybook from "./computer-use-playbook.md" with { type: "text"
 import { computerUseContracts, standaloneFieldInput } from "./computer-use-contracts";
 import { isSkillResourcePath, parseSkill } from "@openox/protocol/skills";
 import { sqliteDatabase } from "./database";
-import { digest, diskPath, diskProfileFiles } from "./files";
+import { digest, diskPath, diskProfileFiles, readPageAsset } from "./files";
 import { artworkThumbnail, type ReadArtwork } from "./artwork";
 import { documentText } from "./documents";
 import { browserJobFunctions, checkedCall, withAliases, computerUseFunctions, directFunctions, directToolGuidance, directToolName, directToolSource, functionCatalog, goalTaskFunctions, learningDirectFunctions, OxError, phoneFunctions, phoneTodoFunctions, planningDirectFunctions, scriptContracts, supportedFunctions } from "./functions";
@@ -670,6 +670,18 @@ export class LinuxProfile {
     const space = await this.library.getSpace(id), file = await this.runtime.files.record(space.fileId);
     if (!file || space.missing || !space.entryPath || file.path !== space.entryPath) throw new OxError("permission_denied", "The original Space entry is unavailable.");
     return { space, file };
+  }
+  async spacePageAssets(entry: ProfileFileRecord) {
+    const state = await this.runtime.files.state(), folder = dirname(entry.path);
+    if (state.pending.length) throw new OxError("conflict", "The page files are changing. Reopen the Space.");
+    const files = new Map(Object.values(state.files).filter(file => file.owner === entry.owner && file.stamp &&
+      (folder === "." ? !file.path.includes("/") : file.path.startsWith(`${folder}/`)) &&
+      removableProfileFile(file, state.deletedConversations) && publicLibraryFile(file, state.deletedConversations)).map(file => [file.path, file]));
+    return (path: string) => {
+      const file = files.get(path);
+      if (!file || file.id === entry.id || canonical(path) !== path) return undefined;
+      return { id: file.id, size: file.size, stamp: file.stamp, sha256: file.sha256, read: () => readPageAsset(this.content, file) };
+    };
   }
   private async spaceEntry(id: string) {
     const { space, file } = await this.spaceEntryFile(id);

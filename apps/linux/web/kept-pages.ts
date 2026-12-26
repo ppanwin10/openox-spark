@@ -154,7 +154,8 @@ async function handOver(path: string, page: Omit<KeptPage, "bridge">, data: Kept
       ...portable ? { portable: true } : {},
       ...portable?.version ? { portableVersion: portable.version } : {},
       ...document.documentElement.hasAttribute("data-safe-space") ? { safeSpace: true } : {},
-      text: { done: t("done"), showLive: t("keptShowLive"), line, back: say("keptBack"), needsHost: keptNeedsHost(), startupError: t("spaceStartupError") } });
+      text: { done: t("done"), showLive: t("keptShowLive"), line, back: say("keptBack"), needsHost: keptNeedsHost(), startupError: t("spaceStartupError"),
+        ...portable || page.linked ? { assetError: t("spAssetsFailed") } : {} } });
   } finally {
     if (inApp?.id === id) inApp = null;
     writes?.closed();

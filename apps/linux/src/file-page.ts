@@ -3,10 +3,11 @@ import { extname, posix } from "node:path";
 import type { LinuxProfile, Space } from "@openox/agent/linux";
 import { keptPagesEnabled, largeLinkedPageEnabled, nativeAppsEnabled, phoneHostEnabled, safeSpaceEnabled } from "./config";
 import { HTTPError } from "./http";
+import { pageAssets } from "./page-assets";
 import { sha256 } from "./vm/services/support";
 
-type Element = { getAttribute(name: string): string | null; setAttribute(name: string, value: string): void; removeAttribute(name: string): void; remove(): void };
-export type Unavailable = "missing" | "unsupported" | "failed" | "kept";
+type Element = { tagName: string; getAttribute(name: string): string | null; setAttribute(name: string, value: string): void; removeAttribute(name: string): void; remove(): void };
+export type Unavailable = "missing" | "unsupported" | "failed" | "kept" | "assets";
 
 export const pagePolicy = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src data: blob:; media-src data: blob:; "
   + "script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src blob:; "
@@ -30,6 +31,10 @@ const keptGuard = opens + `var kept=parent===window&&window.webkit&&webkit.messa
   + `tell=function(message){try{Promise.resolve(kept.postMessage(message)).catch(function(){});}catch(error){}};`
   + `addEventListener("error",function(event){if(!told&&event instanceof ErrorEvent&&document.readyState!=="complete"){told=true;tell({type:"ox-page",startupError:true});}});`
   + `addEventListener("keydown",function(event){if(event.key==="Escape"&&!event.defaultPrevented)tell({type:"ox-page",key:"Escape"});});return;}` + framed;
+const imageGuard = `<script>(()=>{let failed=false;const fail=()=>{if(failed)return;failed=true;const message={type:"ox-page",unavailable:"assets",startupError:true};`
+  + `if(parent!==window)parent.postMessage(message,"*");else window.webkit?.messageHandlers?.oxKept?.postMessage(message);};`
+  + `addEventListener("error",event=>{if(event.target instanceof HTMLImageElement||event.target instanceof SVGImageElement)fail();},true);`
+  + `addEventListener("unhandledrejection",event=>{if(event.reason?.name==="EncodingError")fail();});})();</script>`;
 const bridge = (contracts: Record<string, unknown>, source?: string, kept = false) => `<script>(()=>{const host=parent;`
   + (kept ? `const kept=host===window?window.webkit?.messageHandlers?.oxKept:undefined;if(host===window&&!kept)return;` : `if(host===window)return;`)
   + `const C=${JSON.stringify(contracts).replace(/</g, "\\u003c")},waiting=new Map(),doc=crypto.getRandomValues(new Uint32Array(2)).join("-");let next=0;`
@@ -60,17 +65,33 @@ export const keptPage = unavailablePage("kept");
  * and the policy it runs under), made at the Host's start and said with each frame's page and in the settings: a page kept with another is read again. */
 export const bridgeVersion = (contracts: Record<string, unknown>) =>
   new Bun.CryptoHasher("sha256").update(`${keptGuard}${bridge(contracts, undefined, true)}${framePolicy}`).digest("hex");
-const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-  ".svg": "image/svg+xml", ".css": "text/css", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav",
-  ".m4a": "audio/mp4", ".ogg": "audio/ogg" };
-const pageLimit = 32 * 1024 * 1024, eachLimit = 8 * 1024 * 1024, totalLimit = 16 * 1024 * 1024, lookupLimit = 200;
+const pageLimit = 32 * 1024 * 1024;
 const linkedLimit = 47 * 1024 * 1024;
 export const linkedFrameLimit = 48 * 1024 * 1024;
 const documentPage = (body: string, kept: boolean, calls = "") =>
   `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${kept ? keptGuard : guard}${calls}</head><body>${body}</body></html>`;
-const pageRewriter = () => new HTMLRewriter()
-  .on("img[srcset], source[srcset]", { element(element: Element) { if (!/^\s*(data|blob):/i.test(element.getAttribute("srcset") ?? "")) element.removeAttribute("srcset"); } })
-  .on("meta[http-equiv]", { element(element: Element) { if (/^\s*refresh\s*$/i.test(element.getAttribute("http-equiv") ?? "")) element.remove(); } });
+async function rewritePage(bytes: Uint8Array<ArrayBuffer>, path: string, assets: ReturnType<typeof pageAssets>, linked = false) {
+  const folder = posix.dirname(path);
+  const rewrite = (attribute: string, kind: "image" | "media" | "style") => ({ async element(element: Element) {
+    const value = element.getAttribute(attribute);
+    if (value === null) return;
+    const data = await assets.inline(value.trim(), kind, folder);
+    if (data) element.setAttribute(attribute, data);
+  } });
+  const sheet = rewrite("href", "style");
+  const page = new HTMLRewriter()
+    .on("img[srcset], source[srcset]", { element(element: Element) { if (!/^\s*(data|blob):/i.test(element.getAttribute("srcset") ?? "")) element.removeAttribute("srcset"); } })
+    .on("meta[http-equiv]", { element(element: Element) { if (/^\s*refresh\s*$/i.test(element.getAttribute("http-equiv") ?? "")) element.remove(); } })
+    .on("img[src]", rewrite("src", "image"))
+    .on("video[src], audio[src], source[src]", rewrite("src", "media"))
+    .on("video[poster]", rewrite("poster", "image"))
+    .on("link[href]", { async element(element: Element) { if (/(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")) await sheet.element(element); } });
+  if (linked) page.on("image, feImage", { async element(element: Element) {
+    const key = element.getAttribute("href") === null ? "xlink:href" : "href";
+    if (!element.getAttribute(key)?.startsWith("#")) await rewrite(key, "image").element(element);
+  } });
+  return page.transform(new Response(bytes)).text();
+}
 
 export async function portableSpace(profile: LinuxProfile, space?: Space) {
   const pin = process.env.OPENOX_PORTABLE_SPACE;
@@ -84,27 +105,33 @@ export async function portableSpace(profile: LinuxProfile, space?: Space) {
     spaces.filter(item => item.entryPath === current.entryPath).length === 1;
 }
 
-export async function prepareLinkedPage(profile: LinuxProfile, space: Space, path: string, signal: AbortSignal, version?: string | null) {
-  if (!largeLinkedPageEnabled() || space.entryPath !== path || !/\.html?$/i.test(path) || !await portableSpace(profile, space))
+export async function prepareLinkedPage(profile: LinuxProfile, space: Space, path: string, signal: AbortSignal,
+  { version = "3", modified }: { version?: "3" | "2" | null; modified?: string | null } = {}) {
+  const large = version === "3";
+  if (large && !largeLinkedPageEnabled() || space.entryPath !== path || !/\.html?$/i.test(path) || !await portableSpace(profile, space))
     throw new HTTPError(404, "Not found");
   const changed = () => new HTTPError(409, "The Space changed. Reopen it.");
   const { file, space: original } = await profile.spaceEntryFile(space.id);
   if (file.path !== path || original.fileId !== space.fileId || original.modified !== space.modified || original.revision !== space.revision ||
-    version && version !== String(file.mtime) && version !== `${file.size}:${file.mtime}`) throw changed();
-  if (file.size > linkedLimit) throw new HTTPError(413, "The linked page is too large.");
+    modified && modified !== String(file.mtime) && modified !== `${file.size}:${file.mtime}`) throw changed();
+  if (file.size > (large ? linkedLimit : pageLimit)) throw new HTTPError(413, "The linked page is too large.");
   signal.throwIfAborted();
+  const assets = pageAssets(profile, signal, await profile.spacePageAssets(file));
   const opened = await profile.openFile(path);
   if (opened.entry.path !== path || opened.entry.size !== file.size) throw changed();
   const bytes = new Uint8Array(await opened.file.slice(0, file.size + 1).arrayBuffer());
   if (bytes.length !== file.size || sha256(bytes) !== file.sha256) throw changed();
   if (!bytes.length || !isUtf8(bytes)) throw new HTTPError(415, "The linked page must be UTF-8 HTML.");
   signal.throwIfAborted();
-  const body = documentPage(await pageRewriter().transform(new Response(bytes)).text(), true);
-  if (Buffer.byteLength(body) > linkedFrameLimit) throw new HTTPError(413, "The linked page is too large.");
+  const body = documentPage(await rewritePage(bytes, path, assets, true), true, imageGuard);
+  const limit = large ? linkedFrameLimit : (version === "2" ? 16 : 4) * 1024 * 1024;
+  if (Buffer.byteLength(body) > limit) throw new HTTPError(413, "The linked page is too large.");
+  signal.throwIfAborted();
   const current = await profile.spaceEntryFile(space.id);
-  if (!largeLinkedPageEnabled() || current.space.fileId !== space.fileId || current.space.revision !== space.revision ||
+  if (large && !largeLinkedPageEnabled() || current.space.fileId !== space.fileId || current.space.revision !== space.revision ||
     current.file.path !== path || current.file.id !== file.id || current.file.stamp !== file.stamp ||
     current.file.sha256 !== file.sha256 || !await portableSpace(profile, current.space)) throw changed();
+  assets.verify(await profile.spacePageAssets(current.file));
   signal.throwIfAborted();
   return body;
 }
@@ -117,41 +144,7 @@ export async function preparePage(profile: LinuxProfile, path: string, signal?: 
   if (entry.size > pageLimit) return undefined;
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!isUtf8(bytes)) return undefined;
-  const folder = posix.dirname(entry.path);
-  const found = new Map<string, { data: string; size: number } | undefined>();
-  let used = 0;
-  const inline = async (value: string) => {
-    if (!value || /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//") || value.startsWith("#")) return undefined;
-    let target: string;
-    try { target = decodeURI(value.split(/[?#]/)[0]!); } catch { return undefined; }
-    const resolved = posix.normalize(target.startsWith("/") ? target.slice(1) : posix.join(folder === "." ? "" : folder, target));
-    const type = types[extname(resolved).toLowerCase()];
-    if (!type || !resolved || resolved === "." || resolved.startsWith("..")) return undefined;
-    if (!found.has(resolved)) {
-      if (signal?.aborted || found.size >= lookupLimit || used >= totalLimit) return undefined;
-      let item: { data: string; size: number } | undefined;
-      try {
-        const resource = await profile.openFile(resolved);
-        if (resource.entry.size <= eachLimit && used + resource.entry.size <= totalLimit)
-          item = { data: `data:${type};base64,${Buffer.from(await resource.file.arrayBuffer()).toString("base64")}`, size: resource.entry.size };
-      } catch {}
-      found.set(resolved, item);
-    }
-    const item = found.get(resolved);
-    if (!item || used + item.size > totalLimit) return undefined;
-    used += item.size;
-    return item.data;
-  };
-  const rewrite = (attribute: string) => ({ async element(element: Element) {
-    const value = element.getAttribute(attribute);
-    const data = value === null ? undefined : await inline(value.trim());
-    if (data) element.setAttribute(attribute, data);
-  } });
-  const body = await pageRewriter()
-    .on("img[src], video[src], audio[src], source[src]", rewrite("src"))
-    .on("video[poster]", rewrite("poster"))
-    .on("link[href]", { async element(element: Element) { if (/(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")) await rewrite("href").element(element); } })
-    .transform(new Response(bytes)).text();
+  const body = await rewritePage(bytes, entry.path, pageAssets(profile, signal));
   const source = opening ? await opening(entry.path, new Bun.CryptoHasher("sha256").update(bytes).digest("hex")) : undefined;
   return documentPage(body, kept, contracts ? bridge(contracts, source, kept) : "");
 }

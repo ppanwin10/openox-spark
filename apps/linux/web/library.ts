@@ -27,7 +27,7 @@ const queries = new Map<LibrarySection, string>(), sorts = new Map<LibrarySectio
 let generation = 0, searchTimer: ReturnType<typeof setTimeout> | undefined, refreshTimer: ReturnType<typeof setTimeout> | undefined;
 type LibraryView = { context: PageHost; lifetime: AbortController; refresh(): void; busy(): boolean;
   filter?: (section: LibrarySection, field: HTMLInputElement) => void;
-  portable?: { id: string; fileId: string; opening?: AbortController } };
+  portable?: { id: string; fileId: string; opening?: AbortController; failure?: { saved: boolean; reason: "spAssetsFailed" | "spOpenFailed" } } };
 let active: LibraryView | undefined;
 export const portableSpaceActive = (id: string) => active?.portable?.id === id;
 onCopyWiped(() => active?.portable?.opening?.abort());
@@ -802,19 +802,24 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
   }), { once: true });
   const tileAction = () => canvas.querySelector<HTMLButtonElement>(".kept-tile > button");
   function updateOpening() {
-    const open = tileAction(), pending = !!view.portable?.opening;
-    if (!open || open.hidden === pending) return;
+    const open = tileAction(), pending = !!view.portable?.opening, failure = view.portable?.failure;
+    if (!open) return;
     open.hidden = pending;
+    canvas.querySelector(".portable-error")?.remove();
+    canvas.querySelector(".portable-opening")?.remove();
+    open.textContent = t("open");
     if (pending) {
-      canvas.querySelector(".portable-error")?.remove();
-      open.textContent = t("open");
       open.after(h("span", { className: "dialog-progress portable-opening", role: "status" },
         h("span", { className: "spinner", "aria-hidden": "true" }), t("spOpening")));
-    } else canvas.querySelector(".portable-opening")?.remove();
+    } else if (failure && open.classList.contains("kept-open") === failure.saved) {
+      open.before(h("span", { className: "portable-error", role: "alert", "data-testid": "space-error" }, t(failure.reason)));
+      open.textContent = t("museRetry");
+    }
   }
   async function present(space: Space, saved: boolean) {
     const binding = view.portable;
     if (!binding || binding.opening || !here() || binding.fileId !== space.fileId || path !== space.entryPath) return;
+    binding.failure = undefined;
     binding.opening = new AbortController();
     updateOpening();
     const signal = AbortSignal.any([lifetime.signal, binding.opening.signal]);
@@ -827,12 +832,10 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
       }
     } catch (error) {
       if (!here() || signal.aborted) return;
-      const open = tileAction();
+      const incomplete = error instanceof APIError && error.code === "page_asset_incomplete";
       const refused = error === "refused" || error instanceof Error && !(error instanceof APIError) && error.message === "refused";
-      if (refused && open && open.classList.contains("kept-open") === fromCopy) {
-        open.before(h("span", { className: "portable-error", role: "alert", "data-testid": "space-error" }, t("spOpenFailed")));
-        open.textContent = t("museRetry");
-      } else showFailure(error);
+      if (refused || incomplete) binding.failure = { saved: fromCopy, reason: incomplete ? "spAssetsFailed" : "spOpenFailed" };
+      else showFailure(error);
     } finally {
       binding.opening = undefined;
       if (here() && view.portable === binding) updateOpening();
@@ -939,7 +942,7 @@ export function renderSpace(context: PageHost, id: string, discuss?: () => void,
           canvas.replaceChildren(tile);
         }
         if (first && !saved && !document.hidden) void present(space, false);
-        else if (view.portable?.opening) updateOpening();
+        else updateOpening();
       } else if (previous || path !== space.entryPath || !hostAwayNow() &&
         (canvas.querySelector(".kept-open") || linked !== !!canvas.firstElementChild?.hasAttribute("data-linked"))) {
         path = space.entryPath; page.dataset.path = path ?? "";

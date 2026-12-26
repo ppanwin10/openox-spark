@@ -15,7 +15,7 @@ import type { SearchFileTarget } from "../src/search-contract";
 
 export type FileKind = "image" | "video" | "audio" | "page" | "markdown" | "code" | "other";
 type Entry = { name: string; size: number; modified: number };
-type PageEvents = { height?: (value: number) => void; startupError?: () => void; unavailable: () => void; left: () => void; escape?: () => void; questions?: Questions; layer?: () => HTMLElement | undefined };
+type PageEvents = { height?: (value: number) => void; startupError?: () => void; assetError?: () => void; unavailable: () => void; left: () => void; escape?: () => void; questions?: Questions; layer?: () => HTMLElement | undefined };
 type CallRequest = { doc?: unknown; id?: unknown; function?: unknown; arguments?: unknown; source?: unknown };
 type CallResult = { ok: true; value: unknown; page?: PageCard } | { ok: false; error: unknown; status?: number };
 type PageInteraction = { id: string; title: string; body: string; options: string[] }
@@ -174,6 +174,7 @@ window.addEventListener("message", event => {
     if (data?.type === "ox-call") { events.call(data as CallRequest); return; }
     if (data?.type !== "ox-page") return;
     if (typeof data.height === "number" && Number.isFinite(data.height)) events.height?.(Math.min(pageHeight, Math.max(0, Math.ceil(data.height))));
+    else if (data.unavailable === "assets" && events.assetError) events.assetError();
     else if (data.startupError === true) events.startupError?.();
     else if (typeof data.unavailable === "string") events.unavailable();
     else if (typeof data.pong === "number") events.pong(data.pong);
@@ -442,6 +443,7 @@ class CanvasCard extends Embed {
   private readonly events: PageEvents = {
     questions: this.questions,
     startupError: () => { if (this.warning) this.warning.hidden = false; },
+    assetError: () => this.fail(t("spAssetsFailed")),
     height: value => {
       if (!this.surface) return;
       this.surface.classList.remove("loading");

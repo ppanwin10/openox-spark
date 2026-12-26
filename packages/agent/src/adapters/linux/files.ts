@@ -4,7 +4,7 @@ import { isUtf8 } from "node:buffer";
 import { dirname, join } from "node:path";
 import { FileError } from "@earendil-works/pi-durable/env";
 import type { FileRecord } from "../../profile/file-record";
-import type { CheckedFileTrash, FileMutation, FileObservation, ProfileFileBackend } from "../../profile/file-store";
+import type { CheckedFileTrash, FileMutation, FileObservation, ProfileFileBackend, ProfileFileRecord } from "../../profile/file-store";
 import { fileRemovalLimits, largeFileRemovalLimits, type FileRemovalTarget } from "../../profile/file-removal";
 import { artworkPath, validateArtwork } from "./artwork";
 import { isAgentArtwork } from "./identity";
@@ -39,6 +39,24 @@ async function guardPath(content: string, path: string) {
 export async function diskPath(content: string, path: string) {
   await guardPath(content, path);
   return join(content, storagePath(path));
+}
+
+export async function readPageAsset(content: string, file: ProfileFileRecord) {
+  const handle = await open(await diskPath(content, file.path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = await handle.stat();
+    if (!before.isFile() || before.nlink !== 1) throw new FileError("permission_denied", "Expected an original page asset");
+    const changed = () => new FileError("invalid", "The page asset changed while opening");
+    if (before.size !== file.size || revision(before) !== file.stamp) throw changed();
+    const bytes = Buffer.alloc(file.size);
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) throw changed();
+      offset += bytesRead;
+    }
+    if (digest(bytes) !== file.sha256 || revision(await handle.stat()) !== file.stamp) throw changed();
+    return bytes;
+  } finally { await handle.close(); }
 }
 
 async function readBytes(path: string) {

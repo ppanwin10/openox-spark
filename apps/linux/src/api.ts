@@ -884,7 +884,7 @@ async function linkedFrame(host: Host, request: Request, url: URL, device: Devic
   if (url.searchParams.get("epoch") !== String(epoch)) throw new HTTPError(409, "Reopen this workspace.");
   await profile.syncLibrary();
   const space = await profile.library.getSpace(id);
-  const body = await prepareLinkedPage(profile, space, path, request.signal, url.searchParams.get("v"));
+  const body = await prepareLinkedPage(profile, space, path, request.signal, { modified: url.searchParams.get("v") });
   const caller = await host.devices.authenticate(requestToken(request, host.browserCookieName));
   if (caller?.id !== device.id || host.profile !== profile || host.contentEpoch !== epoch || request.signal.aborted)
     throw new HTTPError(409, "Reopen this workspace.");
@@ -980,9 +980,10 @@ async function files(host: Host, request: Request, url: URL, parts: string[], de
       if (page === undefined) status = 415;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const missing = /not found|unavailable/i.test(message);
+      const missing = error instanceof HTTPError ? error.status === 404 : /not found|unavailable/i.test(message);
       if (!missing) host.logs.warning("api", `GET ${url.pathname} failed: ${message}`);
-      [status, reason] = missing ? [404, "missing"] : [error instanceof HTTPError ? error.status : 400, "failed"];
+      status = error instanceof HTTPError ? error.status : missing ? 404 : 400;
+      reason = missing ? "missing" : error instanceof HTTPError && error.code === "page_asset_incomplete" ? "assets" : "failed";
     }
     return new Response(page ?? unavailablePage(reason), { status, headers: { ...pageHeaders(framePolicy), ...kept ? { "x-openox-bridge": host.pageBridge } : {} } });
   }

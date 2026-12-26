@@ -5,7 +5,7 @@ import { libraryCategorySchema, libraryInput, libraryRevisionSchema, OxError, po
 import { Type } from "typebox";
 import { encryptedTransport, requestChannels, sameOrigin } from "../auth";
 import { appShellEnabled, chatLinkReportPath, keptPagesEnabled, keptWritesEnabled, largeLinkedPageEnabled, museParityEnabled, nativeAppsEnabled, phoneHostEnabled, publicLookupEnabled } from "../config";
-import { framePolicy, linkedFrameLimit, portableSpace, prepareLinkedPage, preparePage } from "../file-page";
+import { framePolicy, portableSpace, prepareLinkedPage } from "../file-page";
 import { HTTPError, json, payload } from "../http";
 import type { VMContext, VMFactory, VMRoute } from "./context";
 import { FunctionApprovals } from "./skills-approval";
@@ -320,15 +320,8 @@ export const libraryModule: VMFactory = context => {
           if (request.headers.get("x-openox-content-epoch") !== String(epoch)) throw new HTTPError(409, "Reopen this workspace.");
           const version = request.headers.get("x-openox-portable-version");
           if (version !== null && version !== "2" && !(version === "3" && largeLinkedPageEnabled())) throw new HTTPError(400, "Unsupported viewer version.");
-          const limit = version === "3" ? linkedFrameLimit : (version === "2" ? 16 : 4) * 1024 * 1024;
           const profile = context.profile();
-          const body = version === "3" ? await prepareLinkedPage(profile, space, space.entryPath, request.signal)
-            : await preparePage(profile, space.entryPath, request.signal, undefined, async (path, digest) => {
-              const original = await profile.spaceOpening(path, digest);
-              if (original?.id !== id || original.fileId !== space.fileId) throw new HTTPError(409, "The Space changed. Reopen it.");
-              return undefined;
-            }, true);
-          if (!body || Buffer.byteLength(body) > limit) throw new HTTPError(413, "This page is too large for the separate viewer.");
+          const body = await prepareLinkedPage(profile, space, space.entryPath, request.signal, { version });
           const current = await store().getSpace(id);
           if (!await portable(current) || current.fileId !== space.fileId || current.entryPath !== space.entryPath ||
             current.modified !== space.modified || !await context.ownerActive?.(owner) || context.contentBlocked?.() ||
